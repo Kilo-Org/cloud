@@ -66,10 +66,27 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
   let callbackPhase: CallbackPhase = 'authenticate';
 
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, webSessionPepper } =
+      await getUserFromAuth({ adminOnly: false });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    // The response runs in this request's `after()`: capture the verified UTS browser authority
+    // (the handle and pepper binding, never a token) so the prime mints its own scope later.
+    // `scopedUtsBrowserSession` is the verified scoped bit; a bare UTS family cookie during the
+    // transition does not carry it and must not schedule a UTS prime.
+    const mint =
+      scopedUtsBrowserSession === true &&
+      webSessionId !== undefined &&
+      webSessionPepper !== undefined
+        ? {
+            userId: user.id,
+            headersList: request.headers,
+            scopedUtsBrowserSession: true,
+            webSessionId,
+            webSessionPepper,
+          }
+        : undefined;
 
     if (!verifiedState) {
       captureMessage('Bitbucket OAuth callback invalid state', {
@@ -133,6 +150,7 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
         owner,
         kiloUserId: user.id,
         integrationId: storedIntegration.integrationId,
+        ...(mint === undefined ? {} : { mint }),
       });
     }
 

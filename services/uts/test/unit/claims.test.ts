@@ -41,6 +41,30 @@ describe('SignableClaimsSchema', () => {
     expect(accepts({ ...claims(), act: { sub: 'service:a', extra: 1 } })).toBe(false);
   });
 
+  it('admits only exact signed purpose/provider pairs on bot inference leases', () => {
+    const bound = claims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      exp: 1_800_000_300,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
+      workflow_grant: true,
+      workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+      target: 'workspace_60223b50-29a9-491c-aa4e-22e9921874bf',
+    });
+    for (const [bot_purpose, bot_provider] of [
+      ['slack-bot', 'slack'],
+      ['github-bot', 'github'],
+      ['discord-bot', 'discord'],
+    ] as const) {
+      expect(accepts({ ...bound, bot_purpose, bot_provider })).toBe(true);
+      expect(accepts({ ...bound, bot_purpose })).toBe(false);
+    }
+    expect(accepts({ ...bound, bot_purpose: 'slack-bot', bot_provider: 'discord' })).toBe(false);
+    expect(accepts({ ...claims(), bot_purpose: 'slack-bot', bot_provider: 'slack' })).toBe(false);
+  });
+
   it('refuses a lifetime over 1 hour and an exp not after iat', () => {
     expect(accepts(claims({ exp: 1_800_003_600 }))).toBe(true);
     expect(accepts(claims({ exp: 1_800_003_601 }))).toBe(false);

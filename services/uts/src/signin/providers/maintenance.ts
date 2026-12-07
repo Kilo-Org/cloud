@@ -1,0 +1,81 @@
+import { and, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import type { UtsDb } from '../../db/client';
+import {
+  emailCodeLimits,
+  emailCodes,
+  networkEmailCodeFailures,
+  signInFlows,
+  signInPendingSignups,
+} from '../../db/schema';
+
+export async function maintainProviderSignInRows(tx: UtsDb) {
+  const hourAgo = sql<string>`now() - interval '1 hour'`;
+  const batch = 5000;
+  const f = signInFlows;
+  const flow = await tx
+    .delete(f)
+    .where(
+      inArray(
+        f.stateHash,
+        tx.select({ hash: f.stateHash }).from(f).where(lt(f.expiresAt, hourAgo)).limit(batch)
+      )
+    );
+  const c = emailCodes;
+  const email = await tx.delete(c).where(
+    inArray(
+      c.id,
+      tx
+        .select({ id: c.id })
+        .from(c)
+        .where(and(eq(c.purpose, 'sign_in'), lt(c.expiresAt, hourAgo)))
+        .limit(batch)
+    )
+  );
+  const l = emailCodeLimits;
+  const limits = await tx.delete(l).where(
+    and(
+      eq(l.purpose, 'sign_in'),
+      inArray(
+        l.emailHash,
+        tx
+          .select({ hash: l.emailHash })
+          .from(l)
+          .where(
+            and(
+              eq(l.purpose, 'sign_in'),
+              lt(l.hourStartedAt, hourAgo),
+              lt(l.dayStartedAt, sql`now() - interval '1 day'`),
+              or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
+            )
+          )
+          .limit(batch)
+      )
+    )
+  );
+  const n = networkEmailCodeFailures;
+  const network = await tx
+    .delete(n)
+    .where(
+      inArray(
+        n.clientNetwork,
+        tx
+          .select({ key: n.clientNetwork })
+          .from(n)
+          .where(lte(n.windowStartedAt, hourAgo))
+          .limit(batch)
+      )
+    );
+  const s = signInPendingSignups;
+  const pending = await tx
+    .delete(s)
+    .where(
+      inArray(s.id, tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch))
+    );
+  return [
+    { kind: 'sign_in_flows', deleted: flow.rowCount ?? 0 },
+    { kind: 'sign_in_emails', deleted: email.rowCount ?? 0 },
+    { kind: 'email_code_limits', deleted: limits.rowCount ?? 0 },
+    { kind: 'network_email_code_failures', deleted: network.rowCount ?? 0 },
+    { kind: 'sign_in_pending_signups', deleted: pending.rowCount ?? 0 },
+  ];
+}

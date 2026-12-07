@@ -13,50 +13,67 @@ pnpm run deploy
 pnpm run cf-typegen
 ```
 
-## Local NEXTAUTH_SECRET
+## Local development
 
-This worker validates Kilo user JWTs in `src/middleware/kilo-jwt-auth.ts` using the `NEXTAUTH_SECRET`
-Secrets Store binding.
+From the repository root, start the isolated identity workers and Session Ingest:
+
+```bash
+pnpm dev:start local-auth cloudflare-session-ingest
+```
+
+The local renderer binds Session Ingest to `sts-local`. The local secret manager seeds synthetic
+values for the workload; do not populate a Secrets Store or copy production credentials. Use a
+local UTS token to exercise authenticated user routes.
 
 ## Session share signing secret
 
-Production uses STS for signing and verifying share tokens (`SECRETS_SOURCE: "sts"`). With
-`SECRETS_COMPARE_ENABLED: "true"`, the first successfully signed or verified token per isolate
-registers a background comparison of `SESSION_SHARE_JWT_SECRET` against the other source. The check
-reports `match`, `mismatch`, or `unproven` in `session_ingest_secrets_compare` without logging a
-token, secret value, or digest. It does not compare the shared authentication secrets.
-
-Production disables comparison (`SECRETS_COMPARE_ENABLED: "false"`). The Secrets Store is retained
-only for rollback to `SECRETS_SOURCE: "secrets-store"`. Staging remains closed and has neither source bound.
+Production reads runtime secrets only from STS. Staging remains closed and has neither source
+bound. The existing production Secrets Store bindings remain configured but are not read.
 
 ## Session access invalidation credentials
 
-Web calls `POST /internal/session-access/invalidate` with one credential, chosen by its own
-`SESSION_INGEST_SENDER_AUTH`: `INTERNAL_API_SECRET` in `X-Internal-Secret`, or an STS service token
-in `Authorization: Bearer`. `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT`
-(`src/session-access-invalidate-auth.ts`) selects what the route accepts:
-
-- absent, empty or `legacy-only`: `X-Internal-Secret`, exactly as before, with no verifier and no
-  key-set fetch;
-- `legacy-and-sts`: a request without `Authorization` takes the shared-secret check; one with it
-  must carry a valid STS token, and that refusal is final; a request with both headers gets 400;
-- `sts-only`: only an STS service token; the shared secret is never read;
-- `disabled`: every request answers 401. Any other value answers 500.
+Web calls `POST /internal/session-access/invalidate` with an STS service token in
+`Authorization: Bearer` (`SESSION_INGEST_SENDER_AUTH=sts`, `src/session-access-invalidate-auth.ts`).
+The shared `X-Internal-Secret` is no longer accepted on this route; the cloud-agent session routes
+use their own `SESSION_INGEST_CALLER_ACCEPT` switch, which production sets to `binding-only`.
 
 The STS token must carry audience `session-ingest`, scope
 `session-ingest:session-access.invalidate` and the `web` workload, from the issuer of
-`STS_ENVIRONMENT` (`production` only: staging is closed, and the local stack runs as staging). In an
-STS mode, `GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS
-challenge names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`,
-aggregated per minute; the first admission of a bucket is written at once) under route
-`cloud_agent_internal`, as before and as the other internal routes, with `auth`
-`legacy_shared_secret` or `sts` and `caller`, which for `sts` is the verified workload. Only this
-route admits STS, so an `sts` row is always this route. A refusal logs
-`session_access_invalidate_sts_refused` with the status and rule. Neither carries a credential. The
-other internal routes keep `X-Internal-Secret`.
+`STS_ENVIRONMENT` (`production` only: staging is closed, and the local stack runs as staging).
+`GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS challenge
+names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
+per minute; the first admission of a bucket is written at once) under route `cloud_agent_internal`,
+as before and as the other internal routes, with `auth` `sts` and `caller`, which for `sts` is the
+verified workload. A refusal logs `internal_receiver_sts_refused` with the receiver, route label,
+status and rule. Neither carries a credential.
 
-Production leaves the switch unset until the scope is registered and granted to `web`. The flip
-order is `legacy-and-sts` here, then `sts` on web, then `sts-only` here; rollback is `legacy-only`.
+## Web active-sessions and rename notification credentials
+
+These routes require separate user authorization. The STS service bearer goes in
+`X-Kilo-Service-Authorization`, not `Authorization`, and must identify the `web` workload with
+audience `session-ingest` and the exact route scope:
+
+| Route | STS scope |
+|---|---|
+| `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
+| `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
+
+Production Web holds these grants; staging does not. Production deploys the receiver strict,
+`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=sts-only`: both routes admit exactly the route-scoped
+`web` STS bearer beside their user proof, and the shared secret is refused. `legacy-and-sts`
+remains selectable only for rollback. The active-sessions sender
+uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+Scoped rename needs no auth-family switch: the receiver admits it with UTS user admission and a
+valid STS web-route configuration, and Web requires both `SESSION_INGEST_RENAME_SENDER_AUTH=sts`
+and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
+The scoped rename user bearer must authorize the target session; the service token cannot substitute
+for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and advertise the scoped
+arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.
+
+To roll back this change, restore `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts`: the
+receiver accepts either the route-scoped STS bearer or the previous Web sender's user-bearer-only
+requests (never both workload headers on one request). Rolling all the way back to `legacy-only` also needs the previous Web sender and user issuer
+settings: under `legacy-only` `renameArm` returns `refuse` and the rename POST answers 401.
 
 ## Cloud Agent Next caller credentials
 
@@ -66,9 +83,13 @@ check. `legacy-and-binding` also accepts `props: { caller: 'cloud-agent-next' }`
 binding, and `binding-only` requires those props. Scoped session routes still require the user JWT.
 When binding admission is enabled, the caller is checked before the JWT lookup.
 
-Set the receiver to `legacy-and-binding` before setting `SESSION_INGEST_CALLER_AUTH=binding` on
-Cloud Agent Next. After the legacy drain, the receiver can move to `binding-only`. Roll back by
-restoring `legacy-and-binding` first if necessary, then unsetting the sender switch.
+Production deploys `binding-only`, and Cloud Agent Next sets
+`SESSION_INGEST_CALLER_AUTH=binding`, sending over its `SESSION_INGEST` binding with
+`props: { caller: 'cloud-agent-next' }`. The shared key is refused. A rollback that returns
+`legacy-and-binding` or `legacy-only` must first restore and deploy the `INTERNAL_API_SECRET`
+grant in `services/sts/policy/session-ingest.yaml`: this Worker reads every secret over STS only,
+so without the grant the internal routes answer 503, and the retained Secrets Store binding does
+not serve them. Restore `legacy-and-binding` first if necessary, then unset the sender switch.
 
 `SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
 `binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.
@@ -83,40 +104,3 @@ Authorization: Bearer <user-jwt>
 ```
 
 Returns the session ingest payload from the SessionIngestDO for that user.
-
-For local development, Wrangler uses a local Secrets Store (no `--remote`). You can set the local
-secret value to match either `.env.development` or `.env.production`.
-
-Note: Passing `--value` will put the secret in your shell history. If that matters, omit `--value`
-and use Wrangler's interactive prompt instead.
-
-### Set LOCAL secret to dev value
-
-```bash
-STORE_ID=342a86d9e3a94da698e82d0c6e2a36f0
-SECRET=$(pnpm -s exec dotenvx get NEXTAUTH_SECRET -f .env.development --format shell | sed -E 's/^NEXTAUTH_SECRET=//')
-pnpm -s -C cloudflare-session-ingest exec wrangler secrets-store secret create \
-  "$STORE_ID" \
-  --name NEXTAUTH_SECRET_PROD \
-  --scopes workers \
-  --value "$SECRET"
-```
-
-### Set LOCAL secret to prod value
-
-```bash
-STORE_ID=342a86d9e3a94da698e82d0c6e2a36f0
-SECRET=$(pnpm -s exec dotenvx get NEXTAUTH_SECRET -f .env.production --format shell | sed -E 's/^NEXTAUTH_SECRET=//')
-pnpm -s -C cloudflare-session-ingest exec wrangler secrets-store secret create \
-  "$STORE_ID" \
-  --name NEXTAUTH_SECRET_PROD \
-  --scopes workers \
-  --value "$SECRET"
-```
-
-### Verify the LOCAL secret
-
-```bash
-STORE_ID=342a86d9e3a94da698e82d0c6e2a36f0
-pnpm -s -C cloudflare-session-ingest exec wrangler secrets-store secret list "$STORE_ID"
-```

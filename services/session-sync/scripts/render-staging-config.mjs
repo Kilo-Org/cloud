@@ -87,11 +87,8 @@ try {
   );
   // Staging reads its own Secrets Store items below and binds no `STS`, so the source is pinned
   // here: inheriting a production flip to `sts` would refuse every staging read.
-  const vars = { ...source.vars, ENVIRONMENT: 'staging', SECRETS_SOURCE: 'secrets-store' };
+  const vars = { ...source.vars, ENVIRONMENT: 'staging' };
   // Q9 admission observation is production-only; staging never inherits it.
-  delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
-  delete vars.SECRETS_COMPARE_ENABLED;
-  delete vars.USER_BEARER_ACCEPT;
   const name = 'session-sync-staging';
   // Select only service code/runtime settings. Never inherit local credentials,
   // resource bindings, routes, environments, or a future production service binding.

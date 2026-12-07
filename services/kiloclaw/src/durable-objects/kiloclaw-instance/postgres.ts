@@ -70,7 +70,7 @@ async function recoverNorthflankProviderState(
   env: KiloClawEnv,
   sandboxId: string
 ): Promise<NorthflankProviderState> {
-  const config = northflankClientConfig(env);
+  const config = await northflankClientConfig(env);
   const names = await northflankResourceNames(sandboxId);
   const project = await findProjectByName(config, names.projectName);
   const [volume, service, secret] = await Promise.all([
@@ -257,7 +257,7 @@ export async function restoreFromPostgres(
 
     if (provider === 'fly') {
       try {
-        const flyConfig = getFlyConfig(env, state);
+        const flyConfig = await getFlyConfig(env, state);
         await attemptMetadataRecovery(
           flyConfig,
           ctx,

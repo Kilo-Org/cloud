@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   CustomRouterPoolPinsRequestSchema,
@@ -16,9 +17,11 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type * as z from 'zod';
 import { openPaidDatabase, seedBenchmarkConfig } from '../test/paid-benchmark-d1';
+import { sqliteD1 } from '../test/sqlite-d1';
 import type { HonoEnv } from './hono-env';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
+  PAID_RUN_TERMINAL_INCOMPLETE_REASON,
   pauseUnfundedPaidRequests,
   planReadChunks,
   stagePaidBenchmarkRequest,
@@ -31,7 +34,7 @@ import {
   selectPaidModelRequestPayerStatements,
 } from './paid-case-store';
 import { SERVING_EVIDENCE_GONE_REASON, type PaidBenchmarkPlan } from './paid-benchmark-plan';
-import { computeEngineIdentity } from './run';
+import { computeEngineIdentity, paidRunIdForRequest } from './run';
 
 const CATALOG = {
   data: [
@@ -131,8 +134,9 @@ function installFetch(): void {
 const paidBindings = (database: D1Database = db) =>
   ({
     BENCH_DB: database,
-    KILO_WEB_API_BASE_URL: 'https://web.test',
+    KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   }) as unknown as Env;
 
 function env(): Env {
@@ -1387,14 +1391,15 @@ describe('receipt reconciliation', () => {
     it('sends a web:usage.receipts.read STS token under sts, never the secret', async () => {
       seedOne();
       const seen: Headers[] = [];
-      const secret = vi.fn(async () => 'secret');
+      const readBundle = vi.fn();
       const minted: unknown[] = [];
       const summary = await reconcilePaidUsageReceipts(
         {
           ...paidBindings(db),
-          INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -1417,7 +1422,46 @@ describe('receipt reconciliation', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
       expect(seen[0]?.has('x-internal-api-key')).toBe(false);
-      expect(secret).not.toHaveBeenCalled();
+      expect(readBundle).not.toHaveBeenCalled();
+      expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
+    });
+
+    it('mints the receipts token in production whatever WEB_INTERNAL_AUTH says', async () => {
+      seedOne();
+      const seen: Headers[] = [];
+      const readBundle = vi.fn();
+      const minted: unknown[] = [];
+      const summary = await reconcilePaidUsageReceipts(
+        {
+          ...paidBindings(db),
+          STS_ENVIRONMENT: 'production',
+          WEB_INTERNAL_AUTH: 'legacy',
+          STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
+            async mintTokens(request) {
+              minted.push(request);
+              return {
+                status: 'ok',
+                tokens: request.tokens.map(({ audience, scope }) => ({
+                  status: 'issued',
+                  audience,
+                  scope,
+                  token: 'sts-receipts-token',
+                  jti: 'jti-receipts',
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              };
+            },
+          },
+        },
+        { fetchImpl: receiptsFetch(seen) }
+      );
+      expect(summary.recorded).toBe(1);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
+      expect(seen[0]?.has('x-internal-api-key')).toBe(false);
+      expect(readBundle).not.toHaveBeenCalled();
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 
@@ -1545,6 +1589,635 @@ describe('permanent launch refusal', () => {
     expect(
       sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
     ).toEqual({ status: 'active' });
+  });
+});
+
+describe('terminal paid run', () => {
+  const SIBLING_ROUTER = '33333333-3333-4333-8333-333333333333';
+  const SIBLING_REQUEST = 'sibling-request';
+
+  /**
+   * A started request whose own deterministic run exists and whose every planned slot is
+   * staged. The shared fixture seeds a non-bot executor override; a real deployment runs an
+   * internal bot user, so install one to reach the launch branch under test.
+   */
+  async function startStagedRequest(): Promise<{ requestId: string; runId: string }> {
+    sqlite.prepare(`UPDATE benchmark_config SET benchmark_user_id = 'bot-internal-1'`).run();
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    const started = await startResult(await post(startRequest(quoted.id)));
+    if (started.status !== 'started') throw new Error('start refused');
+    let progress = started.request;
+    for (let attempt = 0; attempt < 20 && progress.status === 'preparing'; attempt += 1)
+      progress = await progressBody(await post(progressRequest()));
+    if (progress.status !== 'active')
+      throw new Error(`expected an active request, got ${progress.status}`);
+    const requestId = startedRequestId(progress);
+    const runId = paidRunIdForRequest('efficient', requestId);
+    expect(countRows('SELECT COUNT(*) AS count FROM benchmark_runs WHERE id = ?', runId)).toBe(1);
+    return { requestId, runId };
+  }
+
+  it('fails a request whose own run failed with cases still queued', async () => {
+    const { requestId, runId } = await startStagedRequest();
+    // Terminal display states already reached by measured work must survive the close.
+    const terminal = sqlite.prepare(
+      `UPDATE paid_benchmark_request_cases SET status = ?, reason = NULL
+      WHERE request_id = ?
+        AND case_id = (SELECT MIN(case_id) FROM paid_benchmark_request_cases WHERE request_id = ?)
+        AND rep = ?`
+    );
+    terminal.run('done', requestId, requestId, 0);
+    terminal.run('reused', requestId, requestId, 1);
+    terminal.run('paused', requestId, requestId, 2);
+    // Another funded request still owns one of the same canonical slots.
+    const shared = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id, rep LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    const quoteRow = sqlite
+      .prepare('SELECT plan FROM paid_benchmark_quotes WHERE started_request_id = ?')
+      .get(requestId) as { plan: string };
+    const planJson = quoteRow.plan;
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES ('sibling-quote', 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?,
+          100, 100, 0, '2027-01-01T00:00:00.000Z', ?, ?, ?)`
+      )
+      .run(
+        SIBLING_ROUTER,
+        ENGINE,
+        planJson,
+        SIBLING_REQUEST,
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at, activated_at)
+        VALUES (?, 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, 'active',
+          'sibling-quote', 100, 100, 0, 0, 0, NULL, 'user-2', '{}', ?, ?, ?)`
+      )
+      .run(
+        SIBLING_REQUEST,
+        SIBLING_ROUTER,
+        ENGINE,
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status,
+            covered_by_kilo, charged_microdollars, reason, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?)`
+      )
+      .run(
+        SIBLING_REQUEST,
+        ENGINE,
+        shared.model,
+        shared.variant,
+        shared.rep,
+        shared.case_id,
+        '2026-01-01T00:00:00.000Z'
+      );
+    // The run died at initialization, leaving its case slots queued forever.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    // The request is retryable-failed with the safe reason, never left `active` on dead work.
+    expect(summary.failed).toEqual([requestId]);
+    const failed = sqlite
+      .prepare(
+        `SELECT status, failure_reason, failure_retryable, charged_microdollars
+        FROM paid_benchmark_requests WHERE id = ?`
+      )
+      .get(requestId);
+    expect(failed).toEqual({
+      status: 'failed',
+      failure_reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+      failure_retryable: 1,
+      charged_microdollars: 0,
+    });
+    // Every unmeasured display slot is closed, and the terminal ones are untouched.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+    for (const status of ['done', 'reused', 'paused'])
+      expect(
+        countRows(
+          'SELECT COUNT(*) AS count FROM paid_benchmark_request_cases WHERE status = ?',
+          status
+        )
+      ).toBe(1);
+    // The sibling's canonical slot is still live: the close only cancels what this request
+    // alone paid for.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE status = 'queued' AND case_id = ? AND rep = ?`,
+        shared.case_id,
+        shared.rep
+      )
+    ).toBe(1);
+    // An incomplete run pins nothing, and no close intent is a pin.
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox')).toBe(0);
+    expect(pins).toHaveLength(0);
+  });
+
+  it('fails a request whose own run completed with cases still unmeasured', async () => {
+    // Dead lanes can complete a run without settling every case: the run is terminal, so the
+    // remaining `queued` display rows can never be measured by this request again.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests')
+        .get()
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+      failure_retryable: 1,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE status IN ('queued', 'running')`
+      )
+    ).toBe(0);
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox')).toBe(0);
+    expect(pins).toHaveLength(0);
+  });
+
+  it('keeps the request active while its own run is still running', async () => {
+    const { requestId } = await startStagedRequest();
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+  });
+
+  it('completes a request whose final case settles while its run completes', async () => {
+    // The count that gates the close observes live rows; the settle and the run completion
+    // commit after that count and before the guarded close executes. The close's in-batch sync
+    // then promotes every row to `done`, so the request completes with its pins instead of
+    // failing on the stale count.
+    const { requestId, runId } = await startStagedRequest();
+    const baseDb = sqliteD1(sqlite);
+    let raced = false;
+    const racedDb = {
+      prepare(sqlText: string) {
+        if (!raced && sqlText.includes('SELECT status FROM benchmark_runs WHERE id = ?')) {
+          raced = true;
+          sqlite
+            .prepare(
+              `UPDATE benchmark_case_runs
+              SET status = 'settled', result_usable = 1, settled_at = ?,
+                settlement_id = 'settle-race'
+              WHERE status IN ('queued', 'running')`
+            )
+            .run('2026-01-01T01:00:00.000Z');
+          sqlite
+            .prepare(
+              `UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`
+            )
+            .run('2026-01-01T01:00:00.000Z', runId);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(racedDb));
+
+    expect(raced).toBe(true);
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'completed', failure_reason: null });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'done'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    // Completion queued the pin intent, even for a plan that moves no alias.
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox WHERE id = ?',
+        `pins:${requestId}`
+      )
+    ).toBe(1);
+  });
+
+  it('keeps a request active while a live successor run owns its remaining slots', async () => {
+    // Paid finalization releases incomplete profiles before marking its run completed, so a
+    // successor can claim them and execute the shared canonical slots. Cancelling those while
+    // it runs would strip work that can still make the slot usable.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('successor-run', 'efficient', 'decider', 'platform', 'running',
+          '2026-01-01T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET status = 'running', run_id = 'successor-run'
+        WHERE router = 'efficient' AND engine_identity = ? AND repetitions = 3`
+      )
+      .run(ENGINE);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    expect(
+      countRows(`SELECT COUNT(*) AS count FROM benchmark_case_runs WHERE status = 'queued'`)
+    ).toBe(SLOTS);
+  });
+
+  it('defers the close while a terminal run still has a recoverable pending output', async () => {
+    // The recovery dispatcher can still grade this output; cancelling its canonical `running`
+    // row would block the owned-generation settlement and lose a paid result.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, '{}', 3, 0)`
+      )
+      .run(runId, slot.model, slot.variant, slot.case_id, slot.rep);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE case_id = ? AND rep = ? AND status IN ('queued', 'running')`,
+        slot.case_id,
+        slot.rep
+      )
+    ).toBe(1);
+  });
+
+  it('closes a terminal request whose pending output can never be graded', async () => {
+    // Recovery skips an exact unavailable-model result without deleting it. Counting it as
+    // live work would defer the close forever, so it must not block (or leak past) the close.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, ?, 3, 0)`
+      )
+      .run(
+        runId,
+        slot.model,
+        slot.variant,
+        slot.case_id,
+        slot.rep,
+        JSON.stringify({ result: { unavailableModelId: slot.model } })
+      );
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'failed' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
+  it('defers the close while a successor run retries initialization with a failed profile', async () => {
+    // A case-reuse read fault leaves the successor run `running` while its profile row is
+    // `failed` for the retry. That is still live ownership of the shared slot.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('retry-successor', 'efficient', 'decider', 'platform', 'running',
+          '2026-01-01T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET status = 'failed', run_id = 'retry-successor'
+        WHERE router = 'efficient' AND engine_identity = ? AND repetitions = 3`
+      )
+      .run(ENGINE);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    expect(
+      countRows(`SELECT COUNT(*) AS count FROM benchmark_case_runs WHERE status = 'queued'`)
+    ).toBe(SLOTS);
+  });
+
+  it('completes a request whose slots were satisfied by results copied into its run', async () => {
+    // Initialization may copy a historical result into the paid run after staging and before
+    // chunks execute, so the canonical case run legitimately stays queued while the row is
+    // done work. The close must promote it and complete the request, not fail it.
+    const { requestId, runId } = await startStagedRequest();
+    sqlite
+      .prepare(
+        `INSERT INTO case_results
+          (run_id, model, variant, case_id, score, latency_ms, cost_usd, rep, timed_out,
+            exit_code, prompt_revision)
+        SELECT ?, model, variant, case_id, 1, 10, 0, rep, 0, 0, 3
+        FROM paid_benchmark_request_cases WHERE request_id = ?`
+      )
+      .run(runId, requestId);
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'completed', completed_at = ? WHERE id = ?`)
+      .run('2026-01-01T01:00:00.000Z', runId);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([]);
+    expect(summary.completed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'completed', failure_reason: null });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'done'`,
+        requestId
+      )
+    ).toBe(SLOTS);
+    // The queued canonical slots are closed cleanly by the completion, never left live.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE status IN ('queued', 'running')`
+      )
+    ).toBe(0);
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_billing_outbox WHERE id = ?',
+        `pins:${requestId}`
+      )
+    ).toBe(1);
+  });
+
+  it('closes a terminal request whose pending output belongs to a retired engine', async () => {
+    // Recovery only scans the deployed engine, so a retired engine's output is never graded
+    // and must not defer the close forever. The request and its run carry the retired
+    // identity, as a confirmation made before an engine rollover does.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ?,
+          engine_identity = 'retired-engine' WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET engine_identity = 'retired-engine'
+        WHERE request_id = ?`
+      )
+      .run(requestId);
+    // A confirmation made before an engine rollover keeps one identity across its display
+    // rows and its canonical case runs.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET engine_identity = 'retired-engine'
+        WHERE engine_identity = ?`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+          (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+        VALUES (?, ?, ?, ?, ?, '{}', 3, 0)`
+      )
+      .run(runId, slot.model, slot.variant, slot.case_id, slot.rep);
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite
+        .prepare('SELECT status, failure_retryable FROM paid_benchmark_requests WHERE id = ?')
+        .get(requestId)
+    ).toEqual({ status: 'failed', failure_retryable: 1 });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
+  it('keeps a preparing sibling request’s canonical slot queued when a terminal request closes', async () => {
+    // A sibling already staged this canonical slot and counts it in `staged_cases`; closing
+    // the terminal request must not cancel work the sibling is about to activate.
+    const { requestId, runId } = await startStagedRequest();
+    const shared = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    const quoteRow = sqlite
+      .prepare('SELECT plan FROM paid_benchmark_quotes WHERE started_request_id = ?')
+      .get(requestId) as { plan: string };
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES ('preparing-quote', 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?,
+          100, 100, ?, '2027-01-01T00:00:00.000Z', 'preparing-sibling', ?, ?)`
+      )
+      .run(
+        SIBLING_ROUTER,
+        ENGINE,
+        quoteRow.plan,
+        SLOTS,
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z'
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at, activated_at)
+        VALUES ('preparing-sibling', 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?,
+          'preparing', 'preparing-quote', 100, 100, 0, ?, 1, NULL, 'user-2', '{}', ?, ?, NULL)`
+      )
+      .run(SIBLING_ROUTER, ENGINE, SLOTS, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status,
+            covered_by_kilo, charged_microdollars, reason, updated_at)
+        VALUES ('preparing-sibling', ?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?)`
+      )
+      .run(
+        ENGINE,
+        shared.model,
+        shared.variant,
+        shared.rep,
+        shared.case_id,
+        '2026-01-01T00:00:00.000Z'
+      );
+    // The terminal request's own run dies with its cases still queued.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+
+    const progress = await progressBody(await post(progressRequest()));
+
+    expect(progress.status).toBe('failed');
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM benchmark_case_runs
+        WHERE case_id = ? AND rep = ? AND status = 'queued'`,
+        shared.case_id,
+        shared.rep
+      )
+    ).toBe(1);
+    expect(
+      sqlite
+        .prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?')
+        .get('preparing-sibling')
+    ).toEqual({ status: 'preparing' });
   });
 });
 
@@ -2937,8 +3610,9 @@ describe('paid request staging liveness', () => {
 
     const summary = await reconcilePaidBenchmarkRequests({
       BENCH_DB: faulty,
-      KILO_WEB_API_BASE_URL: 'https://web.test',
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as never);
     // The fault is infrastructure: neither request is closed, failed or charged…
     expect(faults.planRead).toBeGreaterThan(0);

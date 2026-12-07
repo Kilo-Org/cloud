@@ -9,7 +9,7 @@ import {
 } from '@/lib/auth/legacy-browser-attempt';
 import { OPENAI_REDIRECT_PATH } from '@kilocode/web-shared/lib/auth/openai/config';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -98,7 +98,8 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
         statusText: response.statusText,
         headers,
       });
-    }
+    },
+    'link'
   );
 }
 
@@ -177,7 +178,7 @@ async function redirectCallbackFailureToByok(
 }
 
 async function handler(request: NextRequest, _context: unknown) {
-  if (utsBrowserSessionEnvironment() !== null) return scopedCallback(request);
+  if (servesUtsBrowserSignIn()) return scopedCallback(request);
 
   const errorCode = request.nextUrl.searchParams.get('error');
 

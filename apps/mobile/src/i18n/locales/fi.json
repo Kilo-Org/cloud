@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Tervetuloa",
-    "retrySignIn": "Yritä kirjautumista uudelleen",
     "logo": "Kilo-logo",
-    "continuingSignIn": "Jatketaan kirjautumista.",
-    "signInCode": "Kirjautumiskoodisi:",
-    "signInCodeAccessibility": "Kirjautumiskoodi: {{code}}",
     "openSignInPageInBrowser": "Avaa kirjautumissivu selaimessa",
-    "copySignInLink": "Kopioi kirjautumislinkki",
-    "cancelSignIn": "Peruuta kirjautuminen",
-    "startingSignIn": "Aloitetaan kirjautumista…",
     "organizationUsesSso": "Organisaatiosi käyttää kertakirjautumista.",
     "continueWithSso": "Jatka kertakirjautumisella",
     "useDifferentEmail": "Käytä eri sähköpostiosoitetta",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Kirjautumiskoodisi on vanhentunut. Yritä uudelleen.",
     "accessDenied": "Pääsy evättiin.",
     "codeSent": "Koodi lähetetty",
-    "accountCreated": "Tili luotu. Tervetuloa Kiloon.",
     "pleaseEnterEmail": "Anna sähköpostiosoitteesi.",
     "signInCodeField": "Kirjautumiskoodi",
     "or": "tai"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Asenna Kilon GitHub-sovellus, niin voit synkronoida Dependabot-hälytykset automaattisesti ja hallinnoida koodivarastojesi tietoturvahavaintoja.",
-      "connectOwnerOnly": "Pyydä organisaation omistajaa tai ylläpitäjää yhdistämään {{platform}}.",
       "connectTitle": "Aloita yhdistämällä GitHub",
       "couldNotLoad": "Tietoturva-agenttia ei voitu ladata",
       "installApp": "Asenna GitHub-sovellus",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Laitettasi ei voida todentaa. Valitse ”$t(login.moreSignInOptions)” ja kirjaudu toisella laitteella tai verkkosivustolla.",
     "default": "Jokin meni pieleen. Yritä uudelleen.",
     "retryableAdmission": "Laitetta ei voitu vahvistaa. Yritä uudelleen.",
-    "startSignInFailed": "Kirjautumisen aloittaminen epäonnistui. Yritä uudelleen.",
     "couldNotOpenBrowser": "Selaimen avaaminen epäonnistui. Yritä uudelleen.",
     "signInTimedOut": "Kirjautuminen aikakatkaistiin. Yritä uudelleen.",
-    "networkError": "Verkkovirhe. Yritä uudelleen.",
-    "accessDeniedByUser": "Käyttäjä ei antanut käyttöoikeutta.",
-    "codeExpired": "Koodi on vanhentunut.",
     "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Tarkistaa jokaisen syötteen Enkrypt AI:lla, myös työkalujen tulokset. Kun Enkrypt ei ole käytettävissä, pyynnöt lähetetään tarkistamatta sen sijaan, että ne hylättäisiin.",
     "outputTitle": "Tulosteen suojakaiteet",
     "outputDescription": "Tarkistaa vastaukset Enkrypt AI:lla ennen kuin jäsenet saavat ne. Ei käytössä, ellet ota sitä käyttöön.",
-    "outputUnavailable": "Kilo ei ole ottanut tulosteen skannausta käyttöön tälle organisaatiolle, joten vastauksia ei tarkisteta eikä täällä ole mitään asetettavaa. Voit pyytää sitä ottamalla yhteyttä osoitteeseen {{supportEmail}}.",
     "detectorsHint": "Estä hylkää merkityn pyynnön. Vain kirjaus tallentaa sen viivästyttämättä pyyntöä.",
     "detectorsHintOutput": "Estä hylkää merkityn vastauksen. Vain kirjaus tallentaa sen viivästyttämättä vastausta.",
     "choiceLog": "Vain kirjaus",

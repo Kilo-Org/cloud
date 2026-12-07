@@ -1,0 +1,16 @@
+workload: ci-kilocode-v2-port-tracker
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  environment: agent
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/v2-port-tracker.yml@refs/heads/main]
+  events: [push, workflow_dispatch]
+  directWorkflow: true
+  legacySubject: true
+audiences: [uts]
+scopes: [uts:bot-token.mint]
+secrets: []

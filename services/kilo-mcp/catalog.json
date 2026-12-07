@@ -10,16 +10,73 @@
     ],
     "searchBlob": "activeSessions.createWebTicket Create a one-time web ticket that lets the current user watch or attach to a live active session from the browser. Use it before opening a session stream in the web UI. activesessions createwebticket"
   },
-  "activeSessions.getToken": {
-    "path": "activeSessions.getToken",
-    "kind": "query",
-    "summary": "Get a short-lived authentication ticket/token for the current user to use with the web session.",
-    "inputSchema": {},
+  "activeSessions.interruptScopedSession": {
+    "path": "activeSessions.interruptScopedSession",
+    "kind": "mutation",
+    "summary": "Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "worktreeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connectionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "fence": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "sessionId",
+        "worktreeId",
+        "connectionId",
+        "fence"
+      ],
+      "additionalProperties": false
+    },
     "tags": [
       "activesessions",
-      "gettoken"
+      "interruptscopedsession",
+      "organizationid",
+      "sessionid",
+      "worktreeid",
+      "connectionid",
+      "fence"
     ],
-    "searchBlob": "activeSessions.getToken Get a short-lived authentication ticket/token for the current user to use with the web session. activesessions gettoken"
+    "searchBlob": "activeSessions.interruptScopedSession Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused. activesessions interruptscopedsession organizationid sessionid worktreeid connectionid fence organizationId sessionId worktreeId connectionId fence"
   },
   "activeSessions.list": {
     "path": "activeSessions.list",
@@ -64,6 +121,38 @@
       "listinstances"
     ],
     "searchBlob": "activeSessions.listInstances List the currently active/connected agent instances or devices from the session ingest worker. activesessions listinstances"
+  },
+  "activeSessions.scopedRoster": {
+    "path": "activeSessions.scopedRoster",
+    "kind": "query",
+    "summary": "List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "activesessions",
+      "scopedroster",
+      "organizationid"
+    ],
+    "searchBlob": "activeSessions.scopedRoster List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list. activesessions scopedroster organizationid organizationId"
   },
   "activeSessions.widgetSnapshot": {
     "path": "activeSessions.widgetSnapshot",
@@ -3928,6 +4017,28 @@
     ],
     "searchBlob": "appReportedMessages.createReport Report a problematic app or extension message for review, such as an unparsed or unstyled message from a CLI session. Submit the message content, mode, model, and report type to store it for investigation. appreportedmessages createreport message cli_session_id mode model report_type message cli_session_id mode model report_type"
   },
+  "awsCompute.getEnrollment": {
+    "path": "awsCompute.getEnrollment",
+    "kind": "query",
+    "summary": "Check whether the current user is enrolled or eligible for AWS BYOC compute, returning their enrollment details. Use to see if an AWS account must be connected first.",
+    "inputSchema": {},
+    "tags": [
+      "awscompute",
+      "getenrollment"
+    ],
+    "searchBlob": "awsCompute.getEnrollment Check whether the current user is enrolled or eligible for AWS BYOC compute, returning their enrollment details. Use to see if an AWS account must be connected first. awscompute getenrollment"
+  },
+  "awsCompute.getStatus": {
+    "path": "awsCompute.getStatus",
+    "kind": "query",
+    "summary": "Get the current AWS BYOC compute connection status for the user, such as pending setup or ready, with the linked account and last verification time. Returns null when no connection exists.",
+    "inputSchema": {},
+    "tags": [
+      "awscompute",
+      "getstatus"
+    ],
+    "searchBlob": "awsCompute.getStatus Get the current AWS BYOC compute connection status for the user, such as pending setup or ready, with the linked account and last verification time. Returns null when no connection exists. awscompute getstatus"
+  },
   "byok.create": {
     "path": "byok.create",
     "kind": "mutation",
@@ -4085,7 +4196,8 @@
                 "reasoning-details",
                 "reasoning-content",
                 "reasoning",
-                "gemini-thought"
+                "gemini-thought",
+                "mistral-thinking"
               ]
             },
             "send_prompt_cache_key": {
@@ -4294,7 +4406,8 @@
                       "reasoning-details",
                       "reasoning-content",
                       "reasoning",
-                      "gemini-thought"
+                      "gemini-thought",
+                      "mistral-thinking"
                     ]
                   },
                   "send_prompt_cache_key": {
@@ -5180,7 +5293,8 @@
                 "reasoning-details",
                 "reasoning-content",
                 "reasoning",
-                "gemini-thought"
+                "gemini-thought",
+                "mistral-thinking"
               ]
             },
             "send_prompt_cache_key": {
@@ -5389,7 +5503,8 @@
                       "reasoning-details",
                       "reasoning-content",
                       "reasoning",
-                      "gemini-thought"
+                      "gemini-thought",
+                      "mistral-thinking"
                     ]
                   },
                   "send_prompt_cache_key": {
@@ -7663,6 +7778,38 @@
     ],
     "searchBlob": "cloudAgentNext.cancelQueuedMessage Remove a message that is still waiting in a cloud agent session's queue. cloudagentnext cancelqueuedmessage sessionid messageid sessionId messageId"
   },
+  "cloudAgentNext.cancelWakeup": {
+    "path": "cloudAgentNext.cancelWakeup",
+    "kind": "mutation",
+    "summary": "Cancel a pending wakeup for a personal Cloud Agent chat. Get the wakeup ID from cloudAgentNext.getWakeup.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "sessionId",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "cancelwakeup",
+      "sessionid",
+      "id"
+    ],
+    "searchBlob": "cloudAgentNext.cancelWakeup Cancel a pending wakeup for a personal Cloud Agent chat. Get the wakeup ID from cloudAgentNext.getWakeup. cloudagentnext cancelwakeup sessionid id sessionId id"
+  },
   "cloudAgentNext.checkEligibility": {
     "path": "cloudAgentNext.checkEligibility",
     "kind": "query",
@@ -8361,6 +8508,31 @@
     ],
     "searchBlob": "cloudAgentNext.getStackedWorkspaceSource Look up an existing workspace's branch, repository, and PR details so it can be used as the parent for creating a stacked workspace. Returns read-only source info, including whether the branch has been pushed and which provider/integration it belongs to. cloudagentnext getstackedworkspacesource worktreeid worktreeId"
   },
+  "cloudAgentNext.getWakeup": {
+    "path": "cloudAgentNext.getWakeup",
+    "kind": "query",
+    "summary": "Read the latest wakeup for a personal Cloud Agent chat, including its due time, prompt, and state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "getwakeup",
+      "sessionid"
+    ],
+    "searchBlob": "cloudAgentNext.getWakeup Read the latest wakeup for a personal Cloud Agent chat, including its due time, prompt, and state. cloudagentnext getwakeup sessionid sessionId"
+  },
   "cloudAgentNext.getWorkspaceArtifactDownloadUrl": {
     "path": "cloudAgentNext.getWorkspaceArtifactDownloadUrl",
     "kind": "query",
@@ -8769,7 +8941,7 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "aws"
+                              "const": "aws-ec2"
                             },
                             "account": {
                               "type": "string",
@@ -8784,7 +8956,12 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "microvm-8g"
+                          "enum": [
+                            "m7i.large",
+                            "c7i.large",
+                            "c7i.xlarge",
+                            "m7i.xlarge"
+                          ]
                         }
                       },
                       "required": [
@@ -8872,7 +9049,10 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-microvm-8g"
+                    "aws-ec2-4g",
+                    "aws-ec2-8g",
+                    "aws-ec2-8g-4vcpu",
+                    "aws-ec2-16g"
                   ]
                 }
               ]
@@ -9558,7 +9738,7 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "aws"
+                              "const": "aws-ec2"
                             },
                             "account": {
                               "type": "string",
@@ -9573,7 +9753,12 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "microvm-8g"
+                          "enum": [
+                            "m7i.large",
+                            "c7i.large",
+                            "c7i.xlarge",
+                            "m7i.xlarge"
+                          ]
                         }
                       },
                       "required": [
@@ -9661,7 +9846,10 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-microvm-8g"
+                    "aws-ec2-4g",
+                    "aws-ec2-8g",
+                    "aws-ec2-8g-4vcpu",
+                    "aws-ec2-16g"
                   ]
                 }
               ]
@@ -11014,7 +11202,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -11114,7 +11305,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -11628,7 +11822,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -12830,7 +13027,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -14452,6 +14652,17 @@
     ],
     "searchBlob": "dolthub.verifyUpstream Verify that a DoltHub upstream repository (owner/repo) exists and is accessible. dolthub verifyupstream organizationid upstream organizationId upstream"
   },
+  "factory.uiAccess": {
+    "path": "factory.uiAccess",
+    "kind": "query",
+    "summary": "Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation.",
+    "inputSchema": {},
+    "tags": [
+      "factory",
+      "uiaccess"
+    ],
+    "searchBlob": "factory.uiAccess Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
+  },
   "feedback.submit": {
     "path": "feedback.submit",
     "kind": "mutation",
@@ -14498,6 +14709,52 @@
       "context_json"
     ],
     "searchBlob": "feedback.submit Submit feedback, a bug report, or a feature request about the Kilo platform to the Kilo team. Batch everything into one submission; the endpoint accepts one submission per user per minute. feedback submit feedback_text feedback_for feedback_batch source context_json feedback_text feedback_for feedback_batch source context_json"
+  },
+  "githubApps.assignReviewRepository": {
+    "path": "githubApps.assignReviewRepository",
+    "kind": "mutation",
+    "summary": "Assign a GitHub repository on a shared installation to an organization in the installation family for Code Review.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "repositoryId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "targetOrganizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId",
+        "repositoryId",
+        "targetOrganizationId"
+      ]
+    },
+    "tags": [
+      "githubapps",
+      "assignreviewrepository",
+      "organizationid",
+      "integrationid",
+      "repositoryid",
+      "targetorganizationid"
+    ],
+    "searchBlob": "githubApps.assignReviewRepository Assign a GitHub repository on a shared installation to an organization in the installation family for Code Review. githubapps assignreviewrepository organizationid integrationid repositoryid targetorganizationid organizationId integrationId repositoryId targetOrganizationId"
   },
   "githubApps.beginConnection": {
     "path": "githubApps.beginConnection",
@@ -14877,6 +15134,38 @@
     ],
     "searchBlob": "githubApps.listRepositories List the GitHub repositories accessible through a GitHub app integration, optionally forcing a refresh. githubapps listrepositories organizationid integrationid forcerefresh organizationId integrationId forceRefresh"
   },
+  "githubApps.listReviewRepositoryAssignments": {
+    "path": "githubApps.listReviewRepositoryAssignments",
+    "kind": "query",
+    "summary": "List the GitHub repositories assigned to organizations in a shared installation's family for Code Review, including assignable organizations and current repository ownership.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId"
+      ]
+    },
+    "tags": [
+      "githubapps",
+      "listreviewrepositoryassignments",
+      "organizationid",
+      "integrationid"
+    ],
+    "searchBlob": "githubApps.listReviewRepositoryAssignments List the GitHub repositories assigned to organizations in a shared installation's family for Code Review, including assignable organizations and current repository ownership. githubapps listreviewrepositoryassignments organizationid integrationid organizationId integrationId"
+  },
   "githubApps.mintInstallState": {
     "path": "githubApps.mintInstallState",
     "kind": "mutation",
@@ -14961,6 +15250,45 @@
       "installationid"
     ],
     "searchBlob": "githubApps.selectConnectionInstallation Choose which GitHub installation to use when connecting a GitHub App. Returns the authorization URL to confirm the selected installation. githubapps selectconnectioninstallation attemptid installationid attemptId installationId"
+  },
+  "githubApps.unassignReviewRepository": {
+    "path": "githubApps.unassignReviewRepository",
+    "kind": "mutation",
+    "summary": "Remove an organization's Code Review assignment for a GitHub repository, returning the repository to the installation's default reviewer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "repositoryId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId",
+        "repositoryId"
+      ]
+    },
+    "tags": [
+      "githubapps",
+      "unassignreviewrepository",
+      "organizationid",
+      "integrationid",
+      "repositoryid"
+    ],
+    "searchBlob": "githubApps.unassignReviewRepository Remove an organization's Code Review assignment for a GitHub repository, returning the repository to the installation's default reviewer. githubapps unassignreviewrepository organizationid integrationid repositoryid organizationId integrationId repositoryId"
   },
   "githubApps.uninstallApp": {
     "path": "githubApps.uninstallApp",
@@ -19298,6 +19626,17 @@
     ],
     "searchBlob": "linear.updateModel Change which AI model the Linear integration uses for a user or organization. linear updatemodel organizationid modelslug organizationId modelSlug"
   },
+  "maintenance.active": {
+    "path": "maintenance.active",
+    "kind": "query",
+    "summary": "List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times.",
+    "inputSchema": {},
+    "tags": [
+      "maintenance",
+      "active"
+    ],
+    "searchBlob": "maintenance.active List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times. maintenance active"
+  },
   "modelPreferences.addFavorite": {
     "path": "modelPreferences.addFavorite",
     "kind": "mutation",
@@ -19488,6 +19827,9 @@
             "member",
             "shared_services"
           ]
+        },
+        "cloudAgentSelectedModel": {
+          "type": "string"
         }
       }
     },
@@ -19495,9 +19837,10 @@
       "models",
       "selectorlist",
       "organizationid",
-      "audience"
+      "audience",
+      "cloudagentselectedmodel"
     ],
-    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience organizationId audience"
+    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
   },
   "moderation.acceptTerms": {
     "path": "moderation.acceptTerms",
@@ -19885,6 +20228,40 @@
     ],
     "searchBlob": "openAiChatGpt.disconnect Disconnect the user's linked ChatGPT account and remove the stored OpenAI ChatGPT connection, returning the updated connection status. openaichatgpt disconnect organizationid scope organizationId scope"
   },
+  "openAiChatGpt.setEnabled": {
+    "path": "openAiChatGpt.setEnabled",
+    "kind": "mutation",
+    "summary": "Turn the user's linked ChatGPT connection on or off without disconnecting it, returning the updated connection status.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "const": "shared_services"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "tags": [
+      "openaichatgpt",
+      "setenabled",
+      "organizationid",
+      "scope",
+      "enabled"
+    ],
+    "searchBlob": "openAiChatGpt.setEnabled Turn the user's linked ChatGPT connection on or off without disconnecting it, returning the updated connection status. openaichatgpt setenabled organizationid scope enabled organizationId scope enabled"
+  },
   "openAiChatGpt.status": {
     "path": "openAiChatGpt.status",
     "kind": "query",
@@ -20001,6 +20378,9 @@
               "organization.user.revoke_invite",
               "organization.settings.change",
               "organization.settings.auto_change",
+              "organization.billing.update_customer",
+              "organization.billing.add_tax_id",
+              "organization.billing.remove_tax_id",
               "organization.purchase_credits",
               "organization.promo_credit_granted",
               "organization.member.remove",
@@ -20010,6 +20390,8 @@
               "organization.sso.auto_provision",
               "organization.sso.set_domain",
               "organization.sso.remove_domain",
+              "organization.directory.bind",
+              "organization.directory.unbind",
               "organization.domain_claim.create",
               "organization.domain_claim.verify",
               "organization.domain_claim.lose_verification",
@@ -20356,6 +20738,346 @@
       "thresholdcents"
     ],
     "searchBlob": "organizations.autoTopUp.updateThreshold Set the balance threshold that triggers automatic top-up for an organization, so credit is refilled when it falls below the configured amount. Use to change when auto-recharge kicks in for a team or organization account. organizations autotopup updatethreshold organizationid thresholdcents organizationId thresholdCents"
+  },
+  "organizations.awsCompute.getEnrollment": {
+    "path": "organizations.awsCompute.getEnrollment",
+    "kind": "query",
+    "summary": "Check whether the organization is enrolled and eligible for AWS compute onboarding (bring your own AWS account). Use it before starting AWS setup to see if the feature is available.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "awscompute",
+      "getenrollment",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.awsCompute.getEnrollment Check whether the organization is enrolled and eligible for AWS compute onboarding (bring your own AWS account). Use it before starting AWS setup to see if the feature is available. organizations awscompute getenrollment organizationid organizationId"
+  },
+  "organizations.awsCompute.getStatus": {
+    "path": "organizations.awsCompute.getStatus",
+    "kind": "query",
+    "summary": "Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "awscompute",
+      "getstatus",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.awsCompute.getStatus Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details. organizations awscompute getstatus organizationid organizationId"
+  },
+  "organizations.billingDetails.addTaxId": {
+    "path": "organizations.billingDetails.addTaxId",
+    "kind": "mutation",
+    "summary": "Add a tax ID of a given Stripe type to an organization's billing customer (at most five).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ad_nrt",
+            "ae_trn",
+            "al_tin",
+            "am_tin",
+            "ao_tin",
+            "ar_cuit",
+            "au_abn",
+            "au_arn",
+            "aw_tin",
+            "az_tin",
+            "ba_tin",
+            "bb_tin",
+            "bd_bin",
+            "bf_ifu",
+            "bg_uic",
+            "bh_vat",
+            "bj_ifu",
+            "bo_tin",
+            "br_cnpj",
+            "br_cpf",
+            "bs_tin",
+            "by_tin",
+            "ca_bn",
+            "ca_gst_hst",
+            "ca_pst_bc",
+            "ca_pst_mb",
+            "ca_pst_sk",
+            "ca_qst",
+            "cd_nif",
+            "ch_uid",
+            "ch_vat",
+            "cl_tin",
+            "cm_niu",
+            "cn_tin",
+            "co_nit",
+            "cr_tin",
+            "cv_nif",
+            "de_stn",
+            "do_rcn",
+            "ec_ruc",
+            "eg_tin",
+            "es_cif",
+            "et_tin",
+            "eu_oss_vat",
+            "eu_vat",
+            "fo_vat",
+            "gb_vat",
+            "ge_vat",
+            "gi_tin",
+            "gn_nif",
+            "hk_br",
+            "hr_oib",
+            "hu_tin",
+            "ic_nif",
+            "id_npwp",
+            "il_vat",
+            "in_gst",
+            "is_vat",
+            "it_cf",
+            "jp_cn",
+            "jp_rn",
+            "jp_trn",
+            "ke_pin",
+            "kg_tin",
+            "kh_tin",
+            "kr_brn",
+            "kz_bin",
+            "la_tin",
+            "li_uid",
+            "li_vat",
+            "lk_vat",
+            "ma_vat",
+            "md_vat",
+            "me_pib",
+            "mk_vat",
+            "mr_nif",
+            "mx_rfc",
+            "my_frp",
+            "my_itn",
+            "my_sst",
+            "ng_tin",
+            "no_vat",
+            "no_voec",
+            "np_pan",
+            "nz_gst",
+            "om_vat",
+            "pe_ruc",
+            "ph_tin",
+            "pl_nip",
+            "py_ruc",
+            "ro_tin",
+            "rs_pib",
+            "ru_inn",
+            "ru_kpp",
+            "sa_vat",
+            "sg_gst",
+            "sg_uen",
+            "si_tin",
+            "sn_ninea",
+            "sr_fin",
+            "sv_nit",
+            "th_vat",
+            "tj_tin",
+            "tr_tin",
+            "tw_vat",
+            "tz_vat",
+            "ua_vat",
+            "ug_tin",
+            "us_ein",
+            "uy_ruc",
+            "uz_tin",
+            "uz_vat",
+            "ve_rif",
+            "vn_tin",
+            "za_vat",
+            "zm_tin",
+            "zw_tin"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "organizationId",
+        "type",
+        "value"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "addtaxid",
+      "organizationid",
+      "type",
+      "value"
+    ],
+    "searchBlob": "organizations.billingDetails.addTaxId Add a tax ID of a given Stripe type to an organization's billing customer (at most five). organizations billingdetails addtaxid organizationid type value organizationId type value"
+  },
+  "organizations.billingDetails.deleteTaxId": {
+    "path": "organizations.billingDetails.deleteTaxId",
+    "kind": "mutation",
+    "summary": "Remove a tax ID from an organization's billing customer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "taxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "required": [
+        "organizationId",
+        "taxId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "deletetaxid",
+      "organizationid",
+      "taxid"
+    ],
+    "searchBlob": "organizations.billingDetails.deleteTaxId Remove a tax ID from an organization's billing customer. organizations billingdetails deletetaxid organizationid taxid organizationId taxId"
+  },
+  "organizations.billingDetails.get": {
+    "path": "organizations.billingDetails.get",
+    "kind": "query",
+    "summary": "Get an organization's Stripe billing details: legal name, billing address, and tax IDs.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "get",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.billingDetails.get Get an organization's Stripe billing details: legal name, billing address, and tax IDs. organizations billingdetails get organizationid organizationId"
+  },
+  "organizations.billingDetails.updateCustomer": {
+    "path": "organizations.billingDetails.updateCustomer",
+    "kind": "mutation",
+    "summary": "Update the legal name and billing address on an organization's Stripe customer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "address": {
+          "type": "object",
+          "properties": {
+            "line1": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "line2": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "city": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "state": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "postal_code": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "country": {
+              "type": "string",
+              "maxLength": 2
+            }
+          },
+          "required": [
+            "line1",
+            "line2",
+            "city",
+            "state",
+            "postal_code",
+            "country"
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "name",
+        "address"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "updatecustomer",
+      "organizationid",
+      "name",
+      "address"
+    ],
+    "searchBlob": "organizations.billingDetails.updateCustomer Update the legal name and billing address on an organization's Stripe customer. organizations billingdetails updatecustomer organizationid name address organizationId name address"
   },
   "organizations.bitbucket.connect": {
     "path": "organizations.bitbucket.connect",
@@ -20806,6 +21528,63 @@
       "messageid"
     ],
     "searchBlob": "organizations.cloudAgentNext.cancelQueuedMessage Cancel a message that is queued but not yet processed in a cloud agent session. Use to drop a pending message. organizations cloudagentnext cancelqueuedmessage organizationid sessionid messageid organizationId sessionId messageId"
+  },
+  "organizations.cloudAgentNext.cancelWakeup": {
+    "path": "organizations.cloudAgentNext.cancelWakeup",
+    "kind": "mutation",
+    "summary": "Cancel a pending wakeup for an organization Cloud Agent chat. Get the wakeup ID from organizations.cloudAgentNext.getWakeup.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "sessionId",
+            "organizationId",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "cancelwakeup",
+      "organizationid",
+      "sessionid",
+      "id"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.cancelWakeup Cancel a pending wakeup for an organization Cloud Agent chat. Get the wakeup ID from organizations.cloudAgentNext.getWakeup. organizations cloudagentnext cancelwakeup organizationid sessionid id organizationId sessionId id"
   },
   "organizations.cloudAgentNext.checkEligibility": {
     "path": "organizations.cloudAgentNext.checkEligibility",
@@ -21670,6 +22449,56 @@
     ],
     "searchBlob": "organizations.cloudAgentNext.getStackedWorkspaceSource Look up an existing workspace to stack a new workspace on top of it, returning its repository, branch, pull request number, and whether its branch has been pushed. Use this to preview the parent source before starting a stacked Cloud Agent session. organizations cloudagentnext getstackedworkspacesource organizationid worktreeid organizationId worktreeId"
   },
+  "organizations.cloudAgentNext.getWakeup": {
+    "path": "organizations.cloudAgentNext.getWakeup",
+    "kind": "query",
+    "summary": "Read the latest wakeup for an organization Cloud Agent chat, including its due time, prompt, and state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "sessionId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "getwakeup",
+      "organizationid",
+      "sessionid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getWakeup Read the latest wakeup for an organization Cloud Agent chat, including its due time, prompt, and state. organizations cloudagentnext getwakeup organizationid sessionid organizationId sessionId"
+  },
   "organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl": {
     "path": "organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl",
     "kind": "query",
@@ -22390,7 +23219,7 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "aws"
+                                  "const": "aws-ec2"
                                 },
                                 "account": {
                                   "type": "string",
@@ -22405,7 +23234,12 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "microvm-8g"
+                              "enum": [
+                                "m7i.large",
+                                "c7i.large",
+                                "c7i.xlarge",
+                                "m7i.xlarge"
+                              ]
                             }
                           },
                           "required": [
@@ -22493,7 +23327,10 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-microvm-8g"
+                        "aws-ec2-4g",
+                        "aws-ec2-8g",
+                        "aws-ec2-8g-4vcpu",
+                        "aws-ec2-16g"
                       ]
                     }
                   ]
@@ -23185,7 +24022,7 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "aws"
+                                  "const": "aws-ec2"
                                 },
                                 "account": {
                                   "type": "string",
@@ -23200,7 +24037,12 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "microvm-8g"
+                              "enum": [
+                                "m7i.large",
+                                "c7i.large",
+                                "c7i.xlarge",
+                                "m7i.xlarge"
+                              ]
                             }
                           },
                           "required": [
@@ -23288,7 +24130,10 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-microvm-8g"
+                        "aws-ec2-4g",
+                        "aws-ec2-8g",
+                        "aws-ec2-8g-4vcpu",
+                        "aws-ec2-16g"
                       ]
                     }
                   ]
@@ -24736,6 +25581,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -24771,6 +25619,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"
@@ -25785,6 +26636,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -25820,6 +26674,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"
@@ -29928,6 +30785,52 @@
         "modelPrefix": {
           "type": "string",
           "maxLength": 200
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "autoModel": {
+          "type": "string",
+          "enum": [
+            "kilo-auto/efficient",
+            "kilo-auto/frontier"
+          ]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "debugging",
+            "refactoring",
+            "planning_design",
+            "investigation",
+            "agentic_execution"
+          ]
+        },
+        "subtask": {
+          "type": "string",
+          "enum": [
+            "feature_development",
+            "code_generation",
+            "test_creation",
+            "bug_fixing",
+            "test_repair",
+            "root_cause_analysis",
+            "code_cleanup",
+            "architecture_improvement",
+            "migration",
+            "architecture_design",
+            "technical_planning",
+            "system_design",
+            "repo_exploration",
+            "codebase_understanding",
+            "external_research",
+            "tool_usage",
+            "terminal_operations",
+            "multi_step_execution"
+          ]
         }
       },
       "required": [
@@ -29941,9 +30844,13 @@
       "organizationid",
       "starttime",
       "userid",
-      "modelprefix"
+      "modelprefix",
+      "projectid",
+      "automodel",
+      "tasktype",
+      "subtask"
     ],
-    "searchBlob": "organizations.requestLogs.list List an organization's recent API or AI requests with user, model, provider, cost, token counts, errors, latency, and project, newest first. organizations requestlogs list organizationid starttime userid modelprefix organizationId startTime userId modelPrefix"
+    "searchBlob": "organizations.requestLogs.list List an organization's recent API or AI requests with user, model, provider, cost, token counts, errors, latency, and project, newest first. organizations requestlogs list organizationid starttime userid modelprefix projectid automodel tasktype subtask organizationId startTime userId modelPrefix projectId autoModel taskType subtask"
   },
   "organizations.requestLogs.listEnkryptUsage": {
     "path": "organizations.requestLogs.listEnkryptUsage",
@@ -30548,6 +31455,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -30561,6 +31512,9 @@
           }
         },
         "skipBotPullRequests": {
+          "type": "boolean"
+        },
+        "autoResolveFixedThreads": {
           "type": "boolean"
         },
         "gateThreshold": {
@@ -30718,15 +31672,44 @@
       "selectedrepositorydelta",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
+      "autoresolvefixedthreads",
       "gatethreshold",
       "council",
       "councilenabledrepositoryids",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+  },
+  "organizations.reviewAgent.reconcileGitLabWebhooks": {
+    "path": "organizations.reviewAgent.reconcileGitLabWebhooks",
+    "kind": "mutation",
+    "summary": "Create or repair the GitLab webhooks for the repositories the organization already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "reviewagent",
+      "reconcilegitlabwebhooks",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.reviewAgent.reconcileGitLabWebhooks Create or repair the GitLab webhooks for the repositories the organization already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails. organizations reviewagent reconcilegitlabwebhooks organizationid organizationId"
   },
   "organizations.reviewAgent.rotateGitLabWebhookSecret": {
     "path": "organizations.reviewAgent.rotateGitLabWebhookSecret",
@@ -30891,6 +31874,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -30904,6 +31931,9 @@
           }
         },
         "skipBotPullRequests": {
+          "type": "boolean"
+        },
+        "autoResolveFixedThreads": {
           "type": "boolean"
         },
         "gateThreshold": {
@@ -31064,15 +32094,18 @@
       "selectedrepositoryids",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
+      "autoresolvefixedthreads",
       "gatethreshold",
       "council",
       "councilenabledrepositoryids",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
   },
   "organizations.reviewAgent.toggleReviewAgent": {
     "path": "organizations.reviewAgent.toggleReviewAgent",
@@ -32678,6 +33711,32 @@
     ],
     "searchBlob": "organizations.settings.getGatewaySettings Get an organization's AI gateway settings, including whether OpenRouter or the Vercel AI Gateway are disabled and which data region is configured. organizations settings getgatewaysettings organizationid organizationId"
   },
+  "organizations.settings.getKiloByokOnlyProviderRules": {
+    "path": "organizations.settings.getKiloByokOnlyProviderRules",
+    "kind": "query",
+    "summary": "List the model and provider rules that make a provider BYOK-only for an organization, meaning Kilo does not route those models to that provider with Kilo credits and only the organization's own key serves them.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "settings",
+      "getkilobyokonlyproviderrules",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.settings.getKiloByokOnlyProviderRules List the model and provider rules that make a provider BYOK-only for an organization, meaning Kilo does not route those models to that provider with Kilo credits and only the organization's own key serves them. organizations settings getkilobyokonlyproviderrules organizationid organizationId"
+  },
   "organizations.settings.getModelGatewayAvailability": {
     "path": "organizations.settings.getModelGatewayAvailability",
     "kind": "query",
@@ -33069,10 +34128,10 @@
     ],
     "searchBlob": "organizations.settings.updateRecommendationsDigest Enable or disable the organization's recommendations digest emails. Use to control whether cost-saving recommendations are emailed. organizations settings updaterecommendationsdigest organizationid enabled organizationId enabled"
   },
-  "organizations.sso.clearSsoDomain": {
-    "path": "organizations.sso.clearSsoDomain",
+  "organizations.sso.addSsoDomain": {
+    "path": "organizations.sso.addSsoDomain",
     "kind": "mutation",
-    "summary": "Remove the SSO domain from an organization. Use to clear the single sign-on domain.",
+    "summary": "Add an email domain to an organization's SSO domains. Use to require single sign-on for users on that domain.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -33081,19 +34140,24 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "domain": {
+          "type": "string"
         }
       },
       "required": [
-        "organizationId"
+        "organizationId",
+        "domain"
       ]
     },
     "tags": [
       "organizations",
       "sso",
-      "clearssodomain",
-      "organizationid"
+      "addssodomain",
+      "organizationid",
+      "domain"
     ],
-    "searchBlob": "organizations.sso.clearSsoDomain Remove the SSO domain from an organization. Use to clear the single sign-on domain. organizations sso clearssodomain organizationid organizationId",
+    "searchBlob": "organizations.sso.addSsoDomain Add an email domain to an organization's SSO domains. Use to require single sign-on for users on that domain. organizations sso addssodomain organizationid domain organizationId domain",
     "admin": true
   },
   "organizations.sso.createConfig": {
@@ -33167,6 +34231,7 @@
           "type": "string",
           "enum": [
             "sso",
+            "dsync",
             "domain-verification"
           ]
         }
@@ -33212,10 +34277,10 @@
     ],
     "searchBlob": "organizations.sso.getConfig Get an organization's SSO configuration including domain verification status and whether SSO connections exist. organizations sso getconfig organizationid organizationId"
   },
-  "organizations.sso.updateSsoDomain": {
-    "path": "organizations.sso.updateSsoDomain",
+  "organizations.sso.removeSsoDomain": {
+    "path": "organizations.sso.removeSsoDomain",
     "kind": "mutation",
-    "summary": "Set the email domain that an organization's SSO applies to. Use to assign an SSO domain.",
+    "summary": "Remove an email domain from an organization's SSO domains. Use to stop requiring single sign-on for users on that domain.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -33225,23 +34290,24 @@
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
-        "ssoDomain": {
-          "type": "string"
+        "domain": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "organizationId",
-        "ssoDomain"
+        "domain"
       ]
     },
     "tags": [
       "organizations",
       "sso",
-      "updatessodomain",
+      "removessodomain",
       "organizationid",
-      "ssodomain"
+      "domain"
     ],
-    "searchBlob": "organizations.sso.updateSsoDomain Set the email domain that an organization's SSO applies to. Use to assign an SSO domain. organizations sso updatessodomain organizationid ssodomain organizationId ssoDomain",
+    "searchBlob": "organizations.sso.removeSsoDomain Remove an email domain from an organization's SSO domains. Use to stop requiring single sign-on for users on that domain. organizations sso removessodomain organizationid domain organizationId domain",
     "admin": true
   },
   "organizations.subOrganizations.credits": {
@@ -34636,6 +35702,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -34649,6 +35759,9 @@
           }
         },
         "skipBotPullRequests": {
+          "type": "boolean"
+        },
+        "autoResolveFixedThreads": {
           "type": "boolean"
         },
         "gateThreshold": {
@@ -34679,13 +35792,27 @@
       "selectedrepositorydelta",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
+      "autoresolvefixedthreads",
       "gatethreshold",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold autoConfigureWebhooks"
+  },
+  "personalReviewAgent.reconcileGitLabWebhooks": {
+    "path": "personalReviewAgent.reconcileGitLabWebhooks",
+    "kind": "mutation",
+    "summary": "Create or repair the GitLab webhooks for the repositories the user already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails.",
+    "inputSchema": {},
+    "tags": [
+      "personalreviewagent",
+      "reconcilegitlabwebhooks"
+    ],
+    "searchBlob": "personalReviewAgent.reconcileGitLabWebhooks Create or repair the GitLab webhooks for the repositories the user already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails. personalreviewagent reconcilegitlabwebhooks"
   },
   "personalReviewAgent.saveReviewConfig": {
     "path": "personalReviewAgent.saveReviewConfig",
@@ -34812,6 +35939,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -34825,6 +35996,9 @@
           }
         },
         "skipBotPullRequests": {
+          "type": "boolean"
+        },
+        "autoResolveFixedThreads": {
           "type": "boolean"
         },
         "gateThreshold": {
@@ -34860,13 +36034,16 @@
       "selectedrepositoryids",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
+      "autoresolvefixedthreads",
       "gatethreshold",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold autoConfigureWebhooks"
   },
   "personalReviewAgent.toggleReviewAgent": {
     "path": "personalReviewAgent.toggleReviewAgent",
@@ -41281,12 +42458,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -41573,12 +42750,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -41807,12 +42984,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -41848,28 +43025,64 @@
     "summary": "Remove an activity token used for Live Activities or ongoing notifications.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
         },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "properties": {
+            "registrations": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "id",
+                  "updatedAt"
+                ]
+              }
+            }
+          },
+          "required": [
+            "registrations"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisteractivitytoken",
       "token",
-      "sessionid"
+      "sessionid",
+      "registrations"
     ],
-    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid token sessionId"
+    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid registrations token sessionId registrations"
   },
   "user.unregisterPushToken": {
     "path": "user.unregisterPushToken",
@@ -41877,23 +43090,55 @@
     "summary": "Remove a mobile device push notification token.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "registration": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "id",
+                "updatedAt"
+              ]
+            }
+          },
+          "required": [
+            "registration"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisterpushtoken",
-      "token"
+      "token",
+      "registration"
     ],
-    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token token"
+    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token registration token registration"
   },
   "user.updateAutoTopUpAmount": {
     "path": "user.updateAutoTopUpAmount",
@@ -42291,7 +43536,10 @@
             "cloudflare-containers-standard-4",
             "vercel-small",
             "vercel-large",
-            "aws-microvm-8g"
+            "aws-ec2-4g",
+            "aws-ec2-8g",
+            "aws-ec2-8g-4vcpu",
+            "aws-ec2-16g"
           ]
         },
         "environmentId": {
@@ -42335,6 +43583,9 @@
           "type": "boolean"
         },
         "condenseOnComplete": {
+          "type": "boolean"
+        },
+        "skipIfRunning": {
           "type": "boolean"
         },
         "webhookAuth": {
@@ -42397,12 +43648,13 @@
       "prompttemplate",
       "autocommit",
       "condenseoncomplete",
+      "skipifrunning",
       "webhookauth",
       "activationmode",
       "cronexpression",
       "crontimezone"
     ],
-    "searchBlob": "webhookTriggers.create Create a new webhook or scheduled trigger that runs a Cloud Agent or KiloClaw Chat on an incoming request or cron schedule. Use this to set up an automation that fires when a GitHub event or webhook arrives. webhooktriggers create triggerid organizationid runascreator targettype cloudagentsessionid kiloclawinstanceid githubrepo mode model variant sandboxallocation environmentid profileid bodyschema prompttemplate autocommit condenseoncomplete webhookauth activationmode cronexpression crontimezone triggerId organizationId runAsCreator targetType cloudAgentSessionId kiloclawInstanceId githubRepo mode model variant sandboxAllocation environmentId profileId bodySchema promptTemplate autoCommit condenseOnComplete webhookAuth activationMode cronExpression cronTimezone"
+    "searchBlob": "webhookTriggers.create Create a new webhook or scheduled trigger that runs a Cloud Agent or KiloClaw Chat on an incoming request or cron schedule. Use this to set up an automation that fires when a GitHub event or webhook arrives. webhooktriggers create triggerid organizationid runascreator targettype cloudagentsessionid kiloclawinstanceid githubrepo mode model variant sandboxallocation environmentid profileid bodyschema prompttemplate autocommit condenseoncomplete skipifrunning webhookauth activationmode cronexpression crontimezone triggerId organizationId runAsCreator targetType cloudAgentSessionId kiloclawInstanceId githubRepo mode model variant sandboxAllocation environmentId profileId bodySchema promptTemplate autoCommit condenseOnComplete skipIfRunning webhookAuth activationMode cronExpression cronTimezone"
   },
   "webhookTriggers.delete": {
     "path": "webhookTriggers.delete",
@@ -42706,7 +43958,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -42762,6 +44017,9 @@
             "boolean",
             "null"
           ]
+        },
+        "skipIfRunning": {
+          "type": "boolean"
         },
         "isActive": {
           "type": "boolean"
@@ -42822,12 +44080,13 @@
       "bodyschema",
       "autocommit",
       "condenseoncomplete",
+      "skipifrunning",
       "isactive",
       "webhookauth",
       "cronexpression",
       "crontimezone"
     ],
-    "searchBlob": "webhookTriggers.update Update an existing trigger's settings, such as its model, prompt template, profile, active state, webhook authentication, or cron schedule. Use this to change or disable a trigger. webhooktriggers update triggerid organizationid cloudagentsessionid mode model variant sandboxallocation environmentid prompttemplate profileid bodyschema autocommit condenseoncomplete isactive webhookauth cronexpression crontimezone triggerId organizationId cloudAgentSessionId mode model variant sandboxAllocation environmentId promptTemplate profileId bodySchema autoCommit condenseOnComplete isActive webhookAuth cronExpression cronTimezone"
+    "searchBlob": "webhookTriggers.update Update an existing trigger's settings, such as its model, prompt template, profile, active state, webhook authentication, or cron schedule. Use this to change or disable a trigger. webhooktriggers update triggerid organizationid cloudagentsessionid mode model variant sandboxallocation environmentid prompttemplate profileid bodyschema autocommit condenseoncomplete skipifrunning isactive webhookauth cronexpression crontimezone triggerId organizationId cloudAgentSessionId mode model variant sandboxAllocation environmentId promptTemplate profileId bodySchema autoCommit condenseOnComplete skipIfRunning isActive webhookAuth cronExpression cronTimezone"
   },
   "workspaceFolders.create": {
     "path": "workspaceFolders.create",

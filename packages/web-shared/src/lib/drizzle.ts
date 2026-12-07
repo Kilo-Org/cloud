@@ -56,9 +56,9 @@ export function requireIntegerEnv(name: string, value: string | undefined): numb
 const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
 
 /**
- * Where the pools get their connection URLs. Scripts and the app's env arm keep their eager
- * environment pools, chosen at load as before. With `SECRETS_SOURCE=sts` the pools are only
- * shells at load: a Next bundle may load this module before `instrumentation.ts` runs
+ * Where the pools get their connection URLs. Scripts and processes outside a Vercel deployment
+ * keep their eager environment pools, chosen at load as before. A deployed function's pools are
+ * only shells at load: a Next bundle may load this module before `instrumentation.ts` runs
  * `register()`, so which names that read enrolls is unknowable at load and the source of each
  * URL is selected on first use instead (`primaryUrlOnFirstUse`, `readReplicaUrlFromSecrets`).
  * A database name the installed read does not enroll keeps its environment value; only an
@@ -66,10 +66,7 @@ const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
  * DB credentials.
  */
 const POSTGRES_URL_VARIABLE = selectedPostgresUrlVariable();
-const environmentUrl =
-  !IS_SCRIPT && process.env.SECRETS_SOURCE !== undefined && process.env.SECRETS_SOURCE !== 'env'
-    ? null
-    : environmentPostgresUrl();
+const environmentUrl = IS_SCRIPT || process.env.VERCEL !== '1' ? environmentPostgresUrl() : null;
 
 function environmentPostgresUrl(): string {
   // Base url + test worker suffix (shared). It selects POSTGRES_URL_PRODUCTION or
@@ -98,11 +95,7 @@ export function primaryDatabaseHost(): string {
   if (environmentUrl !== null) {
     return postgresConnectionTarget(environmentUrl).host;
   }
-  if (
-    process.env.SECRETS_SOURCE === 'sts' &&
-    serverSecretReadInstalled() &&
-    !serverSecretFromSts(POSTGRES_URL_VARIABLE)
-  ) {
+  if (serverSecretReadInstalled() && !serverSecretFromSts(POSTGRES_URL_VARIABLE)) {
     return postgresConnectionTarget(computeDatabaseUrl()).host;
   }
   throw new Error('primaryDatabaseHost() is unavailable when database URLs come from STS');
@@ -392,6 +385,7 @@ type Databases = {
   taggedWriterDb: DrizzleClient['db'];
   readDb: DrizzleClient['db'];
   usesSeparateReplica: boolean;
+  primaryWriteHost: () => Promise<string>;
   /** The pools that exist now, each once, for `closeAllDrizzleConnections`. */
   openPools: () => pg.Pool[];
 };
@@ -446,6 +440,7 @@ function environmentDatabases(postgresUrl: string): Databases {
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
     usesSeparateReplica,
+    primaryWriteHost: async () => postgresConnectionTarget(postgresUrl).host,
     openPools: () => pools,
   };
 }
@@ -688,12 +683,12 @@ function euReplicaGroup(
 }
 
 /**
- * The lazy pools for an app whose selector is STS. Nothing is read at load: each pool selects
- * its URL on the first query that needs it, inside a request, where an enrolled name can be
- * read with the function's identity and an unenrolled one still answers from the environment.
- * The region, NODE_ENV and POSTGRES_REPLICAS_DISABLED are not secrets, so the replica
- * slots are chosen here as the environment path chooses its replica URLs, and a disabled or
- * out-of-region replica's URL is never read. EU slots resolve together (`euReplicaGroup`).
+ * The lazy pools for a deployed app. Nothing is read at load: each pool selects its URL on the
+ * first query that needs it, inside a request, where an enrolled name can be read with the
+ * function's identity and an unenrolled one still answers from the environment. The region,
+ * NODE_ENV and POSTGRES_REPLICAS_DISABLED are not secrets, so the replica slots are chosen here
+ * as the environment path chooses its replica URLs, and a disabled or out-of-region replica's
+ * URL is never read. EU slots resolve together (`euReplicaGroup`).
  */
 function secretDatabases(): Databases {
   // The primary and tagged-writer pools share one URL selection; a failed one is forgotten.
@@ -741,6 +736,7 @@ function secretDatabases(): Databases {
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
+    primaryWriteHost: async () => postgresConnectionTarget(await sharedPrimaryUrl()).host,
     // Slot-based on this path: whether a slot's URL matches the primary's is known only on use.
     usesSeparateReplica: replicas.some(replica => replica !== primary),
     // A replica slot that fell back shares the primary's pool, so each pool is listed once.
@@ -756,6 +752,9 @@ function secretDatabases(): Databases {
 
 const databases =
   environmentUrl === null ? secretDatabases() : environmentDatabases(environmentUrl);
+
+/** Host selected by the primary writer, including the lazy STS database configuration. */
+export const primaryDatabaseWriteHost = databases.primaryWriteHost;
 
 /**
  * The primary pool. On the lazy path this is a stand-in until the first query builds the real
@@ -861,23 +860,96 @@ export async function closeAllDrizzleConnections(): Promise<void> {
 
 export type DrizzleTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-// Public tables that are not partitions; a partitioned root covers its partitions.
+// Application tables that are not partitions; a partitioned root covers its partitions.
 const cleanupRoots = drizzleSql`
   roots AS (
-    SELECT c.oid, c.relname
+    SELECT c.oid, c.relname, n.nspname
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
+    WHERE n.nspname IN ('public', 'web_uts_authority', 'web_uts_import')
       AND c.relkind IN ('r', 'p')
       AND c.relname <> 'migrations'
       AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)
   )
 `;
 
+/** Tables `cleanupDbForTest` restores a seed row to, so their heaps keep that row's pages. */
+export const SEEDED_CLEANUP_TABLES = ['legacy_device_auth_issuance'] as const;
+
+const VACUUM_TRUNCATE_ATTEMPTS = 50;
+const VACUUM_TRUNCATE_RETRY_MS = 100;
+
+export type CleanupVacuumAttempt = {
+  /** Zero-based attempt number; the first VACUUM is attempt 0. */
+  attempt: number;
+  /** The emptied relations whose heap, or whose leaf partitions, still had pages. */
+  untruncated: readonly string[];
+};
+
 /**
- * Leaves the database as `TRUNCATE <every public table> RESTART IDENTITY CASCADE`
- * would: every table and partition empty, every owned identity/serial sequence
+ * The emptied relations that still hold pages once this attempt finished, in the same
+ * qualified-name form. A partitioned table has no pages of its own: its leaves hold every row, so
+ * each requested relation is followed through `pg_inherits` to the physical heaps.
+ */
+async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
+  const { rows } = await primaryDb.execute<{ name: string }>(drizzleSql`
+    WITH RECURSIVE requested AS (
+      SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE format('%I.%I', n.nspname, c.relname) = ANY(ARRAY[${drizzleSql.join(
+        tables.map(name => drizzleSql`${name}`),
+        drizzleSql`, `
+      )}]::text[])
+    ), descendants AS (
+      SELECT requested.oid AS root, requested.oid AS relation FROM requested
+      UNION ALL
+      SELECT descendants.root, inherits.inhrelid
+      FROM descendants
+      JOIN pg_inherits inherits ON inherits.inhparent = descendants.relation
+    )
+    SELECT DISTINCT requested.name
+    FROM requested
+    JOIN descendants ON descendants.root = requested.oid
+    JOIN pg_class c ON c.oid = descendants.relation
+    WHERE c.relkind = 'r' AND pg_relation_size(c.oid) > 0
+    ORDER BY requested.name
+  `);
+  return rows.map(row => row.name);
+}
+
+/**
+ * VACUUM truncates an emptied heap only while no transaction can still see the rows the cleanup
+ * deleted: a snapshot taken before that DELETE keeps every page until it ends. A test database
+ * can have such a reader, which is why a single pass left pages behind intermittently, so retry
+ * while it finishes.
+ */
+async function vacuumEmptyHeaps(
+  tables: readonly string[],
+  onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>
+): Promise<void> {
+  if (tables.length === 0) return;
+  // The seeded tables keep a restored row, so their pages are expected and cannot reach zero.
+  const seeded = new Set(SEEDED_CLEANUP_TABLES.map(name => `public.${name}`));
+  let pending = [...tables];
+  for (let attempt = 0; attempt < VACUUM_TRUNCATE_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
+      await promise;
+    }
+    await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
+    pending = (await untruncatedHeaps(pending)).filter(name => !seeded.has(name));
+    await onVacuumAttempt?.({ attempt, untruncated: pending });
+    if (pending.length === 0) return;
+  }
+}
+
+/**
+ * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
+ * would: every application table and partition empty, every owned identity/serial sequence
  * restarted. Sequence restarts roll back with the deletes if cleanup fails.
+ * Migration-seeded runtime controls are restored to their initial state.
  * TRUNCATE recreates the files of all ~250 tables and their indexes on every
  * call; this only deletes from tables whose heap has pages. A table without
  * pages holds no tuples, so the set never misses rows.
@@ -888,12 +960,20 @@ const cleanupRoots = drizzleSql`
  * which is safe because every table holding rows is emptied in the same
  * transaction. It needs a superuser, as the test and dev Postgres roles are.
  */
-export async function cleanupDbForTest(): Promise<void> {
+export async function cleanupDbForTest({
+  onVacuumAttempt,
+}: {
+  /**
+   * Observes each truncation attempt. A reader that holds an older snapshot can release it here,
+   * so the retry path runs without a timing race.
+   */
+  onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>;
+} = {}): Promise<void> {
   // Use primary for test cleanup to ensure consistency
   const emptied = await primaryDb.transaction(async tx => {
     const { rows: roots } = await tx.execute<{ name: string }>(drizzleSql`
       WITH ${cleanupRoots}
-      SELECT format('%I', relname) AS name FROM roots ORDER BY relname
+      SELECT format('%I.%I', nspname, relname) AS name FROM roots ORDER BY nspname, relname
     `);
     if (roots.length === 0) return [];
     // Blocks writers on every table until commit, as TRUNCATE's lock did, so the
@@ -923,10 +1003,10 @@ export async function cleanupDbForTest(): Promise<void> {
           AND d.deptype IN ('a', 'i')
         JOIN pg_sequence s ON s.seqrelid = d.objid
       )
-      SELECT 'table' AS kind, format('%I', roots.relname) AS sql
+      SELECT 'table' AS kind, format('%I.%I', roots.nspname, roots.relname) AS sql
       FROM roots
       JOIN tree ON tree.root = roots.oid
-      GROUP BY roots.oid, roots.relname
+      GROUP BY roots.oid, roots.nspname, roots.relname
       HAVING bool_or(pg_relation_size(tree.rel) > 0)
       UNION ALL
       SELECT 'sequence', format('ALTER SEQUENCE %s RESTART', seqrelid::regclass)
@@ -945,10 +1025,11 @@ export async function cleanupDbForTest(): Promise<void> {
     }
     statements.push(...sequenceResets);
     if (statements.length > 0) await tx.execute(drizzleSql.raw(statements.join(';\n')));
+    await tx.insert(schema.legacy_device_auth_issuance).values({ id: 1, retired: false });
     return tables;
   });
 
   // Shrinks the emptied heaps back to zero pages, as TRUNCATE leaves them, so the
   // next file inserts into a fresh heap and the next cleanup skips these tables.
-  if (emptied.length > 0) await primaryDb.execute(drizzleSql.raw(`VACUUM ${emptied.join(', ')}`));
+  await vacuumEmptyHeaps(emptied, onVacuumAttempt);
 }

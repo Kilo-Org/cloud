@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev --var USER_BEARER_ACCEPT:legacy-only",
-    "start": "wrangler dev --var USER_BEARER_ACCEPT:legacy-only",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "start": "tsx ../../dev/local/auth/worker.ts",
     "test": "vitest run && vitest run --config vitest.node.config.ts",
     "test:watch": "vitest",
     "cf-typegen": "wrangler types",
@@ -13,17 +13,18 @@
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/event-service/src"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   },
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/event-service": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",

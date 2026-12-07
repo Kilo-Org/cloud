@@ -698,7 +698,7 @@ describe('adminUserDeletionQueueRouter', () => {
         );
     });
 
-    it('stores TOTP alongside the cookie and reports it in meta', async () => {
+    it('reports the save time and TOTP state after storing and replacing the cookie', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       await caller.admin.userDeletionQueue.replaceSubstackCredential({
         material: 'connect.sid=abc',
@@ -707,16 +707,40 @@ describe('adminUserDeletionQueueRouter', () => {
       await expect(caller.admin.userDeletionQueue.substackCredential()).resolves.toMatchObject({
         configured: true,
         totpConfigured: true,
+        savedAt: expect.any(String),
+        savedByEmail: admin.google_user_email,
       });
+
+      const credentialViews = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.actor_id, admin.id),
+            eq(admin_action_audit_logs.action, 'user_deletion.substack_credential.view')
+          )
+        );
+      expect(credentialViews.length).toBeGreaterThan(0);
+
+      const previousSavedAt = '2025-01-01T00:00:00.000Z';
+      await db
+        .update(user_deletion_provider_credentials)
+        .set({ saved_at: previousSavedAt, updated_at: previousSavedAt })
+        .where(
+          eq(user_deletion_provider_credentials.provider_scope, UserDeletionProviderScope.Substack)
+        );
 
       await caller.admin.userDeletionQueue.replaceSubstackCredential({
         material: 'connect.sid=abc',
         totpSecret: '',
       });
-      await expect(caller.admin.userDeletionQueue.substackCredential()).resolves.toMatchObject({
+      const meta = await caller.admin.userDeletionQueue.substackCredential();
+      expect(meta).toMatchObject({
         configured: true,
         totpConfigured: false,
       });
+      expect(Date.parse(meta.savedAt ?? '')).toBeGreaterThan(Date.parse(previousSavedAt));
+      expect(meta.savedAt).toBe(meta.updatedAt);
     });
 
     it('rejects an invalid TOTP secret without echoing it', async () => {

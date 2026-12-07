@@ -1,17 +1,17 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single view component; splitting would reduce clarity */
-import { storage } from '#imports';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { KiloSessionId, SdkStatusMessageCode } from '@kilocode/cloud-agent-sdk';
 import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
-import type { StoredAuth } from '@/src/shared/auth';
-import { getKiloApiBaseUrl, loadStoredAuth } from '@/src/shared/auth';
+import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import { displayRepoName } from './agents-format';
+import type { SignedInAccount } from '@/src/shared/account-credential';
+import { useAccountCredential } from './account-credential-context';
 import { useExtensionAgents } from './agents-provider';
 import { AgentsMessageList } from './agents-message-list';
 import { AgentsComposer } from './agents-composer';
@@ -47,23 +47,6 @@ const TERMINAL_STATUS_ERROR_CODES = {
 
 const isTerminalStatusCode = (code: SdkStatusMessageCode): boolean =>
   code in TERMINAL_STATUS_ERROR_CODES;
-
-/*
- * Same query key and fetcher as the new-session form's own stored-auth query,
- * so both views share one cache entry and one read of extension storage.
- */
-const storedAuthQueryKey = ['side-panel', 'stored-auth'] as const;
-
-const useStoredAuth = (): StoredAuth | undefined => {
-  const query = useQuery({
-    queryFn: async () => (await loadStoredAuth(storage)) ?? null,
-    queryKey: storedAuthQueryKey,
-    select: data => data ?? undefined,
-    staleTime: Infinity,
-  });
-
-  return query.data ?? undefined;
-};
 
 const statusIndicatorClass = (type: string): string => {
   if (type === 'error') {
@@ -340,9 +323,13 @@ export const AgentsSessionView = ({
     void manager.loadOlderMessages();
   }, [manager]);
 
-  const auth = useStoredAuth();
+  const credential = useAccountCredential();
+  const auth = useMemo(
+    (): SignedInAccount => ({ email: undefined, identity: credential.identity }),
+    [credential.identity]
+  );
   const { modelOptions } = useGatewayModels({
-    auth: auth ?? { token: '', userEmail: undefined },
+    auth,
     organizationId: organizationId ?? undefined,
   });
   const contextWindow = useMemo(

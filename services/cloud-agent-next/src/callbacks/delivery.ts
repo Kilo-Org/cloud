@@ -9,6 +9,7 @@ import {
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
+  CallbackJob,
   CallbackTarget,
   ExecutionCallbackPayload,
 } from './types.js';
@@ -75,8 +76,7 @@ function redirectOrigin(response: Response, targetUrl: string): string | undefin
 async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  headers: Record<string, string>,
-  fetcher?: Pick<Fetcher, 'fetch'>
+  headers: Record<string, string>
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
@@ -90,9 +90,7 @@ async function deliverToTarget(
       // is registered.
       redirect: 'manual',
     };
-    const response = fetcher
-      ? await fetcher.fetch(new Request(target.url, requestInit))
-      : await fetch(target.url, requestInit);
+    const response = await fetch(target.url, requestInit);
     const movedTo = redirectOrigin(response, target.url);
 
     logger
@@ -143,10 +141,11 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  if (
-    env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS !== 'binding' ||
-    !env.SECURITY_AUTO_ANALYSIS
-  ) {
+  // Production pins the binding, like every other receiver switch, so a missing or stale var can
+  // never refuse the typed target at delivery.
+  const configured =
+    env.ENVIRONMENT === 'production' ? 'binding' : env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
+  if (configured !== 'binding' || !env.SECURITY_AUTO_ANALYSIS) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {
@@ -179,13 +178,17 @@ export async function deliverCallbackJob(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
   attempts: number,
-  sender: { env: CallbackSenderAuthEnv; ctx?: ServiceTokensExecutionContext }
+  sender: {
+    env: CallbackSenderAuthEnv;
+    ctx?: ServiceTokensExecutionContext;
+    webhookAuth?: CallbackJob['webhookAuth'];
+  }
 ): Promise<DeliveryResult> {
   if (target.url === SECURITY_CALLBACK_BINDING_TARGET || target.securityCallback !== undefined) {
     const result = await deliverSecurityCallback(target, payload, sender.env);
     return classifyCallbackDelivery(result, payload, attempts);
   }
-  const auth = await callbackAuth(sender.env, target, sender.ctx);
+  const auth = await callbackAuth(sender.env, target, sender.ctx, sender.webhookAuth);
   if (auth.kind === 'unavailable') {
     logger
       .withFields({
@@ -196,18 +199,19 @@ export async function deliverCallbackJob(
         ...(auth.deniedReason === undefined ? {} : { deniedReason: auth.deniedReason }),
       })
       .error('Callback delivery has no credential');
+    if (auth.terminal === true) {
+      return { type: 'failed', error: `callback credential unavailable: ${auth.reason}` };
+    }
     return classifyCallbackDelivery(
       { ok: false, error: `callback credential unavailable: ${auth.reason}` },
       payload,
       attempts
     );
   }
-  const result = await deliverToTarget(
-    target,
-    payload,
-    auth.headers,
-    auth.kind === 'binding' ? auth.fetcher : undefined
-  );
+  if (auth.kind === 'headers' && auth.legacyWebhook) {
+    console.log('webhook_execution_callback_legacy_send');
+  }
+  const result = await deliverToTarget(target, payload, auth.headers);
 
   return classifyCallbackDelivery(result, payload, attempts);
 }

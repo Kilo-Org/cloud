@@ -3,8 +3,12 @@ import { randomUUID } from 'crypto';
 import { inspect } from 'node:util';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { code_indexing_manifest, kilocode_users } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import {
+  admin_action_audit_logs,
+  code_indexing_manifest,
+  kilocode_users,
+} from '@kilocode/db/schema';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Organization, User } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -127,8 +131,23 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     await addUserToOrganization(organization.id, member.id, 'member');
   });
 
+  function auditRows(actorId: string) {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, actorId),
+          eq(admin_action_audit_logs.target_id, organization.id)
+        )
+      );
+  }
+
   beforeEach(async () => {
     milvusDeletes().length = 0;
+    await db
+      .delete(admin_action_audit_logs)
+      .where(inArray(admin_action_audit_logs.actor_id, [owner.id, member.id, admin.id]));
     await db
       .delete(code_indexing_manifest)
       .where(
@@ -380,6 +399,7 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
         filter: `organization_id == "${organization.id}" && created_at < ${CUTOFF.getTime()}`,
       },
     ]);
+    expect(await auditRows(owner.id)).toHaveLength(0);
   });
 
   test('lets a Kilo administrator purge an organization index without a membership', async () => {
@@ -403,6 +423,16 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     });
 
     expect(await manifestFiles(organization.id)).toEqual([]);
+
+    const rows = await auditRows(admin.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: 'code_index.delete_before_date',
+      outcome: 'success',
+      target_type: 'organization',
+      target_id: organization.id,
+      metadata: { beforeDate: CUTOFF.toISOString() },
+    });
   });
 
   test('keeps personal cleanup available to an admitted staff browser session', async () => {
@@ -431,6 +461,29 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
 
     expect(await manifestFiles(admin.id)).toEqual([]);
     expect(await manifestFiles(organization.id)).toEqual(['src/org.ts']);
+  });
+
+  test('keeps personal cleanup available to an admitted staff UTS browser session', async () => {
+    await insertManifestRow({
+      organizationId: admin.id,
+      kiloUserId: admin.id,
+      projectId: 'me/local',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, {
+        headers: ALLOWED_ADMIN_ADDRESS,
+        browserSessionFamily: 'uts',
+      });
+
+      await expect(caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })).resolves.toEqual({
+        success: true,
+      });
+    });
+
+    expect(await manifestFiles(admin.id)).toEqual([]);
   });
 
   test('gives a staff bearer caller the ordinary personal refusal', async () => {
@@ -557,6 +610,59 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     ).resolves.toEqual({ success: true, deletedFiles: 1 });
 
     expect(await manifestFiles(organization.id)).toEqual([]);
+    expect(await auditRows(member.id)).toHaveLength(0);
+  });
+
+  test('records a staff-elevated per-file delete and nothing for a member', async () => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/member.ts',
+      createdAt: OLD,
+    });
+
+    const memberCaller = await createCallerForUser(member.id);
+    await expect(
+      memberCaller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths: ['src/member.ts'],
+      })
+    ).resolves.toEqual({ success: true, deletedFiles: 1 });
+    expect(await auditRows(member.id)).toHaveLength(0);
+
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/staff.ts',
+      createdAt: OLD,
+    });
+    await withEnforcedAdminNetwork(async () => {
+      const staffCaller = await createSessionCallerForUser(admin.id, {
+        headers: ALLOWED_ADMIN_ADDRESS,
+      });
+      await expect(
+        staffCaller.codeIndexing.delete({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/staff.ts'],
+        })
+      ).resolves.toEqual({ success: true, deletedFiles: 1 });
+    });
+
+    const rows = await auditRows(admin.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: 'code_index.delete',
+      outcome: 'success',
+      target_type: 'organization',
+      target_id: organization.id,
+      metadata: { projectId: 'acme/app', gitBranch: 'main' },
+    });
   });
 });
 

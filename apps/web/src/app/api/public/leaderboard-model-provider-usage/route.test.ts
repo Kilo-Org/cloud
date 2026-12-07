@@ -52,7 +52,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         request_count: 30,
       },
       {
-        usage_date: utcDaysAgo(7),
+        usage_date: utcDaysAgo(30),
         requested_model: 'synthetic/alias-test-model',
         inference_provider: 'particle',
         cost_microdollars: 18_000_000,
@@ -62,7 +62,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         request_count: 70,
       },
       {
-        usage_date: utcDaysAgo(8),
+        usage_date: utcDaysAgo(31),
         requested_model: 'synthetic/alias-test-model',
         inference_provider: 'particle',
         input_tokens: 100_000_000,
@@ -87,28 +87,28 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('leaves out a day with an hour that was not built', async () => {
+  test('leaves out a day that the daily rollup has not built', async () => {
     await insertLeaderboardUsage(
-      [{ usage_date: utcDaysAgo(1), requested_model: 'acme/partial-day' }],
-      { recordedHours: 23 }
+      [{ usage_date: utcDaysAgo(1), requested_model: 'acme/unbuilt-day' }],
+      { recorded: false }
     );
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(2)}T00:00:00.000Z`, requested_model: 'acme/complete-day' },
-      { hour_start: `${utcDaysAgo(2)}T23:00:00.000Z`, requested_model: 'acme/complete-day' },
+      { usage_date: utcDaysAgo(2), user_numeric_id: 1, requested_model: 'acme/built-day' },
+      { usage_date: utcDaysAgo(2), user_numeric_id: 2, requested_model: 'acme/built-day' },
     ]);
 
     const response = await GET();
 
     expect(await response.json()).toEqual([
-      expect.objectContaining({ model: 'complete-day', sumTokens: 24_000_000 }),
+      expect.objectContaining({ model: 'built-day', sumTokens: 24_000_000 }),
     ]);
   });
 
-  test('applies the output filter per day, so an hour of only errors still counts', async () => {
+  test('applies the output filter per day, so a row of only errors still counts', async () => {
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(1)}T08:00:00.000Z`, request_count: 90 },
+      { user_numeric_id: 1, request_count: 90 },
       {
-        hour_start: `${utcDaysAgo(1)}T09:00:00.000Z`,
+        user_numeric_id: 2,
         input_tokens: 0,
         output_tokens: 0,
         request_count: 10,
@@ -123,19 +123,19 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('reads only the hours of the seven complete UTC days before today', async () => {
+  test('reads only the 30 complete UTC days before today', async () => {
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(8)}T23:00:00.000Z`, requested_model: 'acme/too-old' },
-      { hour_start: `${utcDaysAgo(7)}T00:00:00.000Z`, requested_model: 'acme/first-hour' },
-      { hour_start: `${utcDaysAgo(1)}T23:00:00.000Z`, requested_model: 'acme/last-hour' },
-      { hour_start: `${utcDaysAgo(0)}T00:00:00.000Z`, requested_model: 'acme/today' },
+      { usage_date: utcDaysAgo(31), requested_model: 'acme/too-old' },
+      { usage_date: utcDaysAgo(30), requested_model: 'acme/first-day' },
+      { usage_date: utcDaysAgo(1), requested_model: 'acme/last-day' },
+      { usage_date: utcDaysAgo(0), requested_model: 'acme/today' },
     ]);
 
     const response = await GET();
 
     expect(
       ((await response.json()) as { model: string }[]).map(usage => usage.model).sort()
-    ).toEqual(['first-hour', 'last-hour']);
+    ).toEqual(['first-day', 'last-day']);
   });
 
   test('keeps Claude Platform on AWS separate from Amazon Bedrock for the same model', async () => {

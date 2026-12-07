@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -45,7 +46,7 @@ import type {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
+import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { linkKiloUser } from '@/lib/bot-identity';
 import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
@@ -94,7 +95,8 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: string }) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
-  const state = await verifyGitHubBotLinkState(searchParams.get('state'));
+  const rawState = searchParams.get('state');
+  const state = await verifyGitHubBotLinkState(rawState);
 
   if (!code || !state) {
     return htmlPage(
@@ -143,11 +145,37 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
     return htmlPage('Link Failed', 'You are not the owner of this GitHub integration.', 403);
   }
 
+  if (
+    state.platformIntegrationId !== integration.id ||
+    !rawState ||
+    !(await consumeGitHubBotConsent(rawState, integration.owned_by_organization_id))
+  ) {
+    return htmlPage('Link Failed', 'Request a fresh GitHub account link.', 400);
+  }
+
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
   const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();
+  {
+    const enrolled = await enrollBotGrant(request, {
+      platform: 'github',
+      integrationId: integration.id,
+      providerInstallationId: state.installationId,
+      providerAccountId: githubUser.id,
+      organizationId: integration.owned_by_organization_id,
+      subject: user.id,
+    });
+    if (enrolled !== 'linked') {
+      return htmlPage(
+        'Link Failed',
+        'Kilo could not authorize this link. Request a fresh GitHub account link.',
+        enrolled === 'denied' ? 403 : 503
+      );
+    }
+  }
+
   await linkKiloUser(
     bot.getState(),
     {
@@ -177,6 +205,17 @@ export async function GET(request: NextRequest) {
     const installationId = searchParams.get('installation_id') ?? '';
     const setupAction = searchParams.get('setup_action');
     const rawState = searchParams.get('state');
+    if (
+      request.nextUrl.origin === 'https://app.kilocode.ai' &&
+      request.nextUrl.origin !== new URL(APP_URL).origin &&
+      searchParams.has('code') &&
+      (await verifyGitHubBotLinkState(rawState)) !== null
+    ) {
+      return NextResponse.redirect(
+        new URL(`/api/integrations/github/callback${request.nextUrl.search}`, APP_URL),
+        { headers: { 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } }
+      );
+    }
     let rejectionReason: InstallStateRejectionReason | 'missing' = 'missing';
 
     // A flow cookie for this state selects shell authority. The state consume

@@ -6,6 +6,8 @@
 jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), {
   virtual: true,
 });
+import { stsBinding } from './test-support/sts';
+
 jest.mock('./util/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
@@ -25,6 +27,8 @@ jest.mock('./util/auth', () => ({
     return next();
   },
   identityMiddleware: (c: unknown, next: () => Promise<void>) => identityChecks(c, next),
+  // The case selects no UTS contract: these cases decide the track body, not the bearer.
+  selectUtsUserRoute: () => async (_c: unknown, next: () => Promise<void>) => next(),
 }));
 jest.mock('./util/admin-auth', () => ({
   adminAuthMiddleware: async (_c: unknown, next: () => Promise<void>) => next(),
@@ -271,7 +275,7 @@ describe('attribution tracking request validation', () => {
   const env = () =>
     ({
       ENVIRONMENT: 'development',
-      NEXTAUTH_SECRET: { get: async () => 'secret' },
+      STS: stsBinding({ NEXTAUTH_SECRET: 'secret' }),
       ATTRIBUTION_TRACK_ORG_RATE_LIMITER: { limit: orgLimit },
       ATTRIBUTION_TRACK_USER_RATE_LIMITER: { limit: userLimit },
     }) as unknown as HonoContext['Bindings'];

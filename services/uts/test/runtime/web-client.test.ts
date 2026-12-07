@@ -3,15 +3,18 @@ import {
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
+  BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
   DeviceRevokeSchema,
-  LegacyBridgeGrantSchema,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
-  UTS_JWT_TOKEN_TYPE,
+  resourceOriginOf,
   type UtsScopeEntry,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import {
@@ -23,13 +26,10 @@ import {
   generateKeyPair,
 } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  browserRecoveryCodeChallenge,
-  legacyBridgeKeys,
-  webClientKeys,
-} from '../../src/bff/client-auth';
-import type { LegacySsoAuthority, WebClientDeps } from '../../src/bff/deps';
+import { browserRecoveryCodeChallenge, webClientKeys } from '../../src/bff/client-auth';
+import type { WebClientDeps } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
+import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleOAuthRequest } from '../../src/oauth/routes';
@@ -49,8 +49,8 @@ import { config } from './test-env';
 
 /**
  * The web BFF `kilo-web` at the token endpoint and the browser-session API: client assertions,
- * the code exchange and its retry, the legacy bridge, and `read`, `token`, `end`, `end-all` and
- * `devices/revoke`, against a recording browser-session store and the real signer objects.
+ * the code exchange and its retry, and `read`, `token`, `end`, `end-all` and `devices/revoke`,
+ * against a recording browser-session store and the real signer objects.
  */
 
 const ISSUER = config.endpoints.issuer;
@@ -72,10 +72,6 @@ async function webKey(kidPrefix = 'kilo-web-'): Promise<WebKey> {
 
 const KEY = await webKey();
 const OTHER_KEY = await webKey();
-/** The legacy bridge's own key, never a client assertion key. */
-const BRIDGE_KEY = await webKey('kilo-bridge-');
-const bridgeKeys = () =>
-  legacyBridgeKeys({ KILO_WEB_BRIDGE_JWKS: BRIDGE_KEY.jwks, KILO_WEB_CLIENT_JWKS: KEY.jwks });
 
 async function signed(
   key: WebKey,
@@ -128,6 +124,7 @@ const minted = (scopes: string[], sessionOverrides: Partial<WebSession> = {}) =>
   const value = session(sessionOverrides);
   return {
     session: value,
+    mintTime: new Date(),
     subjectId: value.subject,
     orgId: null,
     orgRole: null,
@@ -157,11 +154,11 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
   const store: WebSessionStore = {
     exchangeCode: recorded('exchangeCode', implementation.exchangeCode),
     read: recorded('read', implementation.read),
+    issueTicket: recorded('issueTicket', implementation.issueTicket),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
     revokeDevice: recorded('revokeDevice', implementation.revokeDevice),
-    bridge: recorded('bridge', implementation.bridge),
   };
   return { calls, access: work => work(store) };
 }
@@ -175,7 +172,6 @@ function webDeps(sessions: FakeSessions, overrides: Partial<WebClientDeps> = {})
     sign,
     scopes,
     publish: recordingPublisher().publish,
-    bridge: { status: 'off' },
     windows: new Map(),
     now: Date.now,
     ...overrides,
@@ -201,6 +197,24 @@ describe('kilo-web client authentication', () => {
     redirect_uri: REDIRECT,
     code_verifier: verifier,
   };
+
+  it('inspects only a code presented by the authenticated web client and returns no credentials', async () => {
+    const sessions = fakeSessions({
+      exchangeCode: async input =>
+        input.inspect ? { outcome: 'inspected', subject: SUBJECT } : { outcome: 'invalid_grant' },
+    });
+    const fields = { ...exchangeFields, grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE };
+    const web = webDeps(sessions);
+    const anonymous = await call(formRequest('/token', { ...fields, client_id: 'kilo-web' }), web);
+    expect(anonymous.status).not.toBe(200);
+    const accepted = await call(
+      formRequest('/token', { ...fields, ...(await assertionFields(TOKEN_URL)) }),
+      web
+    );
+    expect(accepted.status).toBe(200);
+    expect(accepted.headers.get('cache-control')).toBe('no-store');
+    expect(await accepted.json()).toEqual({ subject: SUBJECT });
+  });
 
   it('requires both signed recovery proofs and passes the bound challenge and exact freshness to SQL', async () => {
     const state = randomCredential();
@@ -409,8 +423,13 @@ describe('kilo-web code exchange', () => {
   it('answers the session and its handle, with tokens whose sid is the session id', async () => {
     const code = randomCredential();
     const verifier = randomCredential();
+    const issuedAt = now() * 1000;
     const sessions = fakeSessions({
-      exchangeCode: async () => ({ outcome: 'issued', ...minted(['uts:browser-session.read']) }),
+      exchangeCode: async () => ({
+        outcome: 'issued',
+        ...minted(['uts:browser-session.read']),
+        mintTime: new Date(issuedAt),
+      }),
     });
     const fields = {
       grant_type: 'authorization_code',
@@ -420,11 +439,13 @@ describe('kilo-web code exchange', () => {
     };
     const first = await call(
       formRequest('/token', { ...fields, ...(await assertionFields(TOKEN_URL)) }),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => issuedAt + 1_200 })
     );
     expect(first.status).toBe(200);
     expect(first.headers.get('Cache-Control')).toBe('no-store');
     const body = BrowserSessionGrantSchema.parse(await first.json());
+    expect(body.expires_in).toBe(598);
+    expect(body.issued_tokens[0].expires_in).toBe(598);
     expect(body).toMatchObject({
       session_id: SESSION_ID,
       subject: SUBJECT,
@@ -503,174 +524,6 @@ describe('kilo-web code exchange', () => {
   });
 });
 
-describe('legacy bridge', () => {
-  const legacyToken = async (
-    claims: JWTPayload = {},
-    key = BRIDGE_KEY,
-    typ = 'kilo-legacy-session+jwt'
-  ) =>
-    await signed(
-      key,
-      {
-        iss: 'kilo-web',
-        sub: SUBJECT,
-        aud: TOKEN_URL,
-        iat: now(),
-        exp: now() + 30,
-        jti: `legacy-${crypto.randomUUID()}`,
-        auth_time: now() - 86_400,
-        ...claims,
-      },
-      { typ }
-    );
-  const bridgeFields = async (subjectToken: string) => ({
-    grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-    subject_token: subjectToken,
-    subject_token_type: UTS_JWT_TOKEN_TYPE,
-    ...(await assertionFields(TOKEN_URL)),
-  });
-
-  it('is off unless enabled', async () => {
-    const sessions = fakeSessions();
-    const response = await call(
-      formRequest('/token', await bridgeFields(await legacyToken())),
-      webDeps(sessions)
-    );
-    expect(await errorOf(response)).toBe('unsupported_grant_type');
-    expect(sessions.calls).toEqual([]);
-  });
-
-  it('bridges with legacy_session and drops SSO provenance its authority check does not confirm', async () => {
-    const sessions = fakeSessions({
-      bridge: async () => ({
-        outcome: 'issued',
-        ...minted(['uts:browser-session.read'], { amr: ['legacy_session'] }),
-      }),
-    });
-    const authority: LegacySsoAuthority = async () => 'unverified';
-    const response = await call(
-      formRequest(
-        '/token',
-        await bridgeFields(
-          await legacyToken({ sso_connection: 'conn_1', sso_organization: 'org_1' })
-        )
-      ),
-      webDeps(sessions, { bridge: { status: 'on', authority, keys: bridgeKeys } })
-    );
-    expect(response.status).toBe(200);
-    const body = LegacyBridgeGrantSchema.parse(await response.json());
-    expect(body).toMatchObject({ amr: ['legacy_session'], subject: SUBJECT });
-    expect(sessions.calls[0].input).toMatchObject({
-      accountId: SUBJECT,
-      sso: null,
-      scopes: ['uts:browser-session.read'],
-    });
-  });
-
-  it('passes SSO provenance its authority check confirms', async () => {
-    const sessions = fakeSessions({
-      bridge: async () => ({
-        outcome: 'issued',
-        ...minted(['uts:browser-session.read'], {
-          amr: ['legacy_session', 'sso'],
-          sso: { connection: 'conn_1', organization: 'org_1' },
-        }),
-      }),
-    });
-    const claims: unknown[] = [];
-    const authority: LegacySsoAuthority = async claim => {
-      claims.push(claim);
-      return 'verified';
-    };
-    await call(
-      formRequest(
-        '/token',
-        await bridgeFields(
-          await legacyToken({ sso_connection: 'conn_1', sso_organization: 'org_1' })
-        )
-      ),
-      webDeps(sessions, { bridge: { status: 'on', authority, keys: bridgeKeys } })
-    );
-    expect(claims).toEqual([{ subject: SUBJECT, connection: 'conn_1', organization: 'org_1' }]);
-    expect(sessions.calls[0].input).toMatchObject({
-      sso: { connection: 'conn_1', organization: 'org_1' },
-    });
-  });
-
-  it.each([
-    ['the client assertion typ', { typ: 'JWT' }],
-    ['a lifetime over 60 seconds', { claims: { exp: now() + 90 } }],
-    ['another audience', { claims: { aud: `${ISSUER}/other` } }],
-    ['a future sign-in', { claims: { auth_time: now() + 600 } }],
-    ['another key', { key: OTHER_KEY }],
-  ])('refuses a subject token with %s as invalid_grant', async (_name, variant) => {
-    const sessions = fakeSessions();
-    const subjectToken =
-      'key' in variant
-        ? await signed(
-            variant.key,
-            {
-              iss: 'kilo-web',
-              sub: SUBJECT,
-              aud: TOKEN_URL,
-              iat: now(),
-              exp: now() + 30,
-              jti: `legacy-${crypto.randomUUID()}`,
-              auth_time: now(),
-            },
-            { typ: 'kilo-legacy-session+jwt', kid: BRIDGE_KEY.kid }
-          )
-        : await legacyToken(
-            'claims' in variant ? variant.claims : {},
-            BRIDGE_KEY,
-            'typ' in variant ? variant.typ : undefined
-          );
-    const response = await call(
-      formRequest('/token', await bridgeFields(subjectToken)),
-      webDeps(sessions, {
-        bridge: { status: 'on', authority: async () => 'unverified', keys: bridgeKeys },
-      })
-    );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_grant');
-    expect(sessions.calls).toEqual([]);
-  });
-
-  it('refuses a subject token signed by the client assertion key', async () => {
-    const sessions = fakeSessions();
-    const response = await call(
-      formRequest('/token', await bridgeFields(await legacyToken({}, KEY))),
-      webDeps(sessions, {
-        bridge: { status: 'on', authority: async () => 'unverified', keys: bridgeKeys },
-      })
-    );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_grant');
-    expect(sessions.calls).toEqual([]);
-  });
-
-  it('answers 503 without its own key set, and when that set reuses a client key', async () => {
-    const reused = JSON.stringify({
-      keys: [{ ...KEY.jwk, kid: KEY.kid.replace('kilo-web-', 'kilo-bridge-') }],
-    });
-    for (const KILO_WEB_BRIDGE_JWKS of [undefined, reused]) {
-      const sessions = fakeSessions();
-      const response = await call(
-        formRequest('/token', await bridgeFields(await legacyToken())),
-        webDeps(sessions, {
-          bridge: {
-            status: 'on',
-            authority: async () => 'unverified',
-            keys: () => legacyBridgeKeys({ KILO_WEB_BRIDGE_JWKS, KILO_WEB_CLIENT_JWKS: KEY.jwks }),
-          },
-        })
-      );
-      expect(response.status).toBe(503);
-      expect(sessions.calls).toEqual([]);
-    }
-  });
-});
-
 describe('browser-session API', () => {
   const path = (name: string) => `/account/browser-sessions/${name}`;
   const fields = async (
@@ -716,10 +569,13 @@ describe('browser-session API', () => {
   });
 
   it('mints one token for one registered scope and its exact resource origin', async () => {
+    const mintedAt = now();
     const sessions = fakeSessions({
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
+        sessionDeadline: new Date((mintedAt + 30) * 1000 + 999),
         subjectId: SUBJECT,
         orgId: null,
         orgRole: null,
@@ -732,12 +588,19 @@ describe('browser-session API', () => {
     const ok = await call(
       formRequest(
         path('token'),
-        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+        await fields('token', {
+          scope: 'uts:browser-session.read',
+          resource: ISSUER,
+          include_session_deadline: 'true',
+        })
       ),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => mintedAt * 1000 })
     );
     const body = BrowserSessionTokenSchema.parse(await ok.json());
+    expect(body.session_deadline).toBe(mintedAt + 30);
+    expect(body.expires_in).toBe(30);
     expect(decodeJwt(body.access_token)).toMatchObject({
+      exp: mintedAt + 30,
       sid: SESSION_ID,
       scope: 'uts:browser-session.read',
     });
@@ -745,6 +608,18 @@ describe('browser-session API', () => {
       scope: 'uts:browser-session.read',
       stepUp: false,
     });
+
+    const legacy = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+      ),
+      webDeps(sessions, { now: () => mintedAt * 1000 })
+    );
+    const oldResponse = BrowserSessionTokenSchema.omit({ session_deadline: true }).parse(
+      await legacy.json()
+    );
+    expect(decodeJwt(oldResponse.access_token).exp).toBe(mintedAt + 30);
 
     for (const [extra, error] of [
       [{ scope: 'kilo-api:profile.read', resource: 'http://localhost:3000' }, 'invalid_scope'],
@@ -765,7 +640,341 @@ describe('browser-session API', () => {
       );
       expect(await errorOf(refused)).toBe(error);
     }
+    expect(sessions.calls).toHaveLength(2);
+  });
+
+  it('refuses a session with no positive token lifetime before signing', async () => {
+    const mintedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
+        sessionDeadline: new Date(mintedAt * 1000),
+      }),
+    });
+    const refused = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      webDeps(sessions, {
+        now: () => mintedAt * 1000,
+        sign: async () => {
+          throw new Error('must not sign for an ended session');
+        },
+      })
+    );
+    expect(refused.status).toBe(401);
+    expect(await errorOf(refused)).toBe('invalid_session');
+  });
+
+  it.each([
+    { delayMs: 1_200, expected: 28 },
+    { delayMs: 30_000, expected: null },
+  ])('accounts for $delayMs ms spent signing', async ({ delayMs, expected }) => {
+    const mintedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
+        sessionDeadline: new Date((mintedAt + 30) * 1000),
+      }),
+    });
+    let clockMs = mintedAt * 1000;
+    const web = webDeps(sessions, { now: () => clockMs });
+    const sign = web.sign;
+    web.sign = async (...args) => {
+      const signed = await sign(...args);
+      clockMs += delayMs;
+      return signed;
+    };
+    const response = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      web
+    );
+    if (expected === null) {
+      expect(response.status).toBe(401);
+      expect(await errorOf(response)).toBe('invalid_session');
+    } else {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ expires_in: expected });
+    }
+  });
+
+  it('refuses a token that expires between the mint check and the signer', async () => {
+    const signedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date((signedAt - 30) * 1000),
+        sessionDeadline: new Date((signedAt - 1) * 1000),
+      }),
+    });
+    const response = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      webDeps(sessions, { now: () => (signedAt - 5) * 1000 })
+    );
+    expect(response.status).toBe(401);
+    expect(await errorOf(response)).toBe('invalid_session');
+  });
+
+  it('mints one ticket for the scope’s fixed purpose and audience, with its typed resource', async () => {
+    const mintedAt = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(mintedAt + 60_000) }),
+    });
+    const ok = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+          resource_id: 'stream:session-1',
+        })
+      ),
+      webDeps(sessions, { now: () => mintedAt })
+    );
+    expect(ok.status).toBe(200);
+    const body = BrowserSessionTicketSchema.parse(await ok.json());
+    expect(body).toMatchObject({
+      expires_in: 60,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    expect(body.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(sessions.calls).toHaveLength(1);
+    expect(sessions.calls[0]).toMatchObject({
+      method: 'issueTicket',
+      input: {
+        purpose: 'stream',
+        audience: 'cloud-agent-stream',
+        resource: 'stream:session-1',
+        scope: 'cloud-agent-next:stream',
+        orgId: null,
+      },
+    });
+  });
+
+  it('answers expires_in from the stored expiry, not a fixed lifetime', async () => {
+    const now = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(now + 30_000) }),
+    });
+    const ok = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(sessions, { now: () => now })
+    );
+    expect(ok.status).toBe(200);
+    expect(BrowserSessionTicketSchema.parse(await ok.json()).expires_in).toBe(30);
+  });
+
+  it('caps expires_in at the ticket lifetime', async () => {
+    const now = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(now + 90_000) }),
+    });
+    const ok = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(sessions, { now: () => now })
+    );
+    expect(ok.status).toBe(200);
+    expect(BrowserSessionTicketSchema.parse(await ok.json()).expires_in).toBe(60);
+  });
+
+  it('answers a retryable refusal when the stored deadline has already passed', async () => {
+    const now = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(now - 1) }),
+    });
+    const response = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(sessions, { now: () => now })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+  });
+
+  it('refuses a ticket whose purpose, audience, scope or resource the mapping does not allow', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date() }),
+    });
+    const valid = {
+      scope: 'cloud-agent-next:stream',
+      purpose: 'stream',
+      resource: 'cloud-agent-stream',
+    };
+    const ticket = async (extra: Record<string, string>) =>
+      await call(formRequest(path('tickets'), await fields('tickets', extra)), webDeps(sessions));
+    for (const [extra, error] of [
+      [{ ...valid, purpose: 'terminal' }, 'invalid_request'],
+      [{ ...valid, scope: 'uts:browser-session.read' }, 'invalid_scope'],
+      [{ ...valid, scope: 'kilo-chat:messages.read' }, 'invalid_scope'],
+      [{ ...valid, resource: 'cloud-agent-terminal' }, 'invalid_target'],
+      [{ ...valid, resource: 'http://localhost:8794' }, 'invalid_target'],
+      [{ scope: valid.scope, resource: valid.resource }, 'invalid_request'],
+      [{ ...valid, resource_id: 'two words' }, 'invalid_request'],
+    ] as const) {
+      expect(await errorOf(await ticket(extra))).toBe(error);
+    }
+    // A scope whose service this environment does not run mints no ticket.
+    const staging = webDeps(sessions, { config: { ...config, environment: 'staging' } });
+    expect(
+      await errorOf(
+        await call(formRequest(path('tickets'), await fields('tickets', valid)), staging)
+      )
+    ).toBe('invalid_target');
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('mints every ticket scope under the production scope registry, which admits none as a bearer', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const production = webDeps(sessions, { scopes: utsScopeEntry });
+    const previewTarget = 'preview/workspace_6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/3000';
+    for (const [scope, purpose, audience, extra] of [
+      ['cloud-agent-next:stream', 'stream', 'cloud-agent-stream', {}],
+      ['cloud-agent-next:terminal', 'terminal', 'cloud-agent-terminal', {}],
+      [
+        'cloud-agent-next:preview',
+        'preview',
+        'cloud-agent-preview',
+        { resource_id: previewTarget },
+      ],
+    ] as const) {
+      const ok = await call(
+        formRequest(
+          path('tickets'),
+          await fields('tickets', { scope, purpose, resource: audience, ...extra })
+        ),
+        production
+      );
+      expect(ok.status).toBe(200);
+      expect(BrowserSessionTicketSchema.parse(await ok.json())).toMatchObject({
+        purpose,
+        audience,
+      });
+      const bearer = await call(
+        formRequest(
+          path('token'),
+          await fields('token', { scope, resource: 'http://localhost:8794' })
+        ),
+        production
+      );
+      expect(await errorOf(bearer)).toBe('invalid_scope');
+    }
+    // A registered bearer scope of the same service mints no ticket.
+    const registered = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:sessions.terminal',
+          purpose: 'terminal',
+          resource: 'cloud-agent-terminal',
+        })
+      ),
+      production
+    );
+    expect(await errorOf(registered)).toBe('invalid_scope');
+    expect(sessions.calls.map(recorded => recorded.method)).toEqual([
+      'issueTicket',
+      'issueTicket',
+      'issueTicket',
+    ]);
+  });
+
+  it('mints a preview ticket only for one well-formed preview target and port', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const production = webDeps(sessions, { scopes: utsScopeEntry });
+    const target = 'workspace_6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+    const extras: Record<string, string>[] = [
+      {},
+      { resource_id: `stream:${target}` },
+      { resource_id: `preview/${target}/80` },
+      { resource_id: `preview/${target}/03000` },
+    ];
+    for (const extra of extras) {
+      const refused = await call(
+        formRequest(
+          path('tickets'),
+          await fields('tickets', {
+            scope: 'cloud-agent-next:preview',
+            purpose: 'preview',
+            resource: 'cloud-agent-preview',
+            ...extra,
+          })
+        ),
+        production
+      );
+      expect(await errorOf(refused)).toBe('invalid_request');
+    }
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('passes the organization and maps a ticket statement’s refusals', async () => {
+    const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date() }),
+    });
+    const fieldsFor = (extra: Record<string, string>) =>
+      fields('tickets', {
+        scope: 'cloud-agent-next:terminal',
+        purpose: 'terminal',
+        resource: 'cloud-agent-terminal',
+        ...extra,
+      });
+    await call(formRequest(path('tickets'), await fieldsFor({ org })), webDeps(sessions));
+    expect(sessions.calls[0].input).toMatchObject({ orgId: org });
+    const badOrg = await call(
+      formRequest(path('tickets'), await fieldsFor({ org: 'not-an-org' })),
+      webDeps(sessions)
+    );
+    expect(await errorOf(badOrg)).toBe('invalid_request');
+
+    for (const [outcome, status, error] of [
+      ['invalid_session', 401, 'invalid_session'],
+      ['org_denied', 403, 'access_denied'],
+      ['assertion_replay', 401, 'invalid_client'],
+    ] as const) {
+      const refused = fakeSessions({ issueTicket: async () => ({ outcome }) });
+      const response = await call(
+        formRequest(path('tickets'), await fieldsFor({})),
+        webDeps(refused)
+      );
+      expect(response.status).toBe(status);
+      expect(await errorOf(response)).toBe(error);
+    }
   });
 
   it('mints an organization-bound token only as the statement allows, and refuses a bad org', async () => {
@@ -776,6 +985,8 @@ describe('browser-session API', () => {
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(),
+        sessionDeadline: session().idleExpiresAt,
         subjectId: SUBJECT,
         orgId: org,
         orgRole: 'member',
@@ -786,7 +997,10 @@ describe('browser-session API', () => {
       }),
     });
     const ok = await call(
-      formRequest(path('token'), await fields('token', { scope, resource, org })),
+      formRequest(
+        path('token'),
+        await fields('token', { scope, resource, org, include_session_deadline: 'true' })
+      ),
       webDeps(sessions)
     );
     const body = BrowserSessionTokenSchema.parse(await ok.json());
@@ -828,6 +1042,75 @@ describe('browser-session API', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
+  it('accepts effective membership only on the authenticated Web BFF mint', async () => {
+    const org = crypto.randomUUID();
+    const scope = 'kilo-api:organizations.write';
+    const resource = resourceOriginOf('development', 'kilo-api');
+    if (resource === null) throw new Error('kilo-api origin is not registered');
+    const membership = { source: 'inherited', role: 'owner' };
+    const form = { scope, resource, org, inherited_membership: JSON.stringify(membership) };
+    const handle = randomCredential();
+    const sessions = fakeSessions({
+      mint: async input =>
+        input.inheritedMembership === undefined
+          ? { outcome: 'org_denied' }
+          : {
+              ...minted([scope], { amr: ['sso'] }),
+              outcome: 'issued',
+              sessionId: SESSION_ID,
+              sessionDeadline: session().idleExpiresAt,
+              orgId: input.orgId,
+              orgRole: input.inheritedMembership.role,
+            },
+    });
+    const web = webDeps(sessions);
+    const url = `${ISSUER}${path('token')}`;
+    for (const auth of [{}, await assertionFields(url, {}, OTHER_KEY)]) {
+      const denied = await call(
+        formRequest(path('token'), { ...form, ...auth, session_handle: handle }),
+        web
+      );
+      expect(denied.status).toBe(401);
+      expect(await errorOf(denied)).toBe('invalid_client');
+    }
+    expect(sessions.calls).toEqual([]);
+
+    const issued = await call(formRequest(path('token'), await fields('token', form, handle)), web);
+    expect(issued.status).toBe(200);
+    const token = BrowserSessionTokenSchema.omit({ session_deadline: true }).parse(
+      await issued.json()
+    );
+    expect(decodeJwt(token.access_token)).toMatchObject({
+      scope,
+      org,
+      sub: SUBJECT,
+      sid: SESSION_ID,
+    });
+  });
+
+  it.each(['session-ingest:instances.read', 'session-ingest:live.connect'])(
+    'refuses an organization on %s before minting',
+    async scope => {
+      const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+      const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+      const response = await call(
+        formRequest(
+          path('token'),
+          await fields('token', {
+            scope,
+            resource: 'http://localhost:8821',
+            org,
+            include_session_deadline: 'true',
+          })
+        ),
+        webDeps(sessions)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_scope');
+      expect(sessions.calls).toHaveLength(0);
+    }
+  );
+
   it('answers 403 access_denied when the statement finds no membership that allows the scope', async () => {
     const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
     const response = await call(
@@ -844,6 +1127,42 @@ describe('browser-session API', () => {
     expect(response.status).toBe(403);
     expect(await errorOf(response)).toBe('access_denied');
     expect(sessions.calls).toHaveLength(1);
+  });
+
+  it.each([
+    'cloud-agent-next:worktrees.chat.create',
+    'cloud-agent-next:workspaces.parent.register',
+  ] as const)('mints %s, leaving organization membership to the statement', async scope => {
+    const resource = 'http://localhost:8794';
+    const personal = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        sessionDeadline: session().idleExpiresAt,
+      }),
+    });
+    const ok = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope, resource, include_session_deadline: 'true' })
+      ),
+      webDeps(personal)
+    );
+    expect(ok.status).toBe(200);
+    const token = decodeJwt(BrowserSessionTokenSchema.parse(await ok.json()).access_token);
+    expect(token).toMatchObject({ scope, sid: SESSION_ID });
+    expect(token.org).toBeUndefined();
+    expect(personal.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: null }]);
+
+    const org = crypto.randomUUID();
+    const outsider = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+    const refused = await call(
+      formRequest(path('token'), await fields('token', { scope, resource, org })),
+      webDeps(outsider)
+    );
+    expect(refused.status).toBe(403);
+    expect(outsider.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: org }]);
   });
 
   it('answers a step-up scope without a recent passkey with the RFC 9470 challenge', async () => {
@@ -957,6 +1276,8 @@ describe('browser-session API', () => {
 });
 
 describe('authorize for kilo-web', () => {
+  /** The Web sign-in, which serves the kilo-web authorization. */
+  const cutover: UtsConfig = config;
   const approved = async (_request: Request, pending: PendingAuthorization) => {
     expect(pending.client).toEqual({
       kind: 'confidential_web',
@@ -992,7 +1313,12 @@ describe('authorize for kilo-web', () => {
     }
     return url.toString();
   };
-  const authorize = async (url: string, issueCode = true, keys?: WebClientDeps['keys']) => {
+  const authorize = async (
+    url: string,
+    issueCode = true,
+    keys?: WebClientDeps['keys'],
+    served: typeof config = cutover
+  ) => {
     const grants = fakeGrants(
       issueCode ? { issueCode: async () => ({ outcome: 'issued', orgRole: null }) } : {}
     );
@@ -1000,7 +1326,7 @@ describe('authorize for kilo-web', () => {
     const response = await handleOAuthRequest(
       new Request(url),
       '/authorize',
-      oauthDeps(grants.access, { web, handoff: approved })
+      oauthDeps(grants.access, { config: served, web, handoff: approved })
     );
     if (response === null) throw new Error('not served');
     return { response, calls: grants.calls };
@@ -1031,7 +1357,11 @@ describe('authorize for kilo-web', () => {
   it("shows the sign-in page without a session, whose form-action adds only the registered callback's origin", async () => {
     const signIn = fakeSignIn();
     const handoff = vi.fn(signInHandoff(signIn.deps, null));
-    const deps = oauthDeps(fakeGrants().access, { web: webDeps(fakeSessions()), handoff });
+    const deps = oauthDeps(fakeGrants().access, {
+      config: cutover,
+      web: webDeps(fakeSessions()),
+      handoff,
+    });
     const shown = await handleOAuthRequest(new Request(authorizeUrl()), '/authorize', deps);
     expect(shown?.status).toBe(200);
     expect(shown?.headers.get('Content-Security-Policy')).toBe(
@@ -1083,28 +1413,18 @@ describe('authorization-server metadata for kilo-web', () => {
       false
     );
 
-  it('lists private_key_jwt only while the key set is valid, and the exchange only with the bridge on', () => {
+  it('lists private_key_jwt only while the key set is valid, and the widget exchange always', () => {
     const unset = metadata({}, false);
     expect(unset.token_endpoint_auth_methods_supported).toEqual(['none']);
     expect(unset).not.toHaveProperty('token_endpoint_auth_signing_alg_values_supported');
-    expect(unset.grant_types_supported).not.toContain(
+    expect(unset.grant_types_supported).toContain(
       'urn:ietf:params:oauth:grant-type:token-exchange'
     );
 
     const ready = metadata({}, true);
     expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'private_key_jwt']);
     expect(ready).toMatchObject({ token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] });
-    expect(ready.grant_types_supported).not.toContain(
-      'urn:ietf:params:oauth:grant-type:token-exchange'
-    );
-
-    const authority: LegacySsoAuthority = async () => 'unverified';
-    const bridge: WebClientDeps['bridge'] = { status: 'on', authority, keys: bridgeKeys };
-    expect(metadata({ bridge }, true).grant_types_supported).toContain(
-      'urn:ietf:params:oauth:grant-type:token-exchange'
-    );
-    // A bridge without a valid key set answers nothing, so it is not listed.
-    expect(metadata({ bridge }, false).grant_types_supported).not.toContain(
+    expect(ready.grant_types_supported).toContain(
       'urn:ietf:params:oauth:grant-type:token-exchange'
     );
   });
@@ -1130,7 +1450,6 @@ describe('a kilo-web scope that needs a step-up', () => {
     consentText: null,
   };
   const scopes = (scope: string) => (scope === STEP_UP ? entry : testScopes(scope));
-  const unverified: LegacySsoAuthority = async () => 'unverified';
 
   it('is refused at /authorize, with iss', async () => {
     const url = new URL(`${ISSUER}/authorize`);
@@ -1148,7 +1467,11 @@ describe('a kilo-web scope that needs a step-up', () => {
     const response = await handleOAuthRequest(
       new Request(url),
       '/authorize',
-      oauthDeps(grants.access, { scopes, web: webDeps(fakeSessions(), { scopes }) })
+      oauthDeps(grants.access, {
+        config,
+        scopes,
+        web: webDeps(fakeSessions(), { scopes }),
+      })
     );
     const location = new URL(response?.headers.get('Location') ?? 'invalid:');
     expect(location.searchParams.get('error')).toBe('invalid_scope');
@@ -1156,7 +1479,7 @@ describe('a kilo-web scope that needs a step-up', () => {
     expect(grants.calls).toEqual([]);
   });
 
-  it('is refused by the code exchange, named or held by the code, and by the legacy bridge', async () => {
+  it('is refused by the code exchange, named or held by the code', async () => {
     const exchangeFields = async (extra: Record<string, string>) => ({
       grant_type: 'authorization_code',
       code: randomCredential(),
@@ -1183,35 +1506,6 @@ describe('a kilo-web scope that needs a step-up', () => {
     );
     expect(heldAnswer.status).toBe(400);
     expect(await errorOf(heldAnswer)).toBe('invalid_scope');
-
-    const bridge = fakeSessions();
-    const bridged = await call(
-      formRequest('/token', {
-        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-        subject_token: await signed(
-          BRIDGE_KEY,
-          {
-            iss: 'kilo-web',
-            sub: SUBJECT,
-            aud: TOKEN_URL,
-            iat: now(),
-            exp: now() + 30,
-            jti: `legacy-${crypto.randomUUID()}`,
-            auth_time: now() - 60,
-          },
-          { typ: 'kilo-legacy-session+jwt' }
-        ),
-        subject_token_type: UTS_JWT_TOKEN_TYPE,
-        scope: STEP_UP,
-        ...(await assertionFields(TOKEN_URL)),
-      }),
-      webDeps(bridge, {
-        scopes,
-        bridge: { status: 'on', authority: unverified, keys: bridgeKeys },
-      })
-    );
-    expect(await errorOf(bridged)).toBe('invalid_scope');
-    expect(bridge.calls).toEqual([]);
   });
 
   it('is minted only by the browser-session token call, which asks the store for the passkey', async () => {
@@ -1246,4 +1540,63 @@ describe('end with a handle that names no stored session', () => {
     expect(await errorOf(response)).toBe('invalid_session');
     expect(published.batches).toEqual([]);
   });
+});
+
+describe('personal runtime control mint', () => {
+  const path = '/account/browser-sessions/token';
+  const scope = PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage;
+  const target = 'workspace_11111111-1111-4111-8111-111111111111';
+  const resource = resourceOriginOf(config.environment, 'cloud-agent-next');
+
+  async function mintControl(amr: string[], cloudSession: string | undefined) {
+    if (!resource) throw new Error('test environment needs a Cloud Agent resource');
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([scope], { amr }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(`${ISSUER}${path}`)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...(cloudSession === undefined ? {} : { cloud_session: cloudSession }),
+      }),
+      webDeps(sessions, { scopes: utsScopeEntry })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('signs the resource and operation into the short-lived browser credential', async () => {
+    const { response } = await mintControl(['passkey'], target);
+    expect(response.status).toBe(200);
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    const claims = decodeJwt(access_token);
+    expect(claims).toMatchObject({
+      cloud_session: target,
+      scope,
+      sid: SESSION_ID,
+      aud: 'cloud-agent-next',
+    });
+    expect(Number(claims.exp) - Number(claims.iat)).toBe(60);
+  });
+
+  it('refuses an unbound mint before touching the browser session', async () => {
+    const { response, calls } = await mintControl(['passkey'], undefined);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([['legacy_session'], ['legacy_session', 'sso'], ['native']].map(amr => ({ amr })))(
+    'does not sign from non-interactive browser AMR $amr',
+    async ({ amr }) => {
+      const { response } = await mintControl(amr, target);
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+  );
 });

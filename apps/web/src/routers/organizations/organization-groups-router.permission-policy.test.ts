@@ -178,6 +178,35 @@ describe('organization groups named-permission administration', () => {
     ]);
   });
 
+  it('lets a UTS browser session create and update a named policy', async () => {
+    const { organizationId } = await fixture();
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+    const admin = caller.organizations.groups.adminPermissionPolicy;
+
+    const created = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'UTS agent',
+      document: agentDoc,
+    });
+    const updated = await admin.update({
+      organizationId,
+      policyId: created.result.id,
+      name: 'UTS agent renamed',
+    });
+    expect(updated.result.name).toBe('UTS agent renamed');
+
+    const bearer = await createBearerCallerForUser(owner.id);
+    await expect(
+      bearer.organizations.groups.adminPermissionPolicy.create({
+        organizationId,
+        kind: 'agent_permissions',
+        name: 'Bearer agent',
+        document: agentDoc,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   it('commits Group drafts without the deployment switch and rolls back shared edits on failure', async () => {
     const { caller, organizationId, admin } = await fixture();
     const groups = caller.organizations.groups;
@@ -600,6 +629,7 @@ describe('organization groups named-permission administration', () => {
     await expect(admin.list({ organizationId })).resolves.toEqual({
       managed: false,
       writesEnabled: false,
+      organizationLocksEnabled: false,
       policies: [],
       policyRevision,
     });

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const logoutMock = vi.hoisted(() => ({
   attemptLogoutReconciliation: vi.fn(),
   awaitLogoutReconciliationSettled: vi.fn(),
+  hasPendingPushUnregister: vi.fn(),
 }));
 
 const notificationsMock = vi.hoisted(() => ({
@@ -80,6 +81,7 @@ describe('attemptPushRegistrationReconciliation', () => {
     resetPushRegistrationReconciliationForTests();
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
+    logoutMock.hasPendingPushUnregister.mockResolvedValue(false);
     notificationsMock.getPlatform.mockReturnValue('ios');
     languageMock.getResolvedLanguage.mockReturnValue('en');
     appMetadataMock.nativeApplicationVersion = '1.0.4';
@@ -529,6 +531,7 @@ describe('subscribeToPushTokenRotation', () => {
     resetPushRegistrationReconciliationForTests();
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
+    logoutMock.hasPendingPushUnregister.mockResolvedValue(false);
     notificationsMock.getPlatform.mockReturnValue('ios');
     languageMock.getResolvedLanguage.mockReturnValue('en');
     appMetadataMock.nativeApplicationVersion = '1.0.4';

@@ -16,6 +16,11 @@ import {
 } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import type { PgColumn } from 'drizzle-orm/pg-core';
+import {
+  organizationActionTarget,
+  recordAdminAction,
+  userActionTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 function billingErrorCondition(terminalReasonColumn: PgColumn, errorMessageColumn: PgColumn): SQL {
   return (
@@ -1119,7 +1124,18 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   // Get CSV export data
-  getExportData: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+  getExportData: adminProcedure.input(FilterSchema).query(async ({ input, ctx }) => {
+    await recordAdminAction(ctx, {
+      action: 'code_review.export_data.view',
+      target: input.userId
+        ? userActionTarget(input.userId)
+        : input.organizationId
+          ? organizationActionTarget(input.organizationId)
+          : null,
+      message: 'Viewed code review export data',
+      metadata: { retryAccountingMode: input.retryAccountingMode },
+    });
+
     const conditions = buildBaseConditions(input);
 
     if (input.retryAccountingMode === 'all_attempts') {

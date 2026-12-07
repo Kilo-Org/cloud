@@ -4,6 +4,7 @@ import {
   UTS_FEED_HTTPS_WORKLOADS,
   UtsEnvironmentSchema,
   type FeedReadsBinding,
+  type WidgetGrantReadsBinding,
   type SignerKeysBinding,
   type UtsEndpoints,
   type UtsEnvironment,
@@ -23,13 +24,10 @@ export type Env = {
    * feed objects, which only the mint Worker binds.
    */
   UTS_FEED_READS: FeedReadsBinding;
+  /** The mint Worker's widget-grant status entrypoint, for long-lived widget registrations. */
+  UTS_WIDGET_GRANTS?: WidgetGrantReadsBinding;
   /** This deployment's version; its id keeps the feed's cache entries private (src/revocation.ts). */
   CF_VERSION_METADATA: WorkerVersionMetadata;
-  /**
-   * The switch of the HTTPS feed (head, list and bootstrap). Only the exact string `true` turns it
-   * on; anything else, absent included, answers those paths 503 with `Retry-After`.
-   */
-  FEED_HTTPS_ENABLED?: string;
   /**
    * The STS issuer whose service tokens the HTTPS feed accepts: the `iss` it requires and the base
    * of the key-set URL. It must be `STS_ISSUERS` of this Worker's STS environment (staging for a
@@ -42,12 +40,10 @@ export type Env = {
 };
 
 /**
- * The HTTPS feed's state in this deployment, one union: `off` while the switch is not exactly
- * `true`; `unconfigured` while the switch is on but no STS issuer of this environment is set (the
- * verifier cannot run); `on` with the issuer and the workloads it admits.
+ * The HTTPS feed's state in this deployment, one union: `unconfigured` while no STS issuer of this
+ * environment is set (the verifier cannot run); `on` with the issuer and the workloads it admits.
  */
 export type FeedHttps =
-  | { status: 'off' }
   | { status: 'unconfigured' }
   | { status: 'on'; stsIssuer: string; workloads: readonly string[] };
 
@@ -62,7 +58,6 @@ export type FeedConfig = {
 const EnvVarsSchema = z.object({
   UTS_ENVIRONMENT: UtsEnvironmentSchema,
   CF_VERSION_METADATA: z.object({ id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/) }),
-  FEED_HTTPS_ENABLED: z.string().optional(),
   STS_URL: z.string().optional(),
 });
 
@@ -90,7 +85,6 @@ function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): s
 }
 
 function httpsOf(environment: UtsEnvironment, vars: z.infer<typeof EnvVarsSchema>): FeedHttps {
-  if (vars.FEED_HTTPS_ENABLED !== 'true') return { status: 'off' };
   const stsIssuer = stsIssuerOf(environment, vars.STS_URL);
   if (stsIssuer === null) return { status: 'unconfigured' };
   return { status: 'on', stsIssuer, workloads: UTS_FEED_HTTPS_WORKLOADS[environment] };

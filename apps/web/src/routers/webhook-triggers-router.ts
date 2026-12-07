@@ -1,7 +1,10 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdRequired,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
@@ -45,10 +48,12 @@ import {
 import {
   getSandboxAllocation,
   isSandboxAllocationAvailable,
+  sandboxSelectionCapabilitiesSchema,
   sandboxAllocationSchema,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
@@ -109,6 +114,7 @@ export const WebhookTriggerCreateInput = z
       .max(10000, 'Prompt template must be 10,000 characters or less'),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'Webhook auth header is required'),
@@ -268,6 +274,7 @@ export const WebhookTriggerUpdateInput = z
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().nullable().optional(),
     condenseOnComplete: z.boolean().nullable().optional(),
+    skipIfRunning: z.boolean().optional(),
     isActive: z.boolean().optional(),
     webhookAuth: z
       .object({
@@ -624,6 +631,13 @@ async function assertSandboxAllocationAvailable(
   });
 }
 
+function assertSkipIfRunningTarget(target: string, skipIfRunning: boolean | undefined) {
+  if (skipIfRunning && !supportsSkipIfRunning(target)) {
+    console.warn({ event: 'webhook_trigger_skip_option_rejected' });
+    throw new TRPCError({ code: 'BAD_REQUEST', message: skipIfRunningUnsupported });
+  }
+}
+
 export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
@@ -673,8 +687,35 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
+      if (!input.organizationId) {
+        return { canSetSandboxAllocation: false, sandboxSelection: undefined };
+      }
+      await ensureOrganizationAccess(ctx, input.organizationId);
+      if (ctx.scopedUtsBrowserSession === true) {
+        const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
+        const unavailable = () =>
+          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
+        const query = await createScopedOrganizationQuery(
+          ctx,
+          {
+            scope: 'cloud-agent-next:allocation-offers.read',
+            org,
+          },
+          unavailable
+        );
+        try {
+          const capabilities = sandboxSelectionCapabilitiesSchema.safeParse(
+            await query('getSandboxSelectionOptions', sandboxSelectionInput(org, input.githubRepo))
+          );
+          if (!capabilities.success) throw unavailable();
+          return {
+            canSetSandboxAllocation: capabilities.data.enabled,
+            sandboxSelection: capabilities.data,
+          };
+        } catch (error) {
+          if (error instanceof TRPCError) throw error;
+          throw unavailable();
+        }
       }
       const sandboxSelection = await getSandboxSelection(
         ctx.user,
@@ -702,6 +743,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * `canEdit: null` (unknown), never a guessed `false`.
    */
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         organizationId: z.string().uuid().optional(),
@@ -808,6 +850,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Worker is authoritative - PostgreSQL is used for ownership verification only.
    */
   get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         triggerId: triggerIdSchema,
@@ -885,483 +928,504 @@ export const webhookTriggersRouter = createTRPCRouter({
    * DB-first with unique conflict and ambiguous failure handling.
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
-  create: baseProcedure.input(WebhookTriggerCreateInput).mutation(async ({ ctx, input }) => {
-    const userId = ctx.user.id;
+  create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
+    .input(WebhookTriggerCreateInput)
+    .mutation(async ({ ctx, input }) => {
+      assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
+      const userId = ctx.user.id;
 
-    // Verify org membership if organizationId provided
-    if (input.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
-    }
-
-    if (input.runAsCreator && input.organizationId) {
-      const memberships = await db
-        .select({ id: organization_memberships.id })
-        .from(organization_memberships)
-        .where(
-          and(
-            eq(organization_memberships.organization_id, input.organizationId),
-            eq(organization_memberships.kilo_user_id, userId)
-          )
-        );
-      if (!memberships.length) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Run as creator requires direct organization membership',
-        });
+      // Verify org membership if organizationId provided
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
-    }
 
-    if (input.targetType === 'cloud_agent_chat') {
-      await assertExistingChatTarget(input.cloudAgentSessionId, userId, input.organizationId);
-    }
+      if (input.runAsCreator && input.organizationId) {
+        const memberships = await db
+          .select({ id: organization_memberships.id })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, input.organizationId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+        if (!memberships.length) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Run as creator requires direct organization membership',
+          });
+        }
+      }
 
-    if (input.sandboxAllocation !== undefined) {
-      await assertSandboxAllocationAvailable(
-        ctx.user,
-        input.organizationId,
-        input.sandboxAllocation,
-        input.githubRepo
-      );
-    }
+      if (input.targetType === 'cloud_agent_chat') {
+        await assertExistingChatTarget(input.cloudAgentSessionId, userId, input.organizationId);
+      }
 
-    // KiloClaw Chat triggers are personal only — org-scoped triggers would fail at delivery
-    if (input.targetType === 'kiloclaw_chat' && input.organizationId) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'KiloClaw Chat triggers are not supported for organizations',
-      });
-    }
+      if (input.sandboxAllocation !== undefined) {
+        await assertSandboxAllocationAvailable(
+          ctx.user,
+          input.organizationId,
+          input.sandboxAllocation,
+          input.githubRepo
+        );
+      }
 
-    // Target-specific validation (superRefine guarantees required fields per target type)
-    if (input.targetType === 'cloud_agent' && input.profileId) {
-      await assertProfileOwnership(
-        userId,
-        input.runAsCreator ? undefined : input.organizationId,
-        input.profileId
-      );
-    }
-    if (input.environmentId != null) {
-      if (!input.githubRepo) {
+      // KiloClaw Chat triggers are personal only — org-scoped triggers would fail at delivery
+      if (input.targetType === 'kiloclaw_chat' && input.organizationId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'Environment selection requires a GitHub repository',
+          message: 'KiloClaw Chat triggers are not supported for organizations',
         });
       }
-      await assertEnvironmentOwnershipAndRepository(
-        userId,
-        input.organizationId,
-        input.environmentId,
-        input.githubRepo
-      );
-    }
-    if (input.targetType === 'kiloclaw_chat') {
-      if (!input.kiloclawInstanceId) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'KiloClaw instance is required' });
+
+      // Target-specific validation (superRefine guarantees required fields per target type)
+      if (input.targetType === 'cloud_agent' && input.profileId) {
+        await assertProfileOwnership(
+          userId,
+          input.runAsCreator ? undefined : input.organizationId,
+          input.profileId
+        );
       }
-      // Verify user owns the KiloClaw instance and it's not destroyed
-      const [instance] = await db
-        .select({ id: kiloclaw_instances.id })
-        .from(kiloclaw_instances)
-        .where(
-          and(
-            eq(kiloclaw_instances.id, input.kiloclawInstanceId),
-            eq(kiloclaw_instances.user_id, userId),
-            isNull(kiloclaw_instances.destroyed_at)
+      if (input.environmentId != null) {
+        if (!input.githubRepo) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Environment selection requires a GitHub repository',
+          });
+        }
+        await assertEnvironmentOwnershipAndRepository(
+          userId,
+          input.organizationId,
+          input.environmentId,
+          input.githubRepo
+        );
+      }
+      if (input.targetType === 'kiloclaw_chat') {
+        if (!input.kiloclawInstanceId) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'KiloClaw instance is required' });
+        }
+        // Verify user owns the KiloClaw instance and it's not destroyed
+        const [instance] = await db
+          .select({ id: kiloclaw_instances.id })
+          .from(kiloclaw_instances)
+          .where(
+            and(
+              eq(kiloclaw_instances.id, input.kiloclawInstanceId),
+              eq(kiloclaw_instances.user_id, userId),
+              isNull(kiloclaw_instances.destroyed_at)
+            )
           )
-        )
-        .limit(1);
-      if (!instance) {
+          .limit(1);
+        if (!instance) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'KiloClaw instance not found or not accessible',
+          });
+        }
+      }
+
+      // Without a worker the insert below could only be rolled back, so nothing is written.
+      if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
+
+      // Insert into PostgreSQL first - unique constraint is source of truth
+      let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
+      try {
+        const [inserted] = await db
+          .insert(cloud_agent_webhook_triggers)
+          .values({
+            trigger_id: input.triggerId,
+            user_id: input.organizationId ? null : userId,
+            organization_id: input.organizationId ?? null,
+            target_type: input.targetType,
+            cloud_agent_session_id: input.cloudAgentSessionId ?? null,
+            activation_mode: input.activationMode,
+            kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
+            github_repo: input.githubRepo ?? null,
+            is_active: true,
+            profile_id: input.profileId ?? null,
+            cron_expression: input.cronExpression ?? null,
+            cron_timezone: input.cronTimezone ?? 'UTC',
+          })
+          .returning();
+        dbRecord = inserted;
+      } catch (error) {
+        // Unique constraint violation = trigger already exists
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: `Trigger Name "${input.triggerId}" already exists`,
+          });
+        }
+        throw error;
+      }
+
+      // Create in worker (only if DB insert succeeded)
+      // Wrap in try/catch to handle network errors
+      let workerResult: Awaited<ReturnType<typeof createWorkerTrigger>>;
+      try {
+        workerResult = await createWorkerTrigger(
+          input.organizationId ? undefined : userId,
+          input.organizationId,
+          input.triggerId,
+          {
+            targetType: input.targetType,
+            cloudAgentSessionId: input.cloudAgentSessionId,
+            executionUserId: input.runAsCreator ? userId : undefined,
+            kiloclawInstanceId: input.kiloclawInstanceId,
+            githubRepo: input.githubRepo,
+            mode: input.mode,
+            model: input.model,
+            variant: input.variant,
+            sandboxAllocation: input.sandboxAllocation,
+            environmentId: input.environmentId,
+            promptTemplate: input.promptTemplate,
+            profileId: input.profileId,
+            bodySchema: input.bodySchema,
+            autoCommit: input.autoCommit,
+            condenseOnComplete: input.condenseOnComplete,
+            skipIfRunning: input.skipIfRunning,
+            webhookAuth: input.webhookAuth,
+            activationMode: input.activationMode,
+            cronExpression: input.cronExpression,
+            cronTimezone: input.cronTimezone,
+          }
+        );
+      } catch (error) {
+        // Network error or JSON parse error - rollback DB
+        console.error('Worker request failed with exception, rolling back DB', {
+          triggerId: input.triggerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await db
+          .delete(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
         throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'KiloClaw instance not found or not accessible',
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to create trigger - worker unavailable',
         });
       }
-    }
 
-    // Without a worker the insert below could only be rolled back, so nothing is written.
-    if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
-
-    // Insert into PostgreSQL first - unique constraint is source of truth
-    let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
-    try {
-      const [inserted] = await db
-        .insert(cloud_agent_webhook_triggers)
-        .values({
-          trigger_id: input.triggerId,
-          user_id: input.organizationId ? null : userId,
-          organization_id: input.organizationId ?? null,
-          target_type: input.targetType,
-          cloud_agent_session_id: input.cloudAgentSessionId ?? null,
-          activation_mode: input.activationMode,
-          kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
-          github_repo: input.githubRepo ?? null,
-          is_active: true,
-          profile_id: input.profileId ?? null,
-          cron_expression: input.cronExpression ?? null,
-          cron_timezone: input.cronTimezone ?? 'UTC',
-        })
-        .returning();
-      dbRecord = inserted;
-    } catch (error) {
-      // Unique constraint violation = trigger already exists
-      if (isUniqueViolation(error)) {
+      if (!workerResult.success) {
+        // Worker failed to create trigger - rollback DB
+        console.error('Worker failed to create trigger, rolling back DB', {
+          triggerId: input.triggerId,
+          error: workerResult.error,
+          status: workerResult.status,
+        });
+        await db
+          .delete(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
+        if (workerResult.isConflict) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: `Trigger Name "${input.triggerId}" already exists`,
+          });
+        }
         throw new TRPCError({
-          code: 'CONFLICT',
-          message: `Trigger Name "${input.triggerId}" already exists`,
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to create trigger',
         });
       }
-      throw error;
-    }
 
-    // Create in worker (only if DB insert succeeded)
-    // Wrap in try/catch to handle network errors
-    let workerResult: Awaited<ReturnType<typeof createWorkerTrigger>>;
-    try {
-      workerResult = await createWorkerTrigger(
+      // Build inbound URL
+      const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
         input.organizationId,
-        input.triggerId,
-        {
-          targetType: input.targetType,
-          cloudAgentSessionId: input.cloudAgentSessionId,
-          executionUserId: input.runAsCreator ? userId : undefined,
-          kiloclawInstanceId: input.kiloclawInstanceId,
-          githubRepo: input.githubRepo,
-          mode: input.mode,
-          model: input.model,
-          variant: input.variant,
-          sandboxAllocation: input.sandboxAllocation,
-          environmentId: input.environmentId,
-          promptTemplate: input.promptTemplate,
-          profileId: input.profileId,
-          bodySchema: input.bodySchema,
-          autoCommit: input.autoCommit,
-          condenseOnComplete: input.condenseOnComplete,
-          webhookAuth: input.webhookAuth,
-          activationMode: input.activationMode,
-          cronExpression: input.cronExpression,
-          cronTimezone: input.cronTimezone,
-        }
+        input.triggerId
       );
-    } catch (error) {
-      // Network error or JSON parse error - rollback DB
-      console.error('Worker request failed with exception, rolling back DB', {
+
+      return {
+        id: dbRecord.id,
         triggerId: input.triggerId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      await db
-        .delete(cloud_agent_webhook_triggers)
-        .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to create trigger - worker unavailable',
-      });
-    }
-
-    if (!workerResult.success) {
-      // Worker failed to create trigger - rollback DB
-      console.error('Worker failed to create trigger, rolling back DB', {
-        triggerId: input.triggerId,
-        error: workerResult.error,
-        status: workerResult.status,
-      });
-      await db
-        .delete(cloud_agent_webhook_triggers)
-        .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
-      if (workerResult.isConflict) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: `Trigger Name "${input.triggerId}" already exists`,
-        });
-      }
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to create trigger',
-      });
-    }
-
-    // Build inbound URL
-    const inboundUrl = buildInboundUrl(
-      input.organizationId ? undefined : userId,
-      input.organizationId,
-      input.triggerId
-    );
-
-    return {
-      id: dbRecord.id,
-      triggerId: input.triggerId,
-      targetType: input.targetType,
-      activationMode: input.activationMode,
-      githubRepo: input.githubRepo ?? null,
-      isActive: true,
-      createdAt: dbRecord.created_at,
-      inboundUrl,
-    };
-  }),
+        targetType: input.targetType,
+        activationMode: input.activationMode,
+        githubRepo: input.githubRepo ?? null,
+        isActive: true,
+        createdAt: dbRecord.created_at,
+        inboundUrl,
+      };
+    }),
 
   /**
    * Update a trigger's configuration.
    * Worker-first, then DB.
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
-  update: baseProcedure.input(WebhookTriggerUpdateInput).mutation(async ({ ctx, input }) => {
-    const userId = ctx.user.id;
+  update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
+    .input(WebhookTriggerUpdateInput)
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.user.id;
 
-    let actorRole: OrganizationRole | undefined;
-    if (input.organizationId) {
-      actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
-    }
-
-    // Verify ownership via PostgreSQL
-    const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
-
-    let executionUserId: string | null = null;
-    if (input.organizationId) {
-      executionUserId = await getOrganizationTriggerExecutionUserId(
-        input.organizationId,
-        input.triggerId,
-        dbTrigger.id
-      );
-      assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole);
-      if (executionUserId && input.webhookAuth?.secret) {
-        assertCreatorWebhookSecretStrength(input.webhookAuth.secret);
+      let actorRole: OrganizationRole | undefined;
+      if (input.organizationId) {
+        actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
-    }
 
-    const hasConfigurationUpdates = [
-      input.mode,
-      input.model,
-      input.variant,
-      input.sandboxAllocation,
-      input.environmentId,
-      input.promptTemplate,
-      input.profileId,
-      input.bodySchema,
-      input.autoCommit,
-      input.condenseOnComplete,
-      input.webhookAuth,
-      input.cronExpression,
-      input.cronTimezone,
-    ].some(value => value !== undefined);
-    const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
+      // Verify ownership via PostgreSQL
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      assertSkipIfRunningTarget(dbTrigger.target_type, input.skipIfRunning);
 
-    if (dbTrigger.target_type === 'cloud_agent_chat' && !isDeactivationOnly) {
-      if (input.organizationId && !executionUserId) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: triggerChatRequiresCreator });
+      let executionUserId: string | null = null;
+      if (input.organizationId) {
+        executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id
+        );
+        assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole);
+        if (executionUserId && input.webhookAuth?.secret) {
+          assertCreatorWebhookSecretStrength(input.webhookAuth.secret);
+        }
       }
-      if (hasExistingChatWorkspaceSettings(input)) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: existingChatWorkspaceSettingsError });
-      }
-      await assertExistingChatTarget(
-        dbTrigger.cloud_agent_session_id,
-        executionUserId ?? userId,
-        input.organizationId
-      );
-    }
 
-    if (input.sandboxAllocation !== undefined && dbTrigger.target_type === 'kiloclaw_chat') {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Sandbox allocation is not applicable for KiloClaw Chat triggers',
-      });
-    }
-
-    if (input.environmentId != null && dbTrigger.target_type === 'kiloclaw_chat') {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Environment selection is not applicable for KiloClaw Chat triggers',
-      });
-    }
-
-    if (input.sandboxAllocation !== undefined && input.sandboxAllocation !== null) {
-      await assertSandboxAllocationAvailable(
-        ctx.user,
-        input.organizationId,
+      const hasConfigurationUpdates = [
+        input.mode,
+        input.model,
+        input.variant,
         input.sandboxAllocation,
-        dbTrigger.github_repo ?? undefined
-      );
-    }
+        input.environmentId,
+        input.promptTemplate,
+        input.profileId,
+        input.bodySchema,
+        input.autoCommit,
+        input.condenseOnComplete,
+        input.skipIfRunning,
+        input.webhookAuth,
+        input.cronExpression,
+        input.cronTimezone,
+      ].some(value => value !== undefined);
+      const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
 
-    if (
-      input.bodySchema != null &&
-      (dbTrigger.target_type === 'kiloclaw_chat' || dbTrigger.activation_mode !== 'webhook')
-    ) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Body validation is only available for Cloud Agent webhooks',
-      });
-    }
+      if (dbTrigger.target_type === 'cloud_agent_chat' && !isDeactivationOnly) {
+        if (input.organizationId && !executionUserId) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: triggerChatRequiresCreator });
+        }
+        if (hasExistingChatWorkspaceSettings(input)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: existingChatWorkspaceSettingsError });
+        }
+        await assertExistingChatTarget(
+          dbTrigger.cloud_agent_session_id,
+          executionUserId ?? userId,
+          input.organizationId
+        );
+      }
 
-    // Validate profile ownership if profileId provided
-    if (input.profileId) {
-      await assertProfileOwnership(
-        executionUserId ?? userId,
-        executionUserId ? undefined : input.organizationId,
-        input.profileId
-      );
-    }
-
-    if (input.environmentId != null) {
-      if (!dbTrigger.github_repo) {
+      if (input.sandboxAllocation !== undefined && dbTrigger.target_type === 'kiloclaw_chat') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'Environment selection requires a GitHub repository',
+          message: 'Sandbox allocation is not applicable for KiloClaw Chat triggers',
         });
       }
-      await assertEnvironmentOwnershipAndRepository(
-        userId,
-        input.organizationId,
-        input.environmentId,
-        dbTrigger.github_repo
-      );
-    }
 
-    if (!hasConfigurationUpdates && input.isActive === undefined) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'No updates provided',
-      });
-    }
-
-    // Build update payload
-    // Use null to explicitly clear fields, undefined to leave unchanged
-    // Cron fields only apply to scheduled triggers — ignore for webhook triggers
-    const isScheduledTrigger = dbTrigger.activation_mode === 'scheduled';
-    const updatePayload: Parameters<typeof updateWorkerTrigger>[3] = {
-      mode: input.mode,
-      model: input.model,
-      variant: input.variant,
-      sandboxAllocation: input.sandboxAllocation,
-      environmentId: input.environmentId,
-      promptTemplate: input.promptTemplate,
-      isActive: input.isActive,
-      profileId: input.profileId,
-      bodySchema: input.bodySchema,
-      autoCommit: input.autoCommit,
-      condenseOnComplete: input.condenseOnComplete,
-      webhookAuth: input.webhookAuth,
-      cronExpression: isScheduledTrigger ? input.cronExpression : undefined,
-      cronTimezone: isScheduledTrigger ? input.cronTimezone : undefined,
-    };
-
-    // Update in worker
-    const workerResult = await updateWorkerTrigger(
-      input.organizationId ? undefined : userId,
-      input.organizationId,
-      input.triggerId,
-      updatePayload
-    );
-
-    if (!workerResult.success) {
-      if (workerResult.isNotFound) {
-        // Worker doesn't have this trigger - clean up DB and return NOT_FOUND
-        await cleanupOrphanDbRecord(dbTrigger.id, input.triggerId);
+      if (input.environmentId != null && dbTrigger.target_type === 'kiloclaw_chat') {
         throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Trigger not found',
+          code: 'BAD_REQUEST',
+          message: 'Environment selection is not applicable for KiloClaw Chat triggers',
         });
+      }
+
+      if (input.sandboxAllocation !== undefined && input.sandboxAllocation !== null) {
+        await assertSandboxAllocationAvailable(
+          ctx.user,
+          input.organizationId,
+          input.sandboxAllocation,
+          dbTrigger.github_repo ?? undefined
+        );
+      }
+
+      if (
+        input.bodySchema != null &&
+        (dbTrigger.target_type === 'kiloclaw_chat' || dbTrigger.activation_mode !== 'webhook')
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Body validation is only available for Cloud Agent webhooks',
+        });
+      }
+
+      // Validate profile ownership if profileId provided
+      if (input.profileId) {
+        await assertProfileOwnership(
+          executionUserId ?? userId,
+          executionUserId ? undefined : input.organizationId,
+          input.profileId
+        );
+      }
+
+      if (input.environmentId != null) {
+        if (!dbTrigger.github_repo) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Environment selection requires a GitHub repository',
+          });
+        }
+        await assertEnvironmentOwnershipAndRepository(
+          userId,
+          input.organizationId,
+          input.environmentId,
+          dbTrigger.github_repo
+        );
+      }
+
+      if (!hasConfigurationUpdates && input.isActive === undefined) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'No updates provided',
+        });
+      }
+
+      // Build update payload
+      // Use null to explicitly clear fields, undefined to leave unchanged
+      // Cron fields only apply to scheduled triggers — ignore for webhook triggers
+      const isScheduledTrigger = dbTrigger.activation_mode === 'scheduled';
+      const updatePayload: Parameters<typeof updateWorkerTrigger>[3] = {
+        mode: input.mode,
+        model: input.model,
+        variant: input.variant,
+        sandboxAllocation: input.sandboxAllocation,
+        environmentId: input.environmentId,
+        promptTemplate: input.promptTemplate,
+        isActive: input.isActive,
+        profileId: input.profileId,
+        bodySchema: input.bodySchema,
+        autoCommit: input.autoCommit,
+        condenseOnComplete: input.condenseOnComplete,
+        skipIfRunning: input.skipIfRunning,
+        webhookAuth: input.webhookAuth,
+        cronExpression: isScheduledTrigger ? input.cronExpression : undefined,
+        cronTimezone: isScheduledTrigger ? input.cronTimezone : undefined,
+      };
+
+      // Update in worker
+      const workerResult = await updateWorkerTrigger(
+        input.organizationId ? undefined : userId,
+        input.organizationId,
+        input.triggerId,
+        updatePayload
+      );
+
+      if (!workerResult.success) {
+        if (workerResult.isNotFound) {
+          // Worker doesn't have this trigger - clean up DB and return NOT_FOUND
+          await cleanupOrphanDbRecord(dbTrigger.id, input.triggerId);
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Trigger not found',
+          });
+        }
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to update trigger',
+        });
+      }
+
+      // Update PostgreSQL (isActive/profileId/updatedAt)
+      await db
+        .update(cloud_agent_webhook_triggers)
+        .set({
+          ...(input.isActive !== undefined ? { is_active: input.isActive } : {}),
+          ...(input.profileId !== undefined ? { profile_id: input.profileId } : {}),
+          ...(isScheduledTrigger && input.cronExpression !== undefined
+            ? { cron_expression: input.cronExpression }
+            : {}),
+          ...(isScheduledTrigger && input.cronTimezone !== undefined
+            ? { cron_timezone: input.cronTimezone }
+            : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .where(eq(cloud_agent_webhook_triggers.id, dbTrigger.id));
+
+      if (input.organizationId && executionUserId && executionUserId !== userId) {
+        await createAuditLog({
+          action: 'organization.webhook_trigger.update',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          details: { id: 'webhookTrigger.updated', trigger: input.triggerId },
+          message: `Updated organization webhook trigger "${input.triggerId}", which runs as another member`,
+          organization_id: input.organizationId,
+        });
+      }
+
+      // Build inbound URL
+      const inboundUrl = buildInboundUrl(
+        input.organizationId ? undefined : userId,
+        input.organizationId,
+        input.triggerId
+      );
+
+      return {
+        ...workerResult.config,
+        inboundUrl,
+      };
+    }),
+
+  invoke: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
+    .input(WebhookTriggerInvokeInput)
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.user.id;
+
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
+      }
+
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id
+        );
+        assertCanRunAsExecutionUser(executionUserId, userId);
+      }
+
+      // Nothing is sent without a worker, so this is not the ambiguous "unable to confirm" failure.
+      if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
+
+      const result = await invokeWorkerScheduledTrigger(
+        input.organizationId ? undefined : userId,
+        input.organizationId,
+        input.triggerId
+      );
+
+      if (result.success) {
+        return { requestId: result.requestId };
+      }
+
+      if (result.status === 404) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
+      }
+      if (result.status === 400) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Trigger is not scheduled' });
+      }
+      if (result.runInProgress) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'A previous run is still in progress',
+        });
+      }
+      if (result.status === 409) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Trigger is inactive' });
+      }
+      if (result.status === 429) {
+        throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Invocation limit reached' });
       }
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to update trigger',
+        message: 'Unable to confirm invocation. Check captured requests before trying again.',
       });
-    }
-
-    // Update PostgreSQL (isActive/profileId/updatedAt)
-    await db
-      .update(cloud_agent_webhook_triggers)
-      .set({
-        ...(input.isActive !== undefined ? { is_active: input.isActive } : {}),
-        ...(input.profileId !== undefined ? { profile_id: input.profileId } : {}),
-        ...(isScheduledTrigger && input.cronExpression !== undefined
-          ? { cron_expression: input.cronExpression }
-          : {}),
-        ...(isScheduledTrigger && input.cronTimezone !== undefined
-          ? { cron_timezone: input.cronTimezone }
-          : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .where(eq(cloud_agent_webhook_triggers.id, dbTrigger.id));
-
-    if (input.organizationId && executionUserId && executionUserId !== userId) {
-      await createAuditLog({
-        action: 'organization.webhook_trigger.update',
-        actor_email: ctx.user.google_user_email,
-        actor_id: ctx.user.id,
-        actor_name: ctx.user.google_user_name,
-        details: { id: 'webhookTrigger.updated', trigger: input.triggerId },
-        message: `Updated organization webhook trigger "${input.triggerId}", which runs as another member`,
-        organization_id: input.organizationId,
-      });
-    }
-
-    // Build inbound URL
-    const inboundUrl = buildInboundUrl(
-      input.organizationId ? undefined : userId,
-      input.organizationId,
-      input.triggerId
-    );
-
-    return {
-      ...workerResult.config,
-      inboundUrl,
-    };
-  }),
-
-  invoke: baseProcedure.input(WebhookTriggerInvokeInput).mutation(async ({ ctx, input }) => {
-    const userId = ctx.user.id;
-
-    if (input.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
-    }
-
-    const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
-
-    if (input.organizationId) {
-      const executionUserId = await getOrganizationTriggerExecutionUserId(
-        input.organizationId,
-        input.triggerId,
-        dbTrigger.id
-      );
-      assertCanRunAsExecutionUser(executionUserId, userId);
-    }
-
-    // Nothing is sent without a worker, so this is not the ambiguous "unable to confirm" failure.
-    if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
-
-    const result = await invokeWorkerScheduledTrigger(
-      input.organizationId ? undefined : userId,
-      input.organizationId,
-      input.triggerId
-    );
-
-    if (result.success) {
-      return { requestId: result.requestId };
-    }
-
-    if (result.status === 404) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
-    }
-    if (result.status === 400) {
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Trigger is not scheduled' });
-    }
-    if (result.status === 409) {
-      throw new TRPCError({ code: 'CONFLICT', message: 'Trigger is inactive' });
-    }
-    if (result.status === 429) {
-      throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Invocation limit reached' });
-    }
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Unable to confirm invocation. Check captured requests before trying again.',
-    });
-  }),
+    }),
 
   /**
    * Delete a trigger.
    * Worker-first, then DB.
    */
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(
       z.object({
         triggerId: triggerIdSchema,
@@ -1425,6 +1489,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     }),
 
   listRequests: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
       z.object({
         triggerId: triggerIdSchema,

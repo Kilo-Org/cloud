@@ -206,7 +206,7 @@ export type OpenAiChatGptDatabase = DrizzleConnection;
  * Reads the raw connection row. `options.forUpdate` takes a `SELECT ... FOR
  * UPDATE` row lock, used inside a transaction so a concurrent refresh in
  * another process cannot interleave. `is_enabled` is read with the payload: a
- * person can disable the row through the ordinary BYOK toggle without touching
+ * person can disable the row through the connection card's switch without touching
  * the stored status, so the payload alone cannot decide eligibility.
  * `options.onlyWithUsageLimit` matches only a row that records a usage limit, so
  * a locking read of a row without one takes no lock.
@@ -279,7 +279,7 @@ function connectionWriteColumns(
  * The stored payload alone, without the row's `is_enabled`. The status and
  * reconnect-message path reads it: a disabled row must still report the stored
  * status. Routing must use `readOpenAiChatGptStoredConnection` instead, because
- * the ordinary BYOK toggle can disable the row without rewriting the payload.
+ * the connection card's switch can disable the row without rewriting the payload.
  *
  * A missing row and a payload that does not decrypt both read as null, so the
  * absent row and the unreadable credential are deliberately indistinguishable.
@@ -310,7 +310,7 @@ export type OpenAiChatGptRecordedUsageLimit = {
 
 /**
  * The stored payload with the row's enabled flag. A person can disable the row
- * through the ordinary BYOK toggle, and the payload keeps saying `connected`
+ * through the connection card's switch, and the payload keeps saying `connected`
  * because the toggle does not rewrite it. Routing uses
  * `readOpenAiChatGptStoredConnection`, which returns a KMS failure as a value
  * instead of throwing `CredentialKmsError`. The status router deliberately keeps using
@@ -338,16 +338,29 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
 };
 
 /**
- * The owner's enabled connection for routing, read from the replica like
- * `getOpenAiChatGptStoredConnection`. A disabled row reads as null without being decrypted. A
- * payload the KMS service did not open is returned as `unreadable` instead of thrown: routing
+ * The owner's row exists but is disabled: turned off by a person, or disabled after OpenAI
+ * rejected its tokens. It is never decrypted, so the two are not told apart.
+ */
+export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
+
+/**
+ * The owner's connection for routing, read from the replica like
+ * `getOpenAiChatGptStoredConnection`. A missing row reads as null. A disabled row reads as
+ * `disabled` without being decrypted, so routing can tell a turned-off connection from none.
+ * A payload the KMS service did not open is returned as `unreadable` instead of thrown: routing
  * must then fail the request rather than serve it on another billing path.
  */
 export async function readOpenAiChatGptStoredConnection(
   owner: OpenAiChatGptOwner
-): Promise<OpenAiChatGptStoredConnection | OpenAiChatGptStoredConnectionUnreadable | null> {
+): Promise<
+  | OpenAiChatGptStoredConnection
+  | OpenAiChatGptStoredConnectionUnreadable
+  | OpenAiChatGptStoredConnectionDisabled
+  | null
+> {
   const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-  if (!row?.is_enabled) return null;
+  if (!row) return null;
+  if (!row.is_enabled) return { kind: 'disabled' };
   const read = await readOpenAiChatGptConnection(row);
   if (read.kind === 'unreadable') {
     return { kind: 'unreadable', causeName: causeNameOf(read.cause), createdBy: row.created_by };
@@ -450,6 +463,44 @@ export async function saveOpenAiChatGptConnection(
 
 export async function clearOpenAiChatGptConnection(owner: OpenAiChatGptOwner): Promise<void> {
   await db.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+}
+
+export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
+
+/**
+ * Turns the owner's connection on or off without removing it. A disabled row
+ * keeps its credential and connector, and routing skips it until it is turned
+ * back on.
+ *
+ * Turning a row on requires a connected payload, checked under the row lock: a
+ * terminal failure also disables the row, and re-enabling it would route
+ * requests to a credential OpenAI already rejected. Turning a row off needs no
+ * check, so it never waits on the KMS service.
+ */
+export async function setOpenAiChatGptConnectionEnabled(
+  owner: OpenAiChatGptOwner,
+  enabled: boolean
+): Promise<SetOpenAiChatGptConnectionEnabledResult> {
+  if (!enabled) {
+    const rows = await db
+      .update(openai_chatgpt_connections)
+      .set({ is_enabled: false })
+      .where(openAiChatGptOwnerWhere(owner))
+      .returning({ id: openai_chatgpt_connections.id });
+    return rows.length > 0 ? 'updated' : 'no_connection';
+  }
+
+  return await db.transaction(async tx => {
+    const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
+    if (!row) return 'no_connection';
+    const connection = await decryptOpenAiChatGptConnection(row);
+    if (connection?.status !== 'connected') return 'not_connected';
+    await tx
+      .update(openai_chatgpt_connections)
+      .set({ is_enabled: true })
+      .where(openAiChatGptOwnerWhere(owner));
+    return 'updated';
+  });
 }
 
 /**

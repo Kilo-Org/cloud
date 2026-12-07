@@ -24,10 +24,13 @@ on:
           - kilo-code-review-worker
           - kilo-mcp
           - kilo-ops
+          - kiloclaw # Only versions that preserve the serving instance image can be pinned.
           - kiloclaw-billing
           - kiloclaw-inbound-email
           - latency-ingest
           - model-eval-ingest
+          - models-health-check
+          - web-health-check
           - notifications
           - nteract-pages-outputs
           - o11y

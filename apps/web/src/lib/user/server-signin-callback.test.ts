@@ -19,6 +19,33 @@ jest.mock('next/headers', () => ({
     getAll: () => [...cookieStore.values()],
   }),
 }));
+// Stand in for browser admission while the callbacks exercise link ownership and policy.
+let mockCredentialSession: { id: string; claims: Partial<JWT> } | null = null;
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(async () => {
+      if (!cookieStore.has('next-auth.session-token') || mockCredentialSession === null) {
+        return { user: null };
+      }
+      const { id, claims } = mockCredentialSession;
+      const user = await findUserById(id);
+      if (!user || user.web_session_pepper !== (claims.webSessionPepper ?? null)) {
+        return { user: null };
+      }
+      return {
+        user,
+        credential: 'session',
+        browserSessionFamily: 'nextauth',
+        webSessionId: claims.webSessionId,
+        webSessionPepper: claims.webSessionPepper,
+      };
+    }),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/constants') as object),
   allow_fake_login: true,
@@ -115,6 +142,7 @@ function setValidTurnstileCookie() {
 
 /** Signs in the request as `userId` with a real NextAuth session cookie. */
 async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
+  mockCredentialSession = { id: userId, claims };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
@@ -173,9 +201,13 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 // address arrives in the forwarded header, and no platform label rewrites it.
 const originalEnv = process.env;
 beforeEach(() => {
+  mockCredentialSession = null;
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
+  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
+  // The deployment still serves UTS, so the account-import receipts are recorded as before.
+  delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
   process.env = originalEnv;

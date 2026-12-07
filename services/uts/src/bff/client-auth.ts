@@ -1,16 +1,12 @@
 import {
   BrowserRecoveryBindingSchema,
   type BrowserRecoveryBinding,
-  KILO_BRIDGE_KID_PREFIX,
-  KILO_LEGACY_SESSION_MAX_LIFETIME_SECONDS,
-  KILO_LEGACY_SESSION_TOKEN_TYP,
   KILO_WEB_ASSERTION_MAX_LIFETIME_SECONDS,
   KILO_WEB_CLIENT_ID,
   KILO_WEB_KID_PREFIX,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   encodeBase64Url,
-  KiloBridgeJwksSchema,
   KiloWebClientJwksSchema,
   UTS_CLIENT_ASSERTION_TYPE,
 } from '@kilocode/uts-contracts';
@@ -28,10 +24,7 @@ import { sha256 } from '../token/credentials';
  * or two keys, so a rotation has no gap). The assertion's `iss` and `sub` are `kilo-web`, its
  * `aud` is the exact URL of the endpoint called and nothing else, it lives at most 300 seconds,
  * and the statement it authorizes records its `jti` under the key's RFC 7638 thumbprint, so it is
- * accepted once. The legacy bridge's subject token, which vouches for a legacy session of any app
- * user, is a JWT with its own `typ` under a key of its own (`KILO_WEB_BRIDGE_JWKS`, kid prefix
- * `kilo-bridge-`), never a client key: a JWT of one kind is never accepted as the other, and the
- * bridge serves nothing while its key set shares a key with the client's.
+ * accepted once.
  */
 
 /** Clock skew the checks allow, as the verifier library does (design 7). */
@@ -44,10 +37,10 @@ type ClientKey = { key: CryptoKey; jkt: Uint8Array };
 export type ClientKeys = ReadonlyMap<string, ClientKey>;
 
 /**
- * `unconfigured`: the var is not set, so `kilo-web` (or the legacy bridge) is not served.
+ * `unconfigured`: the var is not set, so `kilo-web` is not served.
  * `misconfigured`: the var is set but is not one or two well-formed keys whose `kid` is the
- * expected prefix and the key's thumbprint, or a bridge key is also a client key; nothing is
- * served either, and the failure is logged. Both answer 503, never 500.
+ * expected prefix and the key's thumbprint; nothing is served either, and the failure is logged.
+ * Both answer 503, never 500.
  */
 export type WebClientKeys =
   | { status: 'unconfigured' }
@@ -57,30 +50,24 @@ export type WebClientKeys =
 type ParsedKeys = { raw: string; keys: Promise<WebClientKeys> } | null;
 /** The keys of the last value of each var this isolate parsed: one value per Worker version. */
 let parsedClient: ParsedKeys = null;
-let parsedBridge: ParsedKeys = null;
 
-async function parseKeys(
-  raw: string,
-  schema: typeof KiloWebClientJwksSchema | typeof KiloBridgeJwksSchema,
-  kidPrefix: string,
-  logPrefix: string
-): Promise<WebClientKeys> {
+async function parseKeys(raw: string): Promise<WebClientKeys> {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
     value = null;
   }
-  const jwks = schema.safeParse(value);
+  const jwks = KiloWebClientJwksSchema.safeParse(value);
   if (!jwks.success) {
-    console.error(JSON.stringify({ event: `${logPrefix}.jwks_invalid` }));
+    console.error(JSON.stringify({ event: 'uts.kilo_web.jwks_invalid' }));
     return { status: 'misconfigured' };
   }
   const keys = new Map<string, ClientKey>();
   for (const jwk of jwks.data.keys) {
     const thumbprint = await calculateJwkThumbprint({ kty: jwk.kty, crv: jwk.crv, x: jwk.x });
-    if (jwk.kid !== `${kidPrefix}${thumbprint}`) {
-      console.error(JSON.stringify({ event: `${logPrefix}.kid_mismatch`, kid: jwk.kid }));
+    if (jwk.kid !== `${KILO_WEB_KID_PREFIX}${thumbprint}`) {
+      console.error(JSON.stringify({ event: 'uts.kilo_web.kid_mismatch', kid: jwk.kid }));
       return { status: 'misconfigured' };
     }
     const key = await importJWK(jwk, 'EdDSA');
@@ -99,41 +86,10 @@ export async function webClientKeys(
   if (parsedClient === null || parsedClient.raw !== raw) {
     parsedClient = {
       raw,
-      keys: parseKeys(raw, KiloWebClientJwksSchema, KILO_WEB_KID_PREFIX, 'uts.kilo_web'),
+      keys: parseKeys(raw),
     };
   }
   return await parsedClient.keys;
-}
-
-/**
- * The legacy bridge's public keys (`KILO_WEB_BRIDGE_JWKS`). A bridge key that is also a
- * `KILO_WEB_CLIENT_JWKS` key (the same thumbprint under another kid) makes the set
- * `misconfigured`, logged as `uts.legacy_bridge.key_reused`.
- */
-export async function legacyBridgeKeys(
-  env: Pick<Env, 'KILO_WEB_BRIDGE_JWKS' | 'KILO_WEB_CLIENT_JWKS'>
-): Promise<WebClientKeys> {
-  const raw = env.KILO_WEB_BRIDGE_JWKS;
-  if (raw === undefined || raw === '') return { status: 'unconfigured' };
-  if (parsedBridge === null || parsedBridge.raw !== raw) {
-    parsedBridge = {
-      raw,
-      keys: parseKeys(raw, KiloBridgeJwksSchema, KILO_BRIDGE_KID_PREFIX, 'uts.legacy_bridge'),
-    };
-  }
-  const bridge = await parsedBridge.keys;
-  const client = await webClientKeys(env);
-  if (bridge.status !== 'ready' || client.status !== 'ready') return bridge;
-  const clientKeys = new Set(
-    [...client.keys.values()].map(key => Buffer.from(key.jkt).toString('base64url'))
-  );
-  for (const key of bridge.keys.values()) {
-    if (clientKeys.has(Buffer.from(key.jkt).toString('base64url'))) {
-      console.error(JSON.stringify({ event: 'uts.legacy_bridge.key_reused' }));
-      return { status: 'misconfigured' };
-    }
-  }
-  return bridge;
 }
 
 /** A verified JWT's single-use id: the statement records `jti` under `jkt` until `expiresAt`. */
@@ -315,67 +271,4 @@ export async function verifyBrowserRecoveryRequest(
  * redeem it, and a different signed request cannot supply a different fence for this code. */
 export async function browserRecoveryCodeChallenge(request: string) {
   return encodeBase64Url(await sha256(`kilo-web-recovery-code:v1\0${request}`));
-}
-
-/** What the web app vouches for in a legacy bridge subject token, checked and typed. */
-export type LegacySessionClaims = {
-  /** The existing app user id, which is the imported account's id. */
-  subject: string;
-  /** The legacy session's sign-in time, in seconds. */
-  authTime: number;
-  /** The WorkOS ids web verified server-side, before UTS checks them against its authority. */
-  sso: { connection: string; organization: string | null } | null;
-  use: JtiUse;
-};
-
-const LegacyClaimsSchema = z
-  .looseObject({
-    iss: z.literal(KILO_WEB_CLIENT_ID),
-    sub: z.string().min(1).max(255),
-    iat: Seconds,
-    exp: Seconds,
-    jti: JtiSchema,
-    auth_time: Seconds,
-    sso_connection: z.string().min(1).max(255).optional(),
-    sso_organization: z.string().min(1).max(255).optional(),
-  })
-  .refine(
-    claims => claims.sso_organization === undefined || claims.sso_connection !== undefined,
-    'sso_organization comes with sso_connection'
-  );
-
-/**
- * Verifies the legacy bridge's subject token: `typ` `kilo-legacy-session+jwt`, signed by a
- * legacy bridge key (`legacyBridgeKeys`), `aud` the token endpoint, at most 60 seconds long, with
- * the app user id in `sub` and a legacy sign-in time not in the future. Null for any failure.
- */
-export async function verifyLegacySessionToken(
-  token: string,
-  keys: ClientKeys,
-  audience: string,
-  nowSeconds: number
-): Promise<LegacySessionClaims | null> {
-  const verified = await verifyJwt(token, keys, KILO_LEGACY_SESSION_TOKEN_TYP, nowSeconds);
-  if (verified === null) return null;
-  const claims = LegacyClaimsSchema.safeParse(verified.claims);
-  if (
-    !claims.success ||
-    !z.literal(audience).safeParse(claims.data.aud).success ||
-    !lifetimeOk(
-      claims.data.iat,
-      claims.data.exp,
-      KILO_LEGACY_SESSION_MAX_LIFETIME_SECONDS,
-      nowSeconds
-    ) ||
-    claims.data.auth_time > nowSeconds + CLIENT_ASSERTION_SKEW_SECONDS
-  ) {
-    return null;
-  }
-  const { sso_connection: connection, sso_organization: organization } = claims.data;
-  return {
-    subject: claims.data.sub,
-    authTime: claims.data.auth_time,
-    sso: connection === undefined ? null : { connection, organization: organization ?? null },
-    use: jtiUse(verified, claims.data.jti),
-  };
 }

@@ -44,34 +44,23 @@
     // The bearer families the user routes accept. `legacy-and-uts` keeps every
     // legacy assertion admitted and adds UTS access tokens for the dispatch and
     // download routes (src/uts-route.ts). The feed binding below verifies them.
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
-    // Where every runtime secret read goes: `secrets-store` (the Worker secrets set with
-    // `wrangler secret put`) or `sts` (the bundle over the `STS` binding). An absent value means
-    // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
-    // the legacy binding.
-    "SECRETS_SOURCE": "sts",
-    // When using the legacy source, compare each admitted export read against the STS bundle
-    // once per isolate and secret. Only `true` enables comparison; it never changes the response.
-    "SECRETS_COMPARE_ENABLED": "true",
     // Inbound dispatch/download accept the shared key or an STS service token
     // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
-    // independent export owner assertion. Unset the three values to return to the shared key
-    // (rollback).
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // independent export owner assertion. Production requires the STS token whatever this says
+    // (src/index.ts), and the Web app's USER_DATA_EXPORT_SENDER_AUTH is STS-only in production
+    // too. A shared-key rollback must restore the INTERNAL_API_SECRET grant in
+    // services/sts/policy/user-data-export.yaml and deploy it first, then change both deployments.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the `/api/internal/user-data-exports/ready`
-    // callback sends `INTERNAL_API_SECRET` as `x-internal-api-key`. `"sts"` sends a
-    // `web:user-data-exports.ready` STS service token over the `STS` binding instead; set it only
-    // once STS grants the scope and the route accepts STS.
-    // Removing it is the rollback.
   },
   "services": [
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS
     // authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // user-data-export.yaml grants INTERNAL_API_SECRET, NEXTAUTH_SECRET and the R2 key pair. The
-    // bundle is not read while SECRETS_SOURCE is `secrets-store`; the ready-notification token is
-    // minted over this binding whenever WEB_INTERNAL_AUTH is `sts`.
+    // user-data-export.yaml grants NEXTAUTH_SECRET and the R2 key pair. The production
+    // ready-notification token is minted over this binding. Production reads every secret over
+    // this binding: a shared-key rollback must restore the revoked INTERNAL_API_SECRET grant in
+    // that policy and deploy it first.
     {
       "binding": "STS",
       "service": "sts",

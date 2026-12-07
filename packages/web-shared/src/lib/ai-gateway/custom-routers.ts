@@ -60,10 +60,12 @@ export async function findCustomRouter(
 
 /** The custom routers a request context can use (ADR 0005). */
 export async function listUsableCustomRouters(params: {
-  userId: string;
+  /** Null for a principal that is not a person, such as an organization bot key. */
+  userId: string | null;
   organizationId: string | null;
 }): Promise<CustomRouterDefinition[]> {
-  const owners: CustomRouterOwner[] = [{ type: 'user', id: params.userId }];
+  const owners: CustomRouterOwner[] = [];
+  if (params.userId !== null) owners.push({ type: 'user', id: params.userId });
   if (params.organizationId) owners.push({ type: 'org', id: params.organizationId });
   return listCustomRouters(owners);
 }

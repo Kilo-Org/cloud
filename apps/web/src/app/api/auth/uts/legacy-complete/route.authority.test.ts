@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import type { NextAuthOptions } from 'next-auth';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import type {
@@ -23,6 +24,7 @@ import {
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   readBrowserAuthority,
   readBrowserContinuation,
@@ -31,7 +33,14 @@ import {
   releaseBrowserAuthority,
   reserveBrowserAuthority,
   publishBrowserAuthority,
+  replaceOAuthStartWithVerification,
+  storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  legacyOAuthAttemptOptions,
+  parkLegacyBrowserVerification,
+  withLegacyBrowserAttempt,
+} from '@/lib/auth/legacy-browser-attempt';
 
 jest.mock('@/lib/auth/uts-account-import', () => ({
   discardUtsAuthHandoff: jest.fn(),
@@ -74,7 +83,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: jest.fn(),
   endBrowserSession: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin'),
+  servesUtsBrowserSignIn: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   hasBrowserBinding: (header: string | null) => header?.includes('binding-marker=') ?? false,
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
@@ -83,6 +97,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   consumeBrowserContinuation: jest.fn(),
   publishBrowserAuthority: jest.fn(),
   releaseBrowserAuthority: jest.fn(),
+  replaceOAuthStartWithVerification: jest.fn(),
+  storeBrowserContinuation: jest.fn(),
 }));
 
 const origin = 'https://app.example.test';
@@ -153,9 +169,20 @@ function complete(header = cookie, sourceOrigin = origin) {
   );
 }
 
+const switchEnvironment = process.env.UTS_BROWSER_SESSIONS;
+
+afterEach(() => {
+  if (switchEnvironment === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = switchEnvironment;
+});
+
 beforeEach(() => {
   jest.resetAllMocks();
-  jest.mocked(browserSessionSetup).mockReturnValue(setup);
+  jest
+    .mocked(browserSessionSetup)
+    .mockImplementation((_runtime, _fetch, mode) =>
+      mode === 'existing' || process.env.UTS_BROWSER_SESSIONS === 'on' ? setup : null
+    );
   jest.mocked(getImpactTrackingContextFromAuthFlow).mockResolvedValue({
     affiliateTrackingId: null,
     trackingContext: {},
@@ -173,7 +200,35 @@ beforeEach(() => {
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
   jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: false });
   jest.mocked(publishBrowserAuthority).mockResolvedValue(publishedCookies);
+  jest
+    .mocked(servesUtsBrowserSignIn)
+    .mockImplementation(() => process.env.UTS_BROWSER_SESSIONS === 'on');
 });
+
+test.each([
+  ['uts-rollout-refused', true, 200],
+  ['uts-rollout-refused', false, 200],
+  ['end-operation-hash', true, 409],
+  ['end-operation-hash', false, 200],
+  ['account-deleted', true, 409],
+] as const)(
+  'scoped fallback proof on an ended binding (%s, UTS serves the browser: %s)',
+  async (marker, utsServes, status) => {
+    process.env.UTS_BROWSER_SESSIONS = utsServes ? 'on' : 'off';
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'ended',
+      authority: { ...authority, state: 'ended', last_end_hash: marker },
+    });
+    const fallbackProof = { ...proof, facts: { ...proof.facts, scopedReauth: true } };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(fallbackProof);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(fallbackProof);
+    const response = await complete();
+    expect(response.status).toBe(status);
+    expect(response.headers.getSetCookie()).toEqual(status === 200 ? publishedCookies : []);
+    expect(publishBrowserAuthority).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    expect(endBrowserSession).not.toHaveBeenCalled();
+  }
+);
 
 test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
   'discards a scoped proof handoff after %s',
@@ -273,9 +328,12 @@ test.each([true, false])(
       ...chatGptProof,
       facts: { ...chatGptProof.facts, utsImportHandoffId: handoffId },
     });
-    jest
-      .mocked(getBrowserSessionState)
-      .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z' });
+    jest.mocked(getBrowserSessionState).mockResolvedValue({
+      status: 'signed_in',
+      family: 'uts',
+      expires: '2099-01-01T00:00:00Z',
+      isNewUser: false,
+    });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: matches ? account : { ...account, id: 'different-fixture' },
       browserSessionFamily: 'uts',
@@ -316,6 +374,51 @@ test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
   }
 );
 
+test('a parked guided proof is refused, not settled as a sign-in, once the move is paused', async () => {
+  const prior = process.env.UTS_BROWSER_SESSIONS;
+  process.env.UTS_BROWSER_SESSIONS = 'off';
+  try {
+    const guided = {
+      ...proof,
+      facts: { ...proof.facts, returnPath: '/users/move-account', guidedProof: true },
+    };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(guided);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(guided);
+    const response = await complete();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'fresh_sign_in_required' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = prior;
+  }
+});
+
+test('a parked signup proof is refused, not settled, after the flow is gone', async () => {
+  const signupProof = {
+    ...proof,
+    user_id: null,
+    facts: {
+      ...proof.facts,
+      signup: true,
+      returnPath: '/users/after-sign-in?signup=true&callbackPath=%2Fprofile',
+    },
+  };
+  jest.mocked(readBrowserContinuation).mockResolvedValue(signupProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(signupProof);
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(null);
+
+  const response = await complete();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: 'fresh_sign_in_required' });
+  expect(response.headers.getSetCookie()).toEqual([]);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
 test('post-publication audit and posture errors cannot discard the committed cookies', async () => {
   jest.mocked(recordAuthEvent).mockRejectedValue(new Error('fixture audit outage'));
   jest.mocked(scheduleNewSignInCheck).mockRejectedValue(new Error('fixture notice outage'));
@@ -355,9 +458,11 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
 
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'pending' });
   jest.mocked(ownsBrowserReservation).mockReturnValue(true);
-  jest
-    .mocked(endBrowserSession)
-    .mockResolvedValueOnce({ kind: 'ended', setCookies: ['unscoped-must-not-forward'] });
+  jest.mocked(endBrowserSession).mockResolvedValueOnce({
+    kind: 'ended',
+    setCookies: ['unscoped-must-not-forward'],
+    othersEnded: true,
+  });
   const retried = await complete(`${cookie}; __Host-kilo-web-session=fixture`);
   expect(retried.status).toBe(200);
   expect(retried.headers.getSetCookie()).toEqual(publishedCookies);
@@ -381,6 +486,7 @@ test.each([true, false])(
       status: 'signed_in',
       family: 'uts',
       expires: '2099-01-01T00:00:00.000Z',
+      isNewUser: false,
     });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: same ? account : { ...account, id: 'other-account-fixture' },
@@ -459,3 +565,143 @@ test('rollback requires a fresh ended-generation proof and never adopts an older
   expect(getBrowserSessionState).not.toHaveBeenCalled();
   expect(endBrowserSession).not.toHaveBeenCalled();
 });
+
+// A browser whose UTS session was ended (`/api/auth/uts/end`) keeps an ended generation without
+// the rollout marker. Where the ramp keeps it on NextAuth, its provider sign-in is a scoped
+// reauth: the start, the parked callback and the completion must all accept it.
+test.each([
+  [false, 200],
+  [true, 409],
+] as const)(
+  'a reauth from an ended generation runs start, callback park and completion (UTS serves: %s)',
+  async (utsServes, status) => {
+    const ended = {
+      ...authority,
+      state: 'ended',
+      last_end_hash: 'end-operation-hash',
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
+    } as BrowserAuthority;
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+    process.env.UTS_BROWSER_SESSIONS = utsServes ? 'on' : 'off';
+    const store = new Map<string, BrowserContinuation>();
+    jest
+      .mocked(storeBrowserContinuation)
+      .mockImplementation(async (key, original, init, lifetime = 120) => {
+        store.set(key, {
+          proof_hash: key,
+          binding_hash: original.binding_hash,
+          generation: original.generation,
+          user_id: null,
+          captcha_guid: null,
+          facts: null,
+          expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+          ...init,
+        });
+      });
+    jest
+      .mocked(readBrowserContinuation)
+      .mockImplementation(async (key, kind) =>
+        store.get(key)?.kind === kind ? store.get(key) : undefined
+      );
+    jest
+      .mocked(replaceOAuthStartWithVerification)
+      .mockImplementation(async (key, next, expected, facts, captcha, userId) => {
+        const row = store.get(key);
+        if (row?.binding_hash !== expected.binding_hash || row.generation !== expected.generation)
+          return false;
+        store.delete(key);
+        store.set(next, {
+          ...row,
+          proof_hash: next,
+          kind: 'legacy_sign_in',
+          facts,
+          captcha_guid: captcha,
+          user_id: userId,
+        });
+        return true;
+      });
+    jest.mocked(consumeBrowserContinuation).mockImplementation(async key => {
+      const row = store.get(key);
+      store.delete(key);
+      return row;
+    });
+
+    const state = 'ended-generation-reauth-state';
+    const base = { providers: [] } as NextAuthOptions;
+    const started = await withLegacyBrowserAttempt(
+      new NextRequest(`${origin}/api/auth/signin/google`, {
+        method: 'POST',
+        headers: { origin, cookie: 'binding-marker=fixture' },
+        body: new URLSearchParams({ callbackUrl: '/profile' }),
+      }),
+      ['signin', 'google'],
+      async (oauth, secure = false) => {
+        if (!oauth) throw new Error('Expected a checked provider start');
+        const name = legacyOAuthAttemptOptions(base, oauth, secure).cookies?.state?.name;
+        return Response.json(
+          { url: `https://accounts.example.test/authorize?state=${state}` },
+          { headers: { 'set-cookie': `${name}=sealed-state; Path=/; HttpOnly; Secure` } }
+        );
+      },
+      'reauth'
+    );
+    expect(started.status).toBe(200);
+
+    const stateCookie = started.headers
+      .getSetCookie()
+      .map(value => value.split(';')[0])
+      .join('; ');
+    const callback = await withLegacyBrowserAttempt(
+      new NextRequest(`${origin}/api/auth/callback/google?state=${state}&code=synthetic-code`, {
+        headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}` },
+      }),
+      ['callback', 'google'],
+      async () => {
+        const location = await parkLegacyBrowserVerification(
+          { ...proof.facts, account: { ...proof.facts.account, provider: 'google' } },
+          captchaGuid,
+          account.id
+        );
+        return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+      },
+      'reauth'
+    );
+    const finish = new URL(callback.headers.get('location') ?? '', origin);
+    expect(finish.pathname).toBe('/users/sign_in/finish');
+    const proofCookie = callback.headers
+      .getSetCookie()
+      .map(value => value.split(';')[0])
+      .join('; ');
+
+    const response = await POST(
+      new NextRequest(
+        `${origin}/api/auth/uts/legacy-complete?attempt=${finish.searchParams.get('attempt')}`,
+        { method: 'POST', headers: { origin, cookie: `binding-marker=fixture; ${proofCookie}` } }
+      )
+    );
+    expect(response.status).toBe(status);
+    if (status === 200) {
+      expect(response.headers.getSetCookie()).toEqual(publishedCookies);
+      expect(await response.json()).toEqual({
+        outcome: 'browser_session_signed_in',
+        location: '/profile',
+      });
+      expect(publishBrowserAuthority).toHaveBeenCalledWith(
+        ended,
+        expect.any(String),
+        expect.objectContaining({ family: 'nextauth', userId: account.id }),
+        true,
+        `binding-marker=fixture; ${proofCookie}`
+      );
+    } else {
+      expect(await response.json()).toEqual({
+        status: 'refused',
+        error: 'fresh_sign_in_required',
+      });
+      expect(createOrUpdateUser).not.toHaveBeenCalled();
+      expect(publishBrowserAuthority).not.toHaveBeenCalled();
+    }
+  }
+);

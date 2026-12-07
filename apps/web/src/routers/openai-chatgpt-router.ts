@@ -11,9 +11,9 @@ import {
 import {
   clearOpenAiChatGptConnection,
   readOpenAiChatGptUsageLimit,
-  getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnectionFromPrimary,
   openAiChatGptSharedServicesOwner,
+  setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
@@ -95,26 +95,26 @@ async function resolveOwner(
 }
 
 /**
- * An absent row is `disconnected`; a disabled row is `error` with its message;
+ * An absent row is `disconnected`; an errored row is `error` with its message;
  * a live shared-services row whose connector account is gone is
  * `reconnect_required`, because only an organization owner or admin can
- * reconnect it.
+ * reconnect it. A `connected` row carries `enabled`, which is false when a
+ * person turned it off without disconnecting it.
  *
- * The payload is read on the primary through `getOpenAiChatGptConnection`, so a
- * terminal refresh failure surfaces its reconnect message and a completed
- * disconnect is reflected at once. Only the shared-services owner adds a second
- * read, `getOpenAiChatGptStoredConnectionFromPrimary`, for the `createdBy` the
- * connector decision needs. The connector account lookup also takes the
- * primary, so the row and the account it names come from the same database and
- * the answer follows the row an owner just saved. Every other owner skips that
- * second stored-connection read. A live connection then reads the recorded plan
- * limit on the primary too, so a limit recorded moments ago is reported at once.
+ * The row is read on the primary, so a terminal refresh failure surfaces its
+ * reconnect message and a completed disconnect or toggle is reflected at once.
+ * The shared-services connector account lookup also takes the primary, so the
+ * row and the account it names come from the same database and the answer
+ * follows the row an owner just saved. An enabled connection then reads the
+ * recorded plan limit on the primary too, so a limit recorded moments ago is
+ * reported at once.
  */
 async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatus> {
-  const connection = await getOpenAiChatGptConnection(owner);
-  if (!connection) {
+  const stored = await getOpenAiChatGptStoredConnectionFromPrimary(owner);
+  if (!stored) {
     return { state: 'disconnected' };
   }
+  const { connection } = stored;
 
   const identity = {
     ...(connection.email ? { email: connection.email } : {}),
@@ -134,8 +134,7 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
   // absence the organization must fix; a personal or member connection is the
   // caller's own and is never checked for it.
   if (owner.scope === 'shared_services') {
-    const stored = await getOpenAiChatGptStoredConnectionFromPrimary(owner);
-    if (stored && (await openAiChatGptConnectorGone(stored, db))) {
+    if (await openAiChatGptConnectorGone(stored, db)) {
       return {
         state: 'reconnect_required',
         ...identity,
@@ -146,12 +145,14 @@ async function readStatus(owner: OpenAiChatGptOwner): Promise<OpenAiChatGptStatu
 
   // The plan limit is read only for a live connection: an errored connection
   // needs the reconnect message, not the usage-limit message, and a connection
-  // whose connector is gone resumes under a new connector.
-  const usageLimit = await readOpenAiChatGptUsageLimit(owner);
+  // whose connector is gone resumes under a new connector. A connection that is
+  // turned off serves no requests, so its limit is not reported either.
+  const usageLimit = stored.isEnabled ? await readOpenAiChatGptUsageLimit(owner) : null;
 
   return {
     state: 'connected',
     ...identity,
+    enabled: stored.isEnabled,
     ...(usageLimit ? { usageLimit } : {}),
   };
 }
@@ -170,6 +171,28 @@ export const openAiChatGptRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }): Promise<OpenAiChatGptStatus> => {
       const owner = await resolveOwner(ctx, input.organizationId, input.scope);
       await clearOpenAiChatGptConnection(owner);
+      return readStatus(owner);
+    }),
+
+  /**
+   * Turns the connection on or off without removing it. A connection that
+   * needs a reconnect cannot be turned on: reconnecting turns it back on.
+   */
+  setEnabled: baseProcedure
+    .input(OpenAiChatGptOwnerInputSchema.extend({ enabled: z.boolean() }))
+    .output(OpenAiChatGptStatusSchema)
+    .mutation(async ({ ctx, input }): Promise<OpenAiChatGptStatus> => {
+      const owner = await resolveOwner(ctx, input.organizationId, input.scope);
+      const result = await setOpenAiChatGptConnectionEnabled(owner, input.enabled);
+      if (result === 'no_connection') {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'ChatGPT is not connected.' });
+      }
+      if (result === 'not_connected') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Reconnect ChatGPT to turn it on.',
+        });
+      }
       return readStatus(owner);
     }),
 });

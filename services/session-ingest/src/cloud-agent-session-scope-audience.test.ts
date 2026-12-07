@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,8 +61,7 @@ const { app } = await import('./app');
 
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
-  NEXTAUTH_SECRET_PROD: { get: async () => JWT_SECRET },
-  INTERNAL_API_SECRET_PROD: { get: async () => INTERNAL_SECRET },
+  STS: testSts({ NEXTAUTH_SECRET: JWT_SECRET, INTERNAL_API_SECRET: INTERNAL_SECRET }),
 } as Env;
 
 type Audience = string | string[] | undefined;

@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
   credential: vi.fn(),
   fixture: undefined as string | undefined,
   param: undefined as string | undefined,
-  hosted: false,
 }));
 vi.mock('@kilocode/cloud-agent-sdk', () => ({ NativeSyncClient: mocks.client }));
 vi.mock('expo-router', () => ({
@@ -42,11 +41,6 @@ vi.mock('@/lib/native-remote/use-native-session', () => ({
 }));
 vi.mock('@/components/native-remote/native-remote-demo', () => ({ NativeRemoteDemo: mocks.demo }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return mocks.hosted;
-  },
-}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => mocks }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -79,7 +73,6 @@ beforeEach(() => {
   mocks.url = 'http://localhost:8817';
   mocks.fixture = undefined;
   mocks.param = undefined;
-  mocks.hosted = false;
 });
 afterEach(() => {
   vi.clearAllMocks();
@@ -125,7 +118,7 @@ describe('native remote entry', () => {
     });
   });
 
-  it('waits for restored scope and forwards the selected organization without replacing credentials', () => {
+  it('waits for restored scope and refuses an organization session instead of replacing credentials', () => {
     mocks.isLoaded = false;
     const renderer = mount();
     expect(mocks.client).not.toHaveBeenCalled();
@@ -134,10 +127,10 @@ describe('native remote entry', () => {
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
     });
-    expect(mocks.demo).toHaveBeenLastCalledWith(
-      expect.objectContaining({ organizationID: 'org-owned' }),
-      undefined
-    );
+    // The hosted credential is personal: an organization grant is refused
+    // rather than exchanged for this session's personal token.
+    expect(mocks.demo).not.toHaveBeenCalled();
+    expect(mocks.redirect).toHaveBeenCalled();
     mocks.organizationId = null;
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
@@ -152,8 +145,7 @@ describe('native remote entry', () => {
     });
   });
 
-  it('accepts the hosted session without a legacy token and refuses an organization-bound relay', () => {
-    mocks.hosted = true;
+  it('accepts the UTS session without a bearer token and refuses an organization-bound relay', () => {
     mocks.token = undefined;
     mocks.utsUserId = 'owned-fixture';
     const renderer = mount();
@@ -162,7 +154,7 @@ describe('native remote entry', () => {
       expect.objectContaining({ organizationID: undefined }),
       undefined
     );
-    // The hosted grant is personal; the organization-bound exchange needs its own grant.
+    // The UTS grant is personal; the organization-bound exchange needs its own grant.
     mocks.organizationId = 'org-owned';
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));

@@ -3,22 +3,34 @@
 # event to the web app's /api/internal/security-agent/notifications with a
 # web:security-notifications.lifecycle token over its `STS` SecretsBroker binding
 # (WEB_INTERNAL_AUTH=sts). It reads its runtime secrets over the same binding; production reads
-# STS only and has no fallback to the Secrets Store. All three names resolve from /shared:
-# INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET.
+# STS only and has no fallback to the Secrets Store. Both names resolve from /shared:
+# CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET. INTERNAL_API_SECRET is not granted: only the
+# development Secrets Store binding serves the legacy lifecycle push.
+#
+# Over the same binding it mints the two GitHub egress service tokens. Its repository lookup, PR
+# validation and auto-dismiss writeback use them only for an organization in
+# GITHUB_EGRESS_ORG_IDS; a user-owned analysis stays direct.
 workload: security-auto-analysis
 environments:
   - production
 identity:
   kind: worker-binding
 secrets:
-  - INTERNAL_API_SECRET
   - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
 audiences:
   - web
+  - session-ingest
+  - cloud-agent-next
   - uts
+  - github-egress-rest
+  - github-egress-git
 scopes:
   - web:security-notifications.lifecycle
+  - session-ingest:security-analysis.result.read
+  - cloud-agent-next:session.prepare
+  - github-egress-rest:security-auto-analysis
+  - github-egress-git:security-auto-analysis
   - uts:token-exchange
   - uts:work-grant.revoke
   - uts:work-grant.derive

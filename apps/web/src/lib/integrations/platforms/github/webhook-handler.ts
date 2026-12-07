@@ -36,7 +36,11 @@ import {
 import { PLATFORM, GITHUB_EVENT, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { handleGitHubReviewCommentReply } from '@/lib/code-reviews/review-memory/github-feedback';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { logWebhookEvent, updateWebhookEvent } from '@/lib/integrations/db/webhook-events';
+import {
+  logWebhookEvent,
+  releaseWebhookEvent,
+  updateWebhookEvent,
+} from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { GitHubAppType } from './app-selector';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
@@ -44,6 +48,7 @@ import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
+  type GitHubRuntimePurpose,
 } from '@/lib/integrations/github/runtime-authorization';
 import {
   claimGitHubInstallationDelivery,
@@ -53,7 +58,10 @@ import {
   releaseGitHubInstallationDelivery,
 } from '@/lib/integrations/db/github-installations';
 import { observeWatchPrWebhook } from '@/lib/cloud-agent/watch-pr-webhook';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { observePrWebhook } from './pr-observations-webhook';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 
 /**
  * A retained but unhealthy association (locally disconnected, suspended, or
@@ -73,11 +81,15 @@ function isRoutableGitHubIntegration(
   return isPlatformIntegrationHealthy(integration);
 }
 
-async function isAvailableForDeferredGitHubDispatch(integration: {
-  id: string;
-  platform_installation_id: string | null;
-  github_app_type: GitHubAppType | null;
-}): Promise<boolean> {
+async function isAvailableForDeferredGitHubDispatch(
+  integration: {
+    id: string;
+    platform_installation_id: string | null;
+    github_app_type: GitHubAppType | null;
+  },
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<boolean> {
   if (!integration.platform_installation_id) return false;
   try {
     // Pass the exact selected association: installation-wide authorization
@@ -86,7 +98,9 @@ async function isAvailableForDeferredGitHubDispatch(integration: {
     await assertGitHubInstallationRuntimeAuthorized(
       integration.platform_installation_id,
       integration.github_app_type ?? 'standard',
-      integration.id
+      integration.id,
+      purpose,
+      repositoryId
     );
     return true;
   } catch (error) {
@@ -748,7 +762,46 @@ export async function handleGitHubWebhook(
         });
       }
 
-      const result = await handlePullRequest(parseResult.data, integration);
+      const repositoryId = parseResult.data.repository.id;
+      const assignedReview = await resolveReviewRoutingIntegration(integration, repositoryId);
+      if (
+        assignedReview.status === 'unavailable' ||
+        (assignedReview.status === 'assigned' &&
+          !(await isAvailableForDeferredGitHubDispatch(
+            assignedReview.integration,
+            'code_review',
+            repositoryId
+          )))
+      ) {
+        logExceptInTest('Assigned Code Review organization connection unavailable', {
+          integration_id: integration.id,
+          repository_id: repositoryId,
+        });
+        return NextResponse.json(
+          { message: 'Assigned Code Review organization connection unavailable' },
+          { status: 200 }
+        );
+      }
+
+      const result = await handlePullRequest(
+        parseResult.data,
+        assignedReview.status === 'assigned' ? assignedReview.integration : integration
+      );
+
+      // The review path answers 503 only when GitHub could not confirm the
+      // pull request head, and it has made no change by then. Release the
+      // delivery claim so GitHub's retry is processed instead of being
+      // answered as a duplicate.
+      if (result.status === 503) {
+        if (logResult.webhookEvent) {
+          try {
+            await releaseWebhookEvent(logResult.webhookEvent, eventSignature);
+          } catch (error) {
+            logExceptInTest(`Error releasing webhook event${logSuffix}:`, error);
+          }
+        }
+        return result;
+      }
 
       // Mark webhook event as processed. `cli_session_pr_upsert` is logged
       // optimistically — the upsert runs in after() so it may not have
@@ -872,19 +925,41 @@ export async function handleGitHubWebhook(
       after(async () => {
         const handlersTriggered: string[] = [];
         try {
-          if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
+          const repositoryId = parseResult.data.repository.id;
+          const assignedReview = await resolveReviewRoutingIntegration(integration, repositoryId);
+          if (assignedReview.status === 'unavailable') return;
+          const reviewIntegration =
+            assignedReview.status === 'assigned' ? assignedReview.integration : integration;
+          if (
+            !(await isAvailableForDeferredGitHubDispatch(
+              reviewIntegration,
+              assignedReview.status === 'assigned' ? 'code_review' : 'workflow',
+              repositoryId
+            ))
+          ) {
+            return;
+          }
           try {
             const reviewMemoryResult = await handleGitHubReviewCommentReply({
               payload: parseResult.data,
-              integration,
+              integration: reviewIntegration,
               deliveryId: eventSignature,
             });
             if (reviewMemoryResult.recorded) handlersTriggered.push('review_memory_feedback');
           } catch (error) {
-            logExceptInTest(`Error handling review memory feedback${logSuffix}:`, error);
-            captureException(error, {
-              tags: { source: `${sentryPrefix}webhook_review_memory_feedback` },
-            });
+            if (isGitHubIpAllowListDenial(error)) {
+              logExceptInTest(
+                JSON.stringify({
+                  event: 'github.review_memory_feedback_ip_allow_list_denied',
+                  reason: GITHUB_IP_ALLOW_LIST_ERROR,
+                })
+              );
+            } else {
+              logExceptInTest(`Error handling review memory feedback${logSuffix}:`, error);
+              captureException(error, {
+                tags: { source: `${sentryPrefix}webhook_review_memory_feedback` },
+              });
+            }
           }
           if (logResult.webhookEvent) {
             await updateWebhookEvent(logResult.webhookEvent, {

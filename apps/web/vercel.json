@@ -62,6 +62,21 @@
       "path": "/api/cron/cleanup-device-auth",
       "requestMethod": "GET"
     },
+    "reconcile-uts-browser-retirement": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/uts-browser-retirement",
+      "requestMethod": "GET"
+    },
+    "uts-web-authority": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/uts-web-authority",
+      "requestMethod": "GET"
+    },
+    "uts-account-import": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/uts-account-import",
+      "requestMethod": "GET"
+    },
     "cleanup-stale-analyses": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/cleanup-stale-analyses",
@@ -222,6 +237,11 @@
       "path": "/api/cron/usage-partition-maintenance",
       "requestMethod": "GET"
     },
+    "analyze-partitioned-tables": {
+      "schedule": "17 3 * * 0",
+      "path": "/api/cron/analyze-partitioned-tables",
+      "requestMethod": "GET"
+    },
     "cleanup-review-memory": {
       "schedule": "0 */12 * * *",
       "path": "/api/cron/cleanup-review-memory",
@@ -240,6 +260,11 @@
     "prune-spend-alert-hourly": {
       "schedule": "0 1 * * *",
       "path": "/api/cron/prune-spend-alert-hourly",
+      "requestMethod": "GET"
+    },
+    "maintenance-notices": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/maintenance-notices",
       "requestMethod": "GET"
     },
     "usage-hourly-rollup": {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withDORetry } from '@kilocode/worker-utils';
+import { withCallScope } from '@kilocode/worker-utils';
 import {
   createSandboxNotificationDispatcher,
   SANDBOX_NOTIFICATION_LIMITS,
@@ -47,15 +47,10 @@ function harness(hold = true) {
       liveSessions.set(sessionId, (liveSessions.get(sessionId) ?? 0) + 1);
       peakPerSession = Math.max(peakPerSession, liveSessions.get(sessionId) ?? 0);
       try {
-        await withDORetry(
-          () => ({}),
-          async () => {
-            calls.push({ sessionId, notification, deadlineAt });
-            if (hold) await new Promise<void>(resolve => releases.push(resolve));
-          },
-          'test.notification',
-          { maxAttempts: 3, baseBackoffMs: 10, maxBackoffMs: 10, scope: { deadlineAt, signal } }
-        );
+        await withCallScope({ deadlineAt, signal }, async () => {
+          calls.push({ sessionId, notification, deadlineAt });
+          if (hold) await new Promise<void>(resolve => releases.push(resolve));
+        });
       } finally {
         live--;
         liveSessions.set(sessionId, (liveSessions.get(sessionId) ?? 0) - 1);
@@ -320,14 +315,53 @@ describe('Sandbox notification buffering', () => {
     expect(dispatcher.snapshot().retained).toBe(0);
   });
 
-  it('expires pending entries without waiting for an occupied lane to finish', async () => {
-    const { dispatcher, calls } = harness();
+  it('reports queued expiry and in-flight deadlines in one warning without sending expired entries', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    dispatcher.enqueue(SESSION, route('released'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(100);
     dispatcher.enqueue(SESSION, route('held'));
+    dispatcher.enqueue(SESSION, event('a'));
+    dispatcher.enqueue(SESSION, event('b'));
     dispatcher.enqueue(SESSION, outcome(SESSION));
     await pump();
-    await vi.advanceTimersByTimeAsync(2_000);
     expect(calls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(200);
+    releases[0]?.();
+    await pump();
+    expect(calls[1]).toMatchObject({ notification: route('held'), deadlineAt: 2_100 });
+
+    await vi.advanceTimersByTimeAsync(1_800);
+    expect(calls).toHaveLength(2);
     expect(dispatcher.snapshot()).toMatchObject({ pending: 0, retained: 0, bytes: 0 });
+    expect(diagnostics).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics).toEqual([
+      {
+        cause: 'expired',
+        droppedCount: 4,
+        droppedBytes: expect.any(Number),
+        maxQueueAgeMs: 2_000,
+        sessionId: SESSION,
+        expiry: {
+          queue_expiry: {
+            droppedCount: 3,
+            kindCounts: { events: 2, outcome: 1 },
+            maxQueueWaitMs: 2_000,
+            maxActiveLanes: 1,
+          },
+          send_deadline: {
+            droppedCount: 1,
+            kindCounts: { route: 1 },
+            maxQueueWaitMs: 200,
+            maxSendDurationMs: 1_800,
+            maxActiveLanes: 1,
+          },
+        },
+      },
+    ]);
+    expect(dispatcher.snapshot().losses).toEqual([]);
   });
 
   it('retires queued references and aborts active retry budgets without affecting siblings', async () => {

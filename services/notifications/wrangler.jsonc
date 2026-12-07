@@ -32,8 +32,12 @@
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
-    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    // The AI Gateway's low-balance push is its own STS-only contract on
+    // `/internal/v1/dispatch`: the Gateway holds no shared secret for this
+    // route, its registered scope admits `kind: low_balance` only, and the
+    // contract is enabled only by this exact value.
+    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "sts-only",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the
@@ -49,7 +53,6 @@
     // legacy bearer admitted and adds UTS access tokens for the routes whose
     // contract names a scope (src/auth.ts). The feed binding below is what
     // verifies them.
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
 
   "routes": [
@@ -102,7 +105,7 @@
     // STS serves the runtime secret bundle over the account-internal binding.
     // `props.caller` is what STS authorizes on and must equal this Worker's
     // top-level name. This config deploys only production, so it binds the
-    // production `sts`; services/sts/policy/notifications.yaml grants the four
+    // production `sts`; services/sts/policy/notifications.yaml grants the three
     // names. Production reads every runtime secret over this binding.
     {
       "binding": "STS",
@@ -117,35 +120,6 @@
       "service": "uts-feed",
       "entrypoint": "FeedReader",
       "props": { "caller": "notifications" },
-    },
-  ],
-
-  // Secrets Store bindings. Production never reads them (src/secrets.ts);
-  // they stay bound so reverting the change that removed the production
-  // Secrets Store read is one redeploy, and local `wrangler dev` reads its
-  // seeded copies through them.
-  "secrets_store_secrets": [
-    {
-      // The APNs .p8 auth key, stored as one line: `pemToDer()` strips every
-      // whitespace character, so the newlines the file had are not needed.
-      "binding": "APNS_PRIVATE_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "APNS_PRIVATE_KEY_PROD",
-    },
-    {
-      "binding": "EXPO_ACCESS_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "EXPO_ACCESS_TOKEN",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
 

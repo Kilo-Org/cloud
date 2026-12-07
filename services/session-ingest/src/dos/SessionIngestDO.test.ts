@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
 
 const drizzleMocks = vi.hoisted(() => ({
@@ -32,6 +34,10 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: dbClientMocks.getWorkerDb,
 }));
 
+vi.mock('../services/session-creation-fence', () => ({
+  readCommittedSessionRetirement: vi.fn(async () => false),
+}));
+
 import { SessionIngestDO, ingestOrderCursor } from './SessionIngestDO';
 import { ingestItems, ingestMeta } from '../db/sqlite-schema';
 import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../ingest/briefing-excerpt';
@@ -50,6 +56,7 @@ describe('SessionIngestDO ingest ordering', () => {
 
   it('applies same-batch lifecycle markers in payload order', async () => {
     const operations: string[] = [];
+    const dialect = new SQLiteSyncDialect();
     const selectQuery = {
       from: vi.fn(() => selectQuery),
       where: vi.fn(() => selectQuery),
@@ -69,8 +76,12 @@ describe('SessionIngestDO ingest ordering', () => {
         })),
       })),
       delete: vi.fn(() => ({
-        where: vi.fn(() => ({
-          run: vi.fn(() => operations.push('delete:closeReason')),
+        where: vi.fn((condition: SQL) => ({
+          run: vi.fn(() => {
+            if (dialect.sqlToQuery(condition).params.includes('closeReason')) {
+              operations.push('delete:closeReason');
+            }
+          }),
           returning: vi.fn(() => ({ all: vi.fn(() => []) })),
         })),
       })),
@@ -112,7 +123,8 @@ describe('SessionIngestDO ingest ordering', () => {
     const operations: string[] = [];
     const metaValues = new Map<string, string | null>();
     const getResults = [
-      undefined,
+      undefined, // deleted
+      undefined, // pendingDelete
       undefined,
       undefined,
       undefined,
@@ -1212,7 +1224,22 @@ describe('SessionIngestDO live activity + cost persist', () => {
     });
     const pgUpdate = vi.fn(() => ({ set: pgSet }));
     dbClientMocks.getWorkerDb.mockReset();
-    dbClientMocks.getWorkerDb.mockReturnValue({ update: pgUpdate });
+    const authority = {
+      from: () => authority,
+      innerJoin: () => authority,
+      where: () => authority,
+      limit: () => authority,
+      for: async () => [{ id: 'fixture' }],
+    };
+    const pg = {
+      update: pgUpdate,
+      select: () => authority,
+      insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+    };
+    dbClientMocks.getWorkerDb.mockReturnValue({
+      ...pg,
+      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
+    });
 
     const ingestSessionMetrics = vi.fn(async () => undefined);
     const r2Get = vi.fn(async (key: string) => {
@@ -2093,6 +2120,106 @@ describe('SessionIngestDO live activity + cost persist', () => {
     if (result.accepted) expect(result.attentionSignals).toEqual([]);
   });
   describe('metrics alarm lifecycle', () => {
+    it.each([1, 0])(
+      'retains scoped attribution when a legacy v%s upload continues the turn',
+      async version => {
+        const scopedOrganization = crypto.randomUUID();
+        const harness = makeLiveHarness({
+          seedMeta: {
+            metricsOrganizationId: scopedOrganization,
+            metricsAlarmAt: String(Date.now() + INACTIVITY_TIMEOUT_MS),
+          },
+        });
+
+        await harness.durableObject.ingest(
+          version === 1
+            ? [{ type: 'session_close', data: { reason: 'completed' } }]
+            : [{ type: 'kilo_meta', data: { platform: 'cli' } }],
+          'usr_live',
+          'ses_live',
+          version
+        );
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await harness.durableObject.alarm();
+
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: scopedOrganization })
+        );
+      }
+    );
+
+    it.each([
+      { version: 1, kind: 'close' },
+      { version: 1, kind: 'metadata' },
+      { version: 0, kind: 'metadata' },
+    ])(
+      'uses verified attribution when a scoped v$version $kind continues a legacy turn',
+      async ({ version, kind }) => {
+        const scopedOrganization = crypto.randomUUID();
+        const harness = makeLiveHarness();
+        await harness.durableObject.ingest(
+          [{ type: 'session_open', data: {} }],
+          'usr_live',
+          'ses_live',
+          1
+        );
+        await harness.durableObject.ingestScoped(
+          kind === 'close'
+            ? [{ type: 'session_close', data: { reason: 'completed' } }]
+            : [{ type: 'kilo_meta', data: { platform: 'cli' } }],
+          'usr_live',
+          'ses_live',
+          version,
+          Date.now(),
+          scopedOrganization
+        );
+        await harness.durableObject.ingest(
+          [{ type: 'session_close', data: { reason: 'completed' } }],
+          'usr_live',
+          'ses_live',
+          1
+        );
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await harness.durableObject.alarm();
+
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: scopedOrganization })
+        );
+      }
+    );
+
+    it('publishes a scoped turn without staging a manifest in R2, then attributes a new legacy turn separately', async () => {
+      const scopedOrganization = crypto.randomUUID();
+      const legacyOrganization = crypto.randomUUID();
+      const harness = makeLiveHarness();
+
+      const scopedOpen = await harness.durableObject.ingestScoped(
+        [{ type: 'session_open', data: {} }],
+        'usr_live',
+        'ses_live',
+        1,
+        Date.now(),
+        scopedOrganization
+      );
+      expect(scopedOpen).toMatchObject({ accepted: true });
+      await harness.durableObject.ingest(
+        [
+          { type: 'session_open', data: {} },
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: legacyOrganization } },
+          { type: 'session_close', data: { reason: 'completed' } },
+        ],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: legacyOrganization })
+      );
+    });
+
     it('retains the close drain alarm across final-response and straggler ingests', async () => {
       const harness = makeLiveHarness();
       const before = Date.now();
@@ -3327,7 +3454,7 @@ describe('SessionIngestDO clone primitives', () => {
     return row.id > cursor.id;
   }
 
-  function makeCloneHarness(seedItems: ItemRow[] = []) {
+  function makeCloneHarness(seedItems: ItemRow[] = [], doName?: string) {
     const items: ItemRow[] = seedItems.map(row => ({ ...row }));
     const meta = new Map<string, string | null>();
     let nextId = items.reduce((max, row) => Math.max(max, row.id), 0) + 1;
@@ -3475,6 +3602,7 @@ describe('SessionIngestDO clone primitives', () => {
     const deleteAlarm = vi.fn(async () => {});
     const clearSqlite = vi.fn((fn: () => unknown) => fn());
     const state = {
+      ...(doName === undefined ? {} : { id: { name: doName } }),
       storage: {
         setAlarm: vi.fn(),
         deleteAlarm,
@@ -3483,7 +3611,12 @@ describe('SessionIngestDO clone primitives', () => {
       waitUntil: vi.fn(),
       blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
     } as unknown as DurableObjectState;
-    const env = { SESSION_INGEST_R2: { delete: deleteObject } } as never;
+    const env = {
+      SESSION_INGEST_R2: {
+        delete: deleteObject,
+        list: vi.fn(async () => ({ objects: [], truncated: false })),
+      },
+    } as never;
 
     return {
       durableObject: new SessionIngestDO(state, env),
@@ -3570,9 +3703,9 @@ describe('SessionIngestDO clone primitives', () => {
     expect(second.nextCursor).toBeNull();
   });
 
-  it('records and reports clone verification progress for the same stage only', () => {
+  it('records and reports clone verification progress for the same stage only', async () => {
     const harness = makeCloneHarness();
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [],
@@ -3582,22 +3715,26 @@ describe('SessionIngestDO clone primitives', () => {
     });
 
     expect(
-      harness.durableObject.stageCloneVerification({
-        sourceSessionId: 'src',
-        destinationSessionId: 'dst',
-        verifyCursor: { ingestedAt: 2, id: 7 },
-        verifyChain: 'chain-1',
-        verifyRows: 2,
-      }).status
+      (
+        await harness.durableObject.stageCloneVerification('usr_test', {
+          sourceSessionId: 'src',
+          destinationSessionId: 'dst',
+          verifyCursor: { ingestedAt: 2, id: 7 },
+          verifyChain: 'chain-1',
+          verifyRows: 2,
+        })
+      ).status
     ).toBe('staged');
     expect(
-      harness.durableObject.stageCloneVerification({
-        sourceSessionId: 'src-other',
-        destinationSessionId: 'dst',
-        verifyCursor: null,
-        verifyChain: '',
-        verifyRows: 0,
-      }).status
+      (
+        await harness.durableObject.stageCloneVerification('usr_test', {
+          sourceSessionId: 'src-other',
+          destinationSessionId: 'dst',
+          verifyCursor: null,
+          verifyChain: '',
+          verifyRows: 0,
+        })
+      ).status
     ).toBe('mismatch');
 
     expect(
@@ -3634,7 +3771,7 @@ describe('SessionIngestDO clone primitives', () => {
       },
     ];
 
-    const staged = harness.durableObject.stageCloneBatch({
+    const staged = await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows,
@@ -3655,7 +3792,7 @@ describe('SessionIngestDO clone primitives', () => {
       copiedItemCount: 2,
     });
 
-    const finalized = harness.durableObject.finalizeCloneStage({
+    const finalized = await harness.durableObject.finalizeCloneStage('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       finalDigest: 'digest-1',
@@ -3672,12 +3809,12 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(2);
   });
 
-  it('drops a destination running cost when staged rows are written', () => {
+  it('drops a destination running cost when staged rows are written', async () => {
     const harness = makeCloneHarness();
     harness.meta.set('runningAssistantCostUsd', '0.5');
     harness.meta.set('cloneSourceSessionId', 'src');
 
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [
@@ -3703,7 +3840,7 @@ describe('SessionIngestDO clone primitives', () => {
   it('resumes an incomplete same-source stage with the persisted next cursor', async () => {
     const harness = makeCloneHarness();
 
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [
@@ -3737,7 +3874,7 @@ describe('SessionIngestDO clone primitives', () => {
       copiedItemCount: 2,
     });
 
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [
@@ -3778,7 +3915,7 @@ describe('SessionIngestDO clone primitives', () => {
   it('rejects a different source or destination across stage, inspect, and finalize', async () => {
     const harness = makeCloneHarness();
 
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src-a',
       destinationSessionId: 'dst',
       rows: [
@@ -3795,7 +3932,7 @@ describe('SessionIngestDO clone primitives', () => {
       copiedItemCount: 1,
     });
 
-    const stagedB = harness.durableObject.stageCloneBatch({
+    const stagedB = await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src-b',
       destinationSessionId: 'dst',
       rows: [
@@ -3821,7 +3958,7 @@ describe('SessionIngestDO clone primitives', () => {
     ).toMatchObject({ status: 'mismatch', storedSourceSessionId: 'src-a' });
 
     expect(
-      harness.durableObject.finalizeCloneStage({
+      await harness.durableObject.finalizeCloneStage('usr_test', {
         sourceSessionId: 'src-b',
         destinationSessionId: 'dst',
         finalDigest: 'digest-a',
@@ -3842,10 +3979,10 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items[0].item_id).toBe('message/a');
   });
 
-  it('reports whether a mismatched stage was complete or in_progress', () => {
+  it('reports whether a mismatched stage was complete or in_progress', async () => {
     const harness = makeCloneHarness();
 
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src-a',
       destinationSessionId: 'dst',
       rows: [
@@ -3869,7 +4006,7 @@ describe('SessionIngestDO clone primitives', () => {
       })
     ).toMatchObject({ status: 'mismatch', storedStage: 'in_progress' });
 
-    harness.durableObject.finalizeCloneStage({
+    await harness.durableObject.finalizeCloneStage('usr_test', {
       sourceSessionId: 'src-a',
       destinationSessionId: 'dst',
       finalDigest: 'digest-a',
@@ -3910,8 +4047,8 @@ describe('SessionIngestDO clone primitives', () => {
       copiedItemCount: 2,
     };
 
-    expect(harness.durableObject.stageCloneBatch(params).status).toBe('staged');
-    expect(harness.durableObject.stageCloneBatch(params).status).toBe('staged');
+    expect((await harness.durableObject.stageCloneBatch('usr_test', params)).status).toBe('staged');
+    expect((await harness.durableObject.stageCloneBatch('usr_test', params)).status).toBe('staged');
     expect(harness.items).toHaveLength(2);
 
     const finalized = {
@@ -3920,13 +4057,17 @@ describe('SessionIngestDO clone primitives', () => {
       finalDigest: 'digest-full',
       finalItemCount: 2,
     };
-    expect(harness.durableObject.finalizeCloneStage(finalized).status).toBe('complete');
-    expect(harness.durableObject.finalizeCloneStage(finalized).status).toBe('complete');
+    expect((await harness.durableObject.finalizeCloneStage('usr_test', finalized)).status).toBe(
+      'complete'
+    );
+    expect((await harness.durableObject.finalizeCloneStage('usr_test', finalized)).status).toBe(
+      'complete'
+    );
   });
 
   it('rejects finalization when the digest or item count does not match', async () => {
     const harness = makeCloneHarness();
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [
@@ -3944,7 +4085,7 @@ describe('SessionIngestDO clone primitives', () => {
     });
 
     expect(
-      harness.durableObject.finalizeCloneStage({
+      await harness.durableObject.finalizeCloneStage('usr_test', {
         sourceSessionId: 'src',
         destinationSessionId: 'dst',
         finalDigest: 'digest-wrong',
@@ -3957,7 +4098,7 @@ describe('SessionIngestDO clone primitives', () => {
     });
 
     expect(
-      harness.durableObject.finalizeCloneStage({
+      await harness.durableObject.finalizeCloneStage('usr_test', {
         sourceSessionId: 'src',
         destinationSessionId: 'dst',
         finalDigest: 'digest-real',
@@ -3976,7 +4117,7 @@ describe('SessionIngestDO clone primitives', () => {
 
   it('resets staged rows, R2 objects, and clone markers', async () => {
     const harness = makeCloneHarness();
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [
@@ -4000,7 +4141,7 @@ describe('SessionIngestDO clone primitives', () => {
       copiedItemCount: 2,
     });
 
-    await harness.durableObject.resetCloneStage();
+    await harness.durableObject.resetCloneStage('usr_test', 'dst');
 
     // The SQLite wipe must complete before the R2 delete await opens the input gate.
     expect(harness.clearSqlite.mock.invocationCallOrder[0]).toBeLessThan(
@@ -4017,7 +4158,7 @@ describe('SessionIngestDO clone primitives', () => {
     ).toEqual({ status: 'empty' });
   });
 
-  it('treats a stage built for another message cut as a different clone', () => {
+  it('treats a stage built for another message cut as a different clone', async () => {
     const harness = makeCloneHarness();
     const cutIdentity = {
       sourceSessionId: 'src',
@@ -4026,21 +4167,23 @@ describe('SessionIngestDO clone primitives', () => {
     };
 
     expect(
-      harness.durableObject.stageCloneBatch({
-        ...cutIdentity,
-        rows: [
-          {
-            itemId: 'message/msg_01',
-            itemType: 'message' as const,
-            itemData: '{}',
-            itemDataR2Key: null,
-            ingestedAt: 1,
-          },
-        ],
-        nextCursor: { ingestedAt: 1, id: 1 },
-        rollingDigest: 'digest-cut',
-        copiedItemCount: 1,
-      }).status
+      (
+        await harness.durableObject.stageCloneBatch('usr_test', {
+          ...cutIdentity,
+          rows: [
+            {
+              itemId: 'message/msg_01',
+              itemType: 'message' as const,
+              itemData: '{}',
+              itemDataR2Key: null,
+              ingestedAt: 1,
+            },
+          ],
+          nextCursor: { ingestedAt: 1, id: 1 },
+          rollingDigest: 'digest-cut',
+          copiedItemCount: 1,
+        })
+      ).status
     ).toBe('staged');
     expect(harness.meta.get('cloneUpToMessageId')).toBe('msg_02');
 
@@ -4057,29 +4200,35 @@ describe('SessionIngestDO clone primitives', () => {
         storedStage: 'in_progress',
       });
       expect(
-        harness.durableObject.stageCloneBatch({
-          ...other,
-          rows: [],
-          nextCursor: null,
-          rollingDigest: 'digest-other',
-          copiedItemCount: 0,
-        }).status
+        (
+          await harness.durableObject.stageCloneBatch('usr_test', {
+            ...other,
+            rows: [],
+            nextCursor: null,
+            rollingDigest: 'digest-other',
+            copiedItemCount: 0,
+          })
+        ).status
       ).toBe('mismatch');
       expect(
-        harness.durableObject.finalizeCloneStage({
-          ...other,
-          finalDigest: 'digest-cut',
-          finalItemCount: 1,
-        }).status
+        (
+          await harness.durableObject.finalizeCloneStage('usr_test', {
+            ...other,
+            finalDigest: 'digest-cut',
+            finalItemCount: 1,
+          })
+        ).status
       ).toBe('mismatch');
     }
 
     expect(
-      harness.durableObject.finalizeCloneStage({
-        ...cutIdentity,
-        finalDigest: 'digest-cut',
-        finalItemCount: 1,
-      }).status
+      (
+        await harness.durableObject.finalizeCloneStage('usr_test', {
+          ...cutIdentity,
+          finalDigest: 'digest-cut',
+          finalItemCount: 1,
+        })
+      ).status
     ).toBe('complete');
     expect(harness.durableObject.inspectCloneStage(cutIdentity)).toMatchObject({
       status: 'complete',
@@ -4089,11 +4238,11 @@ describe('SessionIngestDO clone primitives', () => {
     ).toMatchObject({ status: 'mismatch', storedStage: 'complete' });
   });
 
-  it('records no message cut for a full clone stage and clears a stale one', () => {
+  it('records no message cut for a full clone stage and clears a stale one', async () => {
     const harness = makeCloneHarness();
     // A leftover cut with no stage identity reads as an empty stage.
     harness.meta.set('cloneUpToMessageId', 'msg_stale');
-    harness.durableObject.stageCloneBatch({
+    await harness.durableObject.stageCloneBatch('usr_test', {
       sourceSessionId: 'src',
       destinationSessionId: 'dst',
       rows: [],
@@ -4117,7 +4266,7 @@ describe('SessionIngestDO clone primitives', () => {
     harness.deleteObject.mockRejectedValueOnce(new Error('r2 unavailable'));
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(harness.durableObject.resetCloneStage()).resolves.toBeUndefined();
+    await expect(harness.durableObject.resetCloneStage('usr_test', 'dst')).resolves.toBeUndefined();
 
     expect(harness.clearSqlite).toHaveBeenCalled();
     expect(harness.items).toHaveLength(0);
@@ -4138,5 +4287,27 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(0);
     expect(harness.meta.get('deleted')).toBe('true');
     expect(harness.deleteObject).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks a deleted session without erasing content, then a later clear still erases it', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const harness = makeCloneHarness(
+      [itemRow(1, 'message/stored', 'message', 1, 'items/stored')],
+      `usr_test/${sessionId}`
+    );
+
+    await harness.durableObject.markDeleted('usr_test', sessionId);
+
+    expect(harness.durableObject.isDeleted()).toBe(true);
+    // The marker write alone leaves the stored content for the handoff clear.
+    expect(harness.items).toHaveLength(1);
+    expect(harness.deleteObject).not.toHaveBeenCalled();
+
+    await harness.durableObject.clear({ kiloUserId: 'usr_test', sessionId });
+
+    expect(harness.durableObject.isDeleted()).toBe(true);
+    expect(harness.items).toHaveLength(0);
+    expect(harness.deleteObject).toHaveBeenCalledWith(['items/stored']);
+    expect([...harness.meta.keys()]).toEqual(['deleted']);
   });
 });

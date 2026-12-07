@@ -2,7 +2,12 @@ import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals
 import type { User } from '@kilocode/db/schema';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createCallerFactory,
+  createTRPCContext,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
+import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
 import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
 import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
@@ -53,6 +58,18 @@ const mockCreateControlTokenForRequest = jest.fn<
   (user: User, audience: string, options: unknown) => Promise<{ token: string }>
 >(async () => ({ token: 'scoped-worker-token' }));
 
+const mockGetUserFromAuth =
+  jest.fn<() => Promise<{ user?: User; cloudAgentAuthority?: CloudAgentAuthority }>>();
+jest.mock('next/headers', () => ({
+  ...jest.requireActual<Record<string, unknown>>('next/headers'),
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined, getAll: () => [] }),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual<typeof UserServerModule>('@kilocode/web-shared/lib/user/server'),
+  getUserFromAuth: mockGetUserFromAuth,
+}));
+
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: mockCreateControlTokenForRequest,
 }));
@@ -80,6 +97,9 @@ jest.mock('@/lib/cloud-agent-next/worktree-review-access', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
   const trpcInit = jest.requireActual<typeof TrpcInitModule>('@kilocode/web-shared/lib/trpc/init');
   const z = jest.requireActual<typeof ZodModule>('zod');
   const organizationProcedure = trpcInit.baseProcedure
@@ -90,6 +110,7 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
     });
 
   return {
+    ...actual,
     ensureOrganizationAccess: mockEnsureOrganizationAccess,
     organizationMemberProcedure: organizationProcedure,
     organizationMemberMutationProcedure: organizationProcedure,
@@ -145,6 +166,80 @@ function callerFor(cloudAgentAuthority?: CloudAgentAuthority) {
 
 beforeAll(async () => {
   createCaller = await buildCaller();
+});
+
+describe('terminal client failure relay', () => {
+  const input = { code: 'ghostty_load_failed' } as const;
+
+  it('rejects an unauthenticated caller at the real context boundary', async () => {
+    mockGetUserFromAuth.mockResolvedValueOnce({});
+    const req = new Request(
+      'https://example.com/api/trpc/cloudAgentNext.reportTerminalClientFailure',
+      { method: 'POST' }
+    );
+    const caller = createCaller(() => createTRPCContext({ req }));
+    await expect(caller.cloudAgentNext.reportTerminalClientFailure(input)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it.each([personalAuthority, organizationAuthority])(
+    'rejects scoped authority',
+    async authority => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        await expect(
+          callerFor(authority).cloudAgentNext.reportTerminalClientFailure(input)
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(warn).not.toHaveBeenCalledWith(
+          'cloud_agent_terminal_client_failure',
+          expect.anything()
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it('accepts a fixed code only and logs exactly that code', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const report = callerFor().cloudAgentNext.reportTerminalClientFailure;
+    try {
+      await expect(report({ code: 'unknown' } as never)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(report({ ...input, detail: 'extra' } as never)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(report(input)).resolves.toBeUndefined();
+      expect(
+        warn.mock.calls.filter(([event]) => event === 'cloud_agent_terminal_client_failure')
+      ).toEqual([['cloud_agent_terminal_client_failure', { code: 'ghostty_load_failed' }]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('sandbox status stream failure relay', () => {
+  it('accepts a fixed code only and logs exactly that code', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const report = callerFor().cloudAgentNext.reportSandboxStatusStreamFailure;
+    try {
+      await expect(report({ code: 'unknown' } as never)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(
+        report({ code: 'handshake_exhausted', detail: 'extra' } as never)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(report({ code: 'handshake_exhausted' })).resolves.toBeUndefined();
+      expect(
+        warn.mock.calls.filter(([event]) => event === 'cloud_agent_sandbox_status_stream_failure')
+      ).toEqual([['cloud_agent_sandbox_status_stream_failure', { code: 'handshake_exhausted' }]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('cloudAgentNext child lifecycle web adapters', () => {

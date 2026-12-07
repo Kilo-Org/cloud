@@ -5,20 +5,12 @@ import {
   createScheduledJobRunContext,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { STS_MODEL_EVAL_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
-  type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import * as z from 'zod';
-import { readModelEvalIngestSecret } from './secrets';
 import { createPromotionStore, syncPromotionsFromBench } from './sync.js';
 
 const SyncRequestSchema = z.object({ promotionName: z.string().min(1).optional() }).optional();
@@ -46,31 +38,6 @@ const receiver = createInternalServiceReceiver({
   routes: [SYNC_ROUTE],
 });
 
-/** The legacy check, unchanged: the shared secret in `x-internal-api-key`. */
-async function legacyRefusal(
-  request: Request,
-  env: CloudflareEnv,
-  ctx: ExecutionContext | undefined
-): Promise<Response | null> {
-  // Read the secret only for a request that presents a key: the Worker is reachable on its
-  // workers.dev host, so a keyless request costs no production bundle load.
-  const authHeader = request.headers.get('x-internal-api-key');
-  if (!authHeader) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  const internalSecret = await readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET', ctx);
-  if (!internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  observeInternalAuth(
-    'model-eval-ingest',
-    SYNC_ROUTE.label,
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
 async function handleFetch(
   request: Request,
   env: CloudflareEnv,
@@ -86,9 +53,8 @@ async function handleFetch(
     });
   }
 
-  const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
   if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-    const metadata = receiver.protectedResourceMetadata(receiverEnv);
+    const metadata = receiver.stsProtectedResourceMetadata(env);
     if (metadata !== null) return metadata;
   }
 
@@ -96,14 +62,9 @@ async function handleFetch(
     return Response.json({ error: 'Not found' }, { status: 404 });
   }
 
-  // `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either.
-  const refusal = await receiver.admit(
-    request,
-    receiverEnv,
-    SYNC_ROUTE,
-    () => legacyRefusal(request, env, ctx),
-    { waitUntil: promise => ctx?.waitUntil(promise) }
-  );
+  const refusal = await receiver.admitSts(request, env, SYNC_ROUTE, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
   if (refusal !== null) return refusal;
 
   const rawBody = await request.text();

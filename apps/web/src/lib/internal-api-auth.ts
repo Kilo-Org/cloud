@@ -2,10 +2,33 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+  AccessTokenHeaderSchema,
+  STS_WEB_BOT_LINK_VALIDATE,
+  STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE,
+  STS_WEB_SECURITY_ANALYSIS_CALLBACK,
+  STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
+  STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_MODELS_HEALTH_READ,
+  STS_WEB_CODE_REVIEWS_HEALTH_READ,
+  STS_WEB_DISPATCH_HEALTH_READ,
+  STS_WEB_UPTIME_READ,
+  STS_WEB_PAGES_AUTH_EXCHANGE,
+  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
+  STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+  STS_WEB_COMPUTE_BALANCE_ALERT,
+  STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+  STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
+  STS_WEB_SCIM_SYNC,
+  STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  STS_WEB_USAGE_RECEIPTS_READ,
+  STS_WEB_USER_DATA_EXPORT_READY,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -14,6 +37,13 @@ import {
   type Verifier,
   type VerifyFailure,
 } from '@kilocode/verify';
+import {
+  UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UTS_WORK_GRANT_LINK_SCOPE,
+} from '@kilocode/uts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL, resolveAppUrl } from '@kilocode/web-shared/lib/constants';
 import {
@@ -22,6 +52,8 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { pagesAuthAcceptance } from '@/lib/pages-auth/pages-auth-accept';
 
 // Both headers carry the same shared secret; the two spellings come from
 // different internal callers and must be accepted interchangeably.
@@ -112,7 +144,7 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 
-function internalMetadataUrl(origin: string): string {
+export function internalMetadataUrl(origin: string): string {
   return `${origin}${INTERNAL_RESOURCE_METADATA_PATH}`;
 }
 
@@ -237,52 +269,53 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   };
 }
 
-// --- Scopes pending registration in `@kilocode/sts-contracts`. ------------------------------
-// Each is registered and granted on `igor/sts-c1-registry` (p2). Until that lands, the verifier
-// refuses them as `scope_unknown` (403) and STS mints none of them. Once registered, import each
-// from `@kilocode/sts-contracts` and delete it here.
-const WEB_AUTO_ROUTING_POOL_PINS_WRITE = 'web:auto-routing.pool-pins.write';
-const WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ = 'web:auto-routing.production-profile.read';
-const WEB_USAGE_RECEIPTS_READ = 'web:usage.receipts.read';
-const WEB_CLAUDE_BILLING_PAYER_STATE_READ = 'web:claude-billing.payer-state.read';
-const WEB_BYOC_CREDENTIALS_READ = 'web:byoc-credentials.read';
-const WEB_BYOC_CREDENTIALS_WRITE = 'web:byoc-credentials.write';
-const WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH = 'web:hosted-workspace-pull-requests.refresh';
-const WEB_GLANCEABLE_SNAPSHOT_READ = 'web:glanceable-snapshot.read';
-const WEB_COMPUTE_BALANCE_ALERT_SEND = 'web:compute-balance-alert.send';
-const WEB_SCIM_SYNC = 'web:scim.sync';
-const WEB_USER_DATA_EXPORTS_READY = 'web:user-data-exports.ready';
-const WEB_SECURITY_NOTIFICATIONS_LIFECYCLE = 'web:security-notifications.lifecycle';
-export const WEB_USAGE_CLASSIFIER_RECORD = 'web:usage.classifier.record';
-export const WEB_USAGE_BENCHMARK_GRADER_RECORD = 'web:usage.benchmark-grader.record';
-export const WEB_USAGE_REGION_HANDOFF_RECORD = 'web:usage.region-handoff.record';
-// --- End of scopes pending registration. -----------------------------------------------------
-
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
 
 /**
- * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
- * gives its senders.
- * - `switch`: the Vercel variable. Absent, empty or `legacy` keeps only the route's legacy check,
- *   exactly as before, with no STS work; `dual` also accepts an STS token; `sts` accepts only
- *   the token. Any other value refuses every request with 503.
+ * One receiving edge: its non-production switch, how its legacy credential travels and the grants
+ * STS policy gives its senders.
+ * - `nonProductionSwitch`: an unset variable, an empty value or `legacy` keeps only the route's
+ *   legacy check outside production; `dual` also accepts an STS token; `sts` accepts only the
+ *   token. Any other value refuses every request with 503. Production always requires an STS token,
+ *   whatever the variable says.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
- *
- * The code review status callback (`/api/internal/code-review-status/{reviewId}`) is not an edge:
- * its derived token binds the review and attempt, and a scope-only token would not. It moves with
- * the per-resource callback capability (M190).
+ * - `dualPhase`: the edge keeps accepting its legacy credential beside the STS token in
+ *   production, on the same grants, until its external sender retires. Production reads no switch
+ *   for it; the follow-up that removes the legacy arm deletes this field, and production pins the
+ *   edge to STS like every other one.
  */
 type ReceiverEdge = {
-  switch: string;
+  nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
+  dualPhase?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
 };
 
 const SECRET_HEADERS = ['x-internal-api-key', 'x-internal-secret'] as const;
+
+/**
+ * Whether a bearer can be an STS service token at all: a JWS whose protected header is the access
+ * token envelope STS mints. Only signature verification authorizes a caller; this only decides
+ * which refusal contract applies, so a stale shared secret keeps the route's own answer while a
+ * genuine STS token reaches the verifier and its challenge.
+ */
+function isStsServiceTokenCandidate(token: string | null): boolean {
+  if (token === null) return false;
+  const segments = token.split('.');
+  if (segments.length !== 3) return false;
+  const base64 = segments[0].replace(/-/g, '+').replace(/_/g, '/');
+  try {
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const header: unknown = JSON.parse(atob(padded));
+    return AccessTokenHeaderSchema.safeParse(header).success;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Every header that carries a legacy internal credential on some web route. An STS bearer beside
@@ -296,10 +329,32 @@ const LEGACY_CREDENTIAL_HEADERS = [
 
 const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-benchmark' } as const;
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
+const WEB_HEALTH_CHECK = { workload: 'web-health-check', caller: 'web-health-check' } as const;
 
 const RECEIVER_EDGES = {
+  bot_session_callback: {
+    nonProductionSwitch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-bot-callback-token'],
+    grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  security_analysis_callback: {
+    nonProductionSwitch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  code_review_status: {
+    nonProductionSwitch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [
+      {
+        scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
+        workload: 'kilo-code-review-worker',
+        caller: 'kilo-code-review-worker',
+      },
+      { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
+    ],
+  },
   bouncer_watch_bot_mint: {
-    switch: 'WATCH_BOT_MINT_RECEIVER_AUTH',
     legacyHeaders: [],
     grants: [
       {
@@ -310,7 +365,7 @@ const RECEIVER_EDGES = {
     ],
   },
   mcp_catalog_token: {
-    switch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
+    nonProductionSwitch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [
@@ -331,85 +386,112 @@ const RECEIVER_EDGES = {
       },
     ],
   },
-  benchmark_bot_mint: {
-    switch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
-    legacyHeaders: [],
-    grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
-  },
   auto_routing_pool_pins: {
-    switch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_AUTO_ROUTING_POOL_PINS_WRITE, ...BENCHMARK }],
+    grants: [{ scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope, ...BENCHMARK }],
   },
   auto_routing_production_profile: {
-    switch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
-    grants: [{ scope: WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ, ...BENCHMARK }],
+    grants: [{ scope: STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope, ...BENCHMARK }],
   },
   usage_receipts: {
-    switch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
+    nonProductionSwitch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
-  },
-  claude_billing_payer_state: {
-    switch: 'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
-    grants: [
-      { scope: WEB_CLAUDE_BILLING_PAYER_STATE_READ, workload: 'ai-gateway', caller: 'ai-gateway' },
-    ],
+    grants: [{ scope: STS_WEB_USAGE_RECEIPTS_READ.scope, ...BENCHMARK }],
   },
   byoc_credentials_read: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: WEB_BYOC_CREDENTIALS_READ, ...CLOUD_AGENT_NEXT }],
+    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_READ.scope, ...CLOUD_AGENT_NEXT }],
   },
   byoc_credentials_write: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: WEB_BYOC_CREDENTIALS_WRITE, ...CLOUD_AGENT_NEXT }],
+    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_WRITE.scope, ...CLOUD_AGENT_NEXT }],
   },
   hosted_workspace_refresh: {
-    switch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+    nonProductionSwitch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH, ...CLOUD_AGENT_NEXT }],
+    grants: [{ scope: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope, ...CLOUD_AGENT_NEXT }],
   },
   glanceable_snapshot: {
-    switch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
+    nonProductionSwitch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-secret'],
     grants: [
-      { scope: WEB_GLANCEABLE_SNAPSHOT_READ, workload: 'notifications', caller: 'notifications' },
+      {
+        scope: STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope,
+        workload: 'notifications',
+        caller: 'notifications',
+      },
     ],
   },
   compute_balance_alert: {
-    switch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
+    nonProductionSwitch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
-        scope: WEB_COMPUTE_BALANCE_ALERT_SEND,
+        scope: STS_WEB_COMPUTE_BALANCE_ALERT.scope,
         workload: 'container-usage-meter',
         caller: 'container-usage-meter',
       },
     ],
   },
   scim_sync: {
-    switch: 'SCIM_SYNC_RECEIVER_AUTH',
+    nonProductionSwitch: 'SCIM_SYNC_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: WEB_SCIM_SYNC, workload: 'cloudflare-scim-sync', caller: 'scim-sync' }],
+    grants: [
+      { scope: STS_WEB_SCIM_SYNC.scope, workload: 'cloudflare-scim-sync', caller: 'scim-sync' },
+    ],
   },
   user_data_exports_ready: {
-    switch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
+    nonProductionSwitch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
-        scope: WEB_USER_DATA_EXPORTS_READY,
+        scope: STS_WEB_USER_DATA_EXPORT_READY.scope,
         workload: 'user-data-export',
         caller: 'user-data-export',
       },
     ],
   },
+  models_health: {
+    nonProductionSwitch: 'MODELS_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MODELS_HEALTH_READ.scope,
+        workload: 'models-health-check',
+        caller: 'models-health-check',
+      },
+    ],
+  },
+  uptime_probe: {
+    nonProductionSwitch: 'UPTIME_PROBE_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    dualPhase: true,
+    grants: [{ scope: STS_WEB_UPTIME_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
+  code_review_health: {
+    nonProductionSwitch: 'CODE_REVIEW_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    dualPhase: true,
+    grants: [{ scope: STS_WEB_CODE_REVIEWS_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
+  dispatch_health: {
+    nonProductionSwitch: 'DISPATCH_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    dualPhase: true,
+    grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
   security_notifications: {
-    switch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
+    nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -418,7 +500,7 @@ const RECEIVER_EDGES = {
         caller: 'security-sync',
       },
       {
-        scope: WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+        scope: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
         workload: 'security-auto-analysis',
         caller: 'security-auto-analysis',
       },
@@ -431,17 +513,43 @@ export type InternalServiceEdge = keyof typeof RECEIVER_EDGES;
 /** The two scopes of the security notifications route; the route binds each to its body. */
 export const SECURITY_NOTIFICATIONS_SCOPES = {
   dispatch: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
-  lifecycle: WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
+  lifecycle: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
 } as const;
 
 /** How an admitted request authenticated: the route's legacy check, or an STS token's scope. */
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
-  const value = process.env[edge.switch];
+  const production =
+    process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
+  // A dual-phase edge accepts both credential families in production; its follow-up removes the
+  // legacy arm and this branch, restoring the pin below.
+  if (production) return edge.dualPhase === true ? 'dual' : 'sts';
+  const selector = edge.nonProductionSwitch;
+  if (selector === undefined) return 'sts';
+  const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
+
+/**
+ * Scopes of standalone `/api/internal/*` routes that verify their own STS token with this
+ * document (a literal `/.well-known/oauth-protected-resource/api/internal` challenge) instead of
+ * a `RECEIVER_EDGES` entry. Their routes are STS-only, so the scopes are advertised whenever the
+ * deployment has an STS environment.
+ */
+const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
+  STS_WEB_BOT_LINK_VALIDATE.scope,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
+  UTS_WORK_GRANT_LINK_SCOPE,
+  UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+];
+
+/** The Web bot mint's STS scope: the whole mint retires as one route, so it leaves with it. */
+const RETIRED_BOT_MINT_SCOPES: readonly string[] = [STS_WEB_WATCH_BOT_TOKEN_MINT.scope];
 
 function toNextResponse(response: Response): NextResponse {
   return new NextResponse(response.body, { status: response.status, headers: response.headers });
@@ -481,7 +589,15 @@ export async function authorizeInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const config: ReceiverEdge = RECEIVER_EDGES[edge];
   const mode = receiverMode(config);
-  if (mode === 'legacy') return legacyResult(legacy);
+  if (mode === 'legacy') {
+    if (
+      (edge === 'bot_session_callback' || edge === 'security_analysis_callback') &&
+      request.headers.has('authorization')
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return legacyResult(legacy);
+  }
   if (mode === null) {
     log('internal_service_auth_misconfigured', { route });
     return serviceUnavailable();
@@ -511,6 +627,15 @@ export async function authorizeInternalServiceRequest(
     // STS path of this edge also depends on that read; under `sts` it is never read.
     const refusal = await legacy();
     if (refusal === null) return { credential: 'legacy' };
+    // A dual-phase edge answers a bearer that cannot be an STS token with the route's own refusal,
+    // never a deployment verdict: an external monitor's stale shared secret keeps its exact answer
+    // whatever STS holds.
+    if (
+      config.dualPhase === true &&
+      !isStsServiceTokenCandidate(extractBearerToken(request.headers.get('authorization')))
+    ) {
+      return refusal instanceof NextResponse ? refusal : toNextResponse(refusal);
+    }
   }
   if (mode === 'sts' && !bearer) {
     const deployment = await webStsDeployment();
@@ -575,18 +700,28 @@ export function authorizeInternalRouteRequest(
 
 /**
  * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
- * names: this deployment's STS issuer and the scopes of the edges whose switch is `dual` or `sts`.
- * A plain 404 while no edge accepts STS tokens or the deployment has no STS environment, issuer and
- * canonical origin. It reads configuration only: no request value, secret or key set.
+ * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
+ * the deployment has no STS environment, issuer and canonical origin. A retired bot mint leaves
+ * this document with its route. It reads configuration only: no request value, secret or key set.
  */
 export async function internalServiceResourceMetadata(): Promise<Response> {
   const notFound = new Response(null, { status: 404 });
   const scopes = new Set<string>();
   for (const edge of Object.values<ReceiverEdge>(RECEIVER_EDGES)) {
     const mode = receiverMode(edge);
-    if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
+    if (mode !== 'dual' && mode !== 'sts') continue;
+    for (const grant of edge.grants) {
+      if (RETIRED_BOT_MINT_SCOPES.includes(grant.scope)) continue;
+      scopes.add(grant.scope);
+    }
   }
-  if (scopes.size === 0) return notFound;
+  // The pages-auth routes live outside /api/internal but name this document as their challenge, so
+  // it advertises their scopes whenever the receiver admits STS there.
+  if (pagesAuthAcceptance()?.sts === true) {
+    scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
+    scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
+  }
+  for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;
   return Response.json(

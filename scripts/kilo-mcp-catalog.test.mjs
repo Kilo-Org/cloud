@@ -12,9 +12,7 @@ const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
 const prJobName = 'catalog-pr';
 const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
-// DEPLOY_TOKEN_SOURCE_CATALOG selects the index's stored token or its STS-minted token,
-// independently of the Worker deployment switches.
-const indexJobName = 'catalog-index';
+// The index always mints its token through STS; there is no stored-token path.
 const stsIndexJobName = 'catalog-index-sts';
 const dumpCommand = 'pnpm --filter web script src/scripts/mcp-catalog/dump.ts';
 const prDumpCommand = `${dumpCommand} -- --require-committed-summaries`;
@@ -132,7 +130,7 @@ const catalogPathFragments = [
   // alters catalog.json (inputSchema, tags, searchBlob) without touching
   // apps/web. The derived test below keeps this list honest.
   /services\/cloud-agent-next\/src\/shared\//,
-  /packages\/\(app-shared\|auto-routing-contracts\|cloud-agent-profile\|cloud-agent-sdk\|kiloclaw-instance-tiers\|kiloclaw-secret-catalog\|organization-entitlement\|session-ingest-contracts\)\/src\//,
+  /packages\/\(app-shared\|auto-routing-contracts\|cloud-agent-profile\|cloud-agent-sdk\|kiloclaw-instance-tiers\|kiloclaw-secret-catalog\|organization-entitlement\|session-ingest-contracts\|usage-contracts\|uts-contracts\)\/src\//,
 ];
 // A `git diff --exit-code` that covers both committed artifacts in the order
 // the workflow writes them (catalog first, then the generated skill), so
@@ -414,8 +412,8 @@ function webTestFilterPaths() {
 function validate(workflow) {
   assert.deepEqual(
     Object.keys(workflow.jobs),
-    [prJobName, prepareJobName, mergeJobName, indexJobName, stsIndexJobName],
-    'exactly the PR job, preparation, merge job and the two index twins'
+    [prJobName, prepareJobName, mergeJobName, stsIndexJobName],
+    'exactly the PR job, preparation, merge job and the index job'
   );
   const pr = workflow.jobs[prJobName];
   const prepare = workflow.jobs[prepareJobName];
@@ -640,27 +638,10 @@ function validate(workflow) {
     'merge job runs the dump'
   );
   const mergeMint = findStep(merge, step => step.id === 'mint', 'merge job mints a catalog token');
-  const bundle = findStep(merge, step => step.id === 'sts', 'merge job reads its exact STS bundle');
-  assert.equal(bundle.if, `${mergeChangeGate} && vars.CATALOG_MINT_SECRET_SOURCE == 'sts'`);
-  assert.equal(bundle.uses, './.github/actions/sts-bundle');
-  assert.deepEqual(bundle.with, {
-    workload: 'ci-cloud-catalog-merge',
-    secrets: 'MCP_CATALOG_TOKEN_SECRET',
-  });
-  assert.equal(
-    mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
-    'the selected service bearer never receives the legacy mint key'
-  );
-  assert.equal(
-    mergeMint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}"
-  );
+  assert.equal(mergeMint.if, mergeChangeGate);
   assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
-  assert.equal(
-    mergeMint['continue-on-error'],
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}"
-  );
+  assert.equal(mergeMint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mergeMint['continue-on-error'], undefined);
   assert.deepEqual(mergeDump.env, {
     KILO_API_KEY: '${{ steps.mint.outputs.token }}',
     KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
@@ -677,7 +658,6 @@ function validate(workflow) {
   );
   assert.match(unpack.run, /sha256sum --check catalog-sha256\.txt[\s\S]*tar --zstd -xf/);
   assert.equal(unpack.env.CHECKSUM, '${{ needs.catalog-prepare.outputs.checksum }}');
-  assert.ok(merge.steps.indexOf(bundle) < merge.steps.indexOf(mergeMint));
   assert.ok(merge.steps.indexOf(mergeMint) < merge.steps.indexOf(unpack));
   assert.ok(merge.steps.indexOf(unpack) < merge.steps.indexOf(mergeDump));
   for (const step of merge.steps) {
@@ -739,110 +719,113 @@ function validate(workflow) {
     /exit 1/,
     'a catalog changed on main must fail the merge job, not index the stale bundled catalog'
   );
-  for (const [jobName, token, operator] of [
-    [indexJobName, '${{ secrets.CLOUDFLARE_API_TOKEN }}', '!='],
-    [stsIndexJobName, '${{ steps.sts.outputs.token }}', '=='],
-  ]) {
-    const job = workflow.jobs[jobName];
-    // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
-    // never takes a catalog the Worker bundle does not carry.
-    assert.equal(job.needs, mergeJobName, `${jobName} runs only after the merge job passed`);
-    assert.equal(
-      job.if,
-      `needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) ${operator} 'sts'`,
-      `${jobName} runs on catalog-relevant main pushes for its token source`
-    );
-    const upsert = findStep(job, step => step.run === embedCommand, `${jobName} upserts Vectorize`);
-    assert.equal(upsert.env?.CLOUDFLARE_API_TOKEN, token, `${jobName} upsert token`);
-    assert.ok(upsert.env?.CLOUDFLARE_ACCOUNT_ID, 'upsert gets the Cloudflare account id');
-    assert.equal(
-      upsert.env.VECTORIZE_INDEX_NAME,
-      'kilo-mcp-catalog',
-      'upsert targets the prod index'
-    );
-    // The prune's ids come from git history, never from listing the index: a full list of the
-    // production index times out, and a single-step diff would strand the ids of a run whose
-    // prune failed.
-    const ids = findStep(
-      job,
-      step => step.id === 'prune_ids',
-      `${jobName} collects every id the index was ever built from`
-    );
-    assert.match(
-      ids.run ?? '',
-      /git log --format=%H -- services\/kilo-mcp\/catalog\.json/,
-      'the ids come from every version of the committed catalog'
-    );
-    assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
-    assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
-    // `git log` and `git show` need both the history and every catalog blob.
-    const checkout = job.steps.find(
-      step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
-    );
-    assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
-    assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
-    assert.match(
-      ids.run ?? '',
-      /out="\$RUNNER_TEMP\/catalog-ever-ids\.txt"/,
-      'the collection writes the id list to a file'
-    );
-    assert.match(
-      ids.run ?? '',
-      /echo "file=\$out" >> "\$GITHUB_OUTPUT"/,
-      'the collection publishes its file as the step output'
-    );
-    assert.ok(
-      job.steps.indexOf(ids) < job.steps.indexOf(upsert),
-      'the id list is collected before the upsert reads it'
-    );
-    assert.equal(
-      upsert.env?.MCP_CATALOG_PRUNE_IDS,
-      '${{ steps.prune_ids.outputs.file }}',
-      'the upsert prunes from the collected id list'
-    );
-  }
-  const legacyIndex = workflow.jobs[indexJobName];
-  assert.deepEqual(legacyIndex.permissions, { contents: 'read' }, 'the secret twin mints nothing');
-  const stsIndex = workflow.jobs[stsIndexJobName];
-  assert.deepEqual(stsIndex.permissions, { contents: 'read', 'id-token': 'write' });
+  const indexJob = workflow.jobs[stsIndexJobName];
+  // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
+  // never takes a catalog the Worker bundle does not carry.
   assert.equal(
-    stsIndex.environment,
+    indexJob.needs,
+    mergeJobName,
+    `${stsIndexJobName} runs only after the merge job passed`
+  );
+  assert.equal(
+    indexJob.if,
+    "needs.catalog-merge.outputs.catalog == 'true'",
+    `${stsIndexJobName} runs on catalog-relevant main pushes`
+  );
+  const upsert = findStep(
+    indexJob,
+    step => step.run === embedCommand,
+    `${stsIndexJobName} upserts Vectorize`
+  );
+  assert.equal(
+    upsert.env?.CLOUDFLARE_API_TOKEN,
+    '${{ steps.sts.outputs.token }}',
+    `${stsIndexJobName} upsert token`
+  );
+  assert.ok(upsert.env?.CLOUDFLARE_ACCOUNT_ID, 'upsert gets the Cloudflare account id');
+  assert.equal(
+    upsert.env.VECTORIZE_INDEX_NAME,
+    'kilo-mcp-catalog',
+    'upsert targets the prod index'
+  );
+  // The prune's ids come from git history, never from listing the index: a full list of the
+  // production index times out, and a single-step diff would strand the ids of a run whose
+  // prune failed.
+  const ids = findStep(
+    indexJob,
+    step => step.id === 'prune_ids',
+    `${stsIndexJobName} collects every id the index was ever built from`
+  );
+  assert.match(
+    ids.run ?? '',
+    /git log --format=%H -- services\/kilo-mcp\/catalog\.json/,
+    'the ids come from every version of the committed catalog'
+  );
+  assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
+  assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
+  // `git log` and `git show` need both the history and every catalog blob.
+  const checkout = indexJob.steps.find(
+    step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+  );
+  assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
+  assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
+  assert.match(
+    ids.run ?? '',
+    /out="\$RUNNER_TEMP\/catalog-ever-ids\.txt"/,
+    'the collection writes the id list to a file'
+  );
+  assert.match(
+    ids.run ?? '',
+    /echo "file=\$out" >> "\$GITHUB_OUTPUT"/,
+    'the collection publishes its file as the step output'
+  );
+  assert.ok(
+    indexJob.steps.indexOf(ids) < indexJob.steps.indexOf(upsert),
+    'the id list is collected before the upsert reads it'
+  );
+  assert.equal(
+    upsert.env?.MCP_CATALOG_PRUNE_IDS,
+    '${{ steps.prune_ids.outputs.file }}',
+    'the upsert prunes from the collected id list'
+  );
+  assert.deepEqual(indexJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(
+    indexJob.environment,
     'production',
     'the STS policy binds the production environment'
   );
   assert.doesNotMatch(
-    JSON.stringify(stsIndex),
+    JSON.stringify(indexJob),
     /secrets\./,
     `${stsIndexJobName} reads no repository secret`
   );
-  const mint = findStep(stsIndex, step => step.id === 'sts', 'the STS twin mints a deploy token');
+  const mint = findStep(indexJob, step => step.id === 'sts', 'the index mints a deploy token');
   assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
   assert.equal(mint.env?.STS_ENVIRONMENT, 'production');
   const aiCheck = findStep(
-    stsIndex,
+    indexJob,
     step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
-    'the STS twin verifies Workers AI authorization before using it'
-  );
-  const upsert = findStep(
-    stsIndex,
-    step => step.run === 'node services/kilo-mcp/scripts/embed-catalog.ts upsert',
-    'the STS twin upserts the index'
+    'the index verifies Workers AI authorization before using it'
   );
   assert.equal(aiCheck.env?.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
   assert.equal(aiCheck.env?.CLOUDFLARE_ACCOUNT_ID, upsert.env?.CLOUDFLARE_ACCOUNT_ID);
-  assert.ok(stsIndex.steps.indexOf(mint) < stsIndex.steps.indexOf(aiCheck));
-  assert.ok(stsIndex.steps.indexOf(aiCheck) < stsIndex.steps.indexOf(upsert));
-  assert.ok(!legacyIndex.steps.some(step => step.run === aiCheck.run));
+  assert.ok(indexJob.steps.indexOf(mint) < indexJob.steps.indexOf(aiCheck));
+  assert.ok(indexJob.steps.indexOf(aiCheck) < indexJob.steps.indexOf(upsert));
   const revoke = findStep(
-    stsIndex,
+    indexJob,
     step => step.run === 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"',
-    'the STS twin revokes its token'
+    'the index revokes its token'
   );
   assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
-  assert.equal(stsIndex.steps.at(-1), revoke, 'the revoke is the last step');
-  for (const job of [prJobName, prepareJobName, indexJobName]) {
+  assert.equal(indexJob.steps.at(-1), revoke, 'the revoke is the last step');
+  for (const job of [prJobName, prepareJobName]) {
     assert.equal(workflow.jobs[job].permissions?.['id-token'], undefined, `${job} mints nothing`);
   }
+  assert.doesNotMatch(
+    JSON.stringify(workflow),
+    /secrets\.CLOUDFLARE_API_TOKEN/,
+    'no job reads a stored Cloudflare token'
+  );
 }
 
 /**
@@ -1090,17 +1073,13 @@ for (const [name, defect] of [
       }),
   ],
   [
-    'index upsert removed',
-    workflow => dropStep(workflow, indexJobName, step => step.run === embedCommand),
-  ],
-  [
     'STS index upsert removed',
     workflow => dropStep(workflow, stsIndexJobName, step => step.run === embedCommand),
   ],
   [
     'index upsert ahead of the merge job',
     workflow => {
-      delete workflow.jobs[indexJobName].needs;
+      delete workflow.jobs[stsIndexJobName].needs;
     },
   ],
   [

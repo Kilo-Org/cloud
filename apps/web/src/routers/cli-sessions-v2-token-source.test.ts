@@ -3,6 +3,7 @@ import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-c
 import { createCallerForUser } from '@/routers/test-utils';
 import { expectNonExchangeableSystemToken } from '@/tests/helpers/system-token.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { cli_sessions_v2, type User } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 
@@ -31,6 +32,7 @@ jest.mock('@/lib/auth/native-admission', () => ({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSession,
     getPreparationAttempts: jest.fn(async () => []),
     deleteSession: mockDeleteCloudAgentSession,
   })),
@@ -115,7 +117,10 @@ describe('cli-sessions-v2 cloud-agent token source', () => {
 
     expect(mockGetSession).toHaveBeenCalledWith(sessions.page.cloudAgentSessionId);
     expect(mockGetSession).toHaveBeenCalledWith(sessions.runtime.cloudAgentSessionId);
-    expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(sessions.delete.cloudAgentSessionId);
+    expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(
+      sessions.delete.cloudAgentSessionId,
+      sessions.delete.sessionId
+    );
     expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
       sessions.page.sessionId,
       user.id,
@@ -129,5 +134,29 @@ describe('cli-sessions-v2 cloud-agent token source', () => {
         expectNonExchangeableSystemToken(token, user, 'cloud-agent')
       )
     );
+  });
+
+  it('carries the authorized session row organization to the Worker runtime-state read', async () => {
+    const org = await createTestOrganization(`runtime-${crypto.randomUUID()}`, user.id, 0);
+    await db
+      .update(cli_sessions_v2)
+      .set({ organization_id: org.id })
+      .where(eq(cli_sessions_v2.session_id, sessions.runtime.sessionId));
+    mockGetSession.mockImplementation(async (_id: string, organizationId?: string) => {
+      if (organizationId !== org.id) throw new Error('Worker rejected the wrong scope');
+      return {
+        sessionId: sessions.runtime.cloudAgentSessionId,
+        userId: user.id,
+        orgId: org.id,
+        execution: null,
+        timestamp: 1,
+        version: 1,
+      };
+    });
+    const caller = await createCallerForUser(user.id);
+    const result = await caller.cliSessionsV2.getWithRuntimeState({
+      session_id: sessions.runtime.sessionId,
+    });
+    expect(result.runtimeState?.orgId).toBe(org.id);
   });
 });

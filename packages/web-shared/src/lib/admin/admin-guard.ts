@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import {
   ADMIN_STEP_UP_ABSENT,
+  isBrowserSessionCredential,
   StepUpRequiredError,
   type AdminStepUpDecision,
   type AdminStepUpState,
@@ -89,8 +90,6 @@ export type StaffRefusal =
   | { kind: 'not_staff' }
   | { kind: 'network'; denial: AdminNetworkRefusal & { clientAddress: string | null } }
   | { kind: 'reauth' }
-  /** A UTS browser session: no staff authority until design 5.12 is built for it. */
-  | { kind: 'uts_session' }
   | { kind: 'step_up'; cause: StepUpRequiredError; message: string };
 
 export type StaffAdmissionResult =
@@ -105,10 +104,11 @@ function refused(refusal: StaffRefusal): StaffAdmissionResult {
  * The one admission for staff authority. Ordinary requests never call it.
  *
  * In order: the transport's row must be an admin (no I/O), the network must be
- * allowed, the request must come from a browser session, the primary row must
- * still be an unblocked admin, the session pepper must match that row, and the
- * proof the request names must hold. The network, browser-session and pepper
- * checks do not depend on `ADMIN_STEP_UP_ENABLED`; only the proof does.
+ * allowed, the request must come from a browser session (NextAuth or UTS), the
+ * primary row must still be an unblocked admin, the session pepper must match
+ * that row, and the proof the request names must hold, bound to that session's
+ * own id. The network, browser-session and pepper checks do not depend on
+ * `ADMIN_STEP_UP_ENABLED`; only the proof does.
  *
  * A legacy browser session without a `webSessionId` is admitted here; a
  * `request` proof then refuses it with `SESSION_UNBOUND` while step-up is on.
@@ -125,9 +125,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
   });
   if (denial) return refused({ kind: 'network', denial });
 
-  // A UTS browser session is refused by name, never treated as a bearer or a NextAuth session.
-  if (request.credential === 'uts_session') return refused({ kind: 'uts_session' });
-  if (request.credential !== 'session') {
+  if (!isBrowserSessionCredential(request.credential)) {
     return refused({
       kind: 'step_up',
       cause: stepUpRequirement({
@@ -162,7 +160,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
   try {
     const stepUp = await runStepUpGuard({
       userId: current.id,
-      credential: 'session',
+      credential: request.credential,
       webSessionId: request.webSessionId,
       actionClass: request.actionClass,
       target,
@@ -249,12 +247,6 @@ export function staffRefusalTrpcError(refusal: StaffRefusal): TRPCError {
         code: 'FORBIDDEN',
         message: 'Reauthentication required',
         cause: new StaffRefusalCause('reauth'),
-      });
-    case 'uts_session':
-      return new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Admin access requires a staff sign-in session',
-        cause: new StaffRefusalCause('uts_session'),
       });
     case 'step_up':
       return new TRPCError({ code: 'FORBIDDEN', message: refusal.message, cause: refusal.cause });

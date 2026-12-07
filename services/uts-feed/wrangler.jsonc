@@ -36,7 +36,6 @@
   // The HTTPS feed (head, list, bootstrap) admits the production Gateway's STS read token.
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    "FEED_HTTPS_ENABLED": "true",
     "STS_URL": "https://sts.kiloapps.io",
   },
   "ratelimits": [
@@ -68,6 +67,12 @@
       "entrypoint": "FeedReads",
       "props": { "caller": "uts-feed" },
     },
+    {
+      "binding": "UTS_WIDGET_GRANTS",
+      "service": "uts",
+      "entrypoint": "WidgetGrantReads",
+      "props": { "caller": "uts-feed" },
+    },
   ],
   "env": {
     "staging": {
@@ -88,7 +93,6 @@
       // domain on this zone, so the fetch reaches the STS Worker without a service binding.
       "vars": {
         "UTS_ENVIRONMENT": "staging",
-        "FEED_HTTPS_ENABLED": "true",
         "STS_URL": "https://sts-staging.kiloapps.io",
       },
       "services": [
@@ -104,6 +108,12 @@
           "entrypoint": "FeedReads",
           "props": { "caller": "uts-feed-staging" },
         },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-staging",
+          "entrypoint": "WidgetGrantReads",
+          "props": { "caller": "uts-feed-staging" },
+        },
       ],
     },
     // Local development only; no deploy workflow targets this name.
@@ -116,7 +126,6 @@
       // `sts-local`: the staging environment on loopback, signing with its own keys.
       "vars": {
         "UTS_ENVIRONMENT": "development",
-        "FEED_HTTPS_ENABLED": "true",
         "STS_URL": "http://localhost:8825",
       },
       "services": [
@@ -130,6 +139,12 @@
           "binding": "UTS_FEED_READS",
           "service": "uts-local",
           "entrypoint": "FeedReads",
+          "props": { "caller": "uts-feed-local" },
+        },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-local",
+          "entrypoint": "WidgetGrantReads",
           "props": { "caller": "uts-feed-local" },
         },
       ],

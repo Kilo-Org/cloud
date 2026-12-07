@@ -2,33 +2,62 @@
 // whether the STS/OIDC module graph was loaded at all, not only whether a function was called.
 let mockTransportLoads = 0;
 const mockReadSts = jest.fn<Promise<string>, [string]>();
+const mockReadMany = jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>();
+const mockCreateTransportReader = jest.fn((_requiredNames?: ReadonlySet<string>) =>
+  Object.assign(mockReadSts, { readMany: mockReadMany })
+);
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => {
   mockTransportLoads += 1;
-  return { createVercelStsSecretReader: () => mockReadSts };
+  return { createVercelStsSecretReader: mockCreateTransportReader };
 });
+
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 
 import {
   REPORT_WINDOW_MS,
   resetReportWindowsForTest,
 } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  readServerSecret,
+  readServerSecrets,
+  serverSecretFromSts,
+} from '@kilocode/web-shared/lib/server-secret';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
-  createSelectedSecretRead,
-  installSelectedSecretRead,
-  internalApiSecretFromSts,
-  internalApiSecretSource,
+  createStsSecretRead,
+  installStsSecretRead,
   lazyStsSecretReader,
 } from './sts-secret-reader';
+import type { StsSecretSnapshot } from './sts-secret-transport';
 
 const DELIVERED = 'sts-delivered-secret';
 const originalEnv = process.env;
 
+const PRODUCTION_TARGET = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+const STAGING_TARGET = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
+const PREVIEW_TARGET = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
+
+/** Install for a deployment target: enrollment is computed from the labels at install time. */
+function installFor(
+  target: Record<string, string>,
+  productionNames: readonly string[] = [],
+  options: { requireCompleteBundle?: boolean; optionalNames?: readonly string[] } = {}
+): void {
+  const saved = process.env;
+  process.env = { ...saved, ...target };
+  try {
+    installStsSecretRead(productionNames, options);
+  } finally {
+    process.env = saved;
+  }
+}
+
 beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
-  delete process.env.SECRETS_SOURCE;
   mockReadSts.mockReset();
+  mockReadMany.mockReset();
+  mockCreateTransportReader.mockClear();
   mockReadSts.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -39,56 +68,12 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe('internalApiSecretSource', () => {
-  it.each([
-    [undefined, 'env'],
-    ['env', 'env'],
-    ['sts', 'sts'],
-  ] as const)('maps %j to %s', (value, expected) => {
-    expect(internalApiSecretSource(value)).toBe(expected);
-  });
-
-  it.each(['', 'STS', 'Env', 'secrets-store', 'infisical'])('refuses %j', value => {
-    expect(() => internalApiSecretSource(value)).toThrow(
-      'SECRETS_SOURCE must be either "env" or "sts"'
-    );
-  });
-});
-
-describe('internalApiSecretFromSts', () => {
-  it.each(['sts', 'secrets-store'])(
-    'is false without the installed read, whatever SECRETS_SOURCE says (%s)',
-    source => {
-      process.env.SECRETS_SOURCE = source;
-      expect(internalApiSecretFromSts()).toBe(false);
-    }
-  );
-
-  it('follows the selector once the read is installed', () => {
-    installSelectedSecretRead();
-    expect(internalApiSecretFromSts()).toBe(false);
-    process.env.SECRETS_SOURCE = 'sts';
-    expect(internalApiSecretFromSts()).toBe(true);
-    process.env.SECRETS_SOURCE = 'secrets-store';
-    expect(() => internalApiSecretFromSts()).toThrow('SECRETS_SOURCE must be either');
-  });
-});
-
 // One test owns the module-load counter: jest evaluates a mocked module once per registry, so the
 // order of reads inside it is the discriminator.
-it('loads the STS transport only on the first STS read, and once', async () => {
-  installSelectedSecretRead();
+it('loads the STS transport only on the first read, and once', async () => {
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   expect(mockTransportLoads).toBe(0);
 
-  await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-  process.env.SECRETS_SOURCE = 'env';
-  await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-  process.env.SECRETS_SOURCE = 'secrets-store';
-  await expect(readInternalApiSecret()).rejects.toThrow('SECRETS_SOURCE must be either');
-  expect(internalApiSecretFromSts).toThrow('SECRETS_SOURCE must be either');
-  expect(mockTransportLoads).toBe(0);
-
-  process.env.SECRETS_SOURCE = 'sts';
   await expect(Promise.all([readInternalApiSecret(), readInternalApiSecret()])).resolves.toEqual([
     DELIVERED,
     DELIVERED,
@@ -99,69 +84,168 @@ it('loads the STS transport only on the first STS read, and once', async () => {
 });
 
 it('fails an STS read without the environment value when the transport read rejects', async () => {
-  installSelectedSecretRead();
-  process.env.SECRETS_SOURCE = 'sts';
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   const error = new Error('STS denied the bundle request for this workload');
   mockReadSts.mockRejectedValue(error);
   await expect(readInternalApiSecret()).rejects.toBe(error);
 });
 
-it('enrolls additional names only on the production target, leaving all other reads unchanged', async () => {
-  const savedEnv = process.env;
-  try {
-    process.env = { ...savedEnv, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
-    installSelectedSecretRead(['MISTRAL_API_KEY']);
-    process.env.SECRETS_SOURCE = 'sts';
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
-    expect(mockReadSts).not.toHaveBeenCalled();
+it.each([
+  ['a plain preview target', PREVIEW_TARGET],
+  ['the staging custom target', STAGING_TARGET],
+  ['no deployment labels', {}],
+])('enrolls nothing, not even the internal API secret, on %s', async (_label, target) => {
+  installFor(target, ['MISTRAL_API_KEY']);
 
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    installSelectedSecretRead(['MISTRAL_API_KEY']);
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
-    expect(mockReadSts).toHaveBeenCalledWith('MISTRAL_API_KEY');
-    await expect(readServerSecret('UNENROLLED', 'env-only')).resolves.toBe('env-only');
-    expect(mockReadSts).toHaveBeenCalledTimes(1);
-
-    delete process.env.SECRETS_SOURCE;
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
-    expect(mockReadSts).toHaveBeenCalledTimes(1);
-  } finally {
-    process.env = savedEnv;
+  for (const name of ['INTERNAL_API_SECRET', 'MISTRAL_API_KEY', 'UTS_BROWSER_COHORT_KEY']) {
+    expect(serverSecretFromSts(name)).toBe(false);
   }
+  await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+  expect(mockReadSts).not.toHaveBeenCalled();
 });
 
-it('enrolls custom-staging names only on the exact staging custom environment', async () => {
-  const savedEnv = process.env;
-  try {
-    process.env = { ...savedEnv, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
-    installSelectedSecretRead(['MISTRAL_API_KEY'], {
-      customStagingNames: ['UTS_BROWSER_COHORT_KEY'],
-    });
-    process.env.SECRETS_SOURCE = 'sts';
-    await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe(DELIVERED);
-    expect(mockReadSts).toHaveBeenCalledWith('UTS_BROWSER_COHORT_KEY');
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+it('enrolls additional names only on the production target, leaving all other reads unchanged', async () => {
+  installFor(PREVIEW_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+  expect(mockReadSts).not.toHaveBeenCalled();
 
-    process.env.VERCEL_ENV = 'preview';
-    process.env.VERCEL_TARGET_ENV = 'preview';
-    installSelectedSecretRead(['MISTRAL_API_KEY'], {
-      customStagingNames: ['UTS_BROWSER_COHORT_KEY'],
-    });
-    await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe('env-key');
-    expect(mockReadSts).toHaveBeenCalledTimes(1);
+  installFor(STAGING_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+  expect(mockReadSts).not.toHaveBeenCalled();
 
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    installSelectedSecretRead(['MISTRAL_API_KEY'], {
-      customStagingNames: ['UTS_BROWSER_COHORT_KEY'],
-    });
-    await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe('env-key');
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
-    expect(mockReadSts).toHaveBeenCalledTimes(2);
-  } finally {
-    process.env = savedEnv;
+  installFor(PRODUCTION_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
+  expect(mockReadSts).toHaveBeenCalledWith('MISTRAL_API_KEY');
+  await expect(readServerSecret('UNENROLLED', 'env-only')).resolves.toBe('env-only');
+  expect(mockReadSts).toHaveBeenCalledTimes(1);
+
+  installFor(PRODUCTION_TARGET);
+  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+  expect(mockReadSts).toHaveBeenCalledTimes(1);
+});
+
+it('enrolls the internal API secret only when the app names it', async () => {
+  installFor(PRODUCTION_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+  expect(mockReadSts).not.toHaveBeenCalled();
+
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
+  await expect(readInternalApiSecret()).resolves.toBe(DELIVERED);
+  expect(mockReadSts).toHaveBeenCalledWith('INTERNAL_API_SECRET');
+});
+
+describe('optional names', () => {
+  const OPTIONAL = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
+
+  function installOptional(): void {
+    installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET'], { optionalNames: [OPTIONAL] });
   }
+
+  it('is selected and answers the environment value while the bundle reports it missing', async () => {
+    installOptional();
+    mockReadSts.mockImplementation(async key => {
+      if (key === OPTIONAL) throw new SecretUnavailableError('missing');
+      return DELIVERED;
+    });
+
+    expect(serverSecretFromSts(OPTIONAL)).toBe(true);
+    await expect(readServerSecret(OPTIONAL, 'env-metadata-id')).resolves.toBe('env-metadata-id');
+    expect(mockReadSts).toHaveBeenCalledWith(OPTIONAL);
+  });
+
+  it('adopts the STS value on the first bundle that holds it', async () => {
+    installOptional();
+    await expect(readServerSecret(OPTIONAL, 'env-metadata-id')).resolves.toBe(DELIVERED);
+  });
+
+  it('keeps a bundle outage fatal', async () => {
+    installOptional();
+    const error = new SecretUnavailableError('unavailable');
+    mockReadSts.mockRejectedValue(error);
+    await expect(readServerSecret(OPTIONAL, 'env-metadata-id')).rejects.toBe(error);
+  });
+});
+
+describe('snapshot reads', () => {
+  it('reads a pair from one transport snapshot', async () => {
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_ID: 'id-value', PAIR_SECRET: 'secret-value' },
+      missing: new Set(),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_ID', 'PAIR_SECRET'], { requireCompleteBundle: true });
+
+    await expect(readServerSecrets(['PAIR_ID', 'PAIR_SECRET'])).resolves.toEqual([
+      'id-value',
+      'secret-value',
+    ]);
+    expect(mockReadMany).toHaveBeenCalledTimes(1);
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('answers an optional name the snapshot reports missing from the environment', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(['PAIR_OPTIONAL']),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], { optionalNames: ['PAIR_OPTIONAL'] });
+
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).resolves.toEqual([
+      'env-optional-id',
+      'secret-value',
+    ]);
+    expect(mockReadMany).toHaveBeenCalledTimes(1);
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('leaves the optional name out of the complete-bundle check', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(['PAIR_OPTIONAL']),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], {
+      requireCompleteBundle: true,
+      optionalNames: ['PAIR_OPTIONAL'],
+    });
+
+    // The transport is built with the required set only: an absent optional value cannot fail
+    // the complete-bundle check of the deployment.
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).resolves.toEqual([
+      'env-optional-id',
+      'secret-value',
+    ]);
+    expect(mockCreateTransportReader).toHaveBeenCalledWith(new Set(['PAIR_SECRET']));
+  });
+
+  it('fails a required name the snapshot marks missing', async () => {
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_ID: 'id-value' },
+      missing: new Set(['PAIR_SECRET']),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_ID', 'PAIR_SECRET']);
+
+    await expect(readServerSecrets(['PAIR_ID', 'PAIR_SECRET'])).rejects.toMatchObject({
+      reason: 'missing',
+    });
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the snapshot does not grant an optional name', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], { optionalNames: ['PAIR_OPTIONAL'] });
+
+    // An ungranted name is a configuration failure: the environment value must not stand in,
+    // unlike an explicitly missing (granted, unpublished) one.
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).rejects.toMatchObject({
+      reason: 'not_granted',
+    });
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
 });
 
 describe('lazyStsSecretReader', () => {
@@ -230,7 +314,7 @@ describe('the STS read failure signal', () => {
     resetReportWindowsForTest();
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    installSelectedSecretRead();
+    installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   });
 
   afterEach(() => {
@@ -238,21 +322,9 @@ describe('the STS read failure signal', () => {
     now.mockRestore();
   });
 
-  it.each([undefined, 'env'])(
-    'stays silent on the %s source, whatever STS answers',
-    async source => {
-      if (source !== undefined) process.env.SECRETS_SOURCE = source;
-      mockReadSts.mockRejectedValue(clientError('denied'));
-      await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-      expect(mockReadSts).not.toHaveBeenCalled();
-      expect(warn).not.toHaveBeenCalled();
-    }
-  );
-
   it.each(['missing', 'not_granted', 'denied', 'unavailable'])(
     'emits the client reason %s once and rethrows the same error',
     async reason => {
-      process.env.SECRETS_SOURCE = 'sts';
       const error = clientError(reason);
       mockReadSts.mockRejectedValue(error);
       await expect(readInternalApiSecret()).rejects.toBe(error);
@@ -261,16 +333,11 @@ describe('the STS read failure signal', () => {
     }
   );
 
-  it('emits config for a deployment or selector mismatch', async () => {
-    process.env.SECRETS_SOURCE = 'sts';
+  it('emits config when the deployment read is misconfigured', async () => {
     const error = new StsSecretReadConfigError(DETAIL);
     mockReadSts.mockRejectedValue(error);
     await expect(readInternalApiSecret()).rejects.toBe(error);
-
-    resetReportWindowsForTest();
-    process.env.SECRETS_SOURCE = 'secrets-store';
-    await expect(readInternalApiSecret()).rejects.toThrow('SECRETS_SOURCE must be either');
-    expect(warn.mock.calls).toEqual([signal('config'), signal('config')]);
+    expect(warn.mock.calls).toEqual([signal('config')]);
     expectNoDetail();
   });
 
@@ -279,7 +346,6 @@ describe('the STS read failure signal', () => {
     ['an error whose reason is not allowlisted', clientError(DETAIL)],
     ['a thrown non-error', DETAIL],
   ])('emits transport for %s', async (_case, error) => {
-    process.env.SECRETS_SOURCE = 'sts';
     mockReadSts.mockRejectedValue(error);
     await expect(readInternalApiSecret()).rejects.toBe(error);
     expect(warn.mock.calls).toEqual([signal('transport')]);
@@ -288,8 +354,7 @@ describe('the STS read failure signal', () => {
 
   it('emits load when the transport module does not load', async () => {
     const failure = new Error(DETAIL);
-    const read = createSelectedSecretRead({
-      source: () => 'sts',
+    const read = createStsSecretRead({
       names: new Set(['INTERNAL_API_SECRET']),
       readSts: lazyStsSecretReader(() => Promise.reject(failure), 1_000),
     });
@@ -299,7 +364,6 @@ describe('the STS read failure signal', () => {
   });
 
   it('reports each reason at most once per window', async () => {
-    process.env.SECRETS_SOURCE = 'sts';
     mockReadSts.mockRejectedValue(clientError('unavailable'));
     for (let i = 0; i < 5; i += 1) await expect(readInternalApiSecret()).rejects.toThrow();
     mockReadSts.mockRejectedValue(clientError('denied'));

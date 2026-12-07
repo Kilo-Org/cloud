@@ -1,0 +1,217 @@
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
+import { parseEnv } from 'node:util';
+import { z } from 'zod';
+import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
+import { authDir } from './paths';
+
+export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next'] as const;
+
+export function privateFile(name: string, create: () => string): string {
+  mkdirSync(authDir, { recursive: true, mode: 0o700 });
+  const path = join(authDir, name);
+  if (!existsSync(path)) {
+    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
+    try {
+      writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
+      linkSync(temporary, path);
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+  const stat = lstatSync(path);
+  if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
+    throw new Error(`Local auth file is not private: ${name}`);
+  }
+  return path;
+}
+
+export function localIdentityFiles() {
+  return Object.fromEntries(
+    nodeWorkloads.map(workload => [
+      workload,
+      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url')),
+    ])
+  );
+}
+
+const webJwkSchema = z.strictObject({
+  crv: z.literal('Ed25519'),
+  kty: z.literal('OKP'),
+  x: z.string(),
+  d: z.string(),
+  kid: z.string(),
+});
+
+export function localWebJwk() {
+  const file = privateFile('web.UTS_KILO_WEB_CLIENT_KEY', () => {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const { crv, kty, x, d } = privateKey.export({ format: 'jwk' });
+    const hash = createHash('sha256').update(JSON.stringify({ crv, kty, x })).digest('base64url');
+    return JSON.stringify(webJwkSchema.parse({ crv, kty, x, d, kid: `kilo-web-${hash}` }));
+  });
+  return {
+    ...webJwkSchema.parse(JSON.parse(readFileSync(file, 'utf8'))),
+    alg: 'EdDSA',
+    use: 'sig',
+  };
+}
+
+const gitAssertionJwkSchema = z.strictObject({
+  kty: z.literal('OKP'),
+  crv: z.literal('Ed25519'),
+  x: z.string(),
+  d: z.string(),
+  kid: z.string(),
+});
+
+/** The private JWK Web signs its legacy git user assertion with; the worker verifies it. */
+export function localGitAssertionKey(): string {
+  return privateFile('web.GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY', () =>
+    JSON.stringify(
+      gitAssertionJwkSchema.parse({
+        ...generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
+        kid: 'kilo-web-local',
+      })
+    )
+  );
+}
+
+/** The public JWKS the local git-token-service verifies Web's legacy assertion against. */
+export function localGitAssertionJwks(): string {
+  const { d: _private, ...publicJwk } = gitAssertionJwkSchema.parse(
+    JSON.parse(readFileSync(localGitAssertionKey(), 'utf8'))
+  );
+  return JSON.stringify({ keys: [publicJwk] });
+}
+
+export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
+    vars[spec.keyIdEnv] = spec.keyId;
+    if (!includePublicKey) continue;
+    const path = privateFile(
+      `git-token-service-dev.${spec.privateKeyEnv}`,
+      () => generateEnvelopeKeypair().privateKey
+    );
+    const privateKey = Buffer.from(readFileSync(path, 'utf8'), 'base64').toString('utf8');
+    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+    vars[spec.publicKeyEnv] = Buffer.from(publicKey).toString('base64');
+  }
+  return vars;
+}
+
+function syntheticValue(name: string): string {
+  if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name))
+    return generateEnvelopeKeypair().privateKey;
+  if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
+  if (name.endsWith('_PRIVATE_KEY')) {
+    return generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ format: 'pem', type: 'pkcs8' })
+      .toString();
+  }
+  if (name === 'UTS_RUNTIME_DELEGATION_PEPPER') return `1:${randomBytes(32).toString('base64url')}`;
+  return randomBytes(32).toString('base64url');
+}
+
+export function localRoutingDecisionSecretFile(): string {
+  return privateFile('auto-routing.AUTO_ROUTING_DECISION_SECRET', () =>
+    syntheticValue('AUTO_ROUTING_DECISION_SECRET')
+  );
+}
+
+/**
+ * A local service signs a credential with one of these shared secrets and another verifies it, so
+ * both must read the same value. A shell override that differs from the env file would give them
+ * different values. Fail with the variable name, and never the values.
+ */
+export function resolveSharedSecret(
+  name: string,
+  fileVars: Record<string, string>,
+  env: Record<string, string | undefined>
+): string | undefined {
+  const fileValue = fileVars[name];
+  const envValue = env[name];
+  if (envValue !== undefined && fileValue !== undefined && envValue !== fileValue) {
+    throw new Error(
+      `${name} is set in the environment and differs from the local env file. ` +
+        'Unset the environment value or make the two match, so local services share one secret.'
+    );
+  }
+  return envValue ?? fileValue;
+}
+
+function localAppSecrets(): Record<string, string | undefined> {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const vars: Record<string, string> = {};
+  for (const name of ['.env.local', '.env.development.local']) {
+    const appFile = join(root, 'apps/web', name);
+    const file = existsSync(appFile) ? appFile : join(root, name);
+    if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
+  }
+  const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
+  return {
+    // Session Ingest verifies the Web and Worker legacy bearers with this shared secret, so its
+    // STS bundle must serve the same value those callers sign with, not a synthetic one.
+    NEXTAUTH_SECRET: resolveSharedSecret('NEXTAUTH_SECRET', vars, process.env),
+    INTERNAL_API_SECRET: resolveSharedSecret('INTERNAL_API_SECRET', vars, process.env),
+    // The web app's code-review status route verifies the derived callback token with its
+    // `CALLBACK_TOKEN_SECRET`, so the local bundle serves that same value.
+    CODE_REVIEW_CALLBACK_TOKEN_SECRET: resolveSharedSecret(
+      'CALLBACK_TOKEN_SECRET',
+      vars,
+      process.env
+    ),
+    OPENROUTER_API_KEY:
+      openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
+  };
+}
+
+/**
+ * The shared value every local Worker and apps/web must agree on, read from the same app env files
+ * the Web dev server loads. Undefined when the local env files do not set it.
+ */
+export function localSharedAppSecret(
+  name: 'NEXTAUTH_SECRET' | 'INTERNAL_API_SECRET'
+): string | undefined {
+  return localAppSecrets()[name];
+}
+
+export function localFixtureValues(
+  workloads: Record<string, { secrets: string[] }>
+): Record<string, Record<string, string>> {
+  const shared = localAppSecrets();
+  return Object.fromEntries(
+    Object.entries(workloads).map(([workload, { secrets }]) => [
+      workload,
+      Object.fromEntries(
+        secrets
+          .filter(name => name !== 'OPENROUTER_API_KEY' || shared[name])
+          .map(name => [
+            name,
+            name === 'UTS_KILO_WEB_CLIENT_KEY'
+              ? JSON.stringify(localWebJwk())
+              : name === 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY'
+                ? readFileSync(localGitAssertionKey(), 'utf8')
+                : (shared[name] ??
+                  readFileSync(
+                    privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                    'utf8'
+                  )),
+          ])
+      ),
+    ])
+  );
+}

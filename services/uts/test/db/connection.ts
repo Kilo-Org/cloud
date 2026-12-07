@@ -12,6 +12,7 @@ import { isLoopbackHost } from '../../scripts/connection';
 export const LOGIN_ROLES = [
   'uts_app_a',
   'uts_app_b',
+  'uts_import',
   'uts_pat_a',
   'uts_pat_b',
   'uts_reader_a',

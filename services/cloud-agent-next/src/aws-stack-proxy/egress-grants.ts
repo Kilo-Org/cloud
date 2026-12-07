@@ -1,0 +1,55 @@
+import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
+import { awsEc2Ref, type AwsEc2Egress } from '../sandbox-control/aws-ec2-lifecycle.js';
+import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
+import type { Env } from '../types.js';
+
+/** What the allocation may reach. A build grant routes its audit and SCM requests to the build. */
+export type AwsStackProxyEgressPolicy = {
+  allowlist?: readonly string[];
+  audit: boolean;
+  /** The proxy terminates TLS for these hosts and replaces network secret placeholders. */
+  networkSecretHosts?: readonly string[];
+  build?: { environmentId: string; buildId: string };
+};
+
+/**
+ * Grants and revokes one allocation's egress at its stack's proxy. The proxy intercepts every
+ * standard SCM host and asks the grant's owner per request, so the grant never changes mid-allocation.
+ */
+export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy): AwsEc2Egress {
+  return {
+    async grant(workspace) {
+      const allowlist =
+        policy.allowlist === undefined
+          ? undefined
+          : buildNativeEgressAllowlist({
+              env,
+              allowlist: policy.allowlist,
+              networkSecretHosts: policy.networkSecretHosts,
+              providerRoutingTargets: [],
+            });
+      await env.AWS_STACK_PROXY.getByName(workspace.config.installation).grant(
+        { region: workspace.config.region, accountId: workspace.config.roleArn.split(':')[4] },
+        {
+          address: workspace.privateIp,
+          instanceId: workspace.instanceId,
+          sandboxId: workspace.sandboxId,
+          allocationId: workspace.allocation.id,
+          allocationRef: awsEc2Ref(workspace),
+          ...(allowlist === undefined ? {} : { allowlist }),
+          audit: policy.audit,
+          interceptedHosts: [...STANDARD_SCM_HOSTS],
+          ...(policy.networkSecretHosts?.length
+            ? { networkSecretHosts: [...policy.networkSecretHosts] }
+            : {}),
+          ...(policy.build ? { build: policy.build } : {}),
+        }
+      );
+    },
+    revoke: workspace =>
+      env.AWS_STACK_PROXY.getByName(workspace.config.installation).revoke(
+        workspace.privateIp,
+        workspace.allocation.id
+      ),
+  };
+}

@@ -29,6 +29,10 @@ describe('formatSandboxCapacity', () => {
     [getSandboxAllocationRequest('cloudflare-containers-standard-4'), '4 vCPU / 12 GiB'],
     [getSandboxAllocationRequest('isolated-standard'), '4 vCPU / 12 GiB'],
     [getSandboxAllocationRequest('vercel-small'), '2 vCPU / 4 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-4g'), '2 vCPU · 4 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-8g'), '2 vCPU · 8 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-8g-4vcpu'), '4 vCPU · 8 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-16g'), '4 vCPU · 16 GiB'],
     [byocLarge, '4 vCPU / 8 GiB'],
     [{ provider: { id: 'vercel', account: 'byoc' }, instanceType: 'default' }, 'Provider default'],
   ] satisfies Array<[SandboxDestination, string]>)(

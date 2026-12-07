@@ -27,6 +27,7 @@ import {
   type CustomRouterVariantStatus,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   auto_routing_custom_routers,
   type AutoRoutingCustomRouter,
@@ -53,6 +54,10 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
 import {
   ensureOrganizationAccess,
   organizationRestAccessContext,
@@ -111,6 +116,10 @@ export type CustomRouterRequestContext = {
    */
   organization: { id: string; canEdit: boolean; access: OrganizationAccessContext } | null;
   headers: Headers;
+  /** `uts` when a verified UTS user bearer authenticated the request, never a browser session. */
+  bearerFamily: 'legacy' | 'uts';
+  /** The organization a UTS bearer is bound to; null for a personal UTS grant. */
+  verifiedOrganizationId: string | null;
 };
 
 /** The shared guard's staff refusal, which the route returns verbatim. */
@@ -120,12 +129,39 @@ function staffRefusalResponse(error: unknown): NextResponse | null {
     : null;
 }
 
+/** The UTS policy one custom-router route accepts beside its legacy bearer path. */
+export type CustomRouterUtsAuth = 'read' | 'write';
+
 /** A staff refusal is the shared guard's response, returned verbatim. */
 async function resolveRequestContext(
-  request: NextRequest
+  request: NextRequest,
+  utsAuth: CustomRouterUtsAuth | null,
+  allowBenchmarkGrant = false
 ): Promise<CustomRouterRequestContext | NextResponse> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
+  const utsOrganizationId =
+    queryOrganizationId ?? request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    ...(utsAuth === 'read' && {
+      uts: {
+        scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+        organizationId: utsOrganizationId,
+        // The benchmark CLI reads the same list with its signed read grant, and only the list.
+        ...(allowBenchmarkGrant ? { allowBenchmarkGrant: true } : {}),
+      },
+    }),
+    ...(utsAuth === 'write' && {
+      uts: {
+        scope: KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+        organizationId: utsOrganizationId,
+      },
+    }),
+  });
   if (!auth.user) {
+    if (auth.utsRefusal || auth.utsDiscoveryChallenge || auth.utsBrowserRefusal) {
+      return auth.authFailedResponse;
+    }
     const status = auth.authFailedResponse.status;
     throw new CustomRouterApiError(
       status === 403 ? 'forbidden' : status === 400 ? 'invalid_request' : 'unauthorized',
@@ -133,16 +169,29 @@ async function resolveRequestContext(
     );
   }
 
-  const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
   const authOrganizationId = auth.organizationId ?? null;
-  if (queryOrganizationId && authOrganizationId && queryOrganizationId !== authOrganizationId) {
+  if (
+    auth.userBearerFamily !== 'uts' &&
+    queryOrganizationId &&
+    authOrganizationId &&
+    queryOrganizationId !== authOrganizationId
+  ) {
     throw new CustomRouterApiError(
       'invalid_request',
       'The organizationId query parameter does not match the organization header'
     );
   }
   const organizationId = authOrganizationId ?? queryOrganizationId;
-  if (!organizationId) return { user: auth.user, organization: null, headers: request.headers };
+  const bearerFamily = auth.userBearerFamily === 'uts' ? ('uts' as const) : ('legacy' as const);
+  const verifiedOrganizationId = auth.userBearerFamily === 'uts' ? authOrganizationId : null;
+  if (!organizationId)
+    return {
+      user: auth.user,
+      organization: null,
+      headers: request.headers,
+      bearerFamily,
+      verifiedOrganizationId,
+    };
   if (!z.uuid().safeParse(organizationId).success) {
     throw new CustomRouterApiError('invalid_request', 'Invalid organization ID');
   }
@@ -163,6 +212,8 @@ async function resolveRequestContext(
         access,
       },
       headers: request.headers,
+      bearerFamily,
+      verifiedOrganizationId,
     };
   } catch (error) {
     const refusal = staffRefusalResponse(error);
@@ -176,10 +227,16 @@ async function resolveRequestContext(
 
 export async function handleCustomRouterRequest(
   request: NextRequest,
-  handler: (context: CustomRouterRequestContext) => Promise<NextResponse>
+  handler: (context: CustomRouterRequestContext) => Promise<NextResponse>,
+  utsAuth: CustomRouterUtsAuth | null = null,
+  options: { allowBenchmarkGrant?: boolean } = {}
 ): Promise<NextResponse> {
   try {
-    const context = await resolveRequestContext(request);
+    const context = await resolveRequestContext(
+      request,
+      utsAuth,
+      options.allowBenchmarkGrant === true
+    );
     if (context instanceof NextResponse) return context;
     return await handler(context);
   } catch (error) {
@@ -293,8 +350,16 @@ async function readJsonBody(request: NextRequest): Promise<unknown> {
 type ScopedOwner = { owner: CustomRouterOwner; canEdit: boolean };
 
 function resolveScopedOwner(context: CustomRouterRequestContext, scope: OwnerType): ScopedOwner {
+  // A verified UTS bearer names its tenant: an organization-bound token never reaches a personal
+  // router, and a personal token never reaches an organization router.
+  if (context.bearerFamily === 'uts' && context.verifiedOrganizationId !== null) {
+    if (scope === 'user') throw routerNotFound();
+  }
   if (scope === 'user') return { owner: { type: 'user', id: context.user.id }, canEdit: true };
   if (!context.organization) throw routerNotFound();
+  if (context.bearerFamily === 'uts' && context.verifiedOrganizationId === null) {
+    throw routerNotFound();
+  }
   return {
     owner: { type: 'org', id: context.organization.id },
     canEdit: context.organization.canEdit,
@@ -796,16 +861,29 @@ async function singleRouterResponse(
 export async function listCustomRoutersResponse(
   context: CustomRouterRequestContext
 ): Promise<NextResponse> {
-  const owners: CustomRouterOwner[] = [{ type: 'user', id: context.user.id }];
-  if (context.organization) owners.push({ type: 'org', id: context.organization.id });
+  const utsTenant = context.bearerFamily === 'uts';
+  const personalVisible = !utsTenant || context.verifiedOrganizationId === null;
+  const organizationVisible =
+    context.organization !== null &&
+    (!utsTenant || context.verifiedOrganizationId === context.organization.id);
+  const owners: CustomRouterOwner[] = [];
+  if (personalVisible) owners.push({ type: 'user', id: context.user.id });
+  if (organizationVisible && context.organization)
+    owners.push({ type: 'org', id: context.organization.id });
   const routers = await listCustomRouters(owners, db);
-  const orgCanEdit = context.organization?.canEdit ?? false;
+  const orgCanEdit = organizationVisible ? (context.organization?.canEdit ?? false) : false;
   const summaries = await Promise.all(
-    routers.map(router => toSummary(router, router.ownerType === 'user' || orgCanEdit))
+    routers.map(router =>
+      toSummary(
+        router,
+        (router.ownerType === 'user' && personalVisible) ||
+          (router.ownerType === 'org' && orgCanEdit)
+      )
+    )
   );
   return NextResponse.json({
     routers: summaries,
-    canCreate: !context.organization || orgCanEdit,
+    canCreate: utsTenant ? personalVisible || orgCanEdit : !context.organization || orgCanEdit,
   });
 }
 

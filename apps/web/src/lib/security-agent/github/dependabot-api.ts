@@ -8,6 +8,7 @@ import { Octokit } from '@octokit/rest';
 import pLimit from 'p-limit';
 import {
   generateGitHubInstallationToken,
+  generateGitHubRepositoryInstallationToken,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
 import type {
@@ -584,6 +585,34 @@ export async function dismissDependabotAlert(
   await octokit.rest.dependabot.updateAlert({
     owner,
     repo,
+    alert_number: alertNumber,
+    state: 'dismissed',
+    dismissed_reason: dismissedReason,
+    dismissed_comment: truncatedComment,
+  });
+}
+
+/**
+ * Dismiss a Dependabot alert of a repository identified by its immutable GitHub ID, with a
+ * token restricted to that repository, so a reused or stale name never selects another one.
+ */
+export async function dismissDependabotAlertByRepositoryId(
+  installationId: string,
+  repositoryId: number,
+  alertNumber: number,
+  dismissedReason: DismissReason,
+  dismissedComment?: string
+): Promise<void> {
+  const tokenData = await generateGitHubRepositoryInstallationToken(installationId, repositoryId);
+  const octokit = new Octokit({ auth: tokenData.token });
+  const MAX_COMMENT_LENGTH = 280;
+  const truncatedComment =
+    dismissedComment && dismissedComment.length > MAX_COMMENT_LENGTH
+      ? dismissedComment.slice(0, MAX_COMMENT_LENGTH - 1) + '\u2026'
+      : dismissedComment;
+
+  await octokit.request('PATCH /repositories/{repository_id}/dependabot/alerts/{alert_number}', {
+    repository_id: repositoryId,
     alert_number: alertNumber,
     state: 'dismissed',
     dismissed_reason: dismissedReason,

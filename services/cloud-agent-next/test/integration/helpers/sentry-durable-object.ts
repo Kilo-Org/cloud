@@ -4,9 +4,14 @@ import { TRPCError, type TRPC_ERROR_CODE_KEY } from '@trpc/server';
 import { containerLimitError } from '../../../src/container-limit-test-helpers.js';
 import { SandboxContainers } from '../../../src/sandbox-containers/SandboxContainers.js';
 import { instrumentCloudAgentDurableObject } from '../../../src/sentry.js';
+import { markRetryable } from '../../../src/utils/retryable-registry.js';
 import type { Env } from '../../../src/types.js';
 
 export class SentryDurableObjectProbe extends DurableObject<Env> {
+  static {
+    markRetryable(this.prototype.markedRead);
+  }
+
   #name: string | undefined;
   #constructorClient = getClient();
   #releaseFailure?: () => void;
@@ -32,6 +37,10 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
   }
 
   roundTrip(value: number): number {
+    return value;
+  }
+
+  markedRead(value: number): number {
     return value;
   }
 

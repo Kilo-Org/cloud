@@ -49,6 +49,7 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
+    UTS_BROWSER_SESSIONS: 'off',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
     UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'on',
     UTS_ACCOUNT_IMPORT_SCRUB: 'on',

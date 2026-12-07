@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { privilegedGuardTiers } from '@kilocode/web-shared/lib/admin/privileged-inventory';
+import {
+  browserSessionCookieNames,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { rootRouter } from '@/routers/root-router';
 import type { NextFetchEvent } from 'next/server';
@@ -82,8 +86,14 @@ const TOKENS: Record<Session, JWT | null> = {
 
 const NEXT_MIDDLEWARE_BODY = 'next-middleware';
 
-function requestWithSession(pathname: string, session: Session): NextRequestWithAuth {
-  const request = new NextRequest(`http://localhost${pathname}`);
+function requestWithSession(
+  pathname: string,
+  session: Session,
+  cookie?: string
+): NextRequestWithAuth {
+  const request = new NextRequest(`http://localhost${pathname}`, {
+    ...(cookie === undefined ? {} : { headers: { cookie } }),
+  });
   // `withAuth` adds this property at runtime; the test supplies the same shape.
   return Object.assign(request, { nextauth: { token: TOKENS[session] } });
 }
@@ -96,12 +106,12 @@ function nextFetchEvent(): NextFetchEvent {
   return {} as NextFetchEvent;
 }
 
-async function callMiddleware(pathname: string, session: Session) {
+async function callMiddleware(pathname: string, session: Session, cookie?: string) {
   const nextMiddleware: NextMiddlewareWithAuth = jest.fn(
     async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 })
   );
   const middleware = withAuthenticatedAdminApiRoutes(nextMiddleware);
-  const result = await middleware(requestWithSession(pathname, session), nextFetchEvent());
+  const result = await middleware(requestWithSession(pathname, session, cookie), nextFetchEvent());
   if (!(result instanceof Response)) {
     throw new Error(`Middleware answered without a response for ${pathname}`);
   }
@@ -126,6 +136,16 @@ const MIDDLEWARE_CHECKED_PATHS = [
   '/admin/api/enrichment-data/upsert-v2',
   '/admin/api/abuse/blacklisted-domains',
 ];
+
+// The NextAuth claim layer serves only where `UTS_BROWSER_SESSIONS` does not select UTS.
+const savedSwitch = process.env.UTS_BROWSER_SESSIONS;
+beforeEach(() => {
+  delete process.env.UTS_BROWSER_SESSIONS;
+});
+afterEach(() => {
+  if (savedSwitch === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = savedSwitch;
+});
 
 test('uses NextAuth’s legacy AUTH_SECRET fallback without a selected reader', async () => {
   const env = jest.replaceProperty(process, 'env', {
@@ -291,6 +311,42 @@ describe('withAuthenticatedAdminApiRoutes', () => {
     expect(admin.result.status).toBe(200);
     expect(await admin.result.text()).toBe(NEXT_MIDDLEWARE_BODY);
     expect(admin.nextMiddleware).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(MIDDLEWARE_CHECKED_PATHS)(
+    'leaves %s to the handler’s staff admission where the browser holds a UTS session',
+    async pathname => {
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+      const environment = utsBrowserSessionEnvironment();
+      if (environment === null) throw new Error('expected a serving deployment');
+      const utsCookie = `${browserSessionCookieNames(environment).session}=handle`;
+      // A UTS staff browser carries the session cookie and no NextAuth claim; the handler admits
+      // staff for either family.
+      for (const session of ['anonymous', 'non-admin', 'admin'] as const) {
+        const { result, nextMiddleware } = await callMiddleware(pathname, session, utsCookie);
+        expect(result.status).toBe(200);
+        expect(nextMiddleware).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
+
+  it('leaves the admin API to the handler where the browser holds only a scoped authority', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const environment = utsBrowserSessionEnvironment();
+    if (environment === null) throw new Error('expected a serving deployment');
+    const prefix = environment === 'development' ? '' : '__Host-';
+    const scoped = `${prefix}kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential`;
+    const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous', scoped);
+    expect(anonymous.result.status).toBe(200);
+    expect(anonymous.nextMiddleware).toHaveBeenCalledTimes(1);
+  });
+
+  it('still applies the NextAuth admin check to a browser without a UTS session', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous');
+    expect(anonymous.result.status).toBe(307);
+    expect(anonymous.result.headers.get('location')).toContain('/api/auth/signin');
+    expect(anonymous.nextMiddleware).not.toHaveBeenCalled();
   });
 
   it('leaves paths outside the admin API alone', async () => {

@@ -1,0 +1,38 @@
+{
+  "denied": {
+    "body": {
+      "MESSAGE": "{\"egress_request_id\":\"00000000-0000-4000-8000-000000000002\",\"caller\":null,\"org\":null,\"host\":\"not-allowed.example\",\"method\":\"GET\",\"status\":403,\"duration_ms\":3,\"environment\":null,\"event\":\"github_egress_denied\",\"reason\":\"host_not_allowed\",\"code\":\"host_not_allowed\"}",
+      "PRIORITY": "6",
+      "SYSLOG_FACILITY": "3",
+      "SYSLOG_IDENTIFIER": "github-egress",
+      "_CMDLINE": "/usr/local/bin/node /opt/github-egress/server.mjs",
+      "_COMM": "node",
+      "_EXE": "/usr/local/bin/node",
+      "_HOSTNAME": "egress-instance-a",
+      "_PID": "1234",
+      "_SYSTEMD_CGROUP": "/system.slice/github-egress.service",
+      "_SYSTEMD_UNIT": "github-egress.service",
+      "_TRANSPORT": "stdout",
+      "_UID": "999",
+      "__CURSOR": "s=00000000000000000000000000000000;i=0000;b=00000000000000000000000000000000;m=00000000;t=000000000000000;x=0000000000000000"
+    }
+  },
+  "request": {
+    "body": {
+      "MESSAGE": "{\"egress_request_id\":\"00000000-0000-4000-8000-000000000001\",\"caller\":null,\"org\":\"example-org\",\"host\":\"api.github.com\",\"method\":\"GET\",\"status\":200,\"duration_ms\":12,\"environment\":\"production\",\"event\":\"github_egress_request\"}",
+      "PRIORITY": "6",
+      "SYSLOG_FACILITY": "3",
+      "SYSLOG_IDENTIFIER": "github-egress",
+      "_CMDLINE": "/usr/local/bin/node /opt/github-egress/server.mjs",
+      "_COMM": "node",
+      "_EXE": "/usr/local/bin/node",
+      "_HOSTNAME": "egress-instance-a",
+      "_PID": "1234",
+      "_SYSTEMD_CGROUP": "/system.slice/github-egress.service",
+      "_SYSTEMD_UNIT": "github-egress.service",
+      "_TRANSPORT": "stdout",
+      "_UID": "999",
+      "__CURSOR": "s=00000000000000000000000000000000;i=0001;b=00000000000000000000000000000000;m=00000001;t=000000000000001;x=0000000000000001"
+    }
+  }
+}

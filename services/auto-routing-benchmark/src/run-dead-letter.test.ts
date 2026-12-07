@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+} from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { KILO_API_BENCHMARK_CATALOG_SCOPE } from '@kilocode/uts-contracts';
+import { mintingStsBinding, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import type * as DbModule from './db';
 import type * as SchedulerModule from './scheduler';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -85,9 +91,8 @@ const env = {
   BENCH_DB: { prepare: schedulerPrepare } as unknown as D1Database,
   BENCH_QUEUE: { send: queueSend, sendBatch: queueSendBatch },
   BENCHMARK_SCHEDULER_CONFIG: '{}',
-  KILO_WEB_API_BASE_URL: 'https://app.test',
-  KILO_CLI_API_URL: 'https://api.test',
-  BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-test-secret' },
+  KILO_CLI_API_URL: 'http://localhost:3000',
+  STS: mintingStsBinding({}),
 } as unknown as Env;
 
 function deadLetterMessage() {
@@ -195,7 +200,7 @@ describe('processDeadLetter — scheduler claims', () => {
 describe('processDeadLetter — legacy migration', () => {
   function mockRun(
     status: 'running' | 'completed' | 'failed' = 'running',
-    organizationId: string | null = 'benchmark-org-snapshot'
+    organizationId: string | null = DEFAULT_BENCHMARK_ORG_ID
   ) {
     vi.mocked(getRunWithModels).mockResolvedValue({
       run: {
@@ -208,7 +213,7 @@ describe('processDeadLetter — legacy migration', () => {
         switch_cost_factor: 3,
         best_accuracy_switch_threshold: 0.05,
         max_concurrency: 0,
-        benchmark_user_id: 'user-1',
+        benchmark_user_id: DEFAULT_BENCHMARK_USER_ID,
         benchmark_org_id: organizationId,
         repetitions: 2,
         classifier_max_p95_latency_ms: null,
@@ -225,28 +230,25 @@ describe('processDeadLetter — legacy migration', () => {
   }
 
   it('materializes legacy work under its persisted execution scope', async () => {
-    const organizationId = 'benchmark-org-snapshot';
+    const organizationId = DEFAULT_BENCHMARK_ORG_ID;
     mockRun('running', organizationId);
-    const catalogUrl = `https://api.test/api/organizations/${organizationId}/models`;
+    const catalogUrl = `http://localhost:3000/api/organizations/${organizationId}/models`;
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
       const headers = new Headers(init?.headers);
-      if (url.href === 'https://app.test/api/internal/bot-token') {
+      if (url.href === 'http://localhost:8800/internal/bot-tokens') {
         if (typeof init?.body !== 'string') throw new Error('Expected a JSON token request.');
         expect(init?.method).toBe('POST');
-        expect(headers.get('authorization')).toBe(`Bearer ${'mint-test-secret'}`);
         expect(JSON.parse(init.body)).toEqual({
-          userId: 'user-1',
-          organizationId,
+          account: DEFAULT_BENCHMARK_USER_ID,
           audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
         });
-        return Response.json({
-          token: 'dead-letter-test-token',
-          expiresAt: '2026-10-18T13:00:00.000Z',
-        });
+        return Response.json(minted);
       }
       if (url.href === catalogUrl) {
-        expect(headers.get('authorization')).toBe(`Bearer ${'dead-letter-test-token'}`);
+        expect(headers.get('authorization')).toBe(`Bearer ${minted.access_token}`);
         expect(headers.get('X-KiloCode-OrganizationId')).toBe(organizationId);
         return Response.json({
           data: [

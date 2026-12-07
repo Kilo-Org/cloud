@@ -159,6 +159,28 @@ describe('setup', () => {
         VERCEL_TARGET_ENV: 'preview',
       })
     ).toBeNull();
+    expect(
+      browserSessionSetup({ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' })
+    ).toBeNull();
+  });
+
+  test('development accepts a loopback APP_URL_OVERRIDE on localhost or 127.0.0.1 only', () => {
+    const runtime = { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
+    for (const origin of ['http://localhost:3123', 'http://127.0.0.1:3123']) {
+      expect(
+        browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: origin }, uts.fetch)
+      ).toMatchObject({
+        redirectUri: `${origin}/api/auth/uts/callback`,
+        appOrigin: origin,
+      });
+    }
+    for (const override of [
+      'https://localhost:3123',
+      'http://evil.example:3123',
+      'http://0.0.0.0:3123',
+    ]) {
+      expect(browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: override }, uts.fetch)).toBeNull();
+    }
   });
 });
 
@@ -189,6 +211,7 @@ describe('startBrowserSignIn', () => {
       response_type: 'code',
       client_id: 'kilo-web',
       redirect_uri: REDIRECT_URI,
+      dev_handoff: 'signin',
       scope: 'uts:browser-session.read',
       resource: 'http://localhost:8800',
       state: pending.state,
@@ -198,6 +221,30 @@ describe('startBrowserSignIn', () => {
     expect(pending.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(pending.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(pending.state).not.toBe(pending.verifier);
+  });
+
+  test("carries an IdP-initiated sign-in's connection as connection_id", () => {
+    const connection = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    const pending = startBrowserSignIn(setup, null, undefined, connection);
+    expect(new URL(pending.location).searchParams.get('connection_id')).toBe(connection);
+    // Every other start names no connection, so UTS selects as it always does.
+    expect(
+      new URL(startBrowserSignIn(setup, null).location).searchParams.has('connection_id')
+    ).toBe(false);
+  });
+
+  test('carries the sign-up mode into the authorize query only with the option', async () => {
+    expect(
+      new URL(
+        startBrowserSignIn(setup, '/profile', undefined, null, 'signup').location
+      ).searchParams.get('mode')
+    ).toBe('signup');
+    expect(new URL(startBrowserSignIn(setup, '/profile').location).searchParams.has('mode')).toBe(
+      false
+    );
+    const recovered = await startBrowserRecovery(setup, '/profile', undefined, null, 'signup');
+    if (recovered === null) throw new Error('expected a recovery start');
+    expect(new URL(recovered.location).searchParams.get('mode')).toBe('signup');
   });
 
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
@@ -274,6 +321,33 @@ describe('completeBrowserSignIn', () => {
       })
     );
     expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
+  test('a reauth defers the prior end, so a failed publication leaves the old session usable', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      })
+    );
+    expect(outcome.kind).toBe('signed_in');
+    if (outcome.kind !== 'signed_in') throw new Error('expected signed_in');
+    const priorHandle = parseSetCookie(prior.sessionCookie).value.split('.')[0];
+    expect(outcome.priorHandlesToEnd).toEqual([priorHandle]);
+    // Publication has not happened yet; the old session is still the live one.
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
@@ -665,37 +739,14 @@ describe('completeBrowserSignIn', () => {
     expect(uts.calls.map(call => call.path)).toEqual(['/token', '/account/browser-sessions/end']);
   });
 
-  test('a new sign-in ends the session the browser held before', async () => {
+  test('a new sign-in defers the end of the session the browser held before', async () => {
     const first = await signIn();
     const second = await signIn(SUBJECT, first.sessionCookie);
     const [firstHandle] = first.session.value.split('.');
-    expect(uts.sessions.get(firstHandle)?.ended).toBe(true);
+    expect(second.outcome.priorHandlesToEnd).toEqual([firstHandle]);
+    expect(uts.sessions.get(firstHandle)?.ended).toBe(false);
+    expect(uts.calls.map(call => call.path)).not.toContain('/account/browser-sessions/end');
     expect(second.session.value).not.toBe(first.session.value);
-  });
-
-  test.each([
-    [403, { error: 'invalid_client' }],
-    [200, {}],
-  ] as const)('a non-authoritative prior end (%i) withholds all cookies', async (status, body) => {
-    const first = await signIn();
-    const pending = start();
-    uts.failNext('/account/browser-sessions/end', status, body);
-
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${first.sessionCookie}; next-auth.session-token=a`,
-      }),
-      admitAll
-    );
-
-    expect(outcome).toEqual({
-      kind: 'retry',
-      reason: 'prior_session_unresolved',
-      retryAfterSeconds: null,
-      setCookies: [],
-    });
   });
 
   test('an unconfirmed end of a refused new session withholds all cookies', async () => {
@@ -845,7 +896,11 @@ describe('readBrowserSession, touch and end', () => {
     ]);
     expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
     expect((await endBrowserSession(setup, browser)).kind).toBe('ended');
-    expect(await endBrowserSession(setup, null)).toEqual({ kind: 'ended', setCookies: [] });
+    expect(await endBrowserSession(setup, null)).toEqual({
+      kind: 'ended',
+      setCookies: [],
+      othersEnded: true,
+    });
   });
 
   test('a duplicate cookie ends every well-formed handle it names', async () => {

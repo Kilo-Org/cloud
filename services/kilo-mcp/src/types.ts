@@ -9,6 +9,11 @@
  * `kind` is the procedure's own kind: a `query` reads data, a `mutation`
  * changes it. The transport, and what a failure means, differ per kind.
  */
+import type {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
 
 export type CatalogRow = {
@@ -106,6 +111,11 @@ export type LegacyForwardedAuth = {
   sessionId?: string;
 };
 
+type McpCatalogScope =
+  | typeof KILO_MCP_CATALOG_READ_SCOPE
+  | typeof KILO_MCP_CATALOG_INVOKE_SCOPE
+  | typeof KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+
 export type UtsGrantProps = {
   credential: 'uts';
   kiloUserId: string;
@@ -115,6 +125,7 @@ export type UtsGrantProps = {
   tokenId: string;
   expiresAt: number;
   sid: string;
+  catalogScope: McpCatalogScope;
 };
 
 export type UtsForwardedAuth = {
@@ -127,7 +138,11 @@ export type UtsForwardedAuth = {
   kiloUserId: string;
   organizationId?: string;
   clientId: string;
-  kiloApiAuthorization(): Promise<string>;
+  catalogScope: McpCatalogScope;
+  /**
+   * Ordinary catalog invoke names an exact target. Read scopes omit the target parameter.
+   */
+  kiloApiAuthorization(target?: string): Promise<string>;
 };
 
 export type ForwardedAuth = LegacyForwardedAuth | UtsForwardedAuth;

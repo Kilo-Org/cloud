@@ -8,6 +8,8 @@ import {
   ReasoningComplexitySchema,
   VariantSchema,
 } from './reasoning';
+import { BenchmarkPairSchema } from './routing-table';
+import { MAX_ROUTING_RECORD_CANDIDATES } from './routing-record';
 import {
   CustomRouterAliasTargetsSchema,
   CustomRouterClientEntryIdSchema,
@@ -58,6 +60,9 @@ export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
 export { isVirtualAutoModelId } from './virtual-auto-model';
 
+// The gateway bounds client header values to this length; a web-shared test keeps the two equal.
+export const MAX_PARENT_SESSION_ID_LENGTH = 500;
+
 // What the gateway mirrors to the auto-routing worker per request: the
 // already-normalized classifier input plus caller identity. The gateway
 // normalizes before sending so the multi-hundred-KB request body never
@@ -82,6 +87,25 @@ export const MirrorPayloadSchema = z.object({
   clientRequestId: z.string().trim().min(1).nullable(),
   mode: z.string().trim().min(1).nullable(),
   userAgent: z.string().nullable(),
+  // Usage attribution the worker copies onto its classifier usage: the gateway's validated product
+  // feature and the client's parent session id. Optional so an older gateway still decides, and a
+  // malformed or oversized value reads as unknown instead of rejecting the decision or the usage
+  // write (the feature lands in a uniquely indexed lookup table).
+  feature: z
+    .string()
+    .regex(/^[a-z0-9-]{1,64}$/)
+    .nullable()
+    .optional()
+    .catch(null),
+  parentSessionId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_PARENT_SESSION_ID_LENGTH)
+    .refine(value => value.isWellFormed() && !value.includes('\0'))
+    .nullable()
+    .optional()
+    .catch(null),
   // Size of the original request body, kept as an analytics dimension now
   // that the body itself is no longer mirrored.
   bodyBytes: z.number().int().nonnegative(),
@@ -138,62 +162,123 @@ export const ClassifierOutputSchema = z
   });
 export type ClassifierOutput = z.infer<typeof ClassifierOutputSchema>;
 
-/** Variant precedence: {@link refineVariantExclusivity}. */
-export const AutoRoutingDecisionSchema = z
-  .object({
-    model: z.string(),
-    // Null only on a custom router fallback decision made without a classification (ADR 0005).
-    taskType: ClassifierTaskTypeSchema.nullable(),
-    subtaskType: ClassifierSubtaskTypeSchema.nullable(),
-    source: z.literal('benchmark'),
-    tableVersion: z.string().nullable(),
-    // Canonical catalog variant key the chosen model was benchmarked with.
-    variant: VariantSchema.optional(),
-    // Legacy effort the chosen model was benchmarked with; retained for
-    // rolling deploy reads. Prefer `variant` when present.
-    reasoningEffort: ReasoningEffortSchema.nullable().optional(),
-    // True when the session's incumbent model was kept over a cheaper fresh
-    // pick. Defaulted so responses from a not-yet-redeployed worker still
-    // parse.
-    sticky: z.boolean().default(false),
-    // Why the session's incumbent model was abandoned, when it was:
-    // 'threshold' — the incumbent is denied, off the route, or below the
-    // accuracy bar; 'cost' — eligible, but the mode's switch condition made
-    // the fresh pick worth it; 'capability' — ejected by the modality/context
-    // capability filters. Null when there was no incumbent or it was kept.
-    // Optional so responses from a not-yet-redeployed worker still parse.
-    switchReason: z.enum(['threshold', 'cost', 'capability']).nullable().optional(),
-    // Custom router fields (ADR 0005). Optional so decisions from or to a not-yet-redeployed
-    // worker or gateway still parse.
-    entry: CustomRouterEntryRefSchema.optional(),
-    // The concrete target a pinned gateway entry dispatches instead of its pool model.
-    servingPin: CustomRouterServingPinSchema.optional(),
-    stale: z.boolean().optional(),
-    fallback: z.boolean().optional(),
-    // True only when a pinned alias entry served its live alias target because the pinned concrete
-    // target left the catalog. The gateway refuses a bare alias for a pinned entry without it.
-    servingFallback: z.literal(true).optional(),
-    // Auto Efficient and Frontier context not carried elsewhere (see AutoRoutingRecordSchema).
-    routing: OptionalAutoRoutingRecordSchema,
+export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
+  input: true,
+  router: true,
+  routingPolicy: true,
+  userId: true,
+  organizationId: true,
+  constraints: true,
+})
+  .required({ router: true })
+  .extend({
+    classifierProvider: z.strictObject({ data_collection: z.enum(['allow', 'deny']) }).optional(),
+    bouncerSpendWatch: z
+      .object({
+        requestId: z.uuid(),
+        occurredAt: z.iso.datetime(),
+        accountId: z.string().min(1).max(300),
+        apiKind: z.literal('systemone'),
+        ip: z.union([z.ipv4(), z.ipv6()]).optional(),
+        ja4: z.string().max(128).optional(),
+        inputTokens: z.literal(0),
+        outputTokens: z.literal(0),
+        clientAttributed: z.boolean(),
+        feature: z.string().max(64).optional(),
+        hasTools: z.literal(false),
+        requestedLogprobs: z.literal(false),
+      })
+      .optional(),
   })
-  .superRefine((decision, ctx) => {
-    refineVariantExclusivity(decision, ctx, 'Decision');
-    refineEntryModelMatch(decision, ctx);
-    // The three fields are independently nullable, so each omission is
-    // reported at its own path. One issue fixed to a single path would name a
-    // field that is present in the decision it rejects.
-    if (decision.fallback !== true) {
-      for (const field of ['taskType', 'subtaskType', 'tableVersion'] as const) {
-        if (decision[field] === null) {
-          ctx.addIssue({
-            code: 'custom',
-            path: [field],
-            message: 'Only a fallback decision may omit taskType, subtaskType, and tableVersion',
-          });
-        }
+  .strict();
+export type AutoRoutingPreviewRequest = z.infer<typeof AutoRoutingPreviewRequestSchema>;
+
+export const AutoRoutingPreviewResponseSchema = z.object({
+  model: z.string().min(1).nullable(),
+  predictedVariant: VariantSchema,
+  taskType: ClassifierTaskTypeSchema,
+  subtaskType: ClassifierSubtaskTypeSchema,
+  classifierAttributes: z.object({
+    contextComplexity: ClassifierOutputSchema.shape.contextComplexity,
+    reasoningComplexity: ClassifierOutputSchema.shape.reasoningComplexity,
+    riskLevel: ClassifierOutputSchema.shape.riskLevel,
+    executionMode: ClassifierOutputSchema.shape.executionMode,
+    requiresTools: ClassifierOutputSchema.shape.requiresTools,
+  }),
+  comparisonContext: z
+    .object({
+      tableVersion: z.string().min(1),
+      eligibleCandidates: z.array(BenchmarkPairSchema).max(MAX_ROUTING_RECORD_CANDIDATES),
+    })
+    .optional()
+    .catch(undefined),
+});
+export type AutoRoutingPreviewResponse = z.infer<typeof AutoRoutingPreviewResponseSchema>;
+
+const SwitchReasonSchema = z.enum(['threshold', 'cost', 'capability']);
+
+const AutoRoutingDecisionFieldsSchema = z.object({
+  model: z.string(),
+  // Null only on a custom router fallback decision made without a classification (ADR 0005).
+  taskType: ClassifierTaskTypeSchema.nullable(),
+  subtaskType: ClassifierSubtaskTypeSchema.nullable(),
+  source: z.literal('benchmark'),
+  tableVersion: z.string().nullable(),
+  // Canonical catalog variant key the chosen model was benchmarked with.
+  variant: VariantSchema.optional(),
+  // Legacy effort the chosen model was benchmarked with; retained for
+  // rolling deploy reads. Prefer `variant` when present.
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  // True when the session's incumbent model was kept over a cheaper fresh
+  // pick. Defaulted so responses from a not-yet-redeployed worker still
+  // parse.
+  sticky: z.boolean().default(false),
+  // Why the session's incumbent model was abandoned, when it was:
+  // 'threshold' — the incumbent is denied, off the route, or below the
+  // accuracy bar; 'cost' — eligible, but the mode's switch condition made
+  // the fresh pick worth it; 'capability' — ejected by the modality/context
+  // capability filters. Null when there was no incumbent or it was kept.
+  // Optional so responses from a not-yet-redeployed worker still parse.
+  switchReason: SwitchReasonSchema.nullish(),
+  // Custom router fields (ADR 0005). Optional so decisions from or to a not-yet-redeployed
+  // worker or gateway still parse.
+  entry: CustomRouterEntryRefSchema.optional(),
+  // The concrete target a pinned gateway entry dispatches instead of its pool model.
+  servingPin: CustomRouterServingPinSchema.optional(),
+  stale: z.boolean().optional(),
+  fallback: z.boolean().optional(),
+  // True only when a pinned alias entry served its live alias target because the pinned concrete
+  // target left the catalog. The gateway refuses a bare alias for a pinned entry without it.
+  servingFallback: z.literal(true).optional(),
+  // Auto Efficient and Frontier context not carried elsewhere (see AutoRoutingRecordSchema).
+  routing: OptionalAutoRoutingRecordSchema,
+});
+
+function refineAutoRoutingDecision(
+  decision: z.infer<typeof AutoRoutingDecisionFieldsSchema>,
+  ctx: z.RefinementCtx
+): void {
+  refineVariantExclusivity(decision, ctx, 'Decision');
+  refineEntryModelMatch(decision, ctx);
+  // The three fields are independently nullable, so each omission is
+  // reported at its own path. One issue fixed to a single path would name a
+  // field that is present in the decision it rejects.
+  if (decision.fallback !== true) {
+    for (const field of ['taskType', 'subtaskType', 'tableVersion'] as const) {
+      if (decision[field] === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [field],
+          message: 'Only a fallback decision may omit taskType, subtaskType, and tableVersion',
+        });
       }
     }
-  });
+  }
+}
+
+/** Variant precedence: {@link refineVariantExclusivity}. */
+export const AutoRoutingDecisionSchema =
+  AutoRoutingDecisionFieldsSchema.superRefine(refineAutoRoutingDecision);
 
 export type AutoRoutingDecision = z.infer<typeof AutoRoutingDecisionSchema>;
 
@@ -210,6 +295,16 @@ export const AutoRoutingDecisionResponseSchema = z.object({
     .nullable(),
 });
 export type AutoRoutingDecisionResponse = z.infer<typeof AutoRoutingDecisionResponseSchema>;
+
+// A newer worker's reason may be unknown to the gateway. It is reporting metadata,
+// so preserve the decision and its independent routing.switched flag.
+export const ConsumerAutoRoutingDecisionResponseSchema = AutoRoutingDecisionResponseSchema.extend({
+  decision: AutoRoutingDecisionFieldsSchema.extend({
+    switchReason: z.union([SwitchReasonSchema, z.string().transform(() => null)]).nullish(),
+  })
+    .superRefine(refineAutoRoutingDecision)
+    .nullable(),
+});
 
 // model: null clears the admin override (benchmark winner takes effect).
 export const UpdateClassifierModelRequestSchema = z.object({

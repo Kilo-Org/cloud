@@ -1,7 +1,7 @@
 /** Kilo commands tab for the profile editor. */
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useId, useState, useMemo } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Terminal, Pencil } from 'lucide-react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
@@ -196,6 +196,7 @@ type KiloCommandFormProps = {
 } & ({ mode: 'create'; initial?: undefined } | { mode: 'edit'; initial: ProfileKiloCommand });
 
 function KiloCommandForm(props: KiloCommandFormProps) {
+  const formId = useId();
   const { profileId, organizationId, onDone, mode } = props;
   const { createKiloCommand, updateKiloCommand } = useProfileMutations({ organizationId });
   const { data: modelsData } = useModelSelectorList(organizationId);
@@ -302,11 +303,11 @@ function KiloCommandForm(props: KiloCommandFormProps) {
       )}
 
       <div className="grid gap-2">
-        <Label htmlFor="kilo-command-name">Name</Label>
+        <Label htmlFor={`${formId}-name`}>Name</Label>
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground text-sm">/</span>
           <Input
-            id="kilo-command-name"
+            id={`${formId}-name`}
             value={form.name}
             onChange={e => update('name', e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
             placeholder="my-command"
@@ -330,9 +331,9 @@ function KiloCommandForm(props: KiloCommandFormProps) {
       </div>
 
       <div className="grid gap-2">
-        <Label htmlFor="kilo-command-description">Description (optional)</Label>
+        <Label htmlFor={`${formId}-description`}>Description (optional)</Label>
         <Input
-          id="kilo-command-description"
+          id={`${formId}-description`}
           value={form.description}
           onChange={e => update('description', e.target.value)}
           placeholder="Shown in command autocomplete"
@@ -342,9 +343,9 @@ function KiloCommandForm(props: KiloCommandFormProps) {
       </div>
 
       <div className="grid gap-2">
-        <Label htmlFor="kilo-command-template">Template</Label>
+        <Label htmlFor={`${formId}-template`}>Template</Label>
         <Textarea
-          id="kilo-command-template"
+          id={`${formId}-template`}
           value={form.template}
           onChange={e => update('template', e.target.value)}
           rows={8}
@@ -357,9 +358,9 @@ function KiloCommandForm(props: KiloCommandFormProps) {
 
       <div className="grid grid-cols-2 items-start gap-2">
         <div className="grid gap-2">
-          <Label htmlFor="kilo-command-agent">Agent (optional)</Label>
+          <Label htmlFor={`${formId}-agent`}>Agent (optional)</Label>
           <Input
-            id="kilo-command-agent"
+            id={`${formId}-agent`}
             value={form.agent}
             onChange={e => update('agent', e.target.value)}
             placeholder="e.g. code, architect"

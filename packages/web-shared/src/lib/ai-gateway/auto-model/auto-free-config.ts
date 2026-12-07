@@ -3,7 +3,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isKiloAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
-  isPublicCustomLlm,
+  allowsAnonymousCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getCustomLlmApiKinds } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-kinds';
@@ -25,37 +25,39 @@ export const AUTO_FREE_FALLBACK_CONFIG: AutoFreeConfig = { models: [AUTO_FREE_FA
  * `kilo-auto/free` has no OpenCode settings, so clients talk to it with the
  * default AI SDK provider. Candidates must be free, concrete models that use
  * that same provider. It serves anonymous callers, so a custom LLM is a
- * candidate only when it is public, free, unrestricted by country, and
- * serves Chat Completions.
+ * candidate only when it is public, free, open to anonymous callers,
+ * unrestricted by country, and serves Chat Completions.
  */
-export function isAutoFreeEligibleModelId(
+export async function isAutoFreeEligibleModelId(
   model: string,
   customLlm: CustomLlm | undefined
-): boolean {
+): Promise<boolean> {
   if (isKiloAutoModel(model)) {
     return false;
   }
   if (customLlm) {
     return (
-      isPublicCustomLlm(customLlm.definition) &&
-      isFreeModel(customLlm.public_id) &&
+      allowsAnonymousCustomLlm(customLlm.definition) &&
       !customLlm.definition.country_deny_list?.length &&
-      getCustomLlmApiKinds(customLlm.definition).includes('chat_completions')
+      getCustomLlmApiKinds(customLlm.definition).includes('chat_completions') &&
+      (await isFreeModel(customLlm.public_id))
     );
   }
-  return isFreeModel(model) && getAiSdkProvider(model) === undefined;
+  return getAiSdkProvider(model) === undefined && (await isFreeModel(model));
 }
 
-export function getIneligibleAutoFreeModelIds(
+export async function getIneligibleAutoFreeModelIds(
   config: AutoFreeConfig,
   customLlms: ReadonlyArray<CustomLlm>
-): string[] {
+): Promise<string[]> {
   const customLlmsById = new Map(
     customLlms.map(customLlm => [customLlm.public_id.toLowerCase(), customLlm])
   );
-  return config.models
-    .map(({ model }) => model)
-    .filter(model => !isAutoFreeEligibleModelId(model, customLlmsById.get(model.toLowerCase())));
+  const models = config.models.map(({ model }) => model);
+  const eligible = await Promise.all(
+    models.map(model => isAutoFreeEligibleModelId(model, customLlmsById.get(model.toLowerCase())))
+  );
+  return models.filter((_, index) => !eligible[index]);
 }
 
 /** Returns the configured auto-free models, or null when none are stored or the stored value is invalid. */

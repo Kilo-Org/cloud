@@ -1,9 +1,13 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
   resourceOriginOf,
   type UtsEnvironment,
@@ -21,6 +25,7 @@ import {
 } from '@kilocode/verify';
 import { ORGANIZATION_ID_HEADER } from '../auth';
 import type { UtsForwardedAuth, UtsGrantProps } from '../types';
+import { utsTokenScope } from './bearer';
 import { createKiloApiAuthorizer, type KiloApiDelegation } from './delegation';
 
 /** RFC 9728 metadata URL of a resource with a path (`/.well-known/...` inserted before it). */
@@ -34,6 +39,7 @@ export type KiloMcpUtsDeployment = {
   issuer: string;
   sources: { jwks: JwksSource; revocation: RevocationFeedSource; bootstrap?: UtsBootstrapSource };
   scopeRegistry: (scope: string) => UtsScopeEntry | null;
+  orgPendingInteractionsEnabled?: boolean;
   delegation: KiloApiDelegation;
 };
 
@@ -166,16 +172,30 @@ export function createKiloMcpUts<ReaderEnv>(
       const challenged = (
         status: 401 | 403,
         error: 'invalid_token' | 'insufficient_scope',
-        reason: string
+        reason: string,
+        scope: string = KILO_MCP_CATALOG_READ_SCOPE
       ): UtsReadDecision =>
         refused(status, error, reason, {
           'www-authenticate': `Bearer error="${error}"${
-            error === 'insufficient_scope' ? `, scope="${KILO_MCP_CATALOG_READ_SCOPE}"` : ''
+            error === 'insufficient_scope' ? `, scope="${scope}"` : ''
           }, resource_metadata="${resourceMetadataUrlOf(resource)}"`,
         });
       if (request.url !== resource) {
         return challenged(401, 'invalid_token', 'resource');
       }
+
+      // The presented consent scope decides which exchange the caller may use: the read token
+      // reaches only the two model reads, the invoke token the ordinary catalog. The value is
+      // read without its signature only to pick the route scope; the verifier re-checks it.
+      const presentedScope = utsTokenScope(token);
+      const catalogScope =
+        presentedScope === KILO_MCP_CATALOG_READ_SCOPE ||
+        presentedScope === KILO_MCP_CATALOG_INVOKE_SCOPE ||
+        (deployment.orgPendingInteractionsEnabled === true &&
+          presentedScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+          ? presentedScope
+          : null;
+      if (catalogScope === null) return challenged(401, 'invalid_token', 'scope_unregistered');
 
       // The organization header picks the context; the token's `org` claim must equal it.
       const requestOrg = request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
@@ -183,7 +203,7 @@ export function createKiloMcpUts<ReaderEnv>(
         `Bearer ${token}`,
         {
           issuer: 'uts',
-          scope: KILO_MCP_CATALOG_READ_SCOPE,
+          scope: catalogScope,
           // Consent state: the token must name its grant in `sid`, and the feed's revoked list
           // must not hold it, so a withdrawn consent or a blocked client stops the next request.
           requiresSession: true,
@@ -195,10 +215,11 @@ export function createKiloMcpUts<ReaderEnv>(
         return { kind: 'refused', reason: result.reason, response: failureResponse(result) };
       }
       if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
-        return challenged(401, 'invalid_token', 'caller_kind');
+        return challenged(401, 'invalid_token', 'caller_kind', catalogScope);
       }
       const caller = result.caller;
-      if (caller.sessionId === null) return challenged(401, 'invalid_token', 'session_required');
+      if (caller.sessionId === null)
+        return challenged(401, 'invalid_token', 'session_required', catalogScope);
       // A delegated token acts for someone else; the MCP bearer must come from the user's own
       // grant.
       if (caller.actor !== null) return refused(403, 'access_denied', 'delegation');
@@ -207,19 +228,22 @@ export function createKiloMcpUts<ReaderEnv>(
       if (requestOrg !== undefined && caller.org !== requestOrg) {
         return refused(403, 'org_mismatch', 'org_mismatch');
       }
+      if (catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE && caller.org === null) {
+        return challenged(401, 'invalid_token', 'organization_required', catalogScope);
+      }
 
       // Registry state: the scope must still be the read-only, non-PAT scope agreed with phase 3,
       // and this client must be one it allows.
-      const entry = deployment.scopeRegistry(KILO_MCP_CATALOG_READ_SCOPE);
+      const entry = deployment.scopeRegistry(catalogScope);
       if (entry === null || entry.audience !== KILO_MCP_AUDIENCE) {
-        return challenged(403, 'insufficient_scope', 'scope_unregistered');
+        return challenged(403, 'insufficient_scope', 'scope_unregistered', catalogScope);
       }
       if (entry.privileged || entry.patEligible) return misconfigured('scope_contract');
       if (!clientAllowed(entry, caller.clientId)) {
-        return challenged(403, 'insufficient_scope', 'client_not_allowed');
+        return challenged(403, 'insufficient_scope', 'client_not_allowed', catalogScope);
       }
       if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
-        return challenged(401, 'invalid_token', 'lifetime');
+        return challenged(401, 'invalid_token', 'lifetime', catalogScope);
       }
 
       return {
@@ -233,6 +257,7 @@ export function createKiloMcpUts<ReaderEnv>(
           tokenId: result.claims.jti,
           expiresAt: result.claims.exp,
           sid: caller.sessionId,
+          catalogScope,
         },
       };
     },
@@ -246,42 +271,70 @@ export function createKiloMcpUts<ReaderEnv>(
         credential: 'uts',
         kiloUserId: props.kiloUserId,
         clientId: props.clientId,
+        catalogScope: props.catalogScope,
         ...(props.organizationId !== null && { organizationId: props.organizationId }),
-        kiloApiAuthorization: () =>
-          authorizer.authorization(props, async request => {
-            const exchanged = await deployment.delegation(request);
-            if (exchanged.status !== 'issued') return exchanged;
-            request.signal.throwIfAborted();
-            const verified = await verifierFor(deployment, 'kilo-api', resource).verify(
-              `Bearer ${exchanged.accessToken}`,
-              { issuer: 'uts', scope: KILO_API_MCP_READ_SCOPE, requiresSession: true },
-              { waitUntil }
-            );
-            if (!verified.ok && verified.status === 503) {
-              const retryAfter = Number(verified.headers['retry-after']);
-              return { status: 'unavailable', retryAfterSeconds: retryAfter > 0 ? retryAfter : 5 };
-            }
-            if (
-              !verified.ok ||
-              verified.credential !== 'access_token' ||
-              verified.caller.kind !== 'user' ||
-              verified.caller.subject !== props.kiloUserId ||
-              verified.caller.clientId !== props.clientId ||
-              verified.caller.org !== props.organizationId ||
-              verified.caller.sessionId !== props.sid ||
-              verified.caller.actor?.sub !== UTS_TOKEN_EXCHANGE_ACTOR ||
-              verified.caller.actor.client_id !== undefined ||
-              verified.claims.req !== UTS_TOKEN_EXCHANGE_ACTOR ||
-              verified.claims.exp > props.expiresAt ||
-              verified.claims.exp - verified.claims.iat > UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS
-            ) {
-              return { status: 'failed' };
-            }
-            const remaining = verified.claims.exp - Math.ceil(Date.now() / 1000);
-            return remaining > 0
-              ? { ...exchanged, expiresInSeconds: Math.min(exchanged.expiresInSeconds, remaining) }
-              : { status: 'failed' };
-          }),
+        kiloApiAuthorization: target =>
+          authorizer.authorization(
+            props,
+            async request => {
+              if (
+                (props.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE) !==
+                (target !== undefined)
+              ) {
+                return { status: 'failed' };
+              }
+              const orgPending = props.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+              const exchanged = await deployment.delegation(
+                orgPending
+                  ? { ...request, scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE }
+                  : request
+              );
+              if (exchanged.status !== 'issued') return exchanged;
+              request.signal.throwIfAborted();
+              const scope = orgPending
+                ? KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                : target === undefined
+                  ? KILO_API_MCP_READ_SCOPE
+                  : KILO_API_MCP_CALL_SCOPE;
+              const verified = await verifierFor(deployment, 'kilo-api', resource).verify(
+                `Bearer ${exchanged.accessToken}`,
+                { issuer: 'uts', scope, requiresSession: true },
+                { waitUntil }
+              );
+              if (!verified.ok && verified.status === 503) {
+                const retryAfter = Number(verified.headers['retry-after']);
+                return {
+                  status: 'unavailable',
+                  retryAfterSeconds: retryAfter > 0 ? retryAfter : 5,
+                };
+              }
+              if (
+                !verified.ok ||
+                verified.credential !== 'access_token' ||
+                verified.caller.kind !== 'user' ||
+                verified.caller.subject !== props.kiloUserId ||
+                verified.caller.clientId !== props.clientId ||
+                verified.caller.org !== props.organizationId ||
+                verified.caller.sessionId !== props.sid ||
+                verified.caller.actor?.sub !== UTS_TOKEN_EXCHANGE_ACTOR ||
+                verified.caller.actor.client_id !== undefined ||
+                verified.claims.req !== UTS_TOKEN_EXCHANGE_ACTOR ||
+                verified.claims.target !== target ||
+                verified.claims.exp > props.expiresAt ||
+                verified.claims.exp - verified.claims.iat > UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS
+              ) {
+                return { status: 'failed' };
+              }
+              const remaining = verified.claims.exp - Math.ceil(Date.now() / 1000);
+              return remaining > 0
+                ? {
+                    ...exchanged,
+                    expiresInSeconds: Math.min(exchanged.expiresInSeconds, remaining),
+                  }
+                : { status: 'failed' };
+            },
+            target
+          ),
       };
     },
   };

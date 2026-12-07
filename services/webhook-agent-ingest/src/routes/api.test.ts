@@ -1,12 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
-
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
+import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import { serviceClaims, signToken, testSigner } from '../../test/unit/sts-token-fixture';
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import type { CapturedRequest } from '../dos/TriggerDO';
@@ -136,7 +131,32 @@ describe('trigger sandbox allocation validation', () => {
   });
 });
 
-const INTERNAL_API_SECRET = 'test-internal-secret';
+const issuer = STS_ISSUERS.production;
+let authorization: string;
+
+beforeAll(async () => {
+  const signer = await testSigner();
+  authorization = `Bearer ${await signToken(
+    signer,
+    serviceClaims({ issuer, workload: 'web', ...STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL })
+  )}`;
+  vi.stubGlobal('fetch', async (input: string) => {
+    expect(input).toBe(`${issuer}/.well-known/jwks.json`);
+    return Response.json(signer.jwks);
+  });
+});
+
+afterAll(() => vi.unstubAllGlobals());
+
+function apiRequest(path: string, init: RequestInit, env: Env, authenticated = true) {
+  const headers = new Headers(init.headers);
+  if (authenticated) headers.set('authorization', authorization);
+  return api.request(path, { ...init, headers }, env, {
+    waitUntil: () => {},
+    passThroughOnException: () => {},
+    props: {},
+  });
+}
 const NAMESPACE = 'user/user-1';
 const TRIGGER_ID = 'trigger-1';
 
@@ -203,8 +223,8 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     invokeScheduled,
   };
   const env = {
-    ENVIRONMENT: 'development',
-    INTERNAL_API_SECRET: { get: vi.fn(async () => INTERNAL_API_SECRET) },
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
     TRIGGER_DO: {
       idFromName,
       get: vi.fn(() => stub),
@@ -228,13 +248,12 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
 }
 
 async function requestTrigger(env: Env, method: 'POST' | 'PUT', payload: Record<string, unknown>) {
-  return api.request(
+  return apiRequest(
     `/triggers/user/user-1/${TRIGGER_ID}`,
     {
       method,
       headers: {
         'Content-Type': 'application/json',
-        'X-Internal-API-Key': INTERNAL_API_SECRET,
       },
       body: JSON.stringify(payload),
     },
@@ -288,11 +307,11 @@ describe('creator execution contract', () => {
 
   it('forwards a trusted organization creator identity on create', async () => {
     const { env, configure } = createRouteHarness(null);
-    const response = await api.request(
+    const response = await apiRequest(
       '/triggers/org/org-1/trigger-1',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Internal-API-Key': INTERNAL_API_SECRET },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...input, webhookAuth }),
       },
       env
@@ -576,9 +595,9 @@ describe('scheduled trigger invocation routes', () => {
     const oauthUserId = 'oauth/google:100000000000000000003';
     const { env, idFromName, invokeScheduled } = createRouteHarness(null);
 
-    const response = await api.request(
+    const response = await apiRequest(
       `/triggers/user/${encodeUserIdForPath(oauthUserId)}/${TRIGGER_ID}/invoke`,
-      { method: 'POST', headers: { 'X-Internal-API-Key': INTERNAL_API_SECRET } },
+      { method: 'POST' },
       env
     );
 
@@ -596,17 +615,15 @@ describe('scheduled trigger invocation routes', () => {
     ['NOT_SCHEDULED', 400],
     ['INACTIVE', 409],
     ['INFLIGHT_LIMIT', 429],
+    ['RUN_IN_PROGRESS', 409],
     ['QUEUE_FAILED', 500],
   ] as const)('maps %s invocation failures to %i', async (error, status) => {
     const { env, invokeScheduled } = createRouteHarness(null);
     invokeScheduled.mockResolvedValue({ success: false, error });
 
-    const response = await api.request(
+    const response = await apiRequest(
       `/triggers/org/org-1/${TRIGGER_ID}/invoke`,
-      {
-        method: 'POST',
-        headers: { 'X-Internal-API-Key': INTERNAL_API_SECRET },
-      },
+      { method: 'POST' },
       env
     );
 
@@ -614,12 +631,13 @@ describe('scheduled trigger invocation routes', () => {
     expect(await response.json()).toMatchObject({ success: false, error });
   });
 
-  it('requires the internal API key', async () => {
+  it('requires a scoped bearer before invoking a trigger', async () => {
     const { env, invokeScheduled } = createRouteHarness(null);
-    const response = await api.request(
+    const response = await apiRequest(
       `/triggers/org/org-1/${TRIGGER_ID}/invoke`,
       { method: 'POST' },
-      env
+      env,
+      false
     );
 
     expect(response.status).toBe(401);
@@ -630,9 +648,9 @@ describe('scheduled trigger invocation routes', () => {
     const { env, invokeScheduled } = createRouteHarness(null);
     invokeScheduled.mockRejectedValue(Object.assign(new Error('retryable'), { retryable: true }));
 
-    const response = await api.request(
+    const response = await apiRequest(
       `/triggers/org/org-1/${TRIGGER_ID}/invoke`,
-      { method: 'POST', headers: { 'X-Internal-API-Key': INTERNAL_API_SECRET } },
+      { method: 'POST' },
       env
     );
 
@@ -642,7 +660,6 @@ describe('scheduled trigger invocation routes', () => {
 });
 
 describe('request routes for paused triggers', () => {
-  const headers = { 'X-Internal-API-Key': INTERNAL_API_SECRET };
   const requestsPath = `/triggers/user/user-1/${TRIGGER_ID}/requests`;
   const requestPath = `${requestsPath}/00000000-0000-4000-8000-000000000005`;
   const capturedRequest: CapturedRequest = {
@@ -672,7 +689,7 @@ describe('request routes for paused triggers', () => {
     const { env, exists, isActive, listRequests } = createRouteHarness(pausedConfig);
     listRequests.mockResolvedValueOnce({ requests: [capturedRequest] });
 
-    const response = await api.request(requestsPath, { headers }, env);
+    const response = await apiRequest(requestsPath, {}, env);
 
     expect(response.status).toBe(200);
     expect(exists).toHaveBeenCalledOnce();
@@ -689,7 +706,7 @@ describe('request routes for paused triggers', () => {
     const { env, exists, getRequest, isActive } = createRouteHarness(pausedConfig);
     getRequest.mockResolvedValueOnce(capturedRequest);
 
-    const response = await api.request(requestPath, { headers }, env);
+    const response = await apiRequest(requestPath, {}, env);
 
     expect(response.status).toBe(200);
     expect(exists).toHaveBeenCalledOnce();
@@ -701,11 +718,10 @@ describe('request routes for paused triggers', () => {
     const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
     const { env, deleteTrigger, exists, isActive } = createRouteHarness(pausedConfig);
 
-    const response = await api.request(
+    const response = await apiRequest(
       `/triggers/user/user-1/${TRIGGER_ID}`,
       {
         method: 'DELETE',
-        headers,
       },
       env
     );
@@ -719,13 +735,12 @@ describe('request routes for paused triggers', () => {
   it('still returns 404 for missing triggers without reading requests', async () => {
     const { deleteTrigger, env, getRequest, listRequests } = createRouteHarness(null);
 
-    const listResponse = await api.request(requestsPath, { headers }, env);
-    const getResponse = await api.request(requestPath, { headers }, env);
-    const deleteResponse = await api.request(
+    const listResponse = await apiRequest(requestsPath, {}, env);
+    const getResponse = await apiRequest(requestPath, {}, env);
+    const deleteResponse = await apiRequest(
       `/triggers/user/user-1/${TRIGGER_ID}`,
       {
         method: 'DELETE',
-        headers,
       },
       env
     );

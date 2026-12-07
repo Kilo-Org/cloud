@@ -1,8 +1,8 @@
 import type { WebhookDeliveryMessage } from './util/queue';
-import type { DispatchClaimResult, TriggerConfig, TriggerDO } from './dos/TriggerDO';
+import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
+import { readTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
-import { withDORetry } from './util/do-retry';
 import {
   CreatorExecutionAuthorizationError,
   getTokenMintingService,
@@ -12,6 +12,10 @@ import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  readUnconfirmedSessionRegistration,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
@@ -25,6 +29,40 @@ import {
 import { z } from 'zod';
 import { readSecret, SecretSourceUnavailableError } from './secrets';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
+import {
+  STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+} from '@kilocode/sts-contracts';
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  CloudAgentCredentialRefusedError,
+  CloudAgentCredentialUnavailableError,
+  cloudAgentServiceBearer,
+} from './cloud-agent-service-token';
+import { executionCallbackAcceptance } from './util/callback-sts';
+
+async function rejectCloudAgentRedirect(response: Response): Promise<void> {
+  if (response.status < 300 || response.status >= 400) return;
+  await response.body?.cancel();
+  throw new Error('Cloud Agent returned an unexpected redirect');
+}
+
+/** The longest pause a `Retry-After` from the session prepare may ask for. */
+const PREPARE_RETRY_AFTER_MAX_SECONDS = 300;
+
+/**
+ * A `Retry-After` delta-seconds header as the queue's delay, clamped to 1..300 s. Anything else,
+ * an HTTP-date or a malformed value included, asks for no particular delay.
+ */
+function prepareRetryDelayFrom(headers: Headers): number | undefined {
+  const value = headers.get('retry-after');
+  if (value === null || !/^\d+$/.test(value.trim())) return undefined;
+  const seconds = Number(value);
+  return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
+}
 
 // Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
 const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
@@ -56,16 +94,11 @@ async function failRequest(
   requestId: string,
   message: string
 ): Promise<void> {
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(requestId, {
-        process_status: 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: message,
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(requestId, {
+    process_status: 'failed',
+    completed_at: new Date().toISOString(),
+    error_message: message,
+  });
 }
 
 async function failClaimed(
@@ -74,16 +107,11 @@ async function failClaimed(
   sessionId: string,
   message: string
 ): Promise<void> {
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.settleExecutionCallback(requestId, sessionId, {
-        process_status: 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: message,
-      }),
-    'settleExecutionCallback'
-  );
+  await stub.settleExecutionCallback(requestId, sessionId, {
+    process_status: 'failed',
+    completed_at: new Date().toISOString(),
+    error_message: message,
+  });
 }
 
 /**
@@ -97,19 +125,14 @@ async function failUnclaimed(
   message: string,
   dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null
 ): Promise<{ failed: boolean }> {
-  return withDORetry(
-    () => stub,
-    doStub =>
-      doStub.failUnclaimedRequest(
-        requestId,
-        {
-          process_status: 'failed',
-          completed_at: new Date().toISOString(),
-          error_message: message,
-        },
-        dispatch
-      ),
-    'failUnclaimedRequest'
+  return stub.failUnclaimedRequest(
+    requestId,
+    {
+      process_status: 'failed',
+      completed_at: new Date().toISOString(),
+      error_message: message,
+    },
+    dispatch
   );
 }
 
@@ -246,15 +269,10 @@ export async function processKiloclawChatMessage(
   // allow normal retries. On retry after this point, the outer guard in
   // processWebhookMessage sees 'inprogress' without a cloudAgentSessionId
   // and acks the message.
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(webhook.requestId, {
-        process_status: 'inprogress',
-        started_at: new Date().toISOString(),
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(webhook.requestId, {
+    process_status: 'inprogress',
+    started_at: new Date().toISOString(),
+  });
 
   // The request is now `inprogress` in the DO. Any path out of this
   // function from here on must either flip it to `success` or `failed`,
@@ -304,15 +322,10 @@ export async function processKiloclawChatMessage(
     messageId: result.messageId,
   });
 
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(webhook.requestId, {
-        process_status: 'success',
-        completed_at: new Date().toISOString(),
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(webhook.requestId, {
+    process_status: 'success',
+    completed_at: new Date().toISOString(),
+  });
 }
 
 async function processWebhookMessage(
@@ -344,16 +357,8 @@ async function processWebhookMessage(
     const stub = env.TRIGGER_DO.get(doId);
 
     const [request, triggerConfig] = await Promise.all([
-      withDORetry(
-        () => stub,
-        doStub => doStub.getRequest(webhook.requestId),
-        'getRequest'
-      ),
-      withDORetry(
-        () => stub,
-        async (doStub): Promise<TriggerConfig | null> => await doStub.getConfig(),
-        'getConfig'
-      ),
+      stub.getRequest(webhook.requestId),
+      readTriggerConfig(stub),
     ]);
     requestRead = true;
 
@@ -393,12 +398,7 @@ async function processWebhookMessage(
       isExistingChatDelivery = true;
       awaitingClaim = false;
       if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
-        await deliverExistingChatMessage(
-          env,
-          () => env.TRIGGER_DO.get(doId),
-          request,
-          triggerConfig
-        );
+        await deliverExistingChatMessage(env, stub, request, triggerConfig);
       }
       message.ack();
       return;
@@ -452,24 +452,26 @@ async function processWebhookMessage(
 
     const { token } = await getOrMintToken(env, triggerConfig);
 
-    const internalSecret = readSecret(env, 'INTERNAL_API_SECRET');
     if (cloudAgentSessionId === null) {
-      const [internalApiSecret, callbackTokenSecret] = await Promise.all([
-        internalSecret,
-        readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-      ]);
       const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
+      // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
+      // STS only (production) proves every callback with the per-request capability, so reading
+      // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
+      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
+      const callbackToken = legacyCallbackAccepted
+        ? await deriveCallbackToken({
+            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+            scope: 'webhook-execution-callback',
+            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+          })
+        : null;
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,
         headers: {
-          'X-Callback-Token': callbackToken,
+          ...(callbackToken === null ? {} : { 'X-Callback-Token': callbackToken }),
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,
@@ -556,18 +558,23 @@ async function processWebhookMessage(
 
       let prepareResponse: Response;
       try {
+        const serviceBearer = await cloudAgentServiceBearer(
+          env.STS,
+          STS_CLOUD_AGENT_NEXT_SESSION_PREPARE
+        );
         prepareResponse = await env.CLOUD_AGENT.fetch(
           new Request('https://cloud-agent/trpc/prepareSession', {
             method: 'POST',
+            redirect: 'manual',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
-              'x-internal-api-key': internalApiSecret,
-              'x-skip-balance-check': 'true',
+              [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: serviceBearer,
             },
             body: JSON.stringify(prepareSessionBody),
           })
         );
+        await rejectCloudAgentRedirect(prepareResponse);
       } catch (error) {
         logger.error('prepareSession request failed', {
           requestId: webhook.requestId,
@@ -580,6 +587,8 @@ async function processWebhookMessage(
 
       if (!prepareResponse.ok) {
         const errorBody = await prepareResponse.text();
+        const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, errorBody);
+        if (unconfirmed) throw unconfirmed;
         const errorMessage = (() => {
           try {
             const parsed = JSON.parse(errorBody) as { error?: { message?: string } };
@@ -589,13 +598,16 @@ async function processWebhookMessage(
           }
         })();
         if (prepareResponse.status >= 500) {
-          if (
-            prepareResponse.status === 503 &&
-            (errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
+          if (prepareResponse.status === 503) {
+            const retryAfter = prepareRetryDelayFrom(prepareResponse.headers);
+            if (retryAfter !== undefined) prepareRetryDelaySeconds = retryAfter;
+            if (
+              errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
               (errorMessage.startsWith('Repository ') &&
-                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`)))
-          ) {
-            prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`))
+            ) {
+              prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+            }
           }
           throw new Error(`prepareSession failed: ${prepareResponse.status} - ${errorMessage}`);
         }
@@ -632,16 +644,12 @@ async function processWebhookMessage(
         capabilityHash: callbackCapability.hash,
       };
       claimingDispatch = dispatch;
-      const claim = await withDORetry(
-        () => stub,
-        async (doStub): Promise<DispatchClaimResult> =>
-          await doStub.claimDispatch(webhook.requestId, {
-            ...dispatch,
-            capabilityExpiresAt: callbackCapability.expiresAt,
-            startedAt: new Date().toISOString(),
-          }),
-        'claimDispatch'
-      );
+      const claim = await stub.claimDispatch(webhook.requestId, {
+        ...dispatch,
+        capabilityExpiresAt: callbackCapability.expiresAt,
+        startedAt: new Date().toISOString(),
+        workGrantId: triggerConfig.utsWorkGrantId ?? undefined,
+      });
 
       if (claim.outcome === 'missing') {
         logger.error('Failed to persist session id for request', {
@@ -666,22 +674,26 @@ async function processWebhookMessage(
       awaitingClaim = false;
     }
 
-    const internalApiSecret = await internalSecret;
-
     let initiateResponse: Response;
     try {
+      const bypassBearer = await cloudAgentServiceBearer(
+        env.STS,
+        STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS
+      );
       initiateResponse = await env.CLOUD_AGENT.fetch(
         new Request('https://cloud-agent/trpc/initiateFromKilocodeSessionV2', {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
-            'x-internal-api-key': internalApiSecret,
+            [BALANCE_BYPASS_AUTHORIZATION_HEADER]: bypassBearer,
             'x-skip-balance-check': 'true',
           },
           body: JSON.stringify({ cloudAgentSessionId }),
         })
       );
+      await rejectCloudAgentRedirect(initiateResponse);
     } catch (error) {
       logger.error('initiateFromKilocodeSessionV2 request failed', {
         requestId: webhook.requestId,
@@ -760,6 +772,8 @@ async function processWebhookMessage(
 
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
+      !(error instanceof UnconfirmedSessionRegistrationError) &&
+      !(error instanceof CloudAgentCredentialRefusedError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS
@@ -768,8 +782,12 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         attempt: message.attempts,
       });
-      if (prepareRetryDelaySeconds === undefined) message.retry();
-      else message.retry({ delaySeconds: prepareRetryDelaySeconds });
+      const retryDelaySeconds =
+        error instanceof CloudAgentCredentialUnavailableError
+          ? error.retryAfterSeconds
+          : prepareRetryDelaySeconds;
+      if (retryDelaySeconds === undefined) message.retry();
+      else message.retry({ delaySeconds: retryDelaySeconds });
       return;
     }
 

@@ -118,7 +118,7 @@ export type StreamToBucketResult =
   | { status: 'too_large' }
   | { status: 'missing_body' }
   | { status: 'hash_mismatch' }
-  | { status: 'storage_unavailable' };
+  | { status: 'storage_unavailable'; error?: unknown };
 
 /**
  * Streams a request body into R2 without buffering. R2 verifies the declared
@@ -152,6 +152,6 @@ export async function streamToBucket(
     if (error instanceof Error && /sha-?256|checksum/i.test(error.message)) {
       return { status: 'hash_mismatch' };
     }
-    return { status: 'storage_unavailable' };
+    return { status: 'storage_unavailable', error };
   }
 }

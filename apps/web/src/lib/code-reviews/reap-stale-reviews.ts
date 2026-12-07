@@ -13,7 +13,7 @@ import { CodeReviewPlatformSchema } from '@/lib/code-reviews/core/schemas';
 import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { shouldPublishCodeReviewToProvider } from '@/lib/code-reviews/manual-config';
 import {
-  getGitLabInstanceUrl,
+  ensureGitLabReviewInstance,
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
@@ -218,14 +218,20 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     return true;
   }
 
-  const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
+  const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+  if (!instanceUrl) return false;
+  const accessToken = await resolveGitLabAccessToken(
+    integration,
+    review.platform_project_id,
+    instanceUrl
+  );
   await setCommitStatus(
     accessToken,
     review.platform_project_id ?? review.repo_full_name,
     review.head_sha,
     'canceled',
     { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY },
-    getGitLabInstanceUrl(integration)
+    instanceUrl
   );
   return true;
 }

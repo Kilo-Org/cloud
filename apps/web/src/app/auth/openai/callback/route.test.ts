@@ -22,8 +22,15 @@ const ORG_ID = '00000000-0000-4000-8000-000000000001';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The listed failures cover the legacy NextAuth completion, which a serving deployment replaces
+  // with the scoped ChatGPT browser handoff.
+  jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
   mockGetAccountLinkingSession.mockResolvedValue(null);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 function forwardedRequest(): NextRequest | undefined {

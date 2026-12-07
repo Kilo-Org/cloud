@@ -20,6 +20,7 @@ type Effective = ReturnType<typeof unstable_readConfig>;
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
 const BINDING_KINDS = [
   'ai',
+  'analytics',
   'analytics_engine_datasets',
   'assets',
   'browser',
@@ -29,11 +30,14 @@ const BINDING_KINDS = [
   'durable_objects',
   'hyperdrive',
   'images',
+  'k2',
   'kv_namespaces',
   'mtls_certificates',
+  'oidc_tokens',
   'pipelines',
   'queues',
   'r2_buckets',
+  'realtimekit',
   'secrets_store_secrets',
   'send_email',
   'services',
@@ -49,9 +53,14 @@ function boundKinds(effective: Effective): string[] {
     const value: unknown = effective[kind];
     if (value === undefined || value === null) return false;
     if (Array.isArray(value)) return value.length > 0;
+    if (kind === 'analytics')
+      return effective.analytics !== undefined && effective.analytics.binding.length > 0;
     if (kind === 'durable_objects') return effective.durable_objects.bindings.length > 0;
     if (kind === 'queues') {
-      return effective.queues.producers.length > 0 || (effective.queues.consumers ?? []).length > 0;
+      return (
+        (effective.queues.producers ?? []).length > 0 ||
+        (effective.queues.consumers ?? []).length > 0
+      );
     }
     return typeof value === 'object' ? Object.keys(value).length > 0 : true;
   });
@@ -72,24 +81,24 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.triggers).toEqual({ crons: ['41 3 * * *'] });
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(production.vars).toEqual({
+    expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
+    expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(boundKinds(production)).toEqual([
       'analytics_engine_datasets',
       'durable_objects',
       'hyperdrive',
       'queues',
-      'secrets_store_secrets',
       'services',
     ]);
     // The item-9 counter dataset: exactly one, shared with usage-ingest, read back by o11y.
@@ -131,28 +140,7 @@ describe('notifications wrangler.jsonc', () => {
         props: { caller: 'notifications' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'APNS_PRIVATE_KEY',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'APNS_PRIVATE_KEY_PROD',
-      },
-      {
-        binding: 'EXPO_ACCESS_TOKEN',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'EXPO_ACCESS_TOKEN',
-      },
-      {
-        binding: 'NEXTAUTH_SECRET',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
   it('closes staging: its own database and object only, push off, no signer, route or schedule', () => {

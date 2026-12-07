@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Xoş gəlmisən",
-    "retrySignIn": "Yenidən daxil ol",
     "logo": "Kilo loqosu",
-    "continuingSignIn": "Giriş davam etdirilir.",
-    "signInCode": "Giriş kodun:",
-    "signInCodeAccessibility": "Giriş kodu: {{code}}",
     "openSignInPageInBrowser": "Giriş səhifəsini brauzerdə aç",
-    "copySignInLink": "Giriş keçidini kopyala",
-    "cancelSignIn": "Girişi ləğv et",
-    "startingSignIn": "Giriş başladılır…",
     "organizationUsesSso": "Təşkilatın vahid giriş sistemindən istifadə edir.",
     "continueWithSso": "SSO ilə davam et",
     "useDifferentEmail": "Başqa e-poçt ünvanından istifadə et",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Giriş kodunun vaxtı bitib. Yenidən cəhd et.",
     "accessDenied": "Giriş rədd edildi.",
     "codeSent": "Kod göndərildi",
-    "accountCreated": "Hesab yaradıldı. Kilo-ya xoş gəlmisən.",
     "pleaseEnterEmail": "E-poçt ünvanını daxil et.",
     "signInCodeField": "Giriş kodu",
     "or": "və ya"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot bildirişlərini avtomatik sinxronlaşdırmaq və repozitoriyalarındakı təhlükəsizlik tapıntılarını idarə etmək üçün Kilo GitHub tətbiqini quraşdır.",
-      "connectOwnerOnly": "Təşkilat sahibi və ya inzibatçısından {{platform}} qoşmasını xahiş edin.",
       "connectTitle": "Başlamaq üçün GitHub-u qoş",
       "couldNotLoad": "Təhlükəsizlik agentini yükləmək mümkün olmadı.",
       "installApp": "GitHub tətbiqini quraşdır",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Cihazını təsdiqləmək mümkün deyil. Başqa cihazdan və ya saytdan daxil olmaq üçün “$t(login.moreSignInOptions)” seçimini aç.",
     "default": "Xəta baş verdi. Yenidən cəhd et.",
     "retryableAdmission": "Bu cihazı təsdiqləmək mümkün olmadı. Yenidən cəhd et.",
-    "startSignInFailed": "Giriş prosesini başlatmaq mümkün olmadı. Yenidən cəhd et.",
     "couldNotOpenBrowser": "Brauzeri açmaq mümkün olmadı. Yenidən cəhd et.",
     "signInTimedOut": "Giriş üçün ayrılmış vaxt bitdi. Yenidən cəhd et.",
-    "networkError": "Şəbəkə xətası baş verdi. Yenidən cəhd et.",
-    "accessDeniedByUser": "İstifadəçi girişə icazə vermədi.",
-    "codeExpired": "Kodun etibarlılıq müddəti bitib.",
     "tooManySignInAttempts": "Həddindən çox giriş cəhdi edilib. Bir az gözlə və yenidən cəhd et."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Alət nəticələri daxil olmaqla hər girişi Enkrypt AI ilə yoxlayır. Enkrypt əlçatan olmadıqda sorğular rədd edilmək əvəzinə yoxlanılmadan göndərilir.",
     "outputTitle": "Çıxış üçün qoruyucu qaydalar",
     "outputDescription": "Cavabları üzvlərə çatmazdan əvvəl Enkrypt AI ilə yoxlayır. Siz aktivləşdirməyincə söndürülüdür.",
-    "outputUnavailable": "Kilo bu təşkilat üçün çıxış yoxlamasını aktivləşdirməyib, ona görə cavablar yoxlanmır və burada qurulacaq heç nə yoxdur. Bunu istəmək üçün {{supportEmail}} ilə əlaqə saxlayın.",
     "detectorsHint": "\"Blokla\" işarələnmiş sorğunu rədd edir. \"Yalnız qeydə al\" sorğunu ləngitmədən onu sadəcə qeydə alır.",
     "detectorsHintOutput": "\"Blokla\" işarələnmiş cavabı uğursuz edir. \"Yalnız qeydə al\" cavabı ləngitmədən onu sadəcə qeydə alır.",
     "choiceLog": "Yalnız qeydə al",

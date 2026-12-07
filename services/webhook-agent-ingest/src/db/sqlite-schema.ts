@@ -31,11 +31,13 @@ export const requests = sqliteTable(
     callback_capability_hash: text('callback_capability_hash'),
     /** When the callback capability stops admitting, in Unix milliseconds. */
     callback_capability_expires_at: integer('callback_capability_expires_at'),
+    uts_work_grant_id: text('uts_work_grant_id'),
   },
   table => [
     index('idx_requests_timestamp').on(sql`${table.timestamp} desc`),
     index('idx_requests_status').on(table.process_status),
     index('idx_requests_session').on(table.cloud_agent_session_id),
+    index('idx_requests_created_at').on(table.created_at),
     check(
       'process_status_check',
       sql`process_status in ('captured', 'inprogress', 'success', 'failed')`
@@ -51,6 +53,7 @@ export const triggerConfig = sqliteTable('trigger_config', {
   execution_user_id: text('execution_user_id'),
   created_at: text('created_at').notNull(),
   is_active: integer('is_active').notNull().default(1),
+  uts_work_grant_id: text('uts_work_grant_id'),
   target_type: text('target_type').notNull().default('cloud_agent'),
   cloud_agent_session_id: text('cloud_agent_session_id'),
   kiloclaw_instance_id: text('kiloclaw_instance_id'),
@@ -65,6 +68,7 @@ export const triggerConfig = sqliteTable('trigger_config', {
   body_schema: text('body_schema', { mode: 'json' }).$type<WebhookBodySchema>(),
   auto_commit: integer('auto_commit'),
   condense_on_complete: integer('condense_on_complete'),
+  skip_if_running: integer('skip_if_running').notNull().default(0),
   webhook_auth_header: text('webhook_auth_header'),
   webhook_auth_secret_hash: text('webhook_auth_secret_hash'),
   activation_mode: text('activation_mode').notNull().default('webhook'),

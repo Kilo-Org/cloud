@@ -100,10 +100,19 @@ export function installManager(options: {
     if (options.latencyMs !== undefined) await scheduler.wait(options.latencyMs);
     if (url.pathname === '/api/v1/auth/jwt-auth/login') {
       const raw = init?.body;
-      mock.loginBodies.push(typeof raw === 'string' ? JSON.parse(raw) : null);
+      const login: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
+      mock.loginBodies.push(login);
       if (loginStatus !== 200) return new Response('login refused', { status: loginStatus });
+      // A token of its own per identity, so a test sees whether each client cached its own.
+      const identityId =
+        typeof login === 'object' &&
+        login !== null &&
+        'identityId' in login &&
+        typeof login.identityId === 'string'
+          ? login.identityId
+          : 'unknown';
       return Response.json({
-        accessToken: 'manager-access-token',
+        accessToken: `access-token-${identityId}`,
         expiresIn: options.expiresIn ?? 600,
         accessTokenMaxTTL: 600,
         tokenType: 'Bearer',

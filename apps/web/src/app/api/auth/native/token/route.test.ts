@@ -2879,6 +2879,31 @@ describe('POST /api/auth/native/token', () => {
       });
     });
 
+    it('classifies retired legacy issuance before admission', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        RETIRE_LEGACY_DEVICE_ISSUANCE: 'on',
+      });
+      try {
+        const response = await POST(mobileRequest({ provider: 'apple', idToken: 'fixture' }));
+        expect(response.status).toBe(410);
+        expect(admissionRecords()).toEqual([
+          {
+            type: 'native_admission',
+            route: '/api/auth/native/token',
+            headerPlatform: 'android',
+            headerVersion: '1.0.16',
+            admission: 'not_attempted',
+            reason: 'legacy_credential_issuance_retired',
+            outcome: 'request_rejected',
+          },
+        ]);
+        expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
+      } finally {
+        env.restore();
+      }
+    });
+
     it('separates a body the schema rejected from an admission stage', async () => {
       const response = await POST(mobileRequest({ provider: 'unknown-provider' }));
 

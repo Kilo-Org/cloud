@@ -1,0 +1,290 @@
+import { and, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import type { UtsDb } from '../../db/client';
+import { emailCodeLimits, emailCodes } from '../../db/schema';
+import { bytes, col, requireInputs, signInWithMethod, ssoRequired } from '../identity-settlement';
+import type {
+  EmailLinkInput,
+  EmailLinkRead,
+  EmailLinkResult,
+  StartEmailInput,
+  StartEmailResult,
+  VerifyCodeInput,
+  VerifyCodeResult,
+} from '../providers/store';
+import {
+  accountOfEmail,
+  countEmailCodeFailure,
+  countEmailNetworkFailure,
+  emailNetworkAtLimit,
+  exhaustSignInCodes,
+} from '../rate-store';
+import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
+
+const now = sql<string>`now()`;
+const emailProjection = {
+  email: emailCodes.email,
+  binderHash: emailCodes.binderHash,
+  returnTo: emailCodes.returnTo,
+};
+const EmailProofSchema = z.object({ email: z.string(), returnTo: z.string() });
+const EmailLinkSchema = EmailProofSchema.extend({ binderHash: z.instanceof(Uint8Array) });
+
+export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<StartEmailResult> {
+  requireInputs(
+    input.email,
+    input.emailHash,
+    input.linkHash,
+    input.codeHash,
+    input.binderHash,
+    input.returnTo
+  );
+  if (await ssoRequired(tx, input.email)) return { outcome: 'sso_required' };
+
+  const hash = bytes(input.emailHash);
+  const l = emailCodeLimits;
+  await tx.execute(sql`
+    insert into ${l} (${col(l.purpose)}, ${col(l.emailHash)}, ${col(l.hourStartedAt)}, ${col(l.dayStartedAt)})
+    values ('sign_in', ${hash}, now(), now()) on conflict (${col(l.purpose)}, ${col(l.emailHash)}) do nothing
+  `);
+  const address = and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash));
+  const [limit] = await tx
+    .select({
+      sentInHour: l.sentInHour,
+      linksInHour: l.linksInHour,
+      failuresInDay: l.failuresInDay,
+      hourExpired: lte(l.hourStartedAt, sql`now() - interval '1 hour'`),
+      dayExpired: lte(l.dayStartedAt, sql`now() - interval '1 day'`),
+      stopped: sql<boolean>`(${l.status} = 'stopped' and ${l.stoppedUntil} > now())`,
+    })
+    .from(l)
+    .where(address)
+    .for('update');
+  const sent = limit.hourExpired ? 0 : limit.sentInHour;
+  const links = limit.hourExpired ? 0 : limit.linksInHour;
+  const stopStarted = !limit.stopped && sent >= 5;
+  const withCode = !limit.stopped && !stopStarted;
+  const capped = !withCode && links >= 5;
+  await tx
+    .update(l)
+    .set({
+      hourStartedAt: limit.hourExpired ? now : sql`${l.hourStartedAt}`,
+      sentInHour: withCode ? sent + 1 : sent,
+      linksInHour: withCode || capped ? links : links + 1,
+      dayStartedAt: limit.dayExpired ? now : sql`${l.dayStartedAt}`,
+      failuresInDay: limit.dayExpired ? 0 : limit.failuresInDay,
+      status: withCode ? 'open' : 'stopped',
+      stoppedUntil: withCode
+        ? null
+        : stopStarted
+          ? sql`now() + interval '1 hour'`
+          : sql`${l.stoppedUntil}`,
+    })
+    .where(address);
+  if (stopStarted) {
+    const holder = await accountOfEmail(tx, input.email);
+    if (holder) await writeCodeStopNotice(tx, input.environment, holder.id, 'code_cap');
+  }
+  if (capped) return { outcome: 'send_limited' };
+
+  await exhaustSignInCodes(tx, hash);
+  const c = emailCodes;
+  const { rows } = await tx.execute<{ expires_at: string }>(sql`
+    insert into ${c} (${col(c.purpose)}, ${col(c.emailHash)}, ${col(c.email)}, ${col(c.linkHash)},
+      ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.expiresAt)})
+    values ('sign_in', ${hash}, ${input.email}, ${bytes(input.linkHash)},
+      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo}, now() + interval '10 minutes')
+    returning ${c.expiresAt}
+  `);
+  return { outcome: 'stored', withCode, expiresAt: new Date(rows[0].expires_at) };
+}
+
+export async function verifyEmailCode(
+  tx: UtsDb,
+  input: VerifyCodeInput
+): Promise<VerifyCodeResult> {
+  requireInputs(input.environment, input.emailHash, input.codeHash, input.sessionTokenHash);
+  const ip = input.network.clientIp;
+  if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
+  const hash = bytes(input.emailHash);
+  const l = emailCodeLimits;
+  const stopped = await tx
+    .select({ emailHash: l.emailHash })
+    .from(l)
+    .where(
+      and(
+        eq(l.purpose, 'sign_in'),
+        eq(l.emailHash, hash),
+        eq(l.status, 'stopped'),
+        gt(l.stoppedUntil, now)
+      )
+    );
+  if (stopped.length !== 0) return { outcome: 'codes_stopped' };
+
+  const c = emailCodes;
+  const [row] = await tx
+    .select({
+      id: c.id,
+      email: c.email,
+      returnTo: c.returnTo,
+      codeHash: c.codeHash,
+      attempts: c.attempts,
+      correct: eq(c.codeHash, bytes(input.codeHash)),
+    })
+    .from(c)
+    .where(
+      and(
+        eq(c.emailHash, hash),
+        eq(c.purpose, 'sign_in'),
+        eq(c.status, 'pending'),
+        gt(c.expiresAt, now)
+      )
+    )
+    .orderBy(desc(c.createdAt))
+    .limit(1)
+    .for('update');
+  if (!row || row.codeHash === null)
+    return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null };
+  const proof = EmailProofSchema.parse(row);
+  if (!row.correct) {
+    if (ip !== null && !(await countEmailNetworkFailure(tx, ip)))
+      return { outcome: 'network_limited' };
+    const attempts = row.attempts + 1;
+    const entriesLeft = 5 - attempts;
+    await tx
+      .update(c)
+      .set({ attempts, status: entriesLeft === 0 ? 'exhausted' : 'pending' })
+      .where(eq(c.id, row.id));
+    await countEmailCodeFailure(tx, input.environment, hash, proof.email);
+    const holder = await accountOfEmail(tx, proof.email);
+    if (holder) {
+      const reason = entriesLeft === 0 ? 'code_locked' : 'wrong_code';
+      await writeSignInAudit(
+        tx,
+        input.environment,
+        'ai.kilo.uts.sign_in.denied',
+        3002,
+        1,
+        'denied',
+        reason,
+        holder.id,
+        { method: 'email_code', reason, entriesLeft }
+      );
+    }
+    return entriesLeft === 0
+      ? { outcome: 'code_locked', returnTo: proof.returnTo }
+      : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };
+  }
+  await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
+  if (input.redeemOnly)
+    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
+  return finishEmailSignIn(tx, input, proof, 'email_code');
+}
+
+function emailLinkFilter(hash: Uint8Array) {
+  return and(
+    eq(emailCodes.linkHash, bytes(hash)),
+    eq(emailCodes.purpose, 'sign_in'),
+    inArray(emailCodes.status, ['pending', 'exhausted']),
+    gt(emailCodes.expiresAt, now)
+  );
+}
+
+export async function readEmailLink(tx: UtsDb, hash: Uint8Array): Promise<EmailLinkRead> {
+  const [code] = await tx.select(emailProjection).from(emailCodes).where(emailLinkFilter(hash));
+  return code ? EmailLinkSchema.parse(code) : null;
+}
+
+export async function completeEmailLink(
+  tx: UtsDb,
+  input: EmailLinkInput
+): Promise<EmailLinkResult> {
+  requireInputs(input.environment, input.linkHash, input.otherBrowser, input.sessionTokenHash);
+  const [row] = await tx
+    .select({ ...emailProjection, id: emailCodes.id })
+    .from(emailCodes)
+    .where(emailLinkFilter(input.linkHash))
+    .for('update');
+  if (!row) return { outcome: 'invalid_link' };
+  const proof = EmailLinkSchema.parse(row);
+  if (
+    !input.otherBrowser &&
+    (input.binderHash === null || !bytes(proof.binderHash).equals(input.binderHash))
+  ) {
+    return { outcome: 'confirm_other_browser', returnTo: proof.returnTo };
+  }
+  await tx
+    .update(emailCodes)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(eq(emailCodes.id, row.id));
+  if (input.redeemOnly)
+    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
+  return finishEmailSignIn(tx, input, proof, 'email_link');
+}
+
+export async function finishEmailSignIn(
+  tx: UtsDb,
+  input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
+  proof: { email: string; returnTo: string },
+  method: 'email_code' | 'email_link',
+  expectedAccount?: string
+) {
+  const result = await signInWithMethod(
+    tx,
+    input,
+    {
+      provider: 'email',
+      subject: proof.email,
+      email: proof.email,
+      connectionId: null,
+    },
+    method,
+    expectedAccount
+  );
+  return result.outcome === 'signed_in'
+    ? {
+        ...result,
+        signedIn: { ...result.signedIn, methodLinked: false },
+        returnTo: proof.returnTo,
+      }
+    : { ...result, returnTo: proof.returnTo };
+}
+
+export async function useTierACode(
+  tx: UtsDb,
+  accountId: string,
+  address: 'current' | 'new',
+  emailHash: Uint8Array | null,
+  codeHash: Uint8Array | null
+) {
+  if (emailHash === null) return null;
+  const c = emailCodes;
+  const [code] = await tx
+    .select({ id: c.id, hash: c.codeHash, attempts: c.attempts })
+    .from(c)
+    .where(
+      and(
+        eq(c.emailHash, bytes(emailHash)),
+        eq(c.purpose, 'tier_a'),
+        eq(c.address, address),
+        eq(c.status, 'pending'),
+        eq(c.accountId, accountId),
+        gt(c.expiresAt, now)
+      )
+    )
+    .orderBy(desc(c.createdAt))
+    .limit(1)
+    .for('update');
+  if (!code) return null;
+  const correct =
+    code.hash === null || codeHash === null ? code.hash === codeHash : code.hash.equals(codeHash);
+  if (!correct) {
+    const attempts = code.attempts + 1;
+    await tx
+      .update(c)
+      .set({ attempts, status: attempts >= 5 ? 'exhausted' : 'pending' })
+      .where(eq(c.id, code.id));
+    return null;
+  }
+  return code.id;
+}

@@ -1,16 +1,32 @@
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_PAT_LOOKUP,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
+import {
+  DISCORD_RUN_STREAM_PATHS,
+  SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
-  UTS_GUIDED_CLAIM_SCOPE,
-  UTS_GUIDED_RESUME_SCOPE,
-  UTS_GUIDED_START_SCOPE,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  UTS_GRANTS_LIVE_SCOPE,
+  UTS_GRANTS_LIVE_WORKLOADS,
   UTS_INTERNAL_WORKLOADS,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_EXCHANGE_POLICY,
+  UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+  UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+  UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
   UTS_SUBJECT_OPERATIONS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
@@ -29,6 +45,7 @@ import {
   type Verifier,
 } from '@kilocode/verify';
 import { z } from 'zod';
+import type { WaitUntil } from './db/client';
 import type { UtsConfig } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
@@ -57,15 +74,43 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   UTS_AUTHORITY_SCOPE,
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
+const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
-/** Work-source revocation and guided sign-in require their exact caller and scope. */
+/** The sandbox grant and runtime handle route scopes: Cloud Agent only. */
+const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+]);
+
+/** Exact caller and scope checks for restricted internal routes. */
 function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
   routeScope: string,
-  tokenScope: string,
-  webAuthorityEnabled: boolean
+  tokenScope: string
 ): boolean {
+  if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
+  if (discordStreamScopes.some(scope => scope === routeScope)) {
+    return (
+      environment !== 'staging' &&
+      tokenScope === routeScope &&
+      workload ===
+        (routeScope === DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/issue']
+          ? 'web'
+          : 'cloud-agent-next')
+    );
+  }
+  if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
+    return (
+      tokenScope === routeScope &&
+      workload === UTS_RUNTIME_DELEGATION_ACTOR &&
+      environment !== 'staging'
+    );
+  }
   if (routeScope === UTS_WORK_GRANT_DERIVE_SCOPE) {
     return (
       tokenScope === routeScope &&
@@ -76,16 +121,29 @@ function internalAdmission(
   if (routeScope === UTS_WORK_GRANT_REVOKE_SCOPE) {
     return (
       tokenScope === routeScope &&
-      utsExchangeRules(workload).some(
-        rule => rule.source !== 'access_token' && rule.environments.includes(environment)
-      )
+      ((workload === PRODUCTION_WEB_WORKLOAD && environment === 'production') ||
+        utsExchangeRules(workload).some(
+          rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+        ))
     );
   }
+  // The grant liveness read admits exactly the notifications Worker and the web app, in every
+  // environment.
+  if (routeScope === UTS_GRANTS_LIVE_SCOPE) {
+    return (
+      UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload) && tokenScope === routeScope
+    );
+  }
+  if (SANDBOX_SCOPES.has(routeScope)) {
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
   if (
-    routeScope === UTS_GUIDED_START_SCOPE ||
-    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
-    routeScope === UTS_GUIDED_RESUME_SCOPE
+    routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
+    routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE
   ) {
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
+  if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
@@ -93,15 +151,11 @@ function internalAdmission(
     environment === 'production' &&
     workload === PRODUCTION_WEB_WORKLOAD &&
     tokenScope === routeScope &&
-    (PRODUCTION_WEB_SCOPES.has(routeScope) ||
-      (webAuthorityEnabled && WEB_AUTHORITY_SCOPES.has(routeScope)))
+    (PRODUCTION_WEB_SCOPES.has(routeScope) || WEB_AUTHORITY_SCOPES.has(routeScope))
   );
 }
 
-/**
- * The STS environment a UTS environment verifies and admits STS tokens for: a local development
- * deployment reads staging's STS, so it shares staging's issuer, key set and `env` claims.
- */
+// Local STS uses the staging token format, but has a separate loopback issuer and key set.
 function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
   return environment === 'development' ? 'staging' : environment;
 }
@@ -115,14 +169,24 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
-    UTS_GUIDED_START_SCOPE,
-    UTS_GUIDED_CLAIM_SCOPE,
-    UTS_GUIDED_RESUME_SCOPE,
-    UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+    UTS_BOT_RUNTIME_ISSUE_SCOPE,
+    UTS_GRANTS_LIVE_SCOPE,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+    UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+    UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+    UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+    SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+    ...discordStreamScopes,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
+    STS_UTS_PAT_LOOKUP.scope,
+    STS_UTS_BOT_KEY_LOOKUP.scope,
   ]),
 ];
 
@@ -137,7 +201,7 @@ let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
   const environment = stsEnvironmentOf(config.environment);
-  const issuer = STS_ISSUERS[environment];
+  const issuer = config.environment === 'development' ? LOCAL_STS_ISSUER : STS_ISSUERS[environment];
   const key = `${environment}|${issuer}`;
   if (held?.key !== key) {
     held = {
@@ -164,7 +228,7 @@ export function resetStsCallerVerifier(): void {
 
 async function verifyBearer(
   config: UtsConfig,
-  ctx: ExecutionContext,
+  ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource,
   authorization: string,
   scope: string
@@ -200,12 +264,12 @@ function retryAfterOf(failure: VerifyFailure): number {
  */
 export function deployedStsCallers(
   config: UtsConfig,
-  ctx: ExecutionContext,
-  jwks: (issuer: string) => JwksSource = httpJwksSource,
-  webAuthorityEnabled = false
+  ctx: WaitUntil,
+  jwks: (issuer: string) => JwksSource = httpJwksSource
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  patLookupCallers: ServiceTokenVerifier;
   runtimeDelegationCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
@@ -237,9 +301,10 @@ export function deployedStsCallers(
     };
   return {
     serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
+      internalAdmission(config.environment, workload, routeScope, tokenScope)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
+    patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>
         workload === UTS_RUNTIME_DELEGATION_ACTOR &&

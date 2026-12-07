@@ -14,6 +14,7 @@ import {
   type AttachmentSpec,
   type ControlPlaneCommandFailure,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneSessionCredentialsPayload,
   type ControlPlaneSetupCommandKind,
@@ -24,6 +25,7 @@ import {
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+import { commitReadTimeoutSubtypeEnabled } from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import { isPermanentRulesetFailure, SessionRulesetError } from '../kilo-api.js';
 import {
@@ -43,7 +45,12 @@ import {
   normalizeOriginCredential,
   writeGitCredentialRecords,
 } from '../control/git-credentials.js';
-import { checkoutSyntheticReviewRef, isSyntheticReviewRef } from '../git-review-ref.js';
+import {
+  checkoutSyntheticReviewRef,
+  isSyntheticReviewRef,
+  type ReviewCheckoutProbe,
+  type ReviewCheckoutTimings,
+} from '../git-review-ref.js';
 import {
   buildWorktreeKiloEnvironment,
   type WorktreeKiloAuth,
@@ -63,7 +70,9 @@ import { refreshAdoptedRepository } from './workspace-adoption.js';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
+  snapshotProvenanceMismatch,
   writeWorkspaceStamp,
+  type SnapshotProvenanceMismatch,
   type WorkspaceInspection,
   type WorkspaceStamp,
 } from './workspace-stamp.js';
@@ -161,6 +170,10 @@ export type PrepareDeps = {
    * runtime is released, so work attached to it settles first.
    */
   onSupersededRoute?: (spec: ControlPlaneRouteSpec) => void;
+  runtimeEnvironment?: (
+    spec: ControlPlaneRouteSpec,
+    env: Record<string, string>
+  ) => Promise<Record<string, string>>;
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
   runSetup?: (
     command: string,
@@ -281,6 +294,28 @@ function isTimeoutMessage(step: ControlPlanePreparationStep, error: unknown): bo
   return error instanceof Error && error.message === `${step} timed out`;
 }
 
+/** The branch a root checks out: its requested branch, or the session's generated one. */
+function checkoutBranch(spec: ControlPlaneRouteSpec): string {
+  return spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
+}
+
+/**
+ * A fresh synthetic review checkout fetches the provider's review ref and
+ * materializes its whole working tree. Its checkout diagnostics are collected
+ * only for this path.
+ */
+function usesSyntheticReviewCheckout(spec: ControlPlaneRouteSpec): boolean {
+  return spec.branchMode !== 'working' && isSyntheticReviewRef(checkoutBranch(spec));
+}
+
+/**
+ * Review checkout diagnostics belong to code-review preparations only. The
+ * checkout path itself is unchanged for any session that asks for the ref.
+ */
+function collectsReviewCheckoutDiagnostics(spec: ControlPlaneRouteSpec): boolean {
+  return spec.createdOnPlatform === 'code-review' && usesSyntheticReviewCheckout(spec);
+}
+
 type InflightCleanup = {
   promise: Promise<void>;
   controller: AbortController;
@@ -293,6 +328,29 @@ type InflightCleanup = {
 export function createPreparationManager(deps: PrepareDeps): PreparationManager {
   const timers = deps.timers.wrapper;
   const log = deps.log ?? ((): void => undefined);
+  const reviewCheckoutTimings = new Map<string, ReviewCheckoutTimings>();
+  const reviewCheckoutProbe = new Map<string, ReviewCheckoutProbe>();
+
+  /**
+   * Combines the synchronous checkout timings with the probe only if it already
+   * settled. Nothing here waits for the probe.
+   */
+  function takeReviewCheckoutDiagnostics(
+    sessionId: string
+  ): ControlPlaneReviewCheckoutDiagnostics | undefined {
+    const timings = reviewCheckoutTimings.get(sessionId);
+    const probe = reviewCheckoutProbe.get(sessionId);
+    reviewCheckoutTimings.delete(sessionId);
+    reviewCheckoutProbe.delete(sessionId);
+    if (timings === undefined) return undefined;
+    return {
+      ...(probe?.treeEntryCount === undefined ? {} : { treeEntryCount: probe.treeEntryCount }),
+      rootLfsRule: probe?.rootLfsRule ?? 'unknown',
+      reviewRefFetchMs: timings.reviewRefFetchMs,
+      checkoutMs: timings.checkoutMs,
+      ...(timings.checkoutPhase === undefined ? {} : { checkoutPhase: timings.checkoutPhase }),
+    };
+  }
   const workspaceHistory = createWorkspaceHistoryPreloader({
     readRecent: deps.readRecentHistory,
     readPage: deps.readHistoryPage,
@@ -369,7 +427,19 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     (async (directory: string, stamp: WorkspaceStamp) =>
       writeWorkspaceStamp(directory, await hasGit(directory), stamp));
   const mkdir = deps.mkdir ?? (dir => fs.mkdir(dir, { recursive: true }).then(() => undefined));
-  const repository = createRepositoryPreparation({ runGit, runSetup, sleep, mkdir, hasGit, log });
+  const repository = createRepositoryPreparation({
+    runGit,
+    runSetup,
+    sleep,
+    mkdir,
+    hasGit,
+    log,
+    // Launch-owned gate, read from this wrapper's trusted startup env before any
+    // per-session merge. Off (or not exactly `1`) keeps the legacy subtype.
+    headCommitTimeoutSubtype: commitReadTimeoutSubtypeEnabled(inheritedEnv)
+      ? 'commit_read_timeout'
+      : 'workspace_setup_unknown',
+  });
   const { runNetworkGit, headCommit } = repository;
 
   function emitProgress(
@@ -400,7 +470,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
   }
 
-  function emitFailure(sessionId: string, step: ControlPlanePreparationStep, error: unknown): void {
+  function emitFailure(
+    sessionId: string,
+    step: ControlPlanePreparationStep,
+    error: unknown,
+    reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
+  ): void {
     // The ruleset apply runs inside the same session step that commits the
     // import, so both ruleset failures report the session-import reason instead
     // of the generic workspace one.
@@ -410,6 +485,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
+    // The protocol documents the field on failures as checkout-timeout only.
+    const checkoutDiagnostics = subtype === 'git_checkout_timeout' ? reviewCheckout : undefined;
     deps.emit({
       type: 'session.failed',
       sessionId,
@@ -420,6 +497,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           : 'workspace_setup_failed',
       step,
       ...(subtype === undefined ? {} : { subtype }),
+      ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
     });
     // Closed native record; the free-text error and git failure stay in the file log.
     deps.onNativeDiagnostic?.('wrapper.lifecycle', {
@@ -560,8 +638,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
-    const branch = spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
-    if (isSyntheticReviewRef(branch) && spec.branchMode !== 'working') {
+    const branch = checkoutBranch(spec);
+    if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
         runGit: (args, options) => {
           const gitConfigArgs = managedGitHubPreparationGitArgs(spec, args[0]);
@@ -578,6 +656,19 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
+        // A restored snapshot already has the working tree's blobs. Only a
+        // fresh code-review checkout collects the timings and the probe; neither
+        // is awaited before a lifecycle frame.
+        ...(!restoring && collectsReviewCheckoutDiagnostics(spec)
+          ? {
+              onReviewCheckout: timings => reviewCheckoutTimings.set(spec.sessionId, timings),
+              onReviewCheckoutProbe: probe => {
+                if (preparing.has(spec.sessionId)) {
+                  reviewCheckoutProbe.set(spec.sessionId, probe);
+                }
+              },
+            }
+          : {}),
       });
     } else {
       let checkoutArgs = ['checkout', '-B', branch, `origin/${branch}`];
@@ -864,25 +955,32 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const inspected = await inspectWorkspace(spec.directory);
       sessionInspection = inspected.inspection;
       sessionStamp = inspected.stamp;
-      const sourceAllocationId = spec.workspaceSnapshot.sourceAllocationId;
+      let mismatch: SnapshotProvenanceMismatch | 'git_missing' | 'directory_missing' | null =
+        snapshotProvenanceMismatch({
+          stamp: sessionStamp,
+          snapshot: spec.workspaceSnapshot,
+          directory: spec.directory,
+          scopeId: spec.kilo?.scopeId,
+          allocationId: deps.allocationId,
+        });
+      const gitRoots = roots.filter(root => root.spec.git !== undefined);
       if (
-        sessionStamp === null ||
-        sessionStamp.workspaceId !== spec.workspaceSnapshot.workspaceId ||
-        sessionStamp.directory !== spec.directory ||
-        spec.workspaceSnapshot.directory !== spec.directory ||
-        spec.kilo?.scopeId !== spec.workspaceSnapshot.workspaceId ||
-        (sessionStamp.allocationId !== sourceAllocationId &&
-          sessionStamp.allocationId !== deps.allocationId) ||
-        (
-          await Promise.all(
-            roots.filter(root => root.spec.git !== undefined).map(root => hasGit(root.directory))
-          )
-        ).some(present => !present) ||
+        mismatch === null &&
+        (await Promise.all(gitRoots.map(root => hasGit(root.directory)))).some(present => !present)
+      )
+        mismatch = 'git_missing';
+      if (
+        mismatch === null &&
         !(await fs.stat(spec.directory).then(
           stat => stat.isDirectory(),
           () => false
         ))
-      ) {
+      )
+        mismatch = 'directory_missing';
+      if (mismatch !== null) {
+        log(
+          `workspace snapshot provenance mismatch session=${spec.sessionId} check=${mismatch} stampAllocation=${sessionStamp?.allocationId ?? 'none'} sourceAllocation=${spec.workspaceSnapshot.sourceAllocationId} allocation=${deps.allocationId}`
+        );
         throw new WrapperBootstrapError({
           code: 'WORKSPACE_SETUP_FAILED',
           message: 'Workspace snapshot provenance does not match the prepared workspace',
@@ -1333,6 +1431,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   ): Promise<void> {
     const sessionId = spec.sessionId;
     const signal = owner.controller.signal;
+    reviewCheckoutTimings.delete(sessionId);
+    reviewCheckoutProbe.delete(sessionId);
     let currentStep: ControlPlanePreparationStep = 'kilo_runtime';
     const kiloConfig = spec.kilo;
     // Spec §6: behind the runtime credential proxy the wrapper talks to the
@@ -1449,9 +1549,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const client = await withRuntimeStartRetry(
           key,
           () =>
-            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, () =>
-              deps.runtimes.ensure({ key, directory, env: builtEnv })
-            ),
+            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () => {
+              const env = (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
+              signal.throwIfAborted();
+              return deps.runtimes.ensure({ key, directory, env });
+            }),
           () => !signal.aborted
         );
         if (!runtimeWasReused) commitWorkspaceMcpGrant(key, cloudAgentMcp);
@@ -1695,10 +1797,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (signal.aborted) return;
       deps.onPreparedRoute?.(spec);
       emitSessionReadyNative(sessionId);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
       deps.emit({
         type: 'session.ready',
         sessionId,
         ...(workspace ? { workspace } : {}),
+        ...(reviewCheckout === undefined ? {} : { reviewCheckout }),
         ...(workspaceCommandFailures.length > 0
           ? { commandFailures: workspaceCommandFailures }
           : {}),
@@ -1714,7 +1818,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
         }`
       );
-      emitFailure(sessionId, currentStep, error);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
+      emitFailure(sessionId, currentStep, error, reviewCheckout);
     }
   }
 
@@ -1758,7 +1863,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       ),
       route.spec
     );
-    await deps.runtimes.installCredentials(route.key, nextEnv, cloudAgentMcp);
+    await deps.runtimes.installCredentials(
+      route.key,
+      (await deps.runtimeEnvironment?.(route.spec, nextEnv)) ?? nextEnv,
+      cloudAgentMcp
+    );
     commitWorkspaceMcpGrant(route.key, cloudAgentMcp);
     if (credentials.git?.token && route.spec.git) {
       // The helper re-reads the record on the next git command, so the agent's
@@ -1917,6 +2026,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       return running;
     },
     release(sessionId) {
+      reviewCheckoutTimings.delete(sessionId);
+      reviewCheckoutProbe.delete(sessionId);
       const preparation = preparing.get(sessionId);
       preparation?.controller.abort();
       const route = prepared.get(sessionId);

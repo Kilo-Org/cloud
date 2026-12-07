@@ -10,7 +10,6 @@ import {
   checkKiloTokenAuthorityClaims,
   verifyKiloTokenSignature,
 } from './kilo-token-verification';
-import { observeSharedVerifierAdmission } from './kilo-token-admission-observation';
 
 export { KILO_TOKEN_VERSION };
 
@@ -27,6 +26,17 @@ export function assertKiloTokenLifetimeWithinCap(expiresInSeconds: number): void
   }
 }
 const organizationRole = z.enum(ORGANIZATION_ROLES);
+
+/**
+ * The verified UTS grant (`sid`, and its access token's UTC seconds) that Web names in its signed
+ * internal credential for Session Ingest's relay ticket mint, so the ticket and its socket recheck
+ * the grant's revocation. Minted only by the token policy path, like `cloudAgentAuthority`.
+ */
+export const RelayGrantClaimSchema = z.strictObject({
+  sid: z.uuid(),
+  issuedAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive(),
+});
 
 /**
  * All known fields that can appear in a Kilo user JWT, sourced from
@@ -55,6 +65,7 @@ export const kiloTokenPayload = z.object({
   runtimeAdmission: RuntimeAdmissionSchema.optional(),
   runtimeAuthorization: CloudAgentNextRuntimeAuthorizationClaimSchema.optional(),
   cloudAgentAuthority: CloudAgentAuthoritySchema.optional(),
+  relayGrant: RelayGrantClaimSchema.optional(),
   // Standard JWT claims
   iat: z.number().optional(),
   exp: z.number().optional(),
@@ -66,7 +77,7 @@ export type KiloTokenPayload = z.infer<typeof kiloTokenPayload>;
 // kilo-token-policy.ts), which enforces the delegated-workload binding. The strict
 // parse makes that boundary a runtime refusal, not just a TypeScript one.
 const signKiloTokenPayload = kiloTokenPayload
-  .omit({ iat: true, exp: true, cloudAgentAuthority: true })
+  .omit({ iat: true, exp: true, cloudAgentAuthority: true, relayGrant: true })
   .strict();
 
 /**
@@ -163,9 +174,5 @@ export async function verifyKiloToken(
     assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
   }
 
-  const verified = kiloTokenPayload.parse(payload);
-  if (options?.audience !== undefined) {
-    observeSharedVerifierAdmission('exact_audience', options.audience, payload);
-  }
-  return verified;
+  return kiloTokenPayload.parse(payload);
 }

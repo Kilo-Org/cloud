@@ -341,33 +341,26 @@ export async function listRepositories(
  * owner is refused rather than replaced by another matching row.
  */
 export async function cancelPendingInstallation(owner: Owner, integrationId: string) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
+  const [removed] = await db
+    .delete(platform_integrations)
     .where(
       and(
-        ownershipCondition,
+        ownerCondition(owner),
         eq(platform_integrations.id, integrationId),
         eq(platform_integrations.platform, 'github'),
         eq(platform_integrations.integration_status, INTEGRATION_STATUS.PENDING),
-        isNull(platform_integrations.platform_installation_id)
+        isNull(platform_integrations.platform_installation_id),
+        isNull(platform_integrations.github_installation_id)
       )
     )
-    .limit(1);
+    .returning({ id: platform_integrations.id });
 
-  if (!integration) {
+  if (!removed) {
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: 'Pending installation not found',
     });
   }
-
-  // Delete the pending installation record
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
-
-  // TODO: Add audit log when integration audit actions are defined
 
   return { success: true };
 }

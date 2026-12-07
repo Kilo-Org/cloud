@@ -22,11 +22,9 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-type Secret = SecretsStoreSecret | string | undefined;
 type GitLabOAuthCredentialRefresherEnv = GitLabCredentialCryptoEnv & {
   HYPERDRIVE?: Hyperdrive;
-  GITLAB_CLIENT_ID?: Secret;
-  GITLAB_CLIENT_SECRET?: Secret;
+  GITLAB_CLIENT_ID?: string;
 };
 
 type RefreshInput = Parameters<GitLabOAuthCredentialRefresherContract['refresh']>[0];
@@ -87,12 +85,6 @@ type RefreshInputs = {
 };
 
 type RefreshPhase = { status: 'refresh'; inputs: RefreshInputs } | RefreshResult;
-
-async function resolveSecret(secret: Secret): Promise<string | null> {
-  if (!secret) return null;
-  const value = typeof secret === 'string' ? secret : await secret.get();
-  return value || null;
-}
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const stream = response.body;
@@ -273,7 +265,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
         : { status: 'reconnect_required' };
     }
 
-    const clientId = metadata.client_id ?? (await resolveSecret(this.env.GITLAB_CLIENT_ID));
+    const clientId = metadata.client_id ?? this.env.GITLAB_CLIENT_ID;
     let clientSecret: string | null;
     if (metadata.client_id) {
       if (!credential.oauth_client_secret_encrypted) {

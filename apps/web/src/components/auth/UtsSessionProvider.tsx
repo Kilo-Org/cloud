@@ -11,6 +11,10 @@ import {
   isPeerSignOutNotice,
   retryAfterSeconds,
 } from '@/lib/auth/browser-sign-out';
+import {
+  BROWSER_SESSION_CHECK_HEADER,
+  type BrowserSessionCheckReason,
+} from '@/lib/auth/browser-session-check';
 
 const SESSION_PATH = '/api/auth/uts/session';
 const QUERY_KEY = ['browser-session'] as const;
@@ -23,6 +27,7 @@ const SignedInSchema = z.object({
   status: z.literal('signed_in'),
   family: z.enum(['uts', 'nextauth']),
   expires: z.iso.datetime(),
+  isNewUser: z.boolean(),
 });
 
 type SignedInStatus = z.infer<typeof SignedInSchema>;
@@ -34,6 +39,7 @@ type BrowserStatusAttempt = {
 type UtsBrowserStatus = {
   status: 'authenticated' | 'unauthenticated' | 'loading';
   family: SignedInStatus['family'] | null;
+  isNewUser: boolean;
   viewerAttempt: string | null;
 };
 
@@ -62,8 +68,10 @@ export function useBrowserViewer() {
       kiloUserId: viewer?.id,
       name: viewer?.google_user_name,
       email: viewer?.google_user_email,
-      isAdmin: uts.family === 'nextauth' && viewer?.is_admin === true,
-      isNewUser: false,
+      // Staff admission is the server's, for either session family: the role is the account's
+      // own, and the server still checks network, session and step-up on every staff request.
+      isAdmin: viewer?.is_admin === true,
+      isNewUser: uts.isNewUser,
     };
   }
   return {
@@ -94,7 +102,9 @@ export type BrowserSessionCheck =
  */
 export async function checkBrowserSession(
   previous: BrowserSessionCheck | undefined,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  /** Marks the check so the server can count this caller's outcome. */
+  reason?: BrowserSessionCheckReason
 ): Promise<BrowserSessionCheck> {
   const unavailable = (seconds: number | null): BrowserSessionCheck => ({
     kind: 'unavailable',
@@ -103,7 +113,10 @@ export async function checkBrowserSession(
   });
   let response: Response;
   try {
-    response = await fetchImpl(SESSION_PATH, { cache: 'no-store' });
+    response = await fetchImpl(SESSION_PATH, {
+      cache: 'no-store',
+      ...(reason === undefined ? {} : { headers: { [BROWSER_SESSION_CHECK_HEADER]: reason } }),
+    });
   } catch {
     return unavailable(null);
   }
@@ -182,6 +195,7 @@ export function UtsSessionProvider({
           ? 'unauthenticated'
           : 'loading',
     family: signedIn?.family ?? null,
+    isNewUser: signedIn?.isNewUser === true,
     viewerAttempt:
       check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null,
   };

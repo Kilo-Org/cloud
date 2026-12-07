@@ -24,11 +24,17 @@ const schemas = z.discriminatedUnion('kind', [
     kind: z.literal('active'),
     refreshToken: FirstPartyRefreshTokenSchema,
   }),
-  z.object({ kind: z.literal('revoking'), refreshToken: FirstPartyRefreshTokenSchema }),
+  z.object({
+    grantId: z.uuid().nullable().optional(),
+    kind: z.literal('revoking'),
+    refreshToken: FirstPartyRefreshTokenSchema,
+  }),
 ]);
 type StoredRecord = z.infer<typeof schemas>;
-type SessionRecord =
-  | (Omit<Extract<StoredRecord, { kind: 'active' }>, 'keys'> & { keys: CryptoKeyPair })
+export type StoredUtsSession =
+  | (Omit<Extract<StoredRecord, { kind: 'active' }>, 'keys'> & {
+      keys: CryptoKeyPair | undefined;
+    })
   | Extract<StoredRecord, { kind: 'revoking' }>;
 
 const changes = new Map<UtsEnvironment, BroadcastChannel>();
@@ -70,7 +76,17 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   return promise;
 }
 
-export async function readSession(environment: UtsEnvironment) {
+/** What the stored record turned out to be; a store that cannot be read rejects instead. */
+type StoredSessionRead =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'corrupt' }
+  | { readonly kind: 'stored'; readonly session: StoredUtsSession };
+
+/**
+ * Reads the stored record and parses it. A corrupt record and a store that rejects the read stay
+ * apart: Reset may delete only the former, and only after re-reading inside the session lock.
+ */
+async function readSessionState(environment: UtsEnvironment): Promise<StoredSessionRead> {
   const db = await openStore(environment);
   try {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
@@ -91,20 +107,47 @@ export async function readSession(environment: UtsEnvironment) {
     );
     const stored = await promise;
     if (stored === undefined) {
-      return;
+      return { kind: 'missing' };
     }
-    const session = schemas.parse(stored);
-    return session.kind === 'revoking'
-      ? session
-      : { ...session, keys: keysSchema.safeParse(session.keys).data };
+    const parsed = schemas.safeParse(stored);
+    if (!parsed.success) {
+      return { kind: 'corrupt' };
+    }
+    const session = parsed.data;
+    return {
+      kind: 'stored',
+      session:
+        session.kind === 'revoking'
+          ? session
+          : { ...session, keys: keysSchema.safeParse(session.keys).data },
+    };
   } finally {
     db.close();
   }
 }
 
+export async function readSession(
+  environment: UtsEnvironment
+): Promise<StoredUtsSession | undefined> {
+  const read = await readSessionState(environment);
+  if (read.kind === 'missing') {
+    return undefined;
+  }
+  if (read.kind === 'corrupt') {
+    throw new TypeError('The stored UTS session record is corrupt.');
+  }
+  return read.session;
+}
+
+/** Only a record its schema rejects is corrupt; a failed read rejects so nothing is deleted. */
+export async function isStoredSessionCorrupt(environment: UtsEnvironment): Promise<boolean> {
+  const state = await readSessionState(environment);
+  return state.kind === 'corrupt';
+}
+
 export async function writeSession(
   environment: UtsEnvironment,
-  record?: SessionRecord,
+  record?: StoredUtsSession,
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : schemas.parse(record);

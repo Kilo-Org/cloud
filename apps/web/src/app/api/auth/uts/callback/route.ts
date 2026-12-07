@@ -3,8 +3,10 @@ import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
   browserSessionSetup,
+  clearedCookie,
   completeBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { runAfterResponse } from '@/lib/after-response';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -16,8 +18,12 @@ import {
   readBrowserContinuation,
   releaseBrowserAuthority,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-
+import {
+  prepareBrowserSessionRetirement,
+  reconcileBrowserSessionRetirements,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 const ROUTE = '/api/auth/uts/callback';
 
 /**
@@ -30,15 +36,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
+  let reservation: { operation: string; authority: BrowserAuthority } | undefined;
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
-    if (
-      selected.kind === 'unbound' ||
-      selected.kind === 'recoverable' ||
-      selected.kind === 'missing_credential'
-    )
+    if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
     const reauthSubject =
@@ -53,25 +55,22 @@ export async function GET(request: NextRequest): Promise<Response> {
       .update(reauth ? '\0reauth' : '')
       .digest('hex');
     if (!ownsBrowserReservation(authority, operation, 'issue')) {
-      const consumed = await consumeBrowserContinuation(
-        state,
-        authority,
-        'uts_start',
-        'issue',
-        operation
-      );
-      if (!consumed) {
-        return (await readBrowserContinuation(state, 'uts_start'))?.generation ===
-          authority.generation
+      const scopeMatches = (row: BrowserContinuation) =>
+        row.facts === null && row.user_id === reauthSubject;
+      const consumed = await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', {
+        pending: operation,
+        onClaim: row => (scopeMatches(row) ? operation : null),
+      });
+      if (consumed === undefined) {
+        const pending = await readBrowserContinuation(state, 'uts_start');
+        return pending?.generation === authority.generation &&
+          pending.binding_hash === authority.binding_hash &&
+          scopeMatches(pending)
           ? { kind: 'retry' as const }
           : { kind: 'stale' as const };
       }
-      if ((consumed.user_id ?? null) !== reauthSubject) {
-        await releaseBrowserAuthority(authority, operation);
-        return { kind: 'stale' as const };
-      }
     }
-    attempt.reservation = { operation, authority };
+    reservation = { operation, authority };
     return {
       kind: 'ready' as const,
       ...(reauthSubject === null ? {} : { reauthSubject }),
@@ -92,33 +91,57 @@ export async function GET(request: NextRequest): Promise<Response> {
     setCookies: [],
     reason: 'browser_authority_unavailable',
   }));
-  const claim = attempt.reservation;
+  const claim = reservation;
   const audit = { route: ROUTE, ip: null };
 
   switch (outcome.kind) {
     case 'signed_in': {
       const [credential] = cookieValues(outcome.setCookies[0] ?? null, setup.cookies.session);
-      const setCookies =
-        claim && credential
-          ? await publishBrowserAuthority(
-              claim.authority,
-              claim.operation,
-              {
-                generation: crypto.randomUUID(),
-                family: 'uts',
-                userId: outcome.userId,
-                credential,
-                expiresAt: outcome.expiresAt,
-              },
-              secure,
-              cookieHeader
-            ).catch(() => null)
-          : null;
-      if (setCookies === null)
+      const generation = crypto.randomUUID();
+      const priorHandles = outcome.priorHandlesToEnd ?? [];
+      let setCookies: readonly string[] | null = null;
+      try {
+        if (claim && credential) {
+          const retirement =
+            priorHandles.length === 0
+              ? undefined
+              : await prepareBrowserSessionRetirement(setup.environment, generation, priorHandles);
+          setCookies = await publishBrowserAuthority(
+            claim.authority,
+            claim.operation,
+            {
+              generation,
+              family: 'uts',
+              userId: outcome.userId,
+              credential,
+              expiresAt: outcome.expiresAt,
+              ...(retirement === undefined ? {} : { retirement }),
+            },
+            secure,
+            cookieHeader
+          );
+        }
+      } catch {
+        // The retirement receipt and the new authority either both commit or neither does.
+      }
+      if (setCookies === null) {
+        // Publication failed after the exchange consumed the reservation: release it before
+        // answering, so the user's next start can claim the browser immediately.
+        if (claim !== undefined) {
+          await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+        }
         return browserSessionResponse({
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
+      }
+      if (priorHandles.length > 0) {
+        await runAfterResponse(() =>
+          reconcileBrowserSessionRetirements(setup, generation).catch(() =>
+            warnExceptInTest('Could not reconcile a replaced UTS browser session')
+          )
+        );
+      }
       await recordAuthEvent(audit, {
         action: 'auth.sign_in',
         outcome: 'success',
@@ -127,7 +150,14 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies: [...setCookies, ...outcome.setCookies.slice(1, 2)],
+        setCookies: [
+          ...setCookies,
+          ...outcome.setCookies.slice(1),
+          ...(priorHandles.length > 0 &&
+          cookieValues(cookieHeader, setup.cookies.session).length > 0
+            ? [clearedCookie(setup, setup.cookies.session)]
+            : []),
+        ],
       });
     }
     case 'retry':
@@ -135,6 +165,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         status: 503,
         text: 'The sign-in could not finish yet. Reload this page to try again.',
         retryAfterSeconds: outcome.retryAfterSeconds,
+        setCookies: [...outcome.setCookies],
       });
     case 'restart':
       await recordAuthEvent(audit, {
@@ -146,7 +177,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 400,
         text: 'This sign-in can no longer finish. Start the sign-in again.',
-        setCookies: outcome.setCookies,
+        setCookies: [...outcome.setCookies],
       });
     case 'failed':
       if (claim !== undefined) {
@@ -167,7 +198,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
-        setCookies: outcome.setCookies,
+        setCookies: [...outcome.setCookies],
         text:
           outcome.reason === 'account_refused'
             ? 'This account cannot sign in here.'

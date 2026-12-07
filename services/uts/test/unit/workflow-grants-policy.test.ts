@@ -80,7 +80,7 @@ describe('workflow-token policies', () => {
     });
     for (const scope of [
       'uts:pats.manage',
-      'uts:probe.read',
+      'uts:security.read',
       'git-token-service:github-user-authorizations.disconnect',
     ]) {
       expect(load([{ ...policy, scopes: [scope] }])).toEqual({
@@ -143,9 +143,9 @@ describe('workflow grant scopes', () => {
     expect(refusal(['kilo-api:mcp.read'])).toBeNull();
   });
 
-  it('refuses credential, probe, step-up and UTS account scopes', () => {
+  it('refuses credential and UTS account scopes', () => {
     expect(refusal(['uts:pats.manage'])).toBe('uts:pats.manage');
-    expect(refusal(['uts:probe.read'])).toBe('uts:probe.read');
+    expect(refusal(['uts:security.read'])).toBe('uts:security.read');
   });
 
   it('refuses a scope no first-party web client may hold', () => {
@@ -157,6 +157,12 @@ describe('workflow grant scopes', () => {
     const orgScope = 'git-token-service:bitbucket.repositories.read';
     expect(refusal([orgScope])).toBe(orgScope);
     expect(refusal([orgScope], ORG)).toBeNull();
+  });
+
+  it('refuses an account-only scope bound to an organization', () => {
+    const accountScope = 'session-ingest:instances.read';
+    expect(refusal([accountScope])).toBeNull();
+    expect(refusal([accountScope], ORG)).toBe(accountScope);
   });
 
   it('refuses an unregistered scope', () => {

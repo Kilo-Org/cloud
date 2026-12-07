@@ -27,24 +27,14 @@
     "STS_ISSUER": "http://localhost:8827",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",
-    "MANAGER_PROJECT_SLUG": "e2e-project",
     "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
+    "MINTING_MANAGER_IDENTITY_ID": "test-minting-identity-id",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
-    "MIGRATION_PROXY_AUDIENCE": "",
+    "GITHUB_APP_RELAY_URL": "",
     "CF_DEPLOY_ACCOUNT_ID": "e2e0000000000000000000000000acc1",
-    // Empty: only replica-sweep-check.ts sweeps, passing `--var` and the binding's local
-    // connection string (CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_LEASE_SWEEP_REPLICA_E2E).
-    "LEASE_REPLICA_SWEEP_BINDINGS": "",
   },
-  "hyperdrive": [
-    {
-      "binding": "LEASE_SWEEP_REPLICA_E2E",
-      "id": "secrets-broker-e2e-replica",
-      "localConnectionString": "postgres://kilo_lease_sweeper:unused@127.0.0.1:1/postgres",
-    },
-  ],
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "secrets-broker-e2e-audit" }],
   },
@@ -56,7 +46,6 @@
       { "name": "STS_DENIAL_DO", "class_name": "DenialDO" },
       { "name": "STS_TOKEN_SIGNER_DO", "class_name": "TokenSignerDO" },
       { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
-      { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
     ],
   },
@@ -64,8 +53,7 @@
     { "tag": "v1", "new_sqlite_classes": ["BundleDO", "RefresherDO", "SignerDO"] },
     { "tag": "v2", "new_sqlite_classes": ["DenialDO"] },
     { "tag": "v3", "new_sqlite_classes": ["TokenSignerDO"] },
-    { "tag": "v4", "new_sqlite_classes": ["LeaseDO"] },
-    { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
-    { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
+    { "tag": "v4", "new_sqlite_classes": ["DeployTokenDO"] },
+    { "tag": "v5", "new_sqlite_classes": ["TokenKeySetDO"] },
   ],
 }

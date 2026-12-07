@@ -3,7 +3,7 @@ import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   utsEnvironmentTransport,
   type UtsEnvironmentTransport,

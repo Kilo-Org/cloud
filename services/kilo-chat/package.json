@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev --env local --name kilo-chat",
-    "start": "wrangler dev --env local --name kilo-chat",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "start": "tsx ../../dev/local/auth/worker.ts",
     "test": "vitest",
     "cf-typegen": "wrangler types",
     "typecheck": "tsgo --noEmit",
@@ -16,13 +16,13 @@
     "db:generate": "pnpm db:generate:conversation && pnpm db:generate:membership && pnpm db:generate:sandbox-status"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@types/content-disposition": "0.5.9",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   },
   "dependencies": {

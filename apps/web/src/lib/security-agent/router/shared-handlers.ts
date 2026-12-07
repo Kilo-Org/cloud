@@ -8,7 +8,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import {
-  type getIntegrationForOwner,
+  getIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '@/lib/integrations/platforms/github/adapter';
@@ -21,6 +21,10 @@ import {
   saveSecurityAgentConfigWithRevision,
   setSecurityAgentEnabled,
 } from '@/lib/security-agent/db/security-config';
+import {
+  lockWorkGrantIntegration,
+  workGrantEnrollment,
+} from '@/lib/agent-config/db/unattended-work-grants';
 import {
   listSecurityFindings,
   getSecurityFindingById,
@@ -91,7 +95,7 @@ import {
   type SecuritySyncPreconditionCode,
 } from '@kilocode/app-shared/security-agent';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
@@ -917,6 +921,44 @@ function securityAgentPreconditionError(
   });
 }
 
+function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
+  const enroll = workGrantEnrollment(
+    ctx,
+    'security-auto-analysis',
+    owner.type === 'org' ? owner.id : undefined
+  );
+  if (!enroll) return undefined;
+  return {
+    enroll,
+    integration: async (
+      tx: DrizzleTransaction,
+      config: Parameters<typeof getRepoFullNamesInScope>[2]
+    ) => {
+      const selected = await getIntegrationForOwner(owner, 'github', undefined, tx);
+      const integration =
+        selected &&
+        (await lockWorkGrantIntegration(
+          tx,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
+      if (
+        !integration ||
+        !hasSecurityReviewPermissions(integration) ||
+        getRepoFullNamesInScope(owner, integration, config).length === 0
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Select an accessible repository before enabling automatic analysis.',
+        });
+      }
+      return integration.id;
+    },
+  };
+}
+
 export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps<TExtra>) {
   // tRPC passes `undefined` for no-input procedures.  For the personal router
   // TExtra = {}, so the fallback `{}` is structurally correct.  For the org
@@ -1232,6 +1274,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           },
           createdBy: ctx.user.id,
           expectedRevision: input.expectedRevision,
+          workGrant: securityWorkGrant(ctx, owner),
           enqueueAnalysis: shouldEnqueueAnalysis
             ? {
                 owner: securityOwner,
@@ -1427,10 +1470,11 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const enableTransition = input.isEnabled && !existingConfig?.isEnabled;
         const scopeConfigChanged = storedSelectionKey !== requestedSelectionKey;
+        const workGrant = existingConfig?.config.auto_analysis_enabled
+          ? securityWorkGrant(ctx, owner)
+          : undefined;
 
-        // An enable that matches the stored configuration leaves existing state
-        // untouched: no write, no command, no event.
-        if (input.isEnabled && !enableTransition && !scopeConfigChanged) {
+        if (input.isEnabled && !enableTransition && !scopeConfigChanged && !workGrant) {
           return { success: true };
         }
 
@@ -1452,6 +1496,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             isEnabled: true,
             createdBy: ctx.user.id,
             expectedRevision: existingConfig?.configRevision ?? null,
+            workGrant,
           });
 
           if (

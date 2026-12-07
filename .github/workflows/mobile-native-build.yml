@@ -313,6 +313,9 @@ jobs:
       # Linux but is consumed on macOS, and nothing else compares the two.
       - name: Verify the hashes are platform-independent
         if: steps.published.outputs.published != 'true'
+        env:
+          IOS_HASH: ${{ needs.gate.outputs.ios_hash }}
+          ANDROID_HASH: ${{ needs.gate.outputs.android_hash }}
         run: |
           set -euo pipefail
           check() {
@@ -322,8 +325,8 @@ jobs:
               exit 1
             fi
           }
-          check ios "${{ needs.gate.outputs.ios_hash }}"
-          check android "${{ needs.gate.outputs.android_hash }}"
+          check ios "$IOS_HASH"
+          check android "$ANDROID_HASH"
 
       - name: Expo prebuild
         if: steps.published.outputs.published != 'true'
@@ -348,6 +351,8 @@ jobs:
       # runtime cannot launch (see dev/local/mobile-remote-native.ts).
       - name: Package
         if: steps.published.outputs.published != 'true'
+        env:
+          IOS_HASH: ${{ needs.gate.outputs.ios_hash }}
         run: |
           set -euo pipefail
           products="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator"
@@ -356,7 +361,7 @@ jobs:
           printf '{"xcodeBuildVersion":"%s","simulatorSdkVersion":"%s"}\n' "$xcode" "$sdk" \
             > "$products/toolchain.json"
           tar -C "$products" \
-            -czf "ios-${{ needs.gate.outputs.ios_hash }}.tar.gz" Kilo.app toolchain.json
+            -czf "ios-${IOS_HASH}.tar.gz" Kilo.app toolchain.json
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.published.outputs.published != 'true'

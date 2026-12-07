@@ -3,17 +3,20 @@ import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess, verifyCallbackToken } from '@kilocode/worker-utils';
-import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { CloudAgentCallbackFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   serviceBindingCallerSchema,
   serviceBindingProps,
 } from '@kilocode/worker-utils/service-binding-caller';
-import { withDORetry } from '../util/do-retry';
 import { expectedSecret, secretUnavailableResponse } from '../secrets';
 import {
   callbackAuthMisconfigured,
-  callbackCredentialAcceptance,
+  executionCallbackAcceptance,
   executionCallbackStsCheck,
   EXECUTION_CALLBACK_WORKLOAD,
   mixedCredentials,
@@ -69,7 +72,7 @@ async function legacyCheck(
 }
 
 /**
- * The per-request check for binding callbacks. The capability must be live for this exact
+ * The per-request check for binding and STS callbacks. The capability must be live for this exact
  * request, namespace and trigger; it never admits on its own.
  */
 async function capabilityCheck(
@@ -82,11 +85,7 @@ async function capabilityCheck(
   );
   const live =
     presentedHash !== null &&
-    (await withDORetry(
-      () => stub,
-      doStub => doStub.hasLiveCallbackCapability(resource.requestId, presentedHash),
-      'hasLiveCallbackCapability'
-    ));
+    (await stub.hasLiveCallbackCapability(resource.requestId, presentedHash));
   if (live) return null;
   // Never the value or its hash: the request identity and the rule only.
   logger.warn('Execution callback capability refused', {
@@ -102,14 +101,14 @@ async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
 ): Promise<Response | 'sts' | null> {
-  const acceptance = callbackCredentialAcceptance(c.env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
+  const acceptance = executionCallbackAcceptance(c.env);
   if (acceptance === null) return callbackAuthMisconfigured('accept_mode');
   if (acceptance.binding && callbackBindingCaller.safeParse(serviceBindingProps(c)).success) {
     if (
       c.req.header('Authorization') !== undefined ||
       c.req.header(CALLBACK_TOKEN_HEADER) !== undefined
     ) {
-      return mixedCredentials(c.env);
+      return mixedCredentials();
     }
     return capabilityCheck(c, resource);
   }
@@ -118,15 +117,29 @@ async function authenticate(
   }
   const authorization = c.req.header('Authorization') ?? null;
   if (authorization === null && acceptance.legacy) return legacyCheck(c, resource);
-  if (authorization !== null && c.req.header(CALLBACK_TOKEN_HEADER) !== undefined) {
-    return mixedCredentials(c.env);
-  }
+  // The receiver refuses a request carrying both credentials, so no request is decided by the
+  // weaker one. Acceptance is recorded only after the per-request capability check passes.
+  let stsWorkload: string | undefined;
   const refusal = await executionCallbackStsCheck({
     env: c.env,
-    authorization,
+    request: c.req.raw,
     waitUntil: promise => c.executionCtx.waitUntil(promise),
+    onVerified: workload => {
+      stsWorkload = workload;
+    },
   });
-  return refusal ?? 'sts';
+  if (refusal !== null) return refusal;
+  const capabilityRefusal = await capabilityCheck(c, resource);
+  if (capabilityRefusal !== null) return capabilityRefusal;
+  if (stsWorkload !== undefined) {
+    observeInternalAuth(
+      'webhook-agent-ingest',
+      'webhook-execution-callback',
+      'sts',
+      callerLabel(stsWorkload)
+    );
+  }
+  return 'sts';
 }
 
 const callbacks = new Hono<HonoContext>();
@@ -171,20 +184,15 @@ callbacks.post('/execution', async c => {
   const doId = c.env.TRIGGER_DO.idFromName(doKey);
   const stub = c.env.TRIGGER_DO.get(doId);
 
-  const outcome = await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.settleExecutionCallback(
-        requestId,
-        payload.cloudAgentSessionId,
-        {
-          process_status: payload.status === 'completed' ? 'success' : 'failed',
-          completed_at: new Date().toISOString(),
-          error_message: payload.failure?.message ?? payload.errorMessage,
-        },
-        auth === 'sts'
-      ),
-    'settleExecutionCallback'
+  const outcome = await stub.settleExecutionCallback(
+    requestId,
+    payload.cloudAgentSessionId,
+    {
+      process_status: payload.status === 'completed' ? 'success' : 'failed',
+      completed_at: new Date().toISOString(),
+      error_message: payload.failure?.message ?? payload.errorMessage,
+    },
+    auth === 'sts'
   );
 
   if (outcome === 'wrong-target') return c.json(resError('Forbidden'), 403);

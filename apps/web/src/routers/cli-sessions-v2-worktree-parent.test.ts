@@ -35,7 +35,15 @@ const WORKTREE_ID = `worktree_${UUID}`;
 const PARENT_WORKTREE_ID = `worktree_${PARENT_UUID}`;
 const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
 
-const mockGetSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
+const mockGetSession =
+  jest.fn<(sessionId: string, organizationId?: string) => Promise<Record<string, unknown>>>();
+const mockGetSessionIfPresent = jest.fn<
+  (sessionId: string, organizationId?: string) => Promise<Record<string, unknown> | null>
+>((sessionId, organizationId) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId)
+);
 const mockGetPendingInteractions =
   jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
 const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();
@@ -60,6 +68,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPendingInteractions: mockGetPendingInteractions,
   })),
   rethrowCloudAgentError: jest.fn(),
@@ -127,6 +136,10 @@ const baseSession: CliSessionV2 = {
   live_summary: null,
   briefing_excerpt: null,
   briefing_excerpt_scope_changed_at: null,
+  live_roster_fence: null,
+  live_roster_claim_incarnation: null,
+  live_roster_claim_fence: null,
+  live_roster_lease_expires_at: null,
   created_at: INITIAL_TIME,
   updated_at: INITIAL_TIME,
 };
@@ -244,6 +257,19 @@ describe('cliSessionsV2.worktreeParent', () => {
       organization_id: null,
     });
     expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+    expect(mockGetSessionIfPresent).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+  });
+
+  it('returns null when the Worker no longer keeps the anchor session', async () => {
+    await insertAnchor();
+    await insertParent();
+    mockGetSessionIfPresent.mockResolvedValueOnce(null);
+
+    const caller = await createCallerForUser(USER_ID);
+    await expect(
+      caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    expect(mockGetSession).not.toHaveBeenCalled();
   });
 
   it('returns an organization parent only within the exact organization', async () => {
@@ -331,7 +357,11 @@ describe('cliSessionsV2.worktreeParent', () => {
       await expect(
         caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: scope })
       ).resolves.toBeNull();
-      expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      if (scope === null) {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      } else {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID, scope);
+      }
     }
   );
 
@@ -575,6 +605,8 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     ]);
     expect(mockLegacyMint).not.toHaveBeenCalled();
 
+    // The selector no longer exists: a scoped browser session takes the UTS arm regardless,
+    // so the second round mints and fetches exactly like the first.
     delete process.env[flag];
     await expect(
       caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
@@ -585,12 +617,16 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     await expect(caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })).resolves.toEqual(
       session
     );
-    expect(fetch).toHaveBeenCalledTimes(3);
-    expect(mockGetSession.mock.calls).toEqual([
-      [ANCHOR_SESSION_ID],
-      [ANCHOR_SESSION_ID],
-      [ANCHOR_SESSION_ID],
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(mockMint.mock.calls).toEqual([
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
     ]);
+    expect(mockGetSession).not.toHaveBeenCalled();
   });
 
   it.each(['legacy browser', 'unscoped UTS cookie', 'bearer', 'organization'] as const)(
@@ -630,7 +666,9 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       const numLegacyReads = org === null ? 3 : 2;
       expect(mockBrowserSetup).not.toHaveBeenCalled();
       expect(mockGetSession.mock.calls).toEqual(
-        Array.from({ length: numLegacyReads }, () => [ANCHOR_SESSION_ID])
+        Array.from({ length: numLegacyReads }, () =>
+          org === null ? [ANCHOR_SESSION_ID] : [ANCHOR_SESSION_ID, org]
+        )
       );
       expect(mockLegacyMint.mock.calls).toEqual(
         Array.from({ length: numLegacyReads }, () => [
@@ -692,7 +730,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
   it('propagates a legacy mint denial instead of treating it as a missing parent', async () => {
     await insertAnchor();
-    delete process.env[flag];
     const { TypedResourceDelegationError } = jest.requireActual<typeof resourceDelegation>(
       '@/lib/auth/resource-delegation'
     );
@@ -700,7 +737,10 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     mockLegacyMint.mockRejectedValueOnce(denied);
 
     await expect(
-      createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+      createCaller({ user, headersList: new Headers({ cookie: 'legacy' }) }).worktreeParent({
+        worktreeId: WORKTREE_ID,
+        organizationId: null,
+      })
     ).rejects.toBe(denied);
     expect(mockGetSession).not.toHaveBeenCalled();
     expect(mockBrowserSetup).not.toHaveBeenCalled();
@@ -772,12 +812,11 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     expect(mockLegacyMint).not.toHaveBeenCalled();
   });
 
-  it.each(['unset', 'nonexact selector', 'legacy browser', 'fixed UTS cookie', 'bearer'] as const)(
+  it.each(['legacy browser', 'fixed UTS cookie', 'bearer'] as const)(
     'keeps pending interactions on legacy issuance for %s',
     async cohort => {
       await insertAnchor();
-      if (cohort !== 'unset')
-        process.env[pendingFlag] = cohort === 'nonexact selector' ? 'UTS' : 'uts';
+      process.env[pendingFlag] = 'uts';
       const ctx =
         cohort === 'legacy browser'
           ? { user, headersList: new Headers({ cookie: 'legacy' }) }

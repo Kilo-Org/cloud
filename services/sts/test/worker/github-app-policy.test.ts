@@ -1,0 +1,531 @@
+import { describe, expect, it } from 'vitest';
+import { loadPolicies } from '../../src/policy/load';
+import { GITHUB_APP_TOKEN_GRANT, policyFileProblems, PolicySchema } from '../../src/policy/schema';
+import { parse } from 'yaml';
+
+const WORKFLOW = 'acme/maintainer/.github/workflows/publish.yml@refs/heads/main';
+
+function policy(extra: string): string {
+  return `
+workload: ci-app-token
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+${extra}`;
+}
+
+function grant(fields: string): string {
+  return `
+dynamic:
+  - grant: github-app-token
+${fields}`;
+}
+
+const validFields = `    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets, Kilo-Org/docs]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: read
+    maxPerHour: 4`;
+
+const validGrant = grant(validFields);
+
+function problems(source: string): string[] {
+  const parsed = PolicySchema.safeParse(parse(source));
+  if (!parsed.success) throw new Error('the fixture does not parse');
+  return policyFileProblems(parsed.data);
+}
+
+function schemaFails(fields: string): boolean {
+  const source = fields.includes('installation:')
+    ? grant(fields)
+    : grant(`    installation: kilo-maintainer\n${fields}`);
+  return !PolicySchema.safeParse(parse(policy(source))).success;
+}
+
+describe('github-app-token grant schema', () => {
+  it('loads an explicit repository and permission list on a main-only production job', () => {
+    expect(schemaFails(validFields)).toBe(false);
+    expect(
+      loadPolicies({ 'ci-app-token.yaml': policy(validGrant) }).get('production', 'ci-app-token')
+    ).toMatchObject({
+      dynamic: [
+        {
+          grant: GITHUB_APP_TOKEN_GRANT,
+          installation: 'kilo-maintainer',
+          repositories: ['Kilo-Org/widgets', 'Kilo-Org/docs'],
+          permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
+          maxPerHour: 4,
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['a wildcard repository', '    repositories: ["*"]\n    permissions: { contents: read }'],
+    [
+      'a wildcard permission',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { "*": read }',
+    ],
+    [
+      'an unknown permission',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contntz: write }',
+    ],
+    [
+      'a permission level GitHub does not have',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: admin }',
+    ],
+    [
+      'metadata write',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { metadata: write }',
+    ],
+    ['no repository', '    repositories: []\n    permissions: { contents: read }'],
+    ['no permission', '    repositories: [Kilo-Org/widgets]\n    permissions: {}'],
+    [
+      'an unknown installation',
+      '    installation: someone-else\n    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }',
+    ],
+    [
+      'more than the read-only hourly ceiling',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 61',
+    ],
+    [
+      'more than the per-run ceiling',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 4\n    maxPerRun: 65',
+    ],
+  ])('refuses %s', (_label, fields) => {
+    expect(schemaFails(fields)).toBe(true);
+  });
+
+  it('refuses more than twelve mints an hour on a GitHub job', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions: { contents: read }
+    maxPerHour: 13`)
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a github-oidc policy allows at most 12 mints per hour`
+    );
+  });
+
+  it('refuses a repository listed twice', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets, Kilo-Org/widgets]
+    permissions: { contents: read }
+    maxPerHour: 4`)
+        )
+      )
+    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  });
+
+  it.each([
+    'secrets',
+    'members',
+    'administration',
+    'organization_secrets',
+    'keys',
+    'organization_custom_org_roles',
+    'environments',
+    'organization_self_hosted_runners',
+  ])('refuses %s at write, which can outlive the token', name => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions: { ${name}: write }
+    maxPerHour: 4`)
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+    );
+  });
+
+  it('refuses a grant on a policy without a GitHub environment or on another ref', () => {
+    const withoutEnvironment = policy(validGrant).replace('  environment: production\n', '');
+    expect(problems(withoutEnvironment)).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} must bind identity.environment`
+    );
+    const otherRef = policy(validGrant).replace(
+      'refs: [refs/heads/main]',
+      'refs: [refs/heads/main, refs/heads/v2]'
+    );
+    expect(problems(otherRef)).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only refs/heads/main`
+    );
+  });
+
+  it('refuses a repository outside the installation owner', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [acme/widgets]
+    permissions: { contents: read }
+    maxPerHour: 4`)
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository acme/widgets is not owned by Kilo-Org, the installation's owner`
+    );
+  });
+
+  it('refuses workflow_run on a github-app-token policy in every environment', () => {
+    for (const environments of ['[production]', '[staging]']) {
+      const withRun = policy(validGrant)
+        .replace('environments: [production]', `environments: ${environments}`)
+        .replace('events: [push]', 'events: [workflow_run]');
+      expect(problems(withRun)).toContain(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+      );
+    }
+  });
+
+  it('allows multiple github-app-token entries with disjoint repositories and refuses overlap', () => {
+    const disjoint = policy(`dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      metadata: read
+    maxPerHour: 6
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      metadata: read
+    maxPerHour: 6`);
+    expect(problems(disjoint)).toEqual([]);
+    const overlapping = disjoint.replace(
+      'repositories: [Kilo-Org/cloud]',
+      'repositories: [kilo-org/kilocode]'
+    );
+    expect(problems(overlapping)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository kilo-org/kilocode appears in more than one grant`
+    );
+  });
+
+  it('admits workflow_run only for the pinned ci-kilo-mcp-release grant and refuses any widening or unpinned caller', () => {
+    const pinnedMcp = (extra: string, identityExtra = '') => `
+workload: ci-kilo-mcp-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release-kilo-mcp
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
+${identityExtra}  events: [workflow_run, schedule, workflow_dispatch]
+${extra}`;
+    const callerPin =
+      '  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main]\n';
+    const exactGrant = `dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 6
+    maxPerRun: 4`;
+    expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`, callerPin))).toEqual([]);
+    expect(
+      problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`, callerPin))
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+    // Missing callerWorkflowRefs or a different caller workflow is refused.
+    expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`))).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+    expect(
+      problems(
+        pinnedMcp(
+          `secrets: []\n${exactGrant}`,
+          '  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main]\n'
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+    expect(
+      problems(
+        pinnedMcp(
+          `secrets: []\n${exactGrant.replace('repositories: [Kilo-Org/cloud]', 'repositories: [Kilo-Org/cloud, Kilo-Org/kilocode]')}`,
+          callerPin
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+    expect(
+      problems(
+        pinnedMcp(
+          `secrets: []\n${exactGrant.replace('workflows: write', 'workflows: write\n      issues: write')}`,
+          callerPin
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+  });
+
+  it('admits issue_comment only for the pinned ci-meta-janitor-approve grant and refuses any widening', () => {
+    const pinnedJanitor = (extra: string) => `
+workload: ci-meta-janitor-approve
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: meta-janitor-approve
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main]
+  events: [issue_comment]
+${extra}`;
+    const exactGrant = `dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      pull_requests: write
+    maxPerHour: 12`;
+    expect(problems(pinnedJanitor(`secrets: []\n${exactGrant}`))).toEqual([]);
+    expect(
+      problems(pinnedJanitor(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))
+    ).toContain(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
+    expect(
+      problems(
+        pinnedJanitor(
+          `secrets: []\n${exactGrant.replace('pull_requests: write', 'pull_requests: write\n      contents: write')}`
+        )
+      )
+    ).toContain(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
+  });
+
+  it('refuses the grant on any other identity kind', () => {
+    const worker = `
+workload: worker
+environments: [production]
+identity:
+  kind: worker-binding
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions: { contents: read }
+    maxPerHour: 4
+`;
+    expect(problems(worker)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+    );
+  });
+});
+
+describe('github-app-token grants of a Vercel policy', () => {
+  const vercelPolicy = (grants: string) => `
+workload: web
+environments: [staging, production]
+identity:
+  kind: vercel-oidc
+  teamSlug: acme
+  teamId: team_Acme1
+  projectId: prj_Web1
+  projectName: acme-web
+  environments:
+    - production
+    - preview
+secrets: []
+${grants}`;
+
+  const productionGrant = (fields: string) =>
+    vercelPolicy(`environmentGrants:
+  production:
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories: [Kilo-Org/widgets]
+${fields}`);
+
+  it('loads a read-only grant in the production target alone', () => {
+    const source = productionGrant(`        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 60`);
+    expect(problems(source)).toEqual([]);
+    const index = loadPolicies({ 'web.yaml': source });
+    expect(index.get('production', 'web')?.dynamic).toEqual([
+      {
+        grant: GITHUB_APP_TOKEN_GRANT,
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/widgets'],
+        permissions: { members: 'read', pull_requests: 'read' },
+        maxPerHour: 60,
+      },
+    ]);
+    // Nothing a staging or preview deployment reads holds the grant.
+    expect(index.get('staging', 'web')?.dynamic).toEqual([]);
+  });
+
+  it.each(['pull_requests', 'members', 'contents'])(
+    'refuses %s at write, which a Vercel policy never holds',
+    name => {
+      expect(
+        problems(
+          productionGrant(`        permissions: { ${name}: write }
+        maxPerHour: 4`)
+        )
+      ).toContain(
+        `production: dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy holds ${name} at read only`
+      );
+    }
+  );
+
+  it('refuses a run limit on a caller that names no run', () => {
+    expect(
+      problems(
+        productionGrant(`        permissions: { pull_requests: read }
+        maxPerHour: 4
+        maxPerRun: 4`)
+      )
+    ).toContain(
+      `production: dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy names no run, so it cannot set maxPerRun`
+    );
+  });
+
+  it('refuses any dynamic grant but github-app-token in an environment grant', () => {
+    expect(() =>
+      loadPolicies({
+        'web.yaml': vercelPolicy(`environmentGrants:
+  production:
+    dynamic:
+      - grant: cloudflare-deploy
+        permissionSet: deploy-web
+        permissionGroups:
+          - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+        maxActive: 1
+        maxPerHour: 1`),
+      })
+    ).toThrow(/environmentGrants/);
+  });
+
+  it('refuses the grant outside the production target', () => {
+    expect(
+      problems(
+        vercelPolicy(`dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions: { pull_requests: read }
+    maxPerHour: 4`)
+      )
+    ).toContain(
+      `a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in environmentGrants.production`
+    );
+    expect(
+      problems(
+        vercelPolicy(`environmentGrants:
+  preview:
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories: [Kilo-Org/widgets]
+        permissions: { pull_requests: read }
+        maxPerHour: 4`)
+      )
+    ).toContain(
+      `environmentGrants.preview: a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in production`
+    );
+  });
+});
+
+describe('caller workflow pins', () => {
+  const pinned = (callers: string) => `
+workload: ci-app-token
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  callerWorkflowRefs: ${callers}
+  events: [push]
+secrets: []
+`;
+
+  it('loads a caller pin and includes it in the policy identity', () => {
+    const source = pinned('[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]');
+    const index = loadPolicies({ 'ci-app-token.yaml': source });
+    expect(index.get('production', 'ci-app-token')?.identity).toMatchObject({
+      callerWorkflowRefs: ['acme/maintainer/.github/workflows/deploy.yml@refs/heads/main'],
+    });
+    expect(index.snapshot('production')[0]?.identity).toContain(
+      '|caller-workflows:acme/maintainer/.github/workflows/deploy.yml@refs/heads/main'
+    );
+  });
+
+  it.each([
+    [
+      '[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main, acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]',
+      'identity.callerWorkflowRefs contains a duplicate',
+    ],
+    [
+      '[acme/other/.github/workflows/deploy.yml@refs/heads/main]',
+      'caller workflow acme/other/.github/workflows/deploy.yml@refs/heads/main is not a workflow file of acme/maintainer',
+    ],
+    [
+      '[acme/maintainer/.github/workflows/deploy.yml@refs/heads/v2]',
+      'caller workflow acme/maintainer/.github/workflows/deploy.yml@refs/heads/v2 runs on a ref that identity.refs does not list',
+    ],
+  ])('refuses %s', (callers, message) => {
+    expect(problems(pinned(callers))).toContain(message);
+  });
+
+  it('refuses a pin combined with directWorkflow', () => {
+    const source = pinned('[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]').replace(
+      '  callerWorkflowRefs:',
+      '  directWorkflow: true\n  callerWorkflowRefs:'
+    );
+    expect(problems(source)).toContain(
+      'identity.callerWorkflowRefs cannot be combined with repoContextRef or directWorkflow'
+    );
+  });
+
+  it('refuses a wildcard caller', () => {
+    expect(
+      PolicySchema.safeParse(
+        parse(pinned('[acme/maintainer/.github/workflows/*.yml@refs/heads/main]'))
+      ).success
+    ).toBe(false);
+  });
+});

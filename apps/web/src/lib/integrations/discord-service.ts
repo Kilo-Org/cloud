@@ -1,4 +1,5 @@
 import 'server-only';
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -740,6 +741,10 @@ export async function discardDiscordGuildRows(
           )
         )
         .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        deleted.map(({ id }) => id)
+      );
 
       return deleted.length;
     },
@@ -868,7 +873,7 @@ async function runLockedDiscordDisconnect(
       // names the owner and the server: a row that moved matches nothing here.
       // Naming the owner and the server covers every row that records the
       // server, whichever identifier column carries it.
-      await tx
+      const removed = await tx
         .delete(platform_integrations)
         .where(
           and(
@@ -876,7 +881,12 @@ async function runLockedDiscordDisconnect(
             recordsDiscordGuildCondition(guildId),
             ...getOwnershipConditions(owner)
           )
-        );
+        )
+        .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        removed.map(({ id }) => id)
+      );
 
       return { kind: 'removal', removal };
     },
@@ -1023,7 +1033,16 @@ export async function removeDbRowOnly(owner: Owner) {
     });
   }
 
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  await db.transaction(async tx => {
+    const removed = await tx
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id))
+      .returning({ id: platform_integrations.id });
+    await retireInstallationBotGrants(
+      tx,
+      removed.map(({ id }) => id)
+    );
+  });
 
   return { success: true };
 }

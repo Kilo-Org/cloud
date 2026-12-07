@@ -53,12 +53,16 @@ import {
   SESSION_CREATE_INTENT_FINGERPRINT_KEY,
   SESSION_CREATE_TOMBSTONED_IDS_KEY,
   SESSION_CREATE_WORKTREE_ENABLED_KEY,
+  startNewSession,
   type SessionRegistrationContext,
 } from './session-registration.js';
 import { prepareInputToSessionCreateRequest } from '../router/handlers/session-prepare.js';
 import { VERCEL_RUNTIME_UPGRADE_REASON } from '../sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from '../byoc/vercel-runtime-base.js';
 import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
+import { projectTrpcErrorData } from '../trpc-error.js';
+import type * as LoggerModule from '../logger.js';
+import type * as BotWorkGrantModule from '../bot-work-grant.js';
 
 const {
   admitOperationMock,
@@ -102,6 +106,37 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   sealRuntimeAuthorization: vi.fn(),
 }));
 vi.mock('../model-validation.js', () => ({ assertKiloModelAvailable: vi.fn() }));
+
+const logging = vi.hoisted(() => {
+  const entries: { level: string; message: string; fields: Record<string, unknown> }[] = [];
+  const logger = {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    setTags: vi.fn(),
+    setLogLevel: vi.fn(),
+    getTags: vi.fn(() => ({})),
+    withFields: vi.fn((fields: Record<string, unknown>) => ({
+      debug: vi.fn(),
+      info: (message: string) => void entries.push({ level: 'info', message, fields }),
+      warn: (message: string) => void entries.push({ level: 'warn', message, fields }),
+      error: (message: string) => void entries.push({ level: 'error', message, fields }),
+    })),
+  };
+  return { entries, logger };
+});
+
+vi.mock('../logger.js', async importOriginal => ({
+  ...(await importOriginal<typeof LoggerModule>()),
+  logger: logging.logger,
+}));
+
+const authorizeBotSessionMock = vi.hoisted(() => vi.fn());
+vi.mock('../bot-work-grant.js', async importOriginal => ({
+  ...(await importOriginal<typeof BotWorkGrantModule>()),
+  authorizeBotSession: authorizeBotSessionMock,
+}));
 // These cases cover allocation and ledger behavior, not the unverified Vercel SCM gate.
 vi.mock('../scm-broker/vercel-identity.js', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -148,11 +183,6 @@ vi.mock('@kilocode/db/operation-ledger', () => ({
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
-}));
-
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: (getStub: () => unknown, operation: (stub: unknown) => unknown): unknown =>
-    operation(getStub()),
 }));
 
 vi.mock('../session-identity.js', async importOriginal => {
@@ -403,6 +433,20 @@ function makeRequest(overrides: Partial<SessionCreateRequest> = {}): SessionCrea
 
 const CREATE_OPTIONS = { operationKey: OPERATION_KEY, startedAt: 1_700_000_000_000 };
 
+const DROP_WARNING = 'Dropping built-in agent model override that failed availability validation';
+
+function expectDropWarning(procedure: string) {
+  expect(logging.entries).toContainEqual({
+    level: 'warn',
+    message: DROP_WARNING,
+    fields: expect.objectContaining({
+      slug: 'plan',
+      model: 'blocked/model',
+      procedure,
+    }),
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -514,6 +558,7 @@ describe('explicit sandbox session creation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     admitOperationMock.mockReset();
+    authorizeBotSessionMock.mockReset();
     fetchByocVercelEnrollmentMock.mockReset();
     getPgDbMock.mockReturnValue(
       makeDb([[{ id: 'member' }], [{ email: 'test@example.com' }], [{ id: 'member' }]])
@@ -705,6 +750,66 @@ describe('explicit sandbox session creation', () => {
     });
   });
 
+  it('logs the model and the catalog procedure when the catalog refuses an override', async () => {
+    const doStub = makeDoStub();
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY, kilocodeOrganizationId: orgId },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub), orgId);
+    vi.mocked(assertKiloModelAvailable).mockImplementation(async ({ submittedModel }) => {
+      if (submittedModel === 'blocked/model') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'model unavailable' });
+      }
+    });
+    logging.entries.length = 0;
+
+    await registerNewSession(request, ctx);
+
+    expectDropWarning('builtin_agent_model_validation');
+  });
+
+  it('logs the model and the bot work-grant procedure when a grant refuses an override', async () => {
+    const doStub = Object.assign(makeDoStub(), {
+      reserveBotRuntime: vi.fn().mockResolvedValue({
+        kind: 'issued',
+        token: 'bot-runtime-token',
+        kiloSessionId: KILO_SESSION_ID,
+        initialMessageId: INITIAL_MESSAGE_ID,
+      }),
+    });
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub));
+    ctx.botWorkGrant = {
+      binding: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: USER_ID,
+        target: 'installation:22222222-2222-4222-8222-222222222222',
+        organizationId: null,
+        purpose: 'github-bot',
+      },
+      platform: 'github',
+      token: 'bot-launch-token',
+      launch: {
+        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        deadline: Math.floor(Date.now() / 1000) + 600,
+      },
+    };
+    authorizeBotSessionMock.mockImplementation(async ({ modelId }: { modelId?: string }) => {
+      if (modelId === 'blocked/model') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' });
+      }
+    });
+    logging.entries.length = 0;
+
+    await registerNewSession(request, ctx);
+
+    expectDropWarning('builtin_agent_model_bot_grant');
+  });
+
   it('seeds split registration from the session ID when there is no worktree', async () => {
     const doStub = makeDoStub();
     await registerNewSession(
@@ -773,6 +878,35 @@ describe('explicit sandbox session creation', () => {
     expect(doStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
     expect(doStub.recordChild).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['authorization_invalid', 'FORBIDDEN'],
+    ['authorization_revoked', 'FORBIDDEN'],
+    ['authorization_unavailable', 'INTERNAL_SERVER_ERROR'],
+  ] as const)(
+    'answers a %s registration rejection with %s and rolls back the empty session',
+    async (rejectionReason, code) => {
+      const doStub = makeDoStub({
+        registerSessionFromMetadata: vi.fn().mockResolvedValue({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'Runtime delegation refused',
+          failureBoundary: 'registration',
+          rejectionReason,
+        }),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+
+      await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+        code,
+        message: 'Runtime delegation refused',
+      });
+
+      expect(deleteCliSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kiloUserId: USER_ID, onlyIfEmpty: true })
+      );
+    }
+  );
 
   it.each(['vercel-small', 'cloudflare-shared'] as const)(
     'rejects an unsupported saved %s policy allocation',
@@ -2398,7 +2532,7 @@ describe('explicit sandbox session creation', () => {
         )
       ).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Network secrets require a Cloudflare sandbox',
+        message: 'Network secrets require a Cloudflare or AWS EC2 sandbox',
       });
       expect(settleOptions(0)?.outboxEvent).toMatchObject({ properties: { outcome: 'failed' } });
       expect(createCliSessionMock).not.toHaveBeenCalled();
@@ -4455,14 +4589,86 @@ describe('createSessionWithLedger admission ladder', () => {
     });
   });
 
-  it('marks the row reconcile-pending when the DO transport outcome is unknown', async () => {
+  it('replays grouped admission on the same object and settles once with the original message ID', async () => {
+    const firstStub = makeDoStub({
+      createSessionWithInitialAdmission: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example-reference')),
+    });
+    const replayStub = makeDoStub();
+    const ctx = makeContext(firstStub);
+    vi.mocked(ctx.env.SANDBOX_SESSION.get)
+      .mockReturnValueOnce(firstStub as unknown as ReturnType<Env['SANDBOX_SESSION']['get']>)
+      .mockReturnValueOnce(replayStub as unknown as ReturnType<Env['SANDBOX_SESSION']['get']>);
+
+    await expect(
+      createSessionWithLedger(makeRequest(), ctx, {
+        ...CREATE_OPTIONS,
+        includeInitialMessage: true,
+      })
+    ).resolves.toMatchObject({ messageId: INITIAL_MESSAGE_ID, delivery: 'queued' });
+
+    expect(ctx.env.SANDBOX_SESSION.get).toHaveBeenCalledTimes(2);
+    expect(ctx.env.SANDBOX_SESSION.idFromName).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ctx.env.SANDBOX_SESSION.idFromName).mock.calls[0]).toEqual(
+      vi.mocked(ctx.env.SANDBOX_SESSION.idFromName).mock.calls[1]
+    );
+    expect(firstStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(replayStub.createSessionWithInitialAdmission.mock.calls).toEqual(
+      firstStub.createSessionWithInitialAdmission.mock.calls
+    );
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Object),
+      expect.objectContaining({
+        status: 'completed',
+        outcomeCode: 'ok',
+        canonicalResult: expect.objectContaining({
+          initialMessageId: INITIAL_MESSAGE_ID,
+          delivery: 'queued',
+        }),
+      })
+    );
+  });
+
+  it.each([
+    new Error('rpc timed out'),
+    Object.assign(new Error('internal error'), { retryable: true }),
+    new Error('internal error; reference = '),
+    new Error('Durable Object reset because its code was updated unexpectedly'),
+    Object.assign(new Error('internal error; reference = example-reference'), { remote: true }),
+    Object.assign(new Error('internal error; reference = example-reference'), { overloaded: true }),
+    Object.assign(new Error('Durable Object is overloaded'), { retryable: true }),
+    Object.assign(
+      new Error(
+        'Durable Object storage operation exceeded timeout which caused object to be reset.'
+      ),
+      { retryable: true, durableObjectReset: true }
+    ),
+    Object.assign(new Error('Durable Object exceeded its CPU time limit and was reset.'), {
+      retryable: true,
+      durableObjectReset: true,
+    }),
+    Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), {
+      retryable: true,
+      durableObjectReset: true,
+    }),
+  ])('keeps ownership and marks the ledger reconcile-pending without replaying %s', async error => {
     const doStub = makeDoStub({
-      createSessionWithInitialAdmission: vi.fn().mockRejectedValue(new Error('rpc timed out')),
+      createSessionWithInitialAdmission: vi.fn().mockRejectedValue(error),
     });
     const ctx = makeContext(doStub);
 
-    await expect(runCreate(ctx)).rejects.toThrow('rpc timed out');
+    await expect(runCreate(ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
 
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
     expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), {
       rowId: ROW_ID,
     });
@@ -4474,6 +4680,109 @@ describe('createSessionWithLedger admission ladder', () => {
       expect.any(Object)
     );
   });
+
+  it.each(['persistent error', 'explicit replay rejection'])(
+    'does not settle after a %s',
+    async failure => {
+      const reset = new Error('Durable Object reset because its code was updated.');
+      const doStub = makeDoStub();
+      const admit = doStub.createSessionWithInitialAdmission.mockRejectedValueOnce(reset);
+      if (failure === 'persistent error') admit.mockRejectedValueOnce(reset);
+      else
+        admit.mockResolvedValueOnce({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'registration rejected',
+        });
+
+      await expect(runCreate(makeContext(doStub))).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Initial session admission could not be confirmed',
+        cause: expect.objectContaining({ retryable: false }),
+      });
+      expect(admit).toHaveBeenCalledTimes(2);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(settleOperationMock).not.toHaveBeenCalled();
+      expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+        rowId: ROW_ID,
+      });
+    }
+  );
+
+  it('retains unkeyed ownership and does not advertise a client retry after cancellation', async () => {
+    const controller = new AbortController();
+    const doStub = makeDoStub({
+      createSessionWithInitialAdmission: vi.fn().mockImplementationOnce(() => {
+        controller.abort();
+        throw new Error('Durable Object reset because its code was updated.');
+      }),
+    });
+    const ctx = { ...makeContext(doStub), signal: controller.signal };
+    const error: unknown = await startNewSession(makeRequest({ options: undefined }), ctx).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    if (!(error instanceof TRPCError)) throw new Error('Expected a tRPC error');
+    expect(error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(
+      projectTrpcErrorData({ code: error.code, httpStatus: 503 }, error.message, error.cause)
+    ).toMatchObject({
+      retryable: false,
+      clientError: { code: 'SERVICE_UNAVAILABLE', retryable: false },
+    });
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(admitOperationMock).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 5, 20])(
+    'bounds the pending replay with %i ms of timer dispatch delay',
+    async delayMs => {
+      vi.useFakeTimers();
+      const schedule = globalThis.setTimeout;
+      const timer = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation((callback, delay, ...args) =>
+          schedule(callback, delay !== undefined && delay >= 400 ? delay + delayMs : delay, ...args)
+        );
+      try {
+        const firstAttempt = Promise.withResolvers<void>();
+        const doStub = makeDoStub();
+        const admit = doStub.createSessionWithInitialAdmission
+          .mockImplementationOnce(() => {
+            firstAttempt.resolve();
+            throw new Error('Durable Object reset because its code was updated.');
+          })
+          .mockImplementationOnce(() => new Promise(() => {}));
+        const result = runCreate(makeContext(doStub));
+        const outcome = result.catch((error: unknown) => error);
+        await firstAttempt.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(24);
+        expect(admit).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(76);
+        expect(admit).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(350);
+        expect(markReconcilePendingMock).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+          rowId: ROW_ID,
+        });
+        await expect(outcome).resolves.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        });
+        expect(deleteCliSessionMock).not.toHaveBeenCalled();
+        expect(settleOperationMock).not.toHaveBeenCalled();
+      } finally {
+        timer.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('surfaces a typed retryable internal error when the completed settle fails after a successful DO registration', async () => {
     // The DO registered the session and admitted the initial turn, but the
@@ -5219,6 +5528,83 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
+  describe('UTS runtime create', () => {
+    const BEARER = 'uts-prepare-bearer';
+
+    async function utsRow(ageSeconds: number) {
+      return makeLedgerRow({
+        canonical_result: {
+          ...canonicalIds,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+          [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+            makeRequest({ options: { operationKey: OPERATION_KEY } }),
+            true
+          ),
+        },
+        admitted_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
+      });
+    }
+
+    it('resumes the recorded allocation in the same DO while the row is younger than the abandonment age', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS - 60),
+      });
+      getPgDbMock.mockReturnValue(makeDb([[{ sessionId: KILO_SESSION_ID }]]));
+      const doStub = makeDoStub({
+        getMetadata: vi.fn().mockResolvedValue(null),
+        // The DO refuses to exchange again after an ambiguous outcome.
+        createSessionWithInitialAdmission: vi
+          .fn()
+          .mockRejectedValue(new Error('Runtime delegation exchange outcome unavailable')),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      // A thrown DO outcome is unconfirmed: the admission helper answers its 503 contract.
+      await expect(runCreate(ctx)).rejects.toThrow(
+        'Initial session admission could not be confirmed'
+      );
+
+      expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(doStub.createSessionWithInitialAdmission.mock.calls[0]?.[1]).toBe(BEARER);
+      expect(createdRpcInput(doStub).metadata?.identity).toMatchObject({
+        sessionId: SANDBOX_SESSION_ID,
+      });
+      expect(settleOperationMock).not.toHaveBeenCalled();
+    });
+
+    it('settles failed past the abandonment age without reaching the DO reservation again', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS + 60),
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ sessionId: KILO_SESSION_ID }], [{ email: 'test@example.com' }]])
+      );
+      const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      await expect(runCreate(ctx)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'session_creation_failed',
+      });
+
+      expect(doStub.getMetadata).toHaveBeenCalledTimes(2);
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      expect(settleOperationMock).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({
+          rowId: ROW_ID,
+          status: 'failed',
+          outcomeCode: SESSION_CREATE_ABANDONED_OUTCOME_CODE,
+        })
+      );
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    });
+  });
+
   it('(d) settles and replays when metadata exists and the initial message is admitted', async () => {
     admitOperationMock.mockResolvedValueOnce({
       admission: 'takeover',
@@ -5684,7 +6070,9 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     const ctx = makeContext(doStub);
 
     // First retry: fresh allocation, then unknown transport.
-    await expect(runCreate(ctx)).rejects.toThrow('rpc timed out');
+    await expect(runCreate(ctx)).rejects.toThrow(
+      'Initial session admission could not be confirmed'
+    );
 
     // The fresh allocation recorded its new IDs on the reconcile_pending row
     // and the unknown transport kept the row reconcile-pending.
@@ -5830,7 +6218,9 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       register.mockRejectedValueOnce(new Error('registration response lost'));
       createCliSessionMock.mockResolvedValue({ status: 'ready' });
 
-      await expect(runCreate(ctx, input)).rejects.toThrow('registration response lost');
+      await expect(runCreate(ctx, input)).rejects.toThrow(
+        clone ? 'registration response lost' : 'Initial session admission could not be confirmed'
+      );
       const progress = Object.assign(
         {},
         ...recordOperationProgressMock.mock.calls.map(call => call[2])
@@ -8165,7 +8555,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
         resourceKind: 'cloud-agent-next',
         resourceId: SANDBOX_SESSION_ID,
         environment: 'development',
-        audienceMode: 'combined',
+        audienceMode: 'per-destination',
         onAdmissionRejected: expect.any(Function),
         ...(organizationId ? { organizationId } : {}),
         onBindingRejected: expect.any(Function),
@@ -8199,7 +8589,6 @@ describe('createSessionWithLedger clone reconciliation', () => {
     getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
     const stub = makeDoStub();
     const ctx = modernContext(makeContext(stub), 'org-registration-test');
-    Object.assign(ctx.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
     const tokens = {
       'kilo-api': 'api-runtime-token',
       'kilo-gateway': 'gateway-runtime-token',

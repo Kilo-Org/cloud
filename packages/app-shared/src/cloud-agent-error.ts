@@ -25,6 +25,42 @@ export type CloudAgentErrorFields = {
   answeredByServer: boolean;
 };
 
+export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
+  'Session registration could not be confirmed.';
+
+/**
+ * The worker's client error code for an Agent board or background activity read
+ * whose wrapper socket stayed lost after the single replay. The read answers a
+ * retryable 503, both readers retry with backoff, and the worker logs the loss
+ * in Axiom. The web Sentry initializer drops that expected outcome; every other
+ * worker failure keeps its report.
+ */
+export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
+export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
+  'Initial session admission could not be confirmed';
+
+export function isUnconfirmedInitialAdmission(code: string | undefined, message: string): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
+}
+
+export const SESSION_READ_UNAVAILABLE_MESSAGES = {
+  getMetadata: 'Session metadata is temporarily unavailable',
+  getSessionMetadataSummary: 'Session summary is temporarily unavailable',
+  getSession: 'Session state is temporarily unavailable',
+  getMessageResult: 'Message result is temporarily unavailable',
+  getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
+  getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
+} as const;
+
+export function sessionReadUnavailableMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error) || readCloudAgentErrorFields(error).code !== 'SERVICE_UNAVAILABLE')
+    return undefined;
+  const message = error.message;
+  const messages: readonly string[] = Object.values(SESSION_READ_UNAVAILABLE_MESSAGES);
+  return messages.includes(message) ? message : undefined;
+}
+
 type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
 
 /** One field of a value that may be any error shape; `unknown` when absent. */

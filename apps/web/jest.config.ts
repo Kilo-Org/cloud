@@ -30,6 +30,10 @@ const config: Config = {
     '^@kilocode/db$': '<rootDir>/../../packages/db/src/index.ts',
     '^@kilocode/worker-utils/(.*)$': '<rootDir>/../../packages/worker-utils/src/$1',
     '^@kilocode/worker-utils$': '<rootDir>/../../packages/worker-utils/src/index.ts',
+    '^@kilocode/github-egress-client/(.*)$': '<rootDir>/../../packages/github-egress-client/src/$1',
+    '^@kilocode/github-egress-client$':
+      '<rootDir>/../../packages/github-egress-client/src/index.ts',
+    '^@kilocode/worker-uts-auth$': '<rootDir>/../../packages/worker-uts-auth/src/index.ts',
     '^@kilocode/app-shared/(.*)$': '<rootDir>/../../packages/app-shared/src/$1',
     '^@kilocode/web-shared/(.*)$': '<rootDir>/../../packages/web-shared/src/$1',
     '^@cloud-agent-shared/(.*)$': '<rootDir>/../../services/cloud-agent-next/src/shared/$1',

@@ -22,6 +22,13 @@ export type FindInstallationParams = {
   accessPurpose?: 'workflow' | 'agent';
 };
 
+export type FindInstallationForRepositoryIdParams = {
+  repositoryId: number;
+  userId: string;
+  orgId?: string;
+  expectedIntegrationId: string;
+};
+
 const InstallationLookupResultSchema = z.object({
   platform_installation_id: z.string(),
   platform_account_login: z.string().nullable(),
@@ -34,6 +41,7 @@ const InstallationRefreshCandidateSchema = InstallationLookupResultSchema.extend
 });
 
 const ManagedInstallationLookupResultSchema = InstallationLookupResultSchema.extend({
+  owned_by_organization_id: z.string().nullable(),
   repository_access: z.string().nullable(),
   repositories: z
     .array(
@@ -87,6 +95,8 @@ export type InstallationRefreshCandidatesResult =
 export type ManagedInstallationLookupSuccess = InstallationLookupSuccess & {
   repoName: string;
   permissions: Record<string, unknown> | null;
+  /** The Kilo organization that owns the selected integration; null for a personal one. */
+  ownedByOrganizationId: string | null;
 };
 
 export type ManagedInstallationLookupResult =
@@ -389,6 +399,64 @@ export class InstallationLookupService {
       installationId: selected.platform_installation_id,
       accountLogin: selected.platform_account_login ?? '',
       githubAppType: selected.github_app_type ?? 'standard',
+    };
+  }
+
+  /**
+   * Selects the exact integration for a repository identified by its immutable GitHub ID.
+   * The repository name plays no part: the integration must be the expected one for this
+   * owner, and a selected-repositories installation must list the ID.
+   */
+  async findInstallationForRepositoryId(
+    params: FindInstallationForRepositoryIdParams
+  ): Promise<
+    | (InstallationLookupSuccess & { permissions?: Record<string, unknown> | null })
+    | InstallationLookupFailure
+  > {
+    if (!this.isConfigured()) return { success: false, reason: 'database_not_configured' };
+    if (params.orgId !== undefined && !z.string().uuid().safeParse(params.orgId).success) {
+      return { success: false, reason: 'invalid_org_id' };
+    }
+    if (!z.string().uuid().safeParse(params.expectedIntegrationId).success) {
+      return { success: false, reason: 'integration_mismatch' };
+    }
+    if (!Number.isSafeInteger(params.repositoryId) || params.repositoryId <= 0) {
+      return { success: false, reason: 'invalid_repo_format' };
+    }
+
+    const rows = await buildAuthorizedInstallationsQuery(
+      this.getDb(),
+      { ...params, githubRepo: '' },
+      undefined,
+      'generic'
+    ).limit(1);
+    const selected = ExactManagedInstallationLookupResultSchema.extend({
+      repositories: z.array(z.object({ id: z.number() })).nullable(),
+    }).safeParse(rows[0]);
+    if (
+      !selected.success ||
+      selected.data.id !== params.expectedIntegrationId ||
+      selected.data.integration_status !== 'active' ||
+      (params.orgId === undefined
+        ? selected.data.owned_by_user_id !== params.userId ||
+          selected.data.owned_by_organization_id !== null
+        : selected.data.owned_by_organization_id !== params.orgId ||
+          selected.data.owned_by_user_id !== null)
+    ) {
+      return { success: false, reason: 'integration_mismatch' };
+    }
+    const listed =
+      selected.data.repository_access === 'all' ||
+      (selected.data.repository_access === 'selected' &&
+        Boolean(selected.data.repositories?.some(r => r.id === params.repositoryId)));
+    if (!listed) return { success: false, reason: 'integration_mismatch' };
+
+    return {
+      success: true,
+      installationId: selected.data.platform_installation_id,
+      accountLogin: selected.data.platform_account_login ?? '',
+      githubAppType: selected.data.github_app_type ?? 'standard',
+      permissions: selected.data.permissions,
     };
   }
 
@@ -706,6 +774,7 @@ export class InstallationLookupService {
         githubAppType: selected.data.github_app_type ?? 'standard',
         repoName,
         permissions: selected.data.permissions,
+        ownedByOrganizationId: selected.data.owned_by_organization_id,
       };
     }
 
@@ -743,6 +812,7 @@ export class InstallationLookupService {
       githubAppType: selected.github_app_type ?? 'standard',
       repoName,
       permissions: selected.permissions,
+      ownedByOrganizationId: selected.owned_by_organization_id,
     };
   }
 

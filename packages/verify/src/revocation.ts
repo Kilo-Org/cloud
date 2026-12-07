@@ -132,7 +132,7 @@ export async function parseRevocationList(
 }
 
 export type FeedRead =
-  | { status: 'ok'; list: RevocationList }
+  | { status: 'ok'; list: RevocationList; headAt: number }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type RevocationFeed = {
@@ -141,7 +141,9 @@ export type RevocationFeed = {
    * revalidation of design 7: a background refresh 10 s after the last fetch, a wait once the head
    * is over 30 s old.
    */
-  read(maxHeadAgeMs: number, scope: CallScope): Promise<FeedRead>;
+  read(maxHeadAgeMs: number, scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
+  /** Reads the held verified list without starting or waiting for a refresh. */
+  held(maxHeadAgeMs: number): FeedRead;
   /** Whether no copy was ever held. */
   cold(): boolean;
   /** Takes a head and list loaded elsewhere (the UTS bootstrap); false when the head does not count. */
@@ -229,7 +231,24 @@ export function createRevocationFeed(
     return started;
   }
 
-  async function read(maxHeadAgeMs: number, scope: CallScope): Promise<FeedRead> {
+  function unavailable(now: number): FeedRead {
+    return {
+      status: 'unavailable',
+      retryAfterSeconds: retryAfterSeconds(failure?.retryAt ?? now, now),
+    };
+  }
+
+  function held(maxHeadAgeMs: number, now = Date.now()): FeedRead {
+    if (copy === null || now - copy.headAt > maxHeadAgeMs) return unavailable(now);
+    return { status: 'ok', list: copy.list, headAt: copy.headAt };
+  }
+
+  async function read(
+    maxHeadAgeMs: number,
+    scope: CallScope,
+    requireFresh = false
+  ): Promise<FeedRead> {
+    const initialCopy = copy;
     let waited = false;
     for (;;) {
       const now = Date.now();
@@ -244,8 +263,9 @@ export function createRevocationFeed(
       }
       const canStart = attempt === null && (failure === null || now >= failure.retryAt);
       const headAge = copy === null ? Number.POSITIVE_INFINITY : now - copy.headAt;
+      const needsRefresh = requireFresh && copy === initialCopy;
 
-      if (headAge > FEED_WAIT_AFTER_MS) {
+      if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
           waited = true;
           await sleep(scope, attempt.startedAt + FEED_FETCH_TIMEOUT_MS);
@@ -260,18 +280,13 @@ export function createRevocationFeed(
         start(scope, now);
       }
 
-      if (copy === null || headAge > maxHeadAgeMs) {
-        return {
-          status: 'unavailable',
-          retryAfterSeconds: retryAfterSeconds(failure?.retryAt ?? now, now),
-        };
-      }
-      return { status: 'ok', list: copy.list };
+      return needsRefresh ? unavailable(now) : held(maxHeadAgeMs, now);
     }
   }
 
   return {
     read,
+    held,
     cold: () => copy === null,
     install(opened, at) {
       if (!adopt(opened, at)) return false;

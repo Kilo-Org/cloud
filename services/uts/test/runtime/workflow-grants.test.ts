@@ -1,6 +1,9 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
@@ -16,6 +19,8 @@ import { webClientKeys } from '../../src/bff/client-auth';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { type SignerAccess, signerAccess } from '../../src/token/mint';
+import type { FeedEntry } from '../../src/revocation/entries';
+import type { FeedPublish } from '../../src/revocation/publish';
 import {
   type WorkflowTokenPolicies,
   workflowTokenPolicies,
@@ -23,6 +28,8 @@ import {
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
+  handleBitbucketWorkspaceAccessTokenGrantRevoke,
+  handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from '../../src/workflow-grants/routes';
@@ -39,7 +46,7 @@ import { config, env } from './test-env';
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`): the form POST with a real `kilo-web`
- * client assertion, and the STS mint with a real staging STS key, a recording grant store and the
+ * client assertion, and the STS mint with a real local STS key, a recording grant store and the
  * pool's real signer.
  */
 
@@ -90,7 +97,7 @@ async function stsToken(workload: string, scope = 'uts:workflow-token.mint') {
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
-    .setIssuer(STS_ISSUERS.staging)
+    .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -134,6 +141,8 @@ function recordingGrants(
         mints.push(input);
         return await mint();
       },
+      revokeBitbucketWorkspaceAccessToken: async () => [],
+      revokeBitbucketCodeReview: async () => [],
     });
   return { access, creates, mints };
 }
@@ -222,6 +231,28 @@ describe('POST /account/workflow-grants', () => {
     });
   });
 
+  it('requires a configuration or installation root instead of direct enrollment of an automated job', async () => {
+    await expect(
+      call({
+        scope: 'cloud-agent-next:review-session.start',
+        target: `review-attempt:${crypto.randomUUID()}`,
+      })
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(
+      call({
+        purpose: 'security-auto-analysis',
+        scope: 'cloud-agent-next:security-analysis.control',
+        target: `finding:${crypto.randomUUID()}:${'a'.repeat(64)}`,
+      })
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(
+      call({
+        scope: 'cloud-agent-next:review-session.start',
+        target: `review-installation:${crypto.randomUUID()}`,
+      })
+    ).resolves.toMatchObject({ status: 404 });
+  });
+
   it('answers 404 while no policy is configured', async () => {
     const response = await call({}, grantDeps({ policies: { status: 'off' } }));
     expect(response.status).toBe(404);
@@ -251,10 +282,24 @@ describe('POST /account/workflow-grants', () => {
     ).toBe(400);
   });
 
+  it('refuses an account-only scope bound to an organization without writing a grant', async () => {
+    const store = recordingGrants();
+    const response = await call(
+      { scope: 'session-ingest:instances.read', org: ORG },
+      grantDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'a scope cannot be held by a workflow grant',
+    });
+    expect(store.creates).toHaveLength(0);
+  });
+
   it('refuses a bad purpose, a repeated scope, a CLI-only scope and a missing assertion', async () => {
     expect((await call({ purpose: 'unknown-purpose' })).status).toBe(400);
     expect((await call({ scope: [SCOPE, SCOPE] })).status).toBe(400);
-    expect((await call({ scope: 'uts:probe.read' })).status).toBe(400);
+    expect((await call({ scope: 'kilo-api:notifications.read' })).status).toBe(400);
     const unasserted = await handleWorkflowGrantRequest(
       formRequest(UTS_WORKFLOW_GRANTS_PATH, {
         session_handle: handleOf(),
@@ -282,75 +327,100 @@ describe('POST /account/workflow-grants', () => {
 });
 
 describe('POST /internal/workflow-tokens', () => {
-  it('signs the canonical SID of a mixed-case mint so the revoked SID reaches the receiver', async () => {
-    const store = recordingGrants();
-    const response = await handleWorkflowTokenRequest(
-      mintRequest({ grant_id: GRANT.toUpperCase(), scope: SCOPE }, await stsToken(WORKLOAD)),
-      tokenDeps({ grants: store.access })
-    );
-    expect(response.status).toBe(200);
-    const body = WorkflowTokenResponseSchema.parse(await response.json());
-    expect(body).toMatchObject({
-      token_type: 'Bearer',
-      expires_in: 300,
-      audience: 'cloud-agent-next',
-      scope: SCOPE,
-    });
-    expect(store.mints).toHaveLength(1);
-    expect(store.mints[0]).toMatchObject({
-      environment: 'development',
-      workload: WORKLOAD,
-      scope: SCOPE,
-      purposes: ['code-review'],
-      lifetimeSeconds: 300,
-    });
-    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
-    expect(claims).toMatchObject({
-      iss: config.endpoints.issuer,
-      aud: 'cloud-agent-next',
-      sub: 'app-user-42',
-      client_id: 'kilo-web',
-      org: ORG,
-      scope: SCOPE,
-      act: { sub: WORKLOAD },
-      req: WORKLOAD,
-      sid: GRANT,
-      workflow_grant: true,
-      env: 'development',
-    });
-    expect(claims.exp - claims.iat).toBe(300);
+  it.each([
+    { audience: 'cloud-agent-next', scope: SCOPE, purpose: 'code-review' },
+    {
+      audience: 'git-token-service',
+      scope: 'git-token-service:bitbucket.workspace-access-token',
+      purpose: 'git-forge',
+    },
+  ] as const)(
+    'signs the canonical grant SID and honors revocation for $scope',
+    async ({ audience, scope, purpose }) => {
+      const store = recordingGrants(undefined, async () => ({
+        outcome: 'issued',
+        tokenId: crypto.randomUUID(),
+        subjectId: 'app-user-42',
+        orgId: ORG,
+        purpose,
+        grantId: GRANT,
+      }));
+      const mintPolicies = workflowTokenPolicies(
+        {
+          WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+            { workload: WORKLOAD, purpose, scopes: [scope] },
+          ]),
+        },
+        utsScopeEntry
+      );
+      const response = await handleWorkflowTokenRequest(
+        mintRequest({ grant_id: GRANT.toUpperCase(), scope }, await stsToken(WORKLOAD)),
+        tokenDeps({ grants: store.access, policies: mintPolicies })
+      );
+      expect(response.status).toBe(200);
+      const body = WorkflowTokenResponseSchema.parse(await response.json());
+      expect(body).toMatchObject({
+        token_type: 'Bearer',
+        expires_in: 300,
+        audience,
+        scope,
+      });
+      expect(store.mints).toHaveLength(1);
+      expect(store.mints[0]).toMatchObject({
+        environment: 'development',
+        workload: WORKLOAD,
+        scope,
+        purposes: [purpose],
+        lifetimeSeconds: 300,
+      });
+      const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+      expect(claims).toMatchObject({
+        iss: config.endpoints.issuer,
+        aud: audience,
+        sub: 'app-user-42',
+        client_id: 'kilo-web',
+        org: ORG,
+        scope,
+        act: { sub: WORKLOAD },
+        req: WORKLOAD,
+        sid: GRANT,
+        workflow_grant: true,
+        env: 'development',
+      });
+      expect(claims.exp - claims.iat).toBe(300);
 
-    const feed = await utsFeed();
-    const keys = [...(await keySet()).keys, feed.key];
-    const verifier = createVerifier({
-      audience: 'cloud-agent-next',
-      environment: 'development',
-      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
-      uts: {
-        issuer: config.endpoints.issuer,
-        jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
-        scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
-        revocation: feed.source,
-      },
-    });
-    const ctx = createExecutionContext();
-    const verify = () =>
-      verifier.verify(`Bearer ${body.access_token}`, { issuer: 'uts', scope: SCOPE }, ctx);
-    expect(await verify()).toMatchObject({ ok: true });
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.now() + 31_000);
-    const now = Date.now();
-    feed.entries = [
-      {
-        kind: 'workflow_grant',
-        id: GRANT,
-        revokedBefore: null,
-        revokedAt: now,
-        expiresAt: now + 1_200_000,
-      },
-    ];
-    expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
-  });
+      const feed = await utsFeed();
+      const keys = [...(await keySet()).keys, feed.key];
+      const verifier = createVerifier({
+        audience,
+        environment: 'development',
+        resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+        uts: {
+          issuer: config.endpoints.issuer,
+          jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
+          scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
+          revocation: feed.source,
+        },
+      });
+      const ctx = createExecutionContext();
+      const verify = () =>
+        verifier.verify(`Bearer ${body.access_token}`, { issuer: 'uts', scope }, ctx);
+      expect(await verify()).toMatchObject({ ok: true });
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 31_000);
+      const now = Date.now();
+      feed.entries = [
+        {
+          kind: 'workflow_grant',
+          id: GRANT,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 1_200_000,
+        },
+      ];
+      expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    }
+  );
 
   it('timestamps the token no later than the grant check', async () => {
     const token = await stsToken(WORKLOAD);
@@ -436,6 +506,264 @@ describe('POST /internal/workflow-tokens', () => {
       );
       expect(response.status).toBe(status);
     }
+  });
+
+  it('refuses to sign an account-only scope bound to an organization', async () => {
+    const accountScope = 'session-ingest:instances.read';
+    const accountPolicies = workflowTokenPolicies(
+      {
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: WORKLOAD, purpose: 'code-review', scopes: [accountScope] },
+        ]),
+      },
+      utsScopeEntry
+    );
+    if (accountPolicies.status !== 'on') throw new Error('policies did not load');
+    const store = recordingGrants(undefined, async () => ({
+      outcome: 'issued',
+      tokenId: crypto.randomUUID(),
+      subjectId: 'app-user-42',
+      orgId: ORG,
+      purpose: 'code-review',
+      grantId: GRANT,
+    }));
+    const response = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: accountScope }, await stsToken(WORKLOAD)),
+      tokenDeps({ grants: store.access, policies: accountPolicies, sign: unexpectedSigner })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'the scope is account-only',
+    });
+    expect(store.mints).toHaveLength(1);
+  });
+
+  it('creates and signs the account-only git-forge GitHub credential grant for the web app', async () => {
+    const forgeScope = 'git-token-service:github-user-authorizations.read';
+    const forgePolicies = workflowTokenPolicies(
+      {
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: WORKLOAD, purpose: 'git-forge', scopes: [forgeScope] },
+        ]),
+      },
+      utsScopeEntry
+    );
+    if (forgePolicies.status !== 'on') throw new Error('policies did not load');
+    const create = async (fields: Record<string, string>, grants: WorkflowGrantAccess) =>
+      handleWorkflowGrantRequest(
+        formRequest(UTS_WORKFLOW_GRANTS_PATH, {
+          session_handle: handleOf(),
+          purpose: 'git-forge',
+          scope: forgeScope,
+          ...(await assertionFields(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`)),
+          ...fields,
+        }),
+        UTS_WORKFLOW_GRANTS_PATH,
+        grantDeps({ grants, policies: forgePolicies })
+      );
+    const created = recordingGrants();
+    expect((await create({}, created.access)).status).toBe(200);
+    expect(created.creates[0]).toMatchObject({
+      purpose: 'git-forge',
+      requestingWorkload: WORKLOAD,
+      scopes: [forgeScope],
+      orgId: null,
+    });
+    const orgBound = recordingGrants();
+    expect((await create({ org: ORG }, orgBound.access)).status).toBe(400);
+    expect(orgBound.creates).toHaveLength(0);
+
+    const store = recordingGrants(undefined, async () => ({
+      outcome: 'issued',
+      tokenId: crypto.randomUUID(),
+      subjectId: 'app-user-42',
+      orgId: null,
+      purpose: 'git-forge',
+      grantId: GRANT,
+    }));
+    const response = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: forgeScope }, await stsToken(WORKLOAD)),
+      tokenDeps({ grants: store.access, policies: forgePolicies })
+    );
+    expect(response.status).toBe(200);
+    expect(store.mints[0]).toMatchObject({ workload: WORKLOAD, purposes: ['git-forge'] });
+    const body = WorkflowTokenResponseSchema.parse(await response.json());
+    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+    expect(claims).toMatchObject({
+      aud: 'git-token-service',
+      scope: forgeScope,
+      sub: 'app-user-42',
+      client_id: 'kilo-web',
+      act: { sub: WORKLOAD },
+      req: WORKLOAD,
+      sid: GRANT,
+      workflow_grant: true,
+    });
+    expect(claims.org).toBeUndefined();
+    expect(claims.exp - claims.iat).toBe(300);
+
+    // Another workload holds no git-forge policy and cannot mint from the web app's grant.
+    const other = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: forgeScope }, await stsToken('security-auto-analysis')),
+      tokenDeps({ grants: store.access, policies: forgePolicies, sign: unexpectedSigner })
+    );
+    expect(other.status).toBe(400);
+    expect(await other.json()).toMatchObject({ error: 'invalid_scope' });
+  });
+
+  it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
+    'signs %s as the consent organization’s bot',
+    async scope => {
+      const forgePolicies = workflowTokenPolicies(
+        {
+          WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+            { workload: WORKLOAD, purpose: 'git-forge', scopes: [scope] },
+          ]),
+        },
+        utsScopeEntry
+      );
+      const store = recordingGrants(undefined, async () => ({
+        outcome: 'issued',
+        tokenId: crypto.randomUUID(),
+        subjectId: 'consenting-manager',
+        orgId: ORG,
+        purpose: 'git-forge',
+        grantId: GRANT,
+      }));
+      const response = await handleWorkflowTokenRequest(
+        mintRequest({ grant_id: GRANT, scope }, await stsToken(WORKLOAD)),
+        tokenDeps({ grants: store.access, policies: forgePolicies })
+      );
+      expect(response.status).toBe(200);
+      const body = WorkflowTokenResponseSchema.parse(await response.json());
+      const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+      expect(claims).toMatchObject({
+        aud: 'git-token-service',
+        scope,
+        sub: `bot-code-review-${ORG}`,
+        org: ORG,
+        sid: GRANT,
+        req: WORKLOAD,
+        workflow_grant: true,
+      });
+    }
+  );
+});
+
+it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplied actor', async () => {
+  const revoke = vi.fn(async () => []);
+  const publish = vi.fn(async () => 'published' as const);
+  const deps = {
+    ...tokenDeps(),
+    grants: (async work =>
+      work({
+        create: async () => {
+          throw new Error('unexpected consent');
+        },
+        mint: async () => {
+          throw new Error('unexpected mint');
+        },
+        revokeBitbucketWorkspaceAccessToken: async () => [],
+        revokeBitbucketCodeReview: revoke,
+      })) satisfies WorkflowGrantAccess,
+    publish,
+  };
+  const call = async (workload: string, body: object) =>
+    handleBitbucketCodeReviewGrantRevoke(
+      new Request(`${config.endpoints.issuer}${UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${await stsToken(workload)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }),
+      deps
+    );
+  const body = { grant_id: GRANT, org: ORG };
+  expect((await call('security-auto-analysis', body)).status).toBe(403);
+  expect((await call(WORKLOAD, { ...body, subject: 'other-user' })).status).toBe(400);
+  expect(revoke).not.toHaveBeenCalled();
+  expect((await call(WORKLOAD, body)).status).toBe(204);
+  expect(revoke).toHaveBeenCalledWith({
+    environment: config.environment,
+    grantId: GRANT,
+    organizationId: ORG,
+  });
+});
+
+describe('POST the Bitbucket workspace grant revocation', () => {
+  const body = { grant_id: GRANT, org: ORG };
+  type RevokeDeps = Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & {
+    publish: FeedPublish;
+  };
+
+  function revokeDeps(revoke: () => Promise<FeedEntry[]>, publish: FeedPublish): RevokeDeps {
+    return {
+      ...tokenDeps(),
+      grants: (async work =>
+        work({
+          create: async () => {
+            throw new Error('unexpected consent');
+          },
+          mint: async () => {
+            throw new Error('unexpected mint');
+          },
+          revokeBitbucketCodeReview: async () => [],
+          revokeBitbucketWorkspaceAccessToken: revoke,
+        })) satisfies WorkflowGrantAccess,
+      publish,
+    };
+  }
+
+  async function call(deps: RevokeDeps, workload: string, input: object = body): Promise<Response> {
+    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(
+      new Request(
+        `${config.endpoints.issuer}${UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await stsToken(workload)}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(input),
+        }
+      ),
+      deps
+    );
+  }
+
+  it('ends the grant only for the web workload and publishes its entry', async () => {
+    const revoke = vi.fn(async () => []);
+    const publish = vi.fn(async () => 'published' as const);
+    const deps = revokeDeps(revoke, publish);
+
+    expect((await call(deps, 'security-auto-analysis')).status).toBe(403);
+    expect((await call(deps, WORKLOAD, { ...body, subject: 'other-user' })).status).toBe(400);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+
+    expect((await call(deps, WORKLOAD)).status).toBe(204);
+    expect(revoke).toHaveBeenCalledWith({
+      environment: config.environment,
+      grantId: GRANT,
+      organizationId: ORG,
+    });
+    expect(publish).toHaveBeenCalledWith([]);
+  });
+
+  it('answers unavailable when the revocation cannot reach the feed', async () => {
+    const revoke = vi.fn(async () => []);
+    expect(
+      (
+        await call(
+          revokeDeps(revoke, async () => 'unpublished'),
+          WORKLOAD
+        )
+      ).status
+    ).toBe(503);
+    expect(revoke).toHaveBeenCalledTimes(1);
   });
 });
 

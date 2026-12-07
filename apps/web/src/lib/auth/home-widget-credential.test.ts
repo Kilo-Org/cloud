@@ -95,6 +95,9 @@ describe('dedicated Home widget credential', () => {
     expect(await authenticateHomeWidget(headers(issued.token))).toEqual({
       userId: user.id,
       organizationId,
+      grantId: null,
+      grantRevision: null,
+      grantExpiresAt: null,
     });
     await expect(validateAuthorizationHeader(headers(issued.token))).resolves.toHaveProperty(
       'error'
@@ -195,5 +198,23 @@ describe('dedicated Home widget credential', () => {
       code: 'UNAUTHORIZED',
     });
     expect(currentUser).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable unavailable for a UTS credential without a UTS transport', async () => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const uts = `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode({ sub: user.id })}.signature`;
+    currentUser.mockClear();
+    await expect(authenticateHomeWidget(headers(uts))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(currentUser).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a legacy credential', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId: null,
+    });
   });
 });

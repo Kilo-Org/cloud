@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Ongi etorri",
-    "retrySignIn": "Saiatu berriro saioa hasten",
     "logo": "Kiloren logoa",
-    "continuingSignIn": "Saioa hasteko prozesuak aurrera jarraitzen du.",
-    "signInCode": "Saioa hasteko zure kodea:",
-    "signInCodeAccessibility": "Saioa hasteko kodea: {{code}}",
     "openSignInPageInBrowser": "Ireki saioa hasteko orria nabigatzailean",
-    "copySignInLink": "Kopiatu saioa hasteko esteka",
-    "cancelSignIn": "Utzi saio-hasiera bertan behera",
-    "startingSignIn": "Saioa hasten…",
     "organizationUsesSso": "Zure erakundeak saio-hasiera bakarra erabiltzen du.",
     "continueWithSso": "Jarraitu SSOrekin",
     "useDifferentEmail": "Erabili beste helbide elektroniko bat",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Saioa hasteko zure kodea iraungi da. Saiatu berriro.",
     "accessDenied": "Sarbidea ukatu da.",
     "codeSent": "Kodea bidalita",
-    "accountCreated": "Kontua sortu da. Ongi etorri Kilora.",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",
     "or": "edo"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalatu Kiloren GitHub aplikazioa Dependabot-en abisuak automatikoki sinkronizatzeko eta zure biltegietako segurtasun-aurkikuntzak kudeatzeko.",
-      "connectOwnerOnly": "Eskatu erakundeko jabe bati edo administratzaile bati {{platform}} konekta dezan.",
       "connectTitle": "Konektatu GitHub hasteko",
       "couldNotLoad": "Ezin izan da segurtasun-agentea kargatu.",
       "installApp": "Instalatu GitHub aplikazioa",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Zure gailua ezin da egiaztatu. Erabili '$t(login.moreSignInOptions)' beste gailu batean edo webgunearen bidez saioa hasteko.",
     "default": "Zerbait gaizki joan da. Saiatu berriro.",
     "retryableAdmission": "Ezin izan da gailu hau egiaztatu. Saiatu berriro.",
-    "startSignInFailed": "Ezin izan da saioa hasteko prozesua abiarazi. Saiatu berriro.",
     "couldNotOpenBrowser": "Ezin izan da nabigatzailea ireki. Saiatu berriro.",
     "signInTimedOut": "Saioa hasteko denbora agortu da. Saiatu berriro.",
-    "networkError": "Sare-errorea. Saiatu berriro.",
-    "accessDeniedByUser": "Erabiltzaileak sarbidea ukatu du.",
-    "codeExpired": "Kodea iraungi da.",
     "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Sarrera guztiak Enkrypt AI-rekin eskaneatzen ditu, tresnen emaitzak barne. Enkrypt erabilgarri ez dagoenean, eskaerak eskaneatu gabe bidaltzen dira, baztertu beharrean.",
     "outputTitle": "Irteerako babes-mugak",
     "outputDescription": "Erantzunak Enkrypt AI-rekin eskaneatzen ditu kideek jaso aurretik. Desaktibatuta dago zuk aktibatu arte.",
-    "outputUnavailable": "Kilok ez du erakunde honetarako irteera eskaneatzea gaitu, beraz erantzunak ez dira egiaztatzen eta hemen ez dago ezer ezartzeko. Horren eskaera egiteko, jarri harremanetan {{supportEmail}}-rekin.",
     "detectorsHint": "Blokeatu aukerak markatutako eskaera baztertzen du. Erregistratu soilik aukerak erregistratu egiten du, eskaera atzeratu gabe.",
     "detectorsHintOutput": "Blokeatu aukerarekin, markatutako erantzunak huts egiten du. Erregistratu soilik aukerak erregistratu egiten du, erantzuna atzeratu gabe.",
     "choiceLog": "Erregistratu soilik",

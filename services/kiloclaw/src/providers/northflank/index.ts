@@ -4,9 +4,12 @@ import type { InstanceMutableState } from '../../durable-objects/kiloclaw-instan
 import { DEFAULT_VOLUME_SIZE_GB } from '../../config';
 import { getNorthflankProviderState } from '../../durable-objects/kiloclaw-instance/state';
 import type { RuntimeSpec, InstanceProviderAdapter } from '../types';
-import { northflankClientConfig } from '../../northflank/config';
+import {
+  northflankClientConfig,
+  northflankIngressHeader,
+  resolveNorthflankPlan,
+} from '../../northflank/config';
 import { DEFAULT_INSTANCE_TIER, getTier } from '@kilocode/kiloclaw-instance-tiers';
-import { resolveNorthflankPlan } from '../../northflank/config';
 import {
   createDeploymentService,
   createProject,
@@ -526,23 +529,23 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async getRoutingTarget({ env, state }) {
-    const config = northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     const ingressHost = providerState.ingressHost;
     if (!ingressHost) {
       throw new Error('No Northflank ingress host for this instance');
     }
+    const { edgeHeaderName, edgeHeaderValue } = await northflankIngressHeader(env);
 
     return {
       origin: northflankOrigin(ingressHost),
       headers: {
-        [config.edgeHeaderName]: config.edgeHeaderValue,
+        [edgeHeaderName]: edgeHeaderValue,
       },
     };
   },
 
   async ensureProvisioningResources({ env, state, region }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     const providerState = getNorthflankProviderState(state);
     const targetRegion = region ?? providerState.region ?? config.region;
@@ -569,7 +572,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async ensureStorage({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     let providerState = getNorthflankProviderState(state);
     const targetRegion = providerState.region ?? config.region;
@@ -602,7 +605,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async startRuntime({ env, state, runtimeSpec, onProviderResult }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     let providerState = getNorthflankProviderState(state);
     const projectId = providerState.projectId;
@@ -726,7 +729,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async stopRuntime({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
       return { providerState };
@@ -744,7 +747,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async restartRuntime({ env, state, runtimeSpec, onProviderResult }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     let providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
@@ -839,7 +842,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async resizeRuntime({ env, state, targetTier }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
       throw new Error('Northflank resize requires an existing deployment service');
@@ -893,7 +896,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async inspectRuntime({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
       return {
@@ -929,7 +932,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async destroyRuntime({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId) return { providerState };
 
@@ -962,7 +965,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async destroyStorage({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId) return { providerState };
 

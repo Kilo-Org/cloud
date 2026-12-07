@@ -204,7 +204,13 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ token: 'account', isLoading: false, isSigningOut: false, authEpoch: 0 }),
+  useAuth: () => ({
+    hasSession: true,
+    token: 'account',
+    isLoading: false,
+    isSigningOut: false,
+    authEpoch: 0,
+  }),
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({

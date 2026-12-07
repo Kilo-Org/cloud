@@ -23,6 +23,30 @@ vi.mock('./remediation.js', async importOriginal => ({
   startManualRemediation: vi.fn(),
 }));
 
+const ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
+const ISSUER = STS_ISSUERS.production;
+const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+const { audience, scope } = STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL;
+const CONTROL_ENV = {
+  ENVIRONMENT: 'development',
+  INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+  STS_ENVIRONMENT: 'production',
+  STS_RESOURCE_ORIGIN: ORIGIN,
+} as unknown as CloudflareEnv;
+let signer: TestSigner;
+
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
+async function controlHeaders(overrides: Record<string, unknown> = {}, workload = 'web') {
+  const token = await signToken(signer, {
+    ...serviceClaims({ issuer: ISSUER, workload, audience, scope }),
+    ...overrides,
+  });
+  return { authorization: `Bearer ${token}` };
+}
+
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -37,6 +61,18 @@ beforeEach(() => {
   vi.mocked(createSecurityAgentCommand).mockResolvedValue({
     id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
   } as never);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === JWKS_URL) return Response.json(signer.jwks);
+      return new Response('unexpected', { status: 599 });
+    })
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 const CALLBACK_SECRET = 'callback-token-secret';
@@ -84,12 +120,12 @@ async function remediationCallbackTokenFor(
   });
 }
 
-function manualRemediationRequest(): Request {
+function manualRemediationRequest(headers: Record<string, string>): Request {
   return new Request('https://security-auto-analysis/internal/remediation/start', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-internal-api-key': 'worker-secret',
+      ...headers,
     },
     body: JSON.stringify({
       schemaVersion: 1,
@@ -186,10 +222,10 @@ describe('manual remediation ingress', () => {
       reason: 'analysis_required',
     });
 
-    const response = await worker.fetch(manualRemediationRequest(), {
-      ENVIRONMENT: 'development',
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({
@@ -206,10 +242,10 @@ describe('manual remediation ingress', () => {
       reason: 'finding_not_found',
     });
 
-    const response = await worker.fetch(manualRemediationRequest(), {
-      ENVIRONMENT: 'development',
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
@@ -226,10 +262,10 @@ describe('manual remediation ingress', () => {
       attemptNumber: 1,
     });
 
-    const response = await worker.fetch(manualRemediationRequest(), {
-      ENVIRONMENT: 'development',
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toEqual({
@@ -244,32 +280,7 @@ describe('manual remediation ingress', () => {
 });
 
 describe('internal web credentials', () => {
-  const ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
-  const ISSUER = STS_ISSUERS.production;
-  const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
-  const { audience, scope } = STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL;
-  const DUAL = {
-    ENVIRONMENT: 'development',
-    INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    STS_ENVIRONMENT: 'production',
-    STS_RESOURCE_ORIGIN: ORIGIN,
-  } as unknown as CloudflareEnv;
-  let signer: TestSigner;
-
-  beforeAll(async () => {
-    signer = await testSigner();
-  });
-
   beforeEach(() => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url === JWKS_URL) return Response.json(signer.jwks);
-        return new Response('unexpected', { status: 599 });
-      })
-    );
     vi.mocked(startManualRemediation).mockResolvedValue({
       admitted: true,
       remediationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
@@ -278,46 +289,38 @@ describe('internal web credentials', () => {
     });
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
+  it('refuses the former shared credential without admitting a command', async () => {
+    const response = await worker.fetch(
+      manualRemediationRequest({ 'x-internal-api-key': 'worker-secret' }),
+      CONTROL_ENV
+    );
 
-  async function token(overrides: Record<string, unknown> = {}, workload = 'web') {
-    return await signToken(signer, {
-      ...serviceClaims({ issuer: ISSUER, workload, audience, scope }),
-      ...overrides,
-    });
-  }
-
-  function stsRemediationRequest(bearer: string): Request {
-    const base = manualRemediationRequest();
-    const headers = new Headers(base.headers);
-    headers.delete('x-internal-api-key');
-    headers.set('authorization', `Bearer ${bearer}`);
-    return new Request(base, { headers });
-  }
-
-  it('admits the shared secret on the internal route', async () => {
-    const response = await worker.fetch(manualRemediationRequest(), DUAL);
-
-    expect(response.status).toBe(202);
-    expect(startManualRemediation).toHaveBeenCalledOnce();
+    expect(response.status).toBe(401);
+    expect(startManualRemediation).not.toHaveBeenCalled();
   });
 
   it('admits a scoped web STS token without reading the shared secret', async () => {
-    const readSecret = vi.spyOn(DUAL.INTERNAL_API_SECRET, 'get');
-    const response = await worker.fetch(stsRemediationRequest(await token()), DUAL);
+    const binding = CONTROL_ENV.INTERNAL_API_SECRET;
+    if (binding === undefined) throw new Error('INTERNAL_API_SECRET fixture is missing');
+    const readSecret = vi.spyOn(binding, 'get');
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(202);
     expect(startManualRemediation).toHaveBeenCalledOnce();
     expect(readSecret).not.toHaveBeenCalled();
   });
 
-  it.each<[string, () => Promise<string>]>([
-    ['another scope', async () => token({ scope: 'security-auto-analysis:internal.read' })],
-    ['a workload other than web', async () => token({}, 'ai-gateway')],
+  it.each<[string, () => Promise<Record<string, string>>]>([
+    [
+      'another scope',
+      async () => controlHeaders({ scope: 'security-auto-analysis:internal.read' }),
+    ],
+    ['a workload other than web', async () => controlHeaders({}, 'ai-gateway')],
   ])('refuses %s with no admission side effect', async (_label, make) => {
-    const response = await worker.fetch(stsRemediationRequest(await make()), DUAL);
+    const response = await worker.fetch(manualRemediationRequest(await make()), CONTROL_ENV);
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
@@ -327,7 +330,7 @@ describe('internal web credentials', () => {
   it('serves the protected-resource metadata with static values only', async () => {
     const response = await worker.fetch(
       new Request(`${ORIGIN}/.well-known/oauth-protected-resource`),
-      DUAL
+      CONTROL_ENV
     );
 
     expect(response.status).toBe(200);
@@ -362,6 +365,23 @@ describe('security analysis callback ingress', () => {
     expect(response.status).toBe(401);
     expect(get).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 'legacy-only', 'legacy-and-binding'] as const)(
+    'pins production to binding-only when the switch is %j',
+    async mode => {
+      const get = vi.fn(async () => CALLBACK_SECRET);
+      const response = await worker.fetch(
+        callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
+        {
+          ENVIRONMENT: 'production',
+          ...(mode === undefined ? {} : { SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode }),
+          CALLBACK_TOKEN_SECRET: { get },
+        } as unknown as CloudflareEnv
+      );
+      expect(response.status).toBe(401);
+      expect(get).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {
@@ -485,7 +505,7 @@ describe('security analysis callback ingress', () => {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-internal-api-key': 'worker-secret',
+            ...(await controlHeaders()),
           },
           body: JSON.stringify({
             schemaVersion: 1,
@@ -495,8 +515,7 @@ describe('security analysis callback ingress', () => {
           }),
         }),
         {
-          ENVIRONMENT: 'development',
-          INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+          ...CONTROL_ENV,
           HYPERDRIVE: { connectionString: 'postgres://worker' },
           MANUAL_ANALYSIS_QUEUE: {
             sendBatch: async () => {
@@ -520,7 +539,7 @@ describe('security analysis callback ingress', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...(await controlHeaders()),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -532,8 +551,7 @@ describe('security analysis callback ingress', () => {
         }),
       }),
       {
-        ENVIRONMENT: 'development',
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...CONTROL_ENV,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         MANUAL_ANALYSIS_QUEUE: {
           sendBatch: async batch => {
@@ -565,7 +583,7 @@ describe('security analysis callback ingress', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...(await controlHeaders()),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -575,8 +593,7 @@ describe('security analysis callback ingress', () => {
         }),
       }),
       {
-        ENVIRONMENT: 'development',
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...CONTROL_ENV,
         REMEDIATION_COMMAND_QUEUE: {
           sendBatch: async batch => {
             queued.push(batch);

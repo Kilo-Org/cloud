@@ -16,6 +16,11 @@ export const UTS_TOKEN_EXCHANGE_STS_SCOPE = 'uts:token-exchange';
 /** The Kilo MCP broker workload, named by `act.sub` and `req` of its exchanged tokens. */
 export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
 
+/**
+ * The RFC 8693 form parameter naming the one catalog procedure a `kilo-api:mcp.call` exchange is
+ * for. The issuer signs only targets on the consent's fixed list; no other scope accepts it.
+ */
+export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
 export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
 export const UTS_RUNTIME_DELEGATION_STS_SCOPE = 'uts:delegation-renew';
 export const UTS_RUNTIME_DELEGATION_PATHS = {
@@ -34,6 +39,8 @@ export const RuntimeDelegationDeadlineSchema = z
   .regex(/^[0-9]{1,12}$/)
   .transform(Number)
   .pipe(z.number().max(253402300799));
+/** A delegation never lasts past this many seconds from its exchange, whatever deadline is asked. */
+export const UTS_RUNTIME_DELEGATION_MAX_SECONDS = 24 * 60 * 60;
 
 /** A delegated token lives at most 5 minutes and never past the subject token's own `exp`. */
 export const UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS = 300;

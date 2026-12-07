@@ -235,8 +235,8 @@ export async function reclaimStaleSendingEvents(
  * Enforces DEC-01 retention and runs the `expired_unsettled` ledger backstop:
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
- * - settles non-terminal ledger rows past `expires_at` as `failed` with
- *   `outcome_code: 'expired_unsettled'` and no outbox event.
+ * - settles expired non-terminal ledger rows without a dedicated reconciler
+ *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
 export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpiredResult> {
   const delivered = await database
@@ -269,7 +269,12 @@ export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpir
     .where(
       and(
         inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
-        sql`${operation_ledgers.expires_at} < now()`
+        sql`${operation_ledgers.expires_at} < now()`,
+        // Runtime deletion is reconciled by Cloud Agent after it records the fenced identity.
+        sql`NOT (${operation_ledgers.domain} = 'session'
+          AND ${operation_ledgers.intent} IN ('delete_workspace_session', 'delete_managed_personal_session')
+          AND ${operation_ledgers.organization_id} IS NULL
+          AND coalesce(${operation_ledgers.canonical_result} ? 'generation', false))`
       )
     )
     .returning({ id: operation_ledgers.id });

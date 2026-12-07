@@ -1,4 +1,7 @@
-import { type User } from '@kilocode/db/schema';
+import { maintenance_windows, type User } from '@kilocode/db/schema';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isMaintenanceWindowVisibleToPlans } from '@kilocode/web-shared/lib/maintenance/audience';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -117,6 +120,7 @@ export async function generateUserNotifications(
     generateAutoTopUpOrgsNotification,
     generateKiloPassNotification,
     generateAutocompleteRemovedNotification,
+    generateMaintenanceWindowNotifications,
   ];
 
   const resolvedConditionalNotifications = (
@@ -263,9 +267,9 @@ async function generateKiloPassNotification(
 
 const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
   id: 'autocomplete-removed-dec-2026',
-  title: 'Autocomplete Is Being Removed',
+  title: 'Autocomplete is going away',
   message:
-    'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
+    "We're retiring autocomplete in Kilo because Mistral has deprecated Codestral and Inception is winding down its Mercury API. If you rely on autocomplete as you code, we're sorry for the disruption.",
   showIn: ['extension'],
   expiresAt: '2027-01-15T00:00:00Z',
 };
@@ -279,4 +283,48 @@ async function generateAutocompleteRemovedNotification(
   return (await hadAutocompleteUsageInNovember2026(user.id))
     ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
     : [];
+}
+
+async function generateMaintenanceWindowNotifications(
+  _user: User,
+  ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const nowIso = new Date().toISOString();
+  const windows = await db
+    .select({
+      id: maintenance_windows.id,
+      title: maintenance_windows.title,
+      body: maintenance_windows.body,
+      affected_services: maintenance_windows.affected_services,
+      audience: maintenance_windows.audience,
+      starts_at: maintenance_windows.starts_at,
+      ends_at: maintenance_windows.ends_at,
+    })
+    .from(maintenance_windows)
+    .where(
+      and(
+        eq(maintenance_windows.status, 'scheduled'),
+        lte(
+          maintenance_windows.starts_at,
+          sql`${nowIso}::timestamptz + (${maintenance_windows.notice_lead_hours} * interval '1 hour')`
+        ),
+        gt(maintenance_windows.ends_at, nowIso)
+      )
+    )
+    .orderBy(asc(maintenance_windows.starts_at));
+
+  const plans = ctx.userOrganizations.map(org => org.plan);
+
+  return windows
+    .filter(window => isMaintenanceWindowVisibleToPlans(window.audience, plans))
+    .map(window => {
+      const upcoming = new Date(window.starts_at).getTime() > Date.now();
+      return {
+        id: `maintenance-${window.id}`,
+        title: `${upcoming ? 'Scheduled maintenance' : 'Maintenance in progress'}: ${window.title}`,
+        message: `Scheduled maintenance affecting ${window.affected_services.join(', ')} is ${upcoming ? 'planned' : 'in progress'} until ${new Date(window.ends_at).toUTCString()}.${window.body ? ` ${window.body}` : ''}`,
+        showIn: ['extension', 'cli'] as ('extension' | 'cli')[],
+        expiresAt: new Date(window.ends_at).toISOString(),
+      };
+    });
 }

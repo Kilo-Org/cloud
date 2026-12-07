@@ -49,7 +49,7 @@ export const NOTICE_SWEEP_ROUNDS = 5;
  */
 export const NOTICE_SWEEP_DEADLINE_MS = 30_000;
 
-/** Rows of each kind one background pass deletes at most (`uts.maintain_notice_rows`). */
+/** Rows of each kind one background pass deletes at most. */
 export const NOTICE_RETENTION_BATCH = 500;
 
 async function sendOn(
@@ -74,7 +74,10 @@ async function sendOn(
     const to = [
       ...new Set([claimed.recipientEmail, claimed.primaryEmail, claimed.oldEmail]),
     ].filter((address): address is string => address !== null);
-    return await transports.email({ to, ...noticeEmail(rendered) });
+    return await transports.email({
+      to,
+      ...noticeEmail(rendered, claimed.createdAt.getUTCFullYear()),
+    });
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -161,7 +164,7 @@ function errorFields(error: unknown) {
     : { error: error instanceof Error ? error.name : 'unknown' };
 }
 
-/** One retention step (`uts.maintain_notice_rows`); a failure is logged and answered, not thrown. */
+/** A retention failure is logged and answered, not thrown. */
 export async function retainNotices(notices: NoticesAccess): Promise<SweepResult['retention']> {
   try {
     const steps = await notices(store => store.maintainNoticeRows(NOTICE_RETENTION_BATCH));

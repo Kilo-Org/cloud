@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as jwtAuth from './middleware/kilo-jwt-auth';
@@ -39,7 +40,7 @@ vi.mock('./dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() 
 const { app } = await import('./app');
 
 const env = {
-  INTERNAL_API_SECRET_PROD: { get: async () => 'valid-internal-secret' },
+  STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
 } as never;
 
 describe('Cloud Agent session scope internal authentication', () => {
@@ -99,7 +100,7 @@ describe('Cloud Agent session scope internal authentication', () => {
       const response = await app.request(
         '/internal/cloud-agent/v1/session',
         { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
-        { SESSION_INGEST_CALLER_ACCEPT: mode, INTERNAL_API_SECRET_PROD: { get } } as never,
+        { SESSION_INGEST_CALLER_ACCEPT: mode, STS: testSts({ INTERNAL_API_SECRET: get }) },
         { props: { caller: 'cloud-agent-next' } } as never
       );
       expect(response.status).toBe(204);
@@ -125,7 +126,7 @@ describe('Cloud Agent session scope internal authentication', () => {
         { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
         {
           SESSION_INGEST_CALLER_ACCEPT: mode,
-          INTERNAL_API_SECRET_PROD: { get: async () => 'valid-internal-secret' },
+          STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
         } as never,
         { props: { caller: 'web' } } as never
       );
@@ -139,7 +140,7 @@ describe('Cloud Agent session scope internal authentication', () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
       { method: 'POST', headers: { 'X-Internal-Secret': 'valid-internal-secret' } },
-      { INTERNAL_API_SECRET_PROD: { get } } as never
+      { STS: testSts({ INTERNAL_API_SECRET: get }) }
     );
     expect(response.status).toBe(401);
     expect(jwtAuth.kiloJwtAuthMiddleware).toHaveBeenCalledOnce();

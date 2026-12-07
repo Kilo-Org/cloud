@@ -4,22 +4,18 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
-import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { requireAdmin } from '../src/admin-middleware';
 import { queryContainerAllocations } from '../src/alerting/container-allocations';
 import { sendAlertNotification, type SloAlertPayload } from '../src/alerting/notify';
 import { queryErrorRates } from '../src/alerting/query';
 import { queryQueueBacklog } from '../src/alerting/queue-backlog-query';
 import { resolveQueueId } from '../src/alerting/queue-lookup';
-import { SecretNotConfiguredError, readO11ySecret, type O11ySecretName } from '../src/secrets';
+import { readO11yAnalyticsToken, readO11ySecret, type O11ySecretName } from '../src/secrets';
 
 const ETAG = '"0123456789abcdef"';
 const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
 const SECRET_NAMES: readonly O11ySecretName[] = [
-  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   'CF_ANALYTICS_ENGINE_TOKEN',
-  'O11Y_CF_AE_API_TOKEN',
   'O11Y_SLACK_WEBHOOK_PAGE',
   'O11Y_SLACK_WEBHOOK_TICKET',
   'O11Y_CF_CONTAINERS_API_TOKEN',
@@ -74,7 +70,6 @@ describe('readO11ySecret', () => {
   it('reads the bundle value and never the bound Secrets Store value', async () => {
     const { env, reads } = storeEnv({
       [CONTAINERS_TOKEN]: 'store-token',
-      O11Y_CF_AE_API_TOKEN: 'ae-token',
     });
     const { binding, requests } = stsBinding(bundle({ [CONTAINERS_TOKEN]: 'bundle-token' }));
 
@@ -83,6 +78,20 @@ describe('readO11ySecret', () => {
     expect(resolved).toBe('bundle-token');
     expect(reads).toEqual([]);
     expect(requests).toEqual([{}]);
+  });
+
+  it('uses the canonical analytics grant without accepting the local-only name', async () => {
+    const { binding } = stsBinding(
+      bundle({ CF_ANALYTICS_ENGINE_TOKEN: 'canonical', O11Y_CF_AE_API_TOKEN: 'local-only' })
+    );
+    expect(await readO11yAnalyticsToken({ STS: binding })).toBe('canonical');
+  });
+
+  it('keeps the existing isolated broker analytics grant in the local profile', async () => {
+    const { binding } = stsBinding(bundle({ O11Y_CF_AE_API_TOKEN: 'local-only' }));
+    expect(await readO11yAnalyticsToken({ STS: binding, O11Y_ENVIRONMENT: 'local' })).toBe(
+      'local-only'
+    );
   });
 
   it('reuses one bundle across reads and env objects in an isolate', async () => {
@@ -157,66 +166,15 @@ describe('every o11y secret read site over the STS source', () => {
     vi.restoreAllMocks();
   });
 
-  it('checks the admin token against the bundle value', async () => {
-    const { env, reads } = stsOnlyEnv();
-    const app = new Hono<{ Bindings: Env }>().get('/admin', requireAdmin('alertingRead'), c =>
-      c.text('ok')
-    );
-    const executionCtx = { waitUntil() {}, passThroughOnException() {}, props: {} };
-
-    const allowed = await app.request(
-      '/admin',
-      { headers: { 'X-O11Y-ADMIN-TOKEN': 'bundle-O11Y_KILO_GATEWAY_CLIENT_SECRET' } },
-      env,
-      executionCtx
-    );
-    const refused = await app.request(
-      '/admin',
-      { headers: { 'X-O11Y-ADMIN-TOKEN': 'store-O11Y_KILO_GATEWAY_CLIENT_SECRET' } },
-      env,
-      executionCtx
-    );
-
-    expect(allowed.status).toBe(200);
-    expect(refused.status).toBe(401);
-    expect(reads).toEqual([]);
-  });
-
-  it('refuses an empty admin header when the bundle value is empty', async () => {
-    const name = 'O11Y_KILO_GATEWAY_CLIENT_SECRET';
-    const { env: store } = storeEnv({ [name]: '' });
-    const { binding } = stsBinding(bundle({ [name]: '' }));
-    const env = { ...store, STS: binding } as unknown as Env;
-    const app = new Hono<{ Bindings: Env }>().get('/admin', requireAdmin('alertingRead'), c =>
-      c.text('ok')
-    );
-    const executionCtx = { waitUntil() {}, passThroughOnException() {}, props: {} };
-
-    const withEmpty = await app.request(
-      '/admin',
-      { headers: { 'X-O11Y-ADMIN-TOKEN': '' } },
-      env,
-      executionCtx
-    );
-    const withoutHeader = await app.request('/admin', {}, env, executionCtx);
-
-    expect(withEmpty.status).toBe(401);
-    expect(withoutHeader.status).toBe(401);
-    await expect(readO11ySecret(env, name)).rejects.toThrow(SecretNotConfiguredError);
-    await expect(readO11ySecret(env, name)).rejects.toThrow(`${name} secret is not configured`);
-  });
-
-  it.each([
-    ['unset', {}, 'O11Y_CF_AE_API_TOKEN'],
-    ['legacy', { SECRETS_SOURCE: 'legacy' }, 'O11Y_CF_AE_API_TOKEN'],
-    ['sts', { SECRETS_SOURCE: 'sts' }, 'CF_ANALYTICS_ENGINE_TOKEN'],
-  ] as const)('queries Analytics Engine with selector %s', async (_source, overrides, name) => {
+  it('queries Analytics Engine with the canonical analytics token', async () => {
     const { env, reads } = stsOnlyEnv();
     const { requests, fetchFn } = capturingFetch();
     vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
 
-    await expect(queryErrorRates(5, 1, { ...env, ...overrides })).rejects.toBe(stop);
-    expect(requests[0]?.authorization).toBe(['Bearer', `bundle-${name}`].join(' '));
+    await expect(queryErrorRates(5, 1, env)).rejects.toBe(stop);
+    expect(requests[0]?.authorization).toBe(
+      ['Bearer', 'bundle-CF_ANALYTICS_ENGINE_TOKEN'].join(' ')
+    );
     expect(reads).toEqual([]);
   });
 

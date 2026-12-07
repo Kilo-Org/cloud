@@ -88,6 +88,7 @@ describe('UTS allocation-offers admission', () => {
       c.json({
         offers: c.get('utsAllocationOffersUserId'),
         offersOrg: c.get('utsAllocationOffersOrganizationId'),
+        scopedOrg: c.get('utsSessionReaderOrganizationId'),
         scoped: c.get('utsSessionReaderUserId'),
         userId: c.get('userId'),
       })
@@ -99,7 +100,6 @@ describe('UTS allocation-offers admission', () => {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true',
       ...overrides,
     } as Env;
     const response = await app.request(
@@ -116,7 +116,7 @@ describe('UTS allocation-offers admission', () => {
     return { response, secret };
   }
 
-  it('admits only the exact opted-in GET with one tenant-scoped token', async () => {
+  it('admits only the exact GET with one tenant-scoped token', async () => {
     const token = await mint();
     const { response, secret } = await request(token);
     expect(response.status).toBe(200);
@@ -127,6 +127,34 @@ describe('UTS allocation-offers admission', () => {
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
+  });
+
+  it('accepts an organization message-result grant only on its own exact GET', async () => {
+    const path = '/trpc/getMessageResult';
+    const token = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
+    const allowed = await request(token, { path });
+    expect(allowed.response.status).toBe(200);
+    expect(await allowed.response.json()).toEqual({
+      scoped: claims.sub,
+      scopedOrg: organizationId,
+      userId: claims.sub,
+    });
+    for (const [bearer, target, status] of [
+      [token, { path, method: 'POST' }, 401],
+      [token, { path: `${path},getSession?batch=1` }, 401],
+      [token, { path: '/trpc/getSession' }, 403],
+      [await mint(), { path }, 403],
+      [
+        await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }),
+        { path },
+        403,
+      ],
+    ] as const) {
+      const refused = await request(bearer, target);
+      expect(refused.response.status).toBe(status);
+      expect(refused.secret.get).not.toHaveBeenCalled();
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
   it.each<[string, Partial<FixtureClaims>, number]>([
@@ -146,7 +174,7 @@ describe('UTS allocation-offers admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy path when the opt-in is off or the request is not that exact GET', async () => {
+  it('refuses a UTS bearer on a path the gate does not admit, before the legacy verifier', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -154,46 +182,33 @@ describe('UTS allocation-offers admission', () => {
     });
     const token = await mint();
     for (const options of [
-      { overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined } },
       { method: 'POST' },
       { path: '/trpc/getSandboxSelectionOptions/' },
       { path: '/trpc/getSandboxSelectionOptions,getSession?batch=1' },
     ]) {
-      const { response } = await request(token, options);
-      expect(response.status, JSON.stringify(options)).toBe(200);
-      expect(await response.json()).toEqual({ userId: 'legacy' });
+      const { response, secret } = await request(token, options);
+      expect(response.status, JSON.stringify(options)).toBe(401);
+      expect(secret.get).not.toHaveBeenCalled();
     }
+    expect(validateKiloToken).not.toHaveBeenCalled();
     // A UTS bearer never downgrades on another reader's exact path.
     const elsewhere = await request(token, { path: '/trpc/getSession' });
     expect(elsewhere.response.status).toBe(403);
-    expect(validateKiloToken).toHaveBeenCalledTimes(4);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('flag-off sends both bearer families to the legacy verifier, which refuses a UTS bearer', async () => {
+  it('refuses a UTS bearer before the legacy verifier, which also refuses it', async () => {
     vi.mocked(validateKiloToken).mockResolvedValueOnce({
       success: true,
       userId: 'legacy',
       token: 'legacy',
     });
-    const legacy = await request('legacy-fixture', {
-      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
-    });
+    const legacy = await request('legacy-fixture');
     expect(legacy.response.status).toBe(200);
     expect(await legacy.response.json()).toEqual({ userId: 'legacy' });
 
-    const utsToken = await mint();
-    vi.mocked(validateKiloToken).mockResolvedValueOnce({
-      success: false,
-      error: 'Invalid or expired token',
-    });
-    const signed = await request(utsToken, {
-      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
-    });
-    expect(signed.response.status).toBe(401);
-    expect(findKiloUserPepper).not.toHaveBeenCalled();
-
     // The real legacy verifier refuses the signed UTS bearer on its own signature check.
+    const utsToken = await mint();
     const actual = await vi.importActual<typeof ValidateKiloTokenModule>(
       '../validate-kilo-token.js'
     );
@@ -217,7 +232,7 @@ describe('UTS allocation-offers admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('advertises the offers scope only while the opt-in is on', async () => {
+  it('advertises the offers scope', async () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const base = {
@@ -228,17 +243,10 @@ describe('UTS allocation-offers admission', () => {
     const advertised = await app.request(
       'https://worker.test/.well-known/oauth-protected-resource',
       {},
-      { ...base, UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true' } as Env
+      base
     );
     expect(await advertised.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([claims.scope]),
     });
-    const off = await app.request(
-      'https://worker.test/.well-known/oauth-protected-resource',
-      {},
-      base
-    );
-    const body = (await off.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).not.toContain(claims.scope);
   });
 });

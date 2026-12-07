@@ -1,8 +1,7 @@
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
@@ -10,18 +9,35 @@ import {
 /**
  * Every secret Notifications reads, by its manager and STS bundle name (design 4.7), mapped to the
  * Secrets Store binding that staging and local development read instead. STS resolves the two
- * `NOTIFICATIONS_` names from `/workloads/notifications` and the two shared names from `/shared`.
+ * `NOTIFICATIONS_` names from `/workloads/notifications` and `NEXTAUTH_SECRET` from `/shared`.
  */
 const SECRETS_STORE_BINDINGS = {
   NOTIFICATIONS_APNS_PRIVATE_KEY: 'APNS_PRIVATE_KEY',
   NOTIFICATIONS_EXPO_ACCESS_TOKEN: 'EXPO_ACCESS_TOKEN',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
 } as const;
 
-export type NotificationsSecretName = keyof typeof SECRETS_STORE_BINDINGS;
+/**
+ * The legacy shared secret the staging profile still verifies, read from its Secrets Store
+ * binding. It is not an STS name: production pins `sts-only` on its internal routes
+ * (`webReceiverEnv`), so no policy grants it.
+ */
+const LEGACY_INTERNAL_API_SECRET = 'INTERNAL_API_SECRET';
 
-type SecretsStoreBindingName = (typeof SECRETS_STORE_BINDINGS)[NotificationsSecretName];
+export type NotificationsSecretName =
+  | keyof typeof SECRETS_STORE_BINDINGS
+  | typeof LEGACY_INTERNAL_API_SECRET;
+
+type SecretsStoreBindingName =
+  | (typeof SECRETS_STORE_BINDINGS)[keyof typeof SECRETS_STORE_BINDINGS]
+  | typeof LEGACY_INTERNAL_API_SECRET;
+
+/** The Secrets Store binding that serves a name outside production. */
+function storeBindingOf(name: NotificationsSecretName): SecretsStoreBindingName {
+  return name === LEGACY_INTERNAL_API_SECRET
+    ? LEGACY_INTERNAL_API_SECRET
+    : SECRETS_STORE_BINDINGS[name];
+}
 
 type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStoreSecret>>;
 
@@ -34,6 +50,7 @@ type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStore
  */
 export type NotificationsSecretsEnv = SecretsStoreBindings & {
   WORKER_ENV?: string;
+  SECRETS_SOURCE?: string;
   STS?: BundleBinding;
 };
 
@@ -42,19 +59,17 @@ export type NotificationsSecretsSource = 'secrets-store' | 'sts';
 /** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
 export type SecretsSourceLabel = NotificationsSecretsSource | 'invalid';
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
-  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV'>
+  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV' | 'SECRETS_SOURCE'>
 ): NotificationsSecretsSource | undefined {
   switch (env.WORKER_ENV) {
     case 'production':
       return 'sts';
     case 'staging':
-    case 'development':
       return 'secrets-store';
+    case 'development':
+      return env.SECRETS_SOURCE === 'sts' ? 'sts' : 'secrets-store';
     default:
       return undefined;
   }
@@ -81,7 +96,8 @@ function logStsReadOnce(value: string): void {
  * Reads one secret from the source `WORKER_ENV` fixes and returns it as stored, empty included, so
  * every caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read
  * (the Worker request, queue batch, or Durable Object): a bundle revalidation it starts runs under
- * that invocation's `waitUntil`.
+ * that invocation's `waitUntil`. The legacy internal secret is a Secrets Store value only: outside
+ * production it reads its binding, and in production the read refuses because no policy grants it.
  */
 export async function readNotificationsSecret(
   env: NotificationsSecretsEnv,
@@ -93,16 +109,10 @@ export async function readNotificationsSecret(
     throw new Error('WORKER_ENV must be "production", "staging" or "development"');
   }
   if (source === 'secrets-store') return readSecretsStoreSecret(env, name);
-  const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
+  if (name === LEGACY_INTERNAL_API_SECRET) {
+    throw new SecretUnavailableError('not_granted', { secretName: name });
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(env.STS).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }
@@ -111,7 +121,7 @@ async function readSecretsStoreSecret(
   env: SecretsStoreBindings,
   name: NotificationsSecretName
 ): Promise<string> {
-  const bindingName = SECRETS_STORE_BINDINGS[name];
+  const bindingName = storeBindingOf(name);
   const binding = env[bindingName];
   if (binding === undefined) {
     throw new Error(`${bindingName} Secrets Store binding is missing`);
@@ -125,7 +135,6 @@ export type GuardRoute =
   | 'badges_mark_read'
   | 'v1_other'
   | 'dispatch'
-  | 'low_balance_dispatch'
   | 'glanceable_refresh';
 
 /** Why a guard had no expected value. Every value is fixed here; none comes from an error. */
@@ -151,7 +160,7 @@ export function secretRefusal(
 ): SecretRefusal {
   const source = secretsSource(env);
   if (source === undefined) return 'unsupported_environment';
-  const binding = source === 'sts' ? env.STS : env[SECRETS_STORE_BINDINGS[name]];
+  const binding = source === 'sts' ? env.STS : env[storeBindingOf(name)];
   if (binding === undefined) return 'binding_missing';
   return error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)
     ? CLIENT_REASONS[error.reason]

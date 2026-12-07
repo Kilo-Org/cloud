@@ -222,6 +222,20 @@ afterEach(async () => {
 });
 
 describe('hosted system feed', { timeout: 30_000 }, () => {
+  it('returns retryable JSON for an authorized root without a live session registration', async () => {
+    await seedFacadeRoots(kiloSessionId, cloudAgentSessionId);
+
+    const response = await openSystemFeed(USER_ID, kiloSessionId);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    expect(response.headers.get('content-type')).toBe('application/json');
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      message: 'Cloud Agent live runtime is not available for the system feed; retry the request',
+    });
+  });
+
   it('bridges preparation, cloud status, and the sandbox snapshot without waking compute', async () => {
     const session = await startReadySession();
     try {

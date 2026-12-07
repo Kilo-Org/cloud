@@ -1,6 +1,7 @@
 import { PaidBenchmarkIdSchema } from '@kilocode/auto-routing-contracts';
 import { NextResponse } from 'next/server';
 import { getPaidBenchmarkAdminRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import { auditedAdminRoute } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
@@ -18,6 +19,6 @@ export const POST = auditedAdminRoute(
       return NextResponse.json({ error: 'Invalid paid request id' }, { status: 400 });
     }
     const result = await getPaidBenchmarkAdminRoutingTable(requestId.data);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

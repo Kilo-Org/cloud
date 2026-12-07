@@ -3,10 +3,11 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "name": "kilo-code-review-worker",
   "main": "src/index.ts",
-  "compatibility_date": "2025-01-20",
-  // The review routes verify STS tokens with jose (@kilocode/verify); before 2026-03-03 this flag
-  // keeps a caught verification failure from surfacing as an unhandled rejection (panva/jose#892).
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The review routes verify STS tokens with jose (@kilocode/verify). Rejection processing at the
+  // microtask checkpoint, which keeps a caught verification failure from surfacing as an unhandled
+  // rejection (panva/jose#892), is the default from 2026-03-03; workerd refuses the old flag there.
+  "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
   "observability": {
     "enabled": true,
@@ -15,31 +16,25 @@
     "traces": { "enabled": false },
   },
   "logpush": true,
-  "version_metadata": {
-    "binding": "CF_VERSION_METADATA",
-  },
   // Public environment variables
   "vars": {
     "ENVIRONMENT": "production",
     "API_URL": "https://app.kilo.ai",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.kilosessions.ai",
-    // Where every runtime secret read goes: `secrets-store` (the Worker secrets set with
-    // `wrangler secret put`) or `sts` (the bundle over the `STS` binding). An absent value means
-    // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
-    // the legacy binding.
-    "SECRETS_SOURCE": "sts",
-    // The completed cutover no longer compares the retained Worker secrets on accepted reviews.
-    "SECRETS_COMPARE_ENABLED": "false",
-    // CODE_REVIEW_STATUS_CALLBACK_AUTH is unset (legacy): set `sts` only once the web route accepts
-    // the status-write token (README, "Status writes").
-    "BACKEND_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // Scoped STS per call (prepare/update/balance scopes): the token travels in the request, so a
+    // cloud-agent-next rollout cannot leave a window without the caller's credential. Production
+    // is pinned to `sts`; `binding` relies on call-time props, which the receiver no longer
+    // admits, so it remains only as a non-production arm. src/cloud-agent-next-caller-auth.ts.
+    "CLOUD_AGENT_NEXT_CALLER_AUTH": "sts",
+    "CODE_REVIEW_STATUS_CALLBACK_AUTH": "sts",
     "STS_ENVIRONMENT": "production",
   },
   "services": [
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS
     // authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-code-review-worker.yaml grants only the canonical names. See README.md for the pinned
-    // production rollback version. Status-write token mode is controlled separately.
+    // kilo-code-review-worker.yaml grants the two canonical names it reads and no shared internal
+    // secret, since production pins the caller to `sts`. See README.md for the pinned production
+    // rollback version. Status-write token mode is controlled separately.
     {
       "binding": "STS",
       "service": "sts",
@@ -58,7 +53,6 @@
       {
         "name": "CODE_REVIEW_ORCHESTRATOR",
         "class_name": "CodeReviewOrchestrator",
-        "script_name": "kilo-code-review-worker",
       },
     ],
   },

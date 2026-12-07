@@ -228,15 +228,8 @@
   },
   "login": {
     "welcome": "Witamy",
-    "retrySignIn": "Spróbuj ponownie się zalogować",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Trwa logowanie.",
-    "signInCode": "Twój kod logowania:",
-    "signInCodeAccessibility": "Kod logowania: {{code}}",
     "openSignInPageInBrowser": "Otwórz stronę logowania w przeglądarce",
-    "copySignInLink": "Skopiuj link do logowania",
-    "cancelSignIn": "Anuluj logowanie",
-    "startingSignIn": "Rozpoczynanie logowania…",
     "organizationUsesSso": "Twoja organizacja korzysta z logowania jednokrotnego.",
     "continueWithSso": "Kontynuuj przez SSO",
     "useDifferentEmail": "Użyj innego adresu e-mail",
@@ -266,7 +259,6 @@
     "accessDenied": "Odmówiono dostępu.",
     "codeSent": "Kod wysłany",
     "signInCodeField": "Kod logowania",
-    "accountCreated": "Konto zostało utworzone. Witamy w Kilo.",
     "pleaseEnterEmail": "Wpisz swój adres e-mail.",
     "or": "lub"
   },
@@ -1445,7 +1437,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Zainstaluj aplikację Kilo w serwisie GitHub, aby automatycznie synchronizować alerty Dependabot i zarządzać problemami z bezpieczeństwem w swoich repozytoriach.",
-      "connectOwnerOnly": "Poproś właściciela organizacji lub administratora o połączenie {{platform}}.",
       "connectTitle": "Połącz konto GitHub, aby rozpocząć",
       "couldNotLoad": "Nie udało się wczytać agenta bezpieczeństwa.",
       "installApp": "Zainstaluj aplikację GitHub",
@@ -4040,12 +4031,8 @@
     "admissionRequired": "Nie można zweryfikować twojego urządzenia. Użyj opcji „$t(login.moreSignInOptions)”, aby zalogować się na innym urządzeniu lub w przeglądarce.",
     "default": "Coś poszło nie tak. Spróbuj ponownie.",
     "retryableAdmission": "Nie udało się zweryfikować tego urządzenia. Spróbuj ponownie.",
-    "startSignInFailed": "Nie udało się rozpocząć logowania. Spróbuj ponownie.",
     "couldNotOpenBrowser": "Nie udało się otworzyć przeglądarki. Spróbuj ponownie.",
     "signInTimedOut": "Upłynął limit czasu logowania. Spróbuj ponownie.",
-    "networkError": "Błąd sieci. Spróbuj ponownie.",
-    "accessDeniedByUser": "Użytkownik odmówił dostępu.",
-    "codeExpired": "Kod wygasł.",
     "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie."
   },
   "models": {
@@ -5361,7 +5348,6 @@
     "inputDescription": "Skanuje wszystkie dane wejściowe za pomocą Enkrypt AI, w tym wyniki narzędzi. Gdy Enkrypt jest niedostępny, żądania są wysyłane bez skanowania zamiast być odrzucane.",
     "outputTitle": "Zabezpieczenia danych wyjściowych",
     "outputDescription": "Skanuje odpowiedzi za pomocą Enkrypt AI, zanim członkowie je otrzymają. Wyłączone, chyba że je włączysz.",
-    "outputUnavailable": "Kilo nie włączył skanowania danych wyjściowych dla tej organizacji, więc odpowiedzi nie są sprawdzane i nie ma tu nic do ustawienia. Skontaktuj się z {{supportEmail}}, aby o to poprosić.",
     "detectorsHint": "Blokuj odrzuca oznaczone żądanie. Tylko rejestruj zapisuje je bez opóźniania żądania.",
     "detectorsHintOutput": "Blokuj powoduje niepowodzenie oznaczonej odpowiedzi. Tylko rejestruj zapisuje ją bez opóźniania odpowiedzi.",
     "choiceLog": "Tylko rejestruj",

@@ -1,0 +1,250 @@
+import { computeDatabaseUrl } from '@kilocode/db';
+import {
+  agent_configs,
+  bitbucket_code_review_grants,
+  organization_memberships,
+  platform_integrations,
+} from '@kilocode/db/schema';
+import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
+import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
+import { createCallerForUser } from '@/routers/test-utils';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
+import {
+  isLiveBitbucketCodeReviewGrant,
+  type BitbucketCodeReviewGrantBinding,
+} from '../../../../../../../services/git-token-service/src/bitbucket-code-review-grant';
+import {
+  enrollBitbucketCodeReviewGrant,
+  liveBitbucketCodeReviewGrant,
+  revokeBitbucketCodeReviewGrants,
+} from './code-review-grant';
+import { deleteBitbucketWorkspaceWebhooksFromTokenService } from './token-service-client';
+
+const mockCreateGrant = jest.fn();
+const mockEndGrant = jest.fn();
+const mockMint = jest.fn();
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
+  GIT_TOKEN_SERVICE_API_URL: 'http://127.0.0.1:19999',
+}));
+jest.mock('../git-forge-grants', () => ({
+  createGitForgeGrant: (...args: unknown[]) => mockCreateGrant(...args),
+  endBitbucketCodeReviewWorkflowGrant: (...args: unknown[]) => mockEndGrant(...args),
+  mintGitForgeToken: (...args: unknown[]) => mockMint(...args),
+}));
+
+const SCOPES = [
+  'git-token-service:bitbucket.code-review.pull-request',
+  'git-token-service:bitbucket.code-review.webhooks.ensure',
+  'git-token-service:bitbucket.code-review.webhooks.delete',
+];
+const headers = new Headers({ cookie: 'fixture-session' });
+const workspaceUuid = 'a07d5c40-2d2d-4e79-a812-6a47824a77d6';
+
+async function setup() {
+  const manager = await insertTestUser();
+  const other = await insertTestUser();
+  const organization = await createTestOrganization('Code Reviewer grants', manager.id, 0);
+  const bot = await insertTestUser({
+    id: bitbucketCodeReviewerSubject(organization.id),
+    is_bot: true,
+  });
+  await db.insert(organization_memberships).values({
+    organization_id: organization.id,
+    kilo_user_id: bot.id,
+    role: 'member',
+  });
+  const [integration] = await db
+    .insert(platform_integrations)
+    .values({
+      owned_by_organization_id: organization.id,
+      owned_by_user_id: null,
+      created_by_user_id: manager.id,
+      platform: 'bitbucket',
+      integration_type: 'workspace_access_token',
+      platform_account_id: workspaceUuid,
+      platform_account_login: 'acme',
+      integration_status: 'active',
+    })
+    .returning({ id: platform_integrations.id });
+  const workspace = { integrationId: integration.id, workspaceUuid, workspaceSlug: 'acme' };
+  return { bot, manager, other, organization, workspace };
+}
+
+function live(binding: BitbucketCodeReviewGrantBinding) {
+  return isLiveBitbucketCodeReviewGrant(
+    { HYPERDRIVE: { connectionString: computeDatabaseUrl() } },
+    binding
+  );
+}
+
+afterEach(() => jest.clearAllMocks());
+
+it('enrolls the manager from their own browser session and binds the receiver to the org bot', async () => {
+  const { bot, manager, other, organization, workspace } = await setup();
+  const grantId = crypto.randomUUID();
+  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+
+  await expect(
+    enrollBitbucketCodeReviewGrant({
+      headers,
+      userId: manager.id,
+      organizationId: organization.id,
+      workspace,
+      keepLive: false,
+    })
+  ).resolves.toEqual({ kind: 'enrolled' });
+  expect(mockCreateGrant).toHaveBeenCalledWith(headers, manager.id, {
+    scopes: SCOPES,
+    org: organization.id,
+  });
+  await expect(
+    liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+  ).resolves.toEqual({ grantId });
+
+  const binding = {
+    grantId,
+    organizationId: organization.id,
+    kiloUserId: bot.id,
+    integrationId: workspace.integrationId,
+    workspaceUuid,
+    workspaceSlug: workspace.workspaceSlug,
+  };
+  await expect(live(binding)).resolves.toBe(true);
+  for (const wrong of [
+    { grantId: crypto.randomUUID() },
+    { organizationId: crypto.randomUUID() },
+    { kiloUserId: manager.id },
+    { kiloUserId: other.id },
+    { integrationId: crypto.randomUUID() },
+    { workspaceUuid: crypto.randomUUID() },
+  ]) {
+    await expect(live({ ...binding, ...wrong })).resolves.toBe(false);
+  }
+});
+
+it.each(['denied', 'unavailable'] as const)(
+  'stores nothing when the browser-session grant is %s',
+  async kind => {
+    const { manager, organization, workspace } = await setup();
+    mockCreateGrant.mockResolvedValueOnce({ kind });
+    await expect(
+      enrollBitbucketCodeReviewGrant({
+        headers,
+        userId: manager.id,
+        organizationId: organization.id,
+        workspace,
+        keepLive: false,
+      })
+    ).resolves.toEqual({ kind });
+    await expect(
+      liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toBeNull();
+  }
+);
+
+it('replaces the grant on enable, keeps it on a settings save, and ends it on disable', async () => {
+  const { bot, manager, other, organization, workspace } = await setup();
+  const first = crypto.randomUUID();
+  const second = crypto.randomUUID();
+  mockCreateGrant
+    .mockResolvedValueOnce({ kind: 'created', grantId: first })
+    .mockResolvedValueOnce({ kind: 'created', grantId: second });
+  const enroll = (userId: string, keepLive: boolean) =>
+    enrollBitbucketCodeReviewGrant({
+      headers,
+      userId,
+      organizationId: organization.id,
+      workspace,
+      keepLive,
+    });
+  const binding = (grantId: string) => ({
+    grantId,
+    organizationId: organization.id,
+    kiloUserId: bot.id,
+    integrationId: workspace.integrationId,
+    workspaceUuid,
+    workspaceSlug: workspace.workspaceSlug,
+  });
+
+  await enroll(manager.id, false);
+  await enroll(other.id, true);
+  expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+  await expect(live(binding(first))).resolves.toBe(true);
+
+  await enroll(other.id, false);
+  expect(mockEndGrant).toHaveBeenCalledWith(first, organization.id);
+  await expect(live(binding(first))).resolves.toBe(false);
+  await expect(live(binding(second))).resolves.toBe(true);
+
+  await revokeBitbucketCodeReviewGrants(organization.id);
+  expect(mockEndGrant).toHaveBeenCalledWith(second, organization.id);
+  await expect(live(binding(second))).resolves.toBe(false);
+  await expect(
+    liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+  ).resolves.toBeNull();
+});
+
+it.each(['disable', 'disconnect'] as const)(
+  'retires UTS authority through the %s mutation',
+  async action => {
+    const { bot, manager, organization, workspace } = await setup();
+    const grantId = crypto.randomUUID();
+    mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+    await enrollBitbucketCodeReviewGrant({
+      headers,
+      userId: manager.id,
+      organizationId: organization.id,
+      workspace,
+      keepLive: false,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+    });
+    const caller = await createCallerForUser(manager.id);
+    mockMint.mockResolvedValue({ kind: 'refused' });
+    if (action === 'disable') {
+      await caller.organizations.reviewAgent.toggleReviewAgent({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        isEnabled: false,
+      });
+    } else {
+      await caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: workspace.integrationId,
+      });
+    }
+    expect(mockEndGrant).toHaveBeenCalledWith(grantId, organization.id);
+    const [stored] = await db
+      .select()
+      .from(bitbucket_code_review_grants)
+      .where(eq(bitbucket_code_review_grants.grant_id, grantId));
+    if (action === 'disable') expect(stored?.revoked_at).toEqual(expect.any(String));
+    else expect(stored).toBeUndefined();
+
+    mockMint.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    try {
+      await expect(
+        deleteBitbucketWorkspaceWebhooksFromTokenService({
+          managerUserId: bot.id,
+          organizationId: organization.id,
+          workspace,
+          callbackUrl: `http://127.0.0.1:19999/api/webhooks/bitbucket/${workspace.integrationId}`,
+        })
+      ).resolves.toEqual({ success: false, reason: 'authorization_required' });
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  }
+);

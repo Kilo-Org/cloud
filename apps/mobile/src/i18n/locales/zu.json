@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Wamukelekile",
-    "retrySignIn": "Zama futhi ukungena",
     "logo": "Ilogo ka-Kilo",
-    "continuingSignIn": "Kuqhubeka ukungena kwakho.",
-    "signInCode": "Ikhodi yakho yokungena:",
-    "signInCodeAccessibility": "Ikhodi yokungena: {{code}}",
     "openSignInPageInBrowser": "Vula ikhasi lokungena esipheqululini",
-    "copySignInLink": "Kopisha isixhumanisi sokungena",
-    "cancelSignIn": "Khansela ukungena",
-    "startingSignIn": "Kuqaliswa ukungena…",
     "organizationUsesSso": "Inhlangano yakho isebenzisa ukungena okukodwa.",
     "continueWithSso": "Qhubeka nge-SSO",
     "useDifferentEmail": "Sebenzisa elinye ikheli le-imeyili",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Ikhodi yakho yokungena iphelelwe yisikhathi. Sicela uzame futhi.",
     "accessDenied": "Ukufinyelela kunqatshiwe.",
     "codeSent": "Ikhodi ithunyelwe",
-    "accountCreated": "I-akhawunti idaliwe. Wamukelekile ku-Kilo.",
     "pleaseEnterEmail": "Sicela ufake ikheli lakho le-imeyili.",
     "signInCodeField": "Ikhodi yokungena",
     "or": "noma"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Faka uhlelo lokusebenza lwe-Kilo ku-GitHub ukuze uvumelanise izexwayiso ze-Dependabot ngokuzenzakalelayo futhi uphathe okutholakele kwezokuphepha ezinqolobaneni zakho zekhodi.",
-      "connectOwnerOnly": "Cela umnikazi wenhlangano noma umlawuli ukuthi axhume {{platform}}.",
       "connectTitle": "Xhuma ku-GitHub ukuze uqale",
       "couldNotLoad": "Asikwazanga ukulayisha i-ejenti yezokuphepha.",
       "installApp": "Faka uhlelo lokusebenza lwe-GitHub",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Idivayisi yakho ayikwazi ukuqinisekiswa. Sebenzisa '$t(login.moreSignInOptions)' ukuze ungene kwenye idivayisi noma ngewebhu.",
     "default": "Kukhona okungahambanga kahle. Sicela uzame futhi.",
     "retryableAdmission": "Le divayisi ayikwazanga ukuqinisekiswa. Zama futhi.",
-    "startSignInFailed": "Asikwazanga ukuqala ukungena. Sicela uzame futhi.",
     "couldNotOpenBrowser": "Asikwazanga ukuvula isiphequluli. Sicela uzame futhi.",
     "signInTimedOut": "Ukungena kuphelelwe yisikhathi. Sicela uzame futhi.",
-    "networkError": "Iphutha lenethiwekhi. Sicela uzame futhi.",
-    "accessDeniedByUser": "Umsebenzisi unqabele ukufinyelela.",
-    "codeExpired": "Ikhodi iphelelwe yisikhathi.",
     "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Ihlola konke okufakwayo nge-Enkrypt AI, kuhlanganise nemiphumela yamathuluzi. Uma i-Enkrypt AI ingatholakali, izicelo zithunyelwa zingahloliwe esikhundleni sokwenqatshwa.",
     "outputTitle": "Izivikelo zokuphuma",
     "outputDescription": "Ihlola izimpendulo nge-Enkrypt AI ngaphambi kokuba amalungu azithole. Icishiwe ngaphandle uma uyivula.",
-    "outputUnavailable": "I-Kilo ayikazange ivule ukuhlolwa kokuphuma kule nhlangano, ngakho izimpendulo azihlolwa futhi akukho okungalungiswa lapha. Xhumana ne-{{supportEmail}} ukuze ucele lokhu.",
     "detectorsHint": "Ukukhetha Vimba kunqaba isicelo esimakwe. Ukubhala kuphela kubhala isicelo ngaphandle kokusilibazisa.",
     "detectorsHintOutput": "Ukukhetha Vimba kwenza impendulo emakwe yehluleke. Ukubhala kuphela kubhala impendulo ngaphandle kokuyilibazisa.",
     "choiceLog": "Bhala kuphela",

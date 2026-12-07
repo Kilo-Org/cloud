@@ -5,6 +5,7 @@ import type { User } from '@kilocode/db/schema';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
@@ -17,6 +18,8 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
@@ -34,13 +37,23 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
       }),
   },
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
+  withWebAuthorityWriter: <T>(work: (tx: DrizzleTransaction) => Promise<T>) => db.transaction(work),
+  advanceUserAuthorityVersion: jest.fn(),
+}));
+let mockEnvironment = 'staging';
+let mockSwitchOff = false;
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: () => ({
-    appOrigin: 'https://app.example.test',
-    environment: 'staging',
-    cookies: { session: '__Host-kilo-web-session' },
-  }),
+  // The bare call asks whether UTS_BROWSER_SESSIONS is on.
+  browserSessionSetup: (...args: unknown[]) =>
+    args.length === 0 && mockSwitchOff
+      ? null
+      : {
+          appOrigin: 'https://app.example.test',
+          environment: mockEnvironment,
+          cookies: { session: '__Host-kilo-web-session' },
+        },
   endBrowserSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -60,6 +73,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/end' }),
   recordAuthEvent: jest.fn(),
 }));
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({ endUtsBrowserSessionsOf: jest.fn() }));
 
 const origin = 'https://app.example.test';
 const oldUser = { id: 'old-account-fixture' } as User;
@@ -109,7 +123,10 @@ function replaceBrowser() {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockEnvironment = 'staging';
+  mockSwitchOff = false;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
   pending = new Map();
   completed = new Set();
   authority = {
@@ -150,7 +167,10 @@ beforeEach(() => {
         stored.binding_hash !== expected.binding_hash ||
         stored.user_id !== expected.user_id ||
         (authority.reservation_hash !== null &&
-          !(scope === 'end' && Date.parse(authority.reservation_expires_at ?? '') <= Date.now()))
+          !(
+            Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
+            (scope === 'end' || authority.reservation_action === 'end_all')
+          ))
       )
         return undefined;
       pending.delete(receipt);
@@ -159,7 +179,10 @@ beforeEach(() => {
         reservation_hash: receipt,
         reservation_action: scope,
         reservation_expires_at: stored.expires_at,
-        reservation_rotated: false,
+        reservation_rotated:
+          scope === 'end_all' &&
+          authority.reservation_action === 'end_all' &&
+          authority.reservation_rotated,
       };
       return stored;
     });
@@ -189,9 +212,11 @@ beforeEach(() => {
     authority = { ...authority, state: 'ended', reservation_hash: null, reservation_action: null };
     return [clearedOld];
   });
-  jest
-    .mocked(endBrowserSession)
-    .mockResolvedValue({ kind: 'ended', setCookies: ['unscoped-must-not-forward=; Path=/'] });
+  jest.mocked(endBrowserSession).mockResolvedValue({
+    kind: 'ended',
+    setCookies: ['unscoped-must-not-forward=; Path=/'],
+    othersEnded: true,
+  });
   jest.mocked(getUserFromAuth).mockImplementation(async () => ({
     user: authority.user_id === oldUser.id ? oldUser : newUser,
     webSessionPepper: null,
@@ -230,6 +255,9 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(all.headers.getSetCookie()).toEqual(expectedCookies);
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  // That browser held no UTS handle, so UTS ended the account's sessions by subject first.
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(1);
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id, expect.any(String));
   expect(endBrowserSession).not.toHaveBeenCalled();
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
@@ -263,10 +291,12 @@ test('a lost commit reply never clears or revokes a newer generation on replay',
   expect(first.status).toBe(200);
   expect(first.headers.getSetCookie()).toEqual([clearedOld]);
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  // Sign out everywhere ends every issuer browser session of the account.
   expect(endBrowserSession).toHaveBeenCalledWith(
     expect.anything(),
     '__Host-kilo-web-session=old-generation-opaque',
-    true
+    true,
+    'all'
   );
   replaceBrowser();
   const repeated = await call(commit, 'binding=fixture; selected=new');
@@ -336,7 +366,7 @@ test('a foreign-origin request cannot prepare or end a session', async () => {
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('an abandoned rotated end can be freshly settled without rotating the subject again', async () => {
+function abandonRotatedEndAll() {
   authority = {
     ...authority,
     reservation_action: 'end_all',
@@ -344,15 +374,154 @@ test('an abandoned rotated end can be freshly settled without rotating the subje
     reservation_expires_at: '2000-01-01T00:00:00Z',
     reservation_rotated: true,
   };
+}
+
+test.each([true, false])(
+  'in production a fresh sign-out after an abandoned rotated sign out everywhere continues it by subject without rotating again (revokeAllBrowsers %s)',
+  async revokeAllBrowsers => {
+    mockEnvironment = 'production';
+    abandonRotatedEndAll();
+    const prepared = await call({ action: 'prepare', revokeAllBrowsers });
+    expect(prepared.status).toBe(200);
+    const { receipt } = await prepared.json();
+    expect(storeBrowserContinuation).toHaveBeenCalledWith(
+      receipt,
+      authority,
+      expect.objectContaining({ facts: 'end_all' })
+    );
+    expect((await call({ action: 'commit', receipt })).status).toBe(200);
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+    expect(endBrowserSession).not.toHaveBeenCalled();
+    expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+      ['production', oldUser.id, 'old-generation'],
+    ]);
+  }
+);
+
+test('in production a plain end receipt cannot take over an abandoned rotated sign out everywhere', async () => {
+  mockEnvironment = 'production';
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: false });
+  const { receipt } = await prepared.json();
+  abandonRotatedEndAll();
+  expect((await call({ action: 'commit', receipt })).status).toBe(409);
+  expect(endBrowserSession).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('outside production an expired sign out everywhere whose handle can no longer end the others answers 503', async () => {
   const commit = await prepare();
-  expect(storeBrowserContinuation).toHaveBeenCalledWith(
-    commit.receipt,
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: null });
+  expect((await call(commit)).status).toBe(503);
+  authority = { ...authority, reservation_expires_at: '2000-01-01T00:00:00Z' };
+
+  // UTS ended the sessions before the reply was lost, so the handle now ends nothing.
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'ended', setCookies: [], othersEnded: false });
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: true });
+  expect(prepared.status).toBe(200);
+  const { receipt } = await prepared.json();
+  expect(storeBrowserContinuation).toHaveBeenLastCalledWith(
+    receipt,
     authority,
-    expect.objectContaining({ facts: 'end' })
+    expect.objectContaining({ facts: 'end_all' })
   );
+  const unconfirmed = await call({ action: 'commit', receipt });
+  expect(unconfirmed.status).toBe(503);
+  expect(unconfirmed.headers.getSetCookie()).toEqual([]);
+  expect(endBrowserSession).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.anything(),
+    true,
+    'all'
+  );
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+  expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('outside production a this-browser sign-out after a failed sign out everywhere completes', async () => {
+  const commit = await prepare();
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: null });
+  expect((await call(commit)).status).toBe(503);
+  authority = { ...authority, reservation_expires_at: '2000-01-01T00:00:00Z' };
+
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: false });
+  const { receipt } = await prepared.json();
+  const ended = await call({ action: 'commit', receipt });
+  expect(ended.status).toBe(200);
+  expect(ended.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(endBrowserSession).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.anything(),
+    true,
+    'this'
+  );
+  expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+});
+
+test('in production a bridge sign out everywhere prepared before a rollback answers 503 until UTS confirms', async () => {
+  mockEnvironment = 'production';
+  authority = { ...authority, family: 'nextauth' };
+  const commit = await prepare();
+  mockSwitchOff = true;
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  const rolledBack = await call(commit);
+  expect(rolledBack.status).toBe(503);
+  expect(rolledBack.headers.getSetCookie()).toEqual([]);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
   expect((await call(commit)).status).toBe(200);
-  expect(revokeWebSessions).not.toHaveBeenCalled();
-  expect(endBrowserSession).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+    ['production', oldUser.id, 'old-generation'],
+    ['production', oldUser.id, 'old-generation'],
+  ]);
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('a bridge sign out everywhere that rotated the pepper still needs UTS after UTS_BROWSER_SESSIONS is turned off', async () => {
+  authority = { ...authority, family: 'nextauth' };
+  const commit = await prepare();
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+  expect((await call(commit)).status).toBe(503);
+  mockSwitchOff = true;
+  const rolledBack = await call(commit);
+  expect(rolledBack.status).toBe(503);
+  expect(rolledBack.headers.getSetCookie()).toEqual([]);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  expect((await call(commit)).status).toBe(200);
+  expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+    ['staging', oldUser.id, 'old-generation'],
+    ['staging', oldUser.id, 'old-generation'],
+    ['staging', oldUser.id, 'old-generation'],
+  ]);
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('in production a sign out everywhere ends the account by subject under one id until UTS confirms, even across a fresh sign-out', async () => {
+  mockEnvironment = 'production';
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  const unconfirmed = await call(await prepare());
+  expect(unconfirmed.status).toBe(503);
+  expect(unconfirmed.headers.getSetCookie()).toEqual([]);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  // Its reservation expires; a new sign out everywhere still ends the others by subject.
+  authority = { ...authority, reservation_expires_at: '2000-01-01T00:00:00Z' };
+  const confirmed = await call(await prepare());
+  expect(confirmed.status).toBe(200);
+  expect(confirmed.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+    ['production', oldUser.id, 'old-generation'],
+    ['production', oldUser.id, 'old-generation'],
+  ]);
+  expect(endBrowserSession).not.toHaveBeenCalled();
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
 function observeDeletion(lastEnd = 'account-deleted') {
@@ -531,3 +700,36 @@ test.each([true, false])(
     expect(endBrowserSession).not.toHaveBeenCalled();
   }
 );
+
+test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by subject and never reports success without them', async () => {
+  authority = { ...authority, family: 'nextauth' };
+  const commit = await prepare();
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  const unfinished = await call(commit);
+  expect(unfinished.status).toBe(503);
+  expect(await unfinished.json()).toEqual({ status: 'retry' });
+  expect(unfinished.headers.getSetCookie()).toEqual([]);
+  // The pepper rotated, but that alone is not success.
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  const finished = await call(commit);
+  expect(finished.status).toBe(200);
+  expect(finished.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(2);
+  // Both attempts name the same sign-out, so UTS can replay the batch the first one committed.
+  expect(endUtsBrowserSessionsOf).toHaveBeenNthCalledWith(
+    1,
+    'staging',
+    oldUser.id,
+    'old-generation'
+  );
+  expect(endUtsBrowserSessionsOf).toHaveBeenNthCalledWith(
+    2,
+    'staging',
+    oldUser.id,
+    'old-generation'
+  );
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  expect(endBrowserSession).not.toHaveBeenCalled();
+});

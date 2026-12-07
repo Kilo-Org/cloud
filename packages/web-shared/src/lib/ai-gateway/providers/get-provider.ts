@@ -85,6 +85,7 @@ import {
   type CustomPricingTiers,
 } from '@kilocode/db/schema-types';
 import {
+  allowsAnonymousCustomLlm,
   findPartnerCustomLlm,
   isPublicCustomLlm,
   type CustomLlm,
@@ -99,7 +100,7 @@ import {
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import { isCustomLlmDeniedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
-import { decryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
+import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   resolveEmbeddingOrDecisionRoute,
@@ -204,6 +205,11 @@ export type GetProviderResult =
   | { kind: 'claude-billing-reconnect'; message: string }
   /** The id is a custom LLM the caller may not use, or its stored credentials are unusable. */
   | { kind: 'custom-llm-unavailable' }
+  /**
+   * The KMS service did not open the stored credentials of a custom LLM the caller may use, such as
+   * during an outage. A custom LLM owns its id, so no other upstream serves the request.
+   */
+  | { kind: 'custom-llm-credential-unreadable' }
   | DirectByokCatalogOnlyResult
   | DirectByokUnsupportedApiKindResult;
 
@@ -345,17 +351,12 @@ async function isEligibleForCustomLlm(
 ) {
   // An anonymous caller has no balance to bill.
   if (isAnonymousContext(user))
-    return isPublicCustomLlm(customLlm.definition) && isFreeModel(customLlm.public_id);
+    return (
+      allowsAnonymousCustomLlm(customLlm.definition) && (await isFreeModel(customLlm.public_id))
+    );
   if (isPublicCustomLlm(customLlm.definition)) return true;
   if (!organizationId) return false;
   return await userHasCustomLlmAccess(customLlm.definition, organizationId, user.id);
-}
-
-async function readCustomLlmCredentials(
-  customLlm: CustomLlm
-): Promise<CustomLlmCredentials | null> {
-  if (!customLlm.encrypted_api_key) return null;
-  return await decryptCustomLlmCredentials(customLlm.encrypted_api_key);
 }
 
 async function resolveCustomLlmAuth(
@@ -404,11 +405,25 @@ async function resolveCustomLlmProvider(
   if (!(await isEligibleForCustomLlm(customLlm, user, organizationId))) {
     return reject('not-eligible');
   }
-  const credentials = await readCustomLlmCredentials(customLlm);
-  if (!credentials) {
+  const read = await readCustomLlmCredentials(customLlm.encrypted_api_key);
+  if (read.kind === 'unreadable') {
+    // The cause may carry KMS response details, so only its type is logged.
+    console.error('Custom LLM credentials could not be decrypted', customLlm.public_id, {
+      errorType: read.cause instanceof Error ? read.cause.name : 'unknown',
+    });
+    decision.step({
+      step: 'custom-llm',
+      outcome: 'rejected',
+      visibility,
+      reason: 'unreadable-credential',
+    });
+    return { kind: 'custom-llm-credential-unreadable' };
+  }
+  if (read.kind === 'invalid') {
     console.error('Custom LLM credentials are missing or invalid', customLlm.public_id);
     return reject('invalid-credentials');
   }
+  const { credentials } = read;
 
   decision.step({ step: 'custom-llm', outcome: 'selected', visibility });
   const provider = buildDirectProvider(
@@ -420,7 +435,7 @@ async function resolveCustomLlmProvider(
   return servedBy({
     provider: isPublic ? withoutPaidServerFeatures(provider) : provider,
     userByok: null,
-    isFree: isFreeModel(customLlm.public_id),
+    isFree: await isFreeModel(customLlm.public_id),
     bypassAccessCheck: !isPublic,
   });
 }
@@ -554,9 +569,10 @@ async function resolvePartnerRoute(
   // credentials skip it instead of failing the request.
   let auth: DirectUpstreamAuth;
   try {
-    const credentials = await readCustomLlmCredentials(partner);
-    if (!credentials) throw new Error('missing or unparseable');
-    auth = await resolveCustomLlmAuth(credentials);
+    const read = await readCustomLlmCredentials(partner.encrypted_api_key);
+    if (read.kind === 'unreadable') throw read.cause;
+    if (read.kind === 'invalid') throw new Error('missing or unparseable');
+    auth = await resolveCustomLlmAuth(read.credentials);
   } catch (error) {
     console.error('Partner custom LLM credentials are unusable', partner.public_id, {
       errorType: error instanceof Error ? error.name : 'unknown',
@@ -612,7 +628,7 @@ export type GetProviderInput = {
    * request's own `provider`. Decides whether the Vercel AI Gateway key serves and which gateway
    * Kilo's route uses. Direct BYOK and custom LLM routes do not use it. */
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>;
-  /** Kilo's own provider exclusions for the model (see `getIgnoredProviders`).
+  /** Kilo's own provider exclusions for the model (see `getByokOnlyProviders`).
    * They apply to routes Kilo pays for, never to a user's own gateway key. */
   kiloIgnoredProviders?: string[];
   /** The organization's gateway settings disable OpenRouter; see `VercelRoutingInput`. */
@@ -655,7 +671,7 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
   const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
   const result = await selectProvider(input, decision, {
     id: servedModel,
-    isFree: isFreeModel(servedModel),
+    isFree: await isFreeModel(servedModel),
   });
   if (input.onDecision) {
     const decided =
@@ -930,6 +946,10 @@ async function selectProvider(
     if (openAiChatGptByok?.kind === 'unreadable') {
       decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
       return { kind: 'chatgpt-connection-unreadable' };
+    }
+    if (openAiChatGptByok?.kind === 'disabled') {
+      decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'disabled' });
+      return null;
     }
     if (!openAiChatGptByok) {
       decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' });
@@ -1235,7 +1255,7 @@ export async function getEmbeddingProvider(
     openRouterDisabled: options.openRouterDisabled ?? false,
   });
   if ('kind' in route) return route;
-  return { ...route, isFree: isFreeModel(requestedModel) };
+  return { ...route, isFree: await isFreeModel(requestedModel) };
 }
 
 /** The route of a transcription request; see `resolveTranscriptionRoute`. */

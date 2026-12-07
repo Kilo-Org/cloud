@@ -9,6 +9,7 @@ import {
   parseCustomerBillingFailure,
 } from '@kilocode/cloud-agent-sdk';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { isUnconfirmedInitialAdmission } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -30,6 +31,24 @@ export class UpstreamApiError extends Error {
   constructor(public readonly upstreamCode: string) {
     super(upstreamCode);
     this.name = 'UpstreamApiError';
+  }
+}
+
+/**
+ * Marker class used to attach a worker `Retry-After` (whole seconds) to a TRPCError so the
+ * error-formatter surfaces it to the client in `err.data.retryAfterSeconds`.
+ *
+ * Usage:
+ *   throw new TRPCError({
+ *     code: 'SERVICE_UNAVAILABLE',
+ *     message: 'Benchmark service is temporarily overloaded.',
+ *     cause: new RetryAfterError(5),
+ *   });
+ */
+export class RetryAfterError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super('retry_after');
+    this.name = 'RetryAfterError';
   }
 }
 
@@ -112,6 +131,7 @@ export const TrpcErrorDataSchema = z
     path: z.string().optional(),
     zodError: TrpcZodFlattenedErrorSchema.nullable(),
     upstreamCode: z.string().optional(),
+    retryAfterSeconds: z.number().int().positive().optional(),
     authRequired: z.boolean().optional(),
     accountBlocked: z.boolean().optional(),
     accountBlockedReason: z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional(),
@@ -137,6 +157,10 @@ export const TrpcErrorDataSchema = z
     billingFailure: customerBillingFailureSchema.optional(),
     bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
     supportAccessReason: z.string().optional(),
+    retryable: z.boolean().optional(),
+    clientError: z
+      .object({ code: z.string(), message: z.string(), retryable: z.boolean() })
+      .optional(),
   })
   .passthrough();
 
@@ -184,7 +208,10 @@ export type KiloTrpcErrorShape = Omit<TRPCDefaultErrorShape, 'data'> & {
   data: KiloTrpcErrorData;
 };
 
-export const trpcErrorFormatter = (({ shape, error }) => {
+export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape> = ({
+  shape,
+  error,
+}) => {
   // Cloud Agent's worker tRPC error is rethrown with a structured cause. Parse
   // it through the SDK contract before exposing it at the browser boundary.
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
@@ -199,6 +226,9 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           ? z.flattenError(error.cause)
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
+      ...(error.cause instanceof RetryAfterError
+        ? { retryAfterSeconds: error.cause.retryAfterSeconds }
+        : {}),
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,
       accountBlockedReason:
@@ -216,9 +246,15 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           : undefined,
       ...(billingFailure ? { billingFailure } : {}),
       ...(supportAccessReason ? { supportAccessReason } : {}),
+      ...(isUnconfirmedInitialAdmission(error.code, error.message)
+        ? {
+            retryable: false,
+            clientError: { code: error.code, message: error.message, retryable: false },
+          }
+        : {}),
     },
   };
-}) satisfies TRPCErrorFormatter<unknown, KiloTrpcErrorShape>;
+};
 
 function readSupportAccessReason(cause: unknown): string | undefined {
   if (cause === null || typeof cause !== 'object') return undefined;

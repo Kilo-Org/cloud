@@ -1,0 +1,86 @@
+// Pure decisions of the Home widget UTS child grant. The widget target compiles
+// this file on its own, so it uses no platform framework.
+enum HomeWidgetUtsPolicy {
+  /// The stored child grant's replacement state. A record without an expiry is
+  /// not trusted; an expiry that has passed asks the app for a replacement
+  /// instead of latching a refusal.
+  static func status(
+    refreshExpiresAt: Double?,
+    refreshLimited: Bool,
+    now: Double,
+    replacementMargin: Double
+  ) -> String {
+    guard let expiry = refreshExpiresAt else { return "refused" }
+    guard expiry > now else { return "exchange" }
+    return refreshLimited || expiry - now > replacementMargin ? "reuse" : "exchange"
+  }
+
+  /// A stored widget payload is a UTS child or not a widget credential.
+  static func payloadKind(hasUts: Bool) -> String {
+    return hasUts ? "uts" : "invalid"
+  }
+
+  /// A replacement the app started but has not configured yet keeps its wake
+  /// from latching a refusal.
+  static func replacementPending(
+    pendingKey: String?,
+    pendingScope: String?,
+    key: String,
+    scope: String,
+    pendingAt: Double?,
+    now: Double,
+    ttl: Double
+  ) -> Bool {
+    guard pendingKey == key, pendingScope == scope, let pendingAt else { return false }
+    let age = now - pendingAt
+    return age >= 0 && age <= ttl
+  }
+
+  /// A refusal names the grant it retired. It wins over every state of that
+  /// grant, including a locally expired one the exchange was about to replace,
+  /// but a stored grant with another id is the issuer's replacement for the
+  /// predecessor (`replaced`) and is not refused.
+  static func prepare(
+    refusedKey: String?,
+    refusedScope: String?,
+    refusedGrantId: String?,
+    key: String,
+    scope: String,
+    storedGrantId: String?,
+    stored: String?
+  ) -> String {
+    let state = stored ?? "exchange"
+    guard refusedKey == key, refusedScope == scope else { return state }
+    if let storedGrantId, let refusedGrantId, refusedGrantId != storedGrantId { return state }
+    return "refused"
+  }
+
+  /// The recheck a configure makes under the store lock: a refusal for the
+  /// grant being configured wins over it, while a refusal that names the
+  /// predecessor the issuer just replaced does not.
+  static func refused(
+    refusedKey: String?,
+    refusedScope: String?,
+    refusedGrantId: String?,
+    key: String?,
+    scope: String?,
+    grantId: String?
+  ) -> Bool {
+    guard let key, let scope, refusedKey == key, refusedScope == scope else { return false }
+    // A record written before refusals named their grant still refuses.
+    guard let refusedGrantId else { return true }
+    return refusedGrantId == grantId
+  }
+
+  /// Whether the stored record can still refresh: a cached access token inside
+  /// the renewal margin, or a refresh token that has not expired. When neither
+  /// is usable the widget keeps its last snapshot and waits for the app.
+  static func canRefresh(
+    accessExpiresAt: Double,
+    refreshExpiresAt: Double,
+    now: Double,
+    renewalMargin: Double
+  ) -> Bool {
+    accessExpiresAt > now + renewalMargin || refreshExpiresAt > now
+  }
+}

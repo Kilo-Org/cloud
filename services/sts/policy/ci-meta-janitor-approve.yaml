@@ -1,0 +1,27 @@
+# The meta-janitor approval: the `approve` job of meta-janitor-approve.yml, which a
+# comment from kilo-code-bot[bot] on a pull request of this repository starts, in
+# GitHub environment meta-janitor-approve. The job writes one approval and nothing
+# else: its only write is POST /repos/{owner}/{repo}/pulls/{number}/reviews, with
+# a short-lived Kilo Maintainer app installation token, because the repository refuses
+# a GITHUB_TOKEN approve and the janitor PR's author is kilo-code-bot. `issue_comment`
+# is admitted for this policy alone (CI_META_JANITOR_BUNDLE_EXCEPTION in
+# src/policy/schema.ts).
+workload: ci-meta-janitor-approve
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: meta-janitor-approve
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main]
+  events: [issue_comment]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      pull_requests: write
+    maxPerHour: 12

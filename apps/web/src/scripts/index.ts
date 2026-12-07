@@ -70,15 +70,18 @@ if (folders.includes(scriptFolder)) {
         const res = module.run(...args.slice(2));
         if (!res || !(res instanceof Promise)) {
           console.error(`The run function in ${scriptFile} must return a Promise.`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         await res;
         // Close database pool after successful script completion
         await closeAllDrizzleConnectionsIfConfigured();
-        process.exit(0);
+        // Set the code instead of calling process.exit: stdout to a pipe is asynchronous, and an
+        // immediate exit truncates the result the operator runner parses.
+        process.exitCode = 0;
       } else {
         console.error(`No run function found in ${scriptFile}`);
-        process.exit(1);
+        process.exitCode = 1;
       }
     })
     .catch(async err => {
@@ -89,11 +92,11 @@ if (folders.includes(scriptFolder)) {
       } catch (closeErr) {
         console.error('Error closing database connections:', closeErr);
       }
-      process.exit(1);
+      process.exitCode = 1;
     });
 } else {
   console.error(
     `Script folder ${scriptFolder} does not exist. Available folders: ${folders.join(', ')}`
   );
-  process.exit(1);
+  process.exitCode = 1;
 }

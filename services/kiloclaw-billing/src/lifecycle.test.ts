@@ -462,7 +462,18 @@ function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch'
       STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: 'price_legacy_commit',
       STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: 'price_current_standard',
       STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: 'price_current_commit',
-      INTERNAL_API_SECRET: 'internal-api-secret',
+      STS: {
+        getBundle: async () => ({
+          status: 'ok',
+          workload: 'kiloclaw-billing',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 } },
+          missing: [],
+        }),
+      },
     },
     lifecycleSend,
   };
@@ -593,7 +604,7 @@ describe('Commit retirement credit renewal decisions', () => {
 describe('Commit retirement guard discovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-06-06T00:00:00.000Z'));
   });
 

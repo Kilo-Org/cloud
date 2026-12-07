@@ -1,7 +1,7 @@
 import {
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import {
@@ -22,11 +22,10 @@ import { calculateJwkThumbprint, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.token-signer/migrations';
 import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
-import { AuditLog } from '../audit/log';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   RELAY_DELAY_MS,
-  RELAY_RETRY_MS,
   TOKEN_AUDIT_PRUNE_INTERVAL_MS,
   TOKEN_AUDIT_RETENTION_MS,
   TOKEN_KEY_SET_NOTIFY_DEADLINE_MS,
@@ -46,6 +45,7 @@ import {
   type TokenJwk,
   type TokenKey,
 } from '../tokens/key-ring';
+import { errorName } from './common';
 import { getTokenKeySetStub, getTokenSignerId } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
@@ -102,10 +102,6 @@ async function generateTokenKey(): Promise<GeneratedKey> {
     pkcs8: bytesToBase64url(new Uint8Array(pkcs8)),
     x,
   };
-}
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
 }
 
 /**
@@ -318,17 +314,14 @@ export class TokenSignerDO extends DurableObject<Env> {
    * build.
    */
   async #notifyKeySet(): Promise<void> {
+    const deadlineAt = Date.now() + TOKEN_KEY_SET_NOTIFY_DEADLINE_MS;
     try {
       // Repeated invalidation only marks documents stale; it cannot publish or extend a key.
-      await withDORetry(
-        () => getTokenKeySetStub(this.env, this.#config),
-        stub => stub.invalidate(this.#shard),
-        'sts.invalidateTokenKeySet',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          scope: { deadlineAt: Date.now() + TOKEN_KEY_SET_NOTIFY_DEADLINE_MS },
-        }
-      );
+      await withCallScope({ deadlineAt }, async () => {
+        await getTokenKeySetStub(this.env, this.#config, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).invalidate(this.#shard);
+      });
     } catch (error) {
       const deadline = isDurableObjectRetryDeadline(error);
       console.warn(
@@ -383,17 +376,12 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#startKeySetNotification();
   }
 
-  async #scheduleAt(target: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
-  }
-
   /** Sets the relay alarm unless one is already due sooner. */
   async #scheduleRelay(): Promise<void> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
     if (this.#servicingAlarm) return;
     try {
-      await this.#scheduleAt(Date.now() + RELAY_DELAY_MS);
+      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
@@ -403,13 +391,12 @@ export class TokenSignerDO extends DurableObject<Env> {
   /** The earliest of: the next ring change, a relay of unsent rows, the next prune. */
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
     const ring = this.#ring;
-    let target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
-    if (this.#audit.hasUnrelayed()) {
-      target = Math.min(target, now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
-    } else if (this.#audit.hasRows()) {
-      target = Math.min(target, Math.max(now + 1_000, this.#audit.nextPruneAt()));
-    }
-    await this.#scheduleAt(Math.max(target, now + 1_000));
+    const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
+    await scheduleAlarmAt(
+      this.ctx.storage,
+      Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000)
+    );
     if (this.#ring === ring) this.#needsAlarm = false;
   }
 }

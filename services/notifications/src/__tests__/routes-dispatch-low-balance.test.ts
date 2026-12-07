@@ -27,8 +27,8 @@ const STS_MODE = {
   STS_ENVIRONMENT: 'production',
   STS_RESOURCE_ORIGIN: ORIGIN,
 };
-/** The gateway contract's own switch; absent by default, as production has it today. */
-const LOW_BALANCE_DUAL = { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts' };
+/** The gateway contract's own switch: the production value, and the only one that enables it. */
+const LOW_BALANCE_STS = { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only' };
 const LOW_BALANCE_BODY = {
   kind: 'low_balance' as const,
   recipientUserIds: ['user-a'],
@@ -108,11 +108,11 @@ async function metadata(serviceEnv: object) {
 }
 
 describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
-  it.each([undefined, '', 'legacy-only', 'sts-only', 'LEGACY-AND-STS'])(
-    'refuses the gateway scope while %s enables no contract for it',
+  it.each([undefined, '', 'disabled', 'legacy-only', 'legacy-and-sts', 'LEGACY-AND-STS'])(
+    'refuses the gateway scope while %j enables no contract for it',
     async value => {
-      // The production overlay now sets the selector; an explicit undefined is the pre-switch
-      // deployment these cases describe.
+      // Only the exact production value enables the overlay; these are the pre-switch and
+      // unrelated settings a deployment may still carry.
       const vars = { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: value };
       const result = await send(stsEnv(vars), {
         body: LOW_BALANCE_BODY,
@@ -132,38 +132,48 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
     }
   );
 
-  it('defaults to the legacy credential and publishes no STS discovery when both selectors are absent', async () => {
+  it('requires STS on the Web route and publishes its discovery when both selectors are absent', async () => {
     const defaults = stsEnv({
       INTERNAL_CREDENTIAL_ACCEPT: undefined,
       LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: undefined,
     });
-    expect(await metadata(defaults)).toMatchObject({ status: 404 });
+    expect(await metadata(defaults)).toMatchObject({
+      status: 200,
+      body: { resource: `${ORIGIN}/internal`, scopes_supported: [INTERNAL_CALL_SCOPE] },
+    });
 
+    // The production Web profile admits the Web workload's own STS token and dispatches.
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` },
+      })
+    ).toMatchObject({ status: 200 });
+    expect(dispatchCore).toHaveBeenCalledOnce();
+
+    // The Gateway's own scope is not the Web route's contract: it is a wrong scope, not a 401.
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
+      })
+    ).toEqual({
+      status: 403,
+      body: { error: 'insufficient_scope', scope: INTERNAL_CALL_SCOPE },
+    });
+
+    // The shared secret is refused in the production Web profile.
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
-    for (const [workload, scope] of [
-      ['ai-gateway', LOW_BALANCE_SCOPE],
-      ['web', INTERNAL_CALL_SCOPE],
-    ] as const) {
-      expect(
-        await send(defaults, {
-          body: LOW_BALANCE_BODY,
-          credentials: { authorization: `Bearer ${await bearer(workload, scope)}` },
-        })
-      ).toMatchObject({ status: 401 });
-    }
-    expect(dispatchCore).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
-
     expect(
       await send(defaults, {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
+    ).toMatchObject({ status: 401 });
     expect(dispatchCore).toHaveBeenCalledOnce();
   });
 
-  it("keeps the web app's every-kind STS dispatch and the legacy secret", async () => {
+  it("keeps the web app's every-kind STS dispatch and refuses its legacy secret", async () => {
     const web = stsEnv();
     const webBearer = { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` };
 
@@ -180,14 +190,14 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
+    ).toMatchObject({ status: 401 });
     expect(
       await send(web, {
         body: OTHER_KIND_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
-    expect(dispatchCore).toHaveBeenCalledTimes(4);
+    ).toMatchObject({ status: 401 });
+    expect(dispatchCore).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -198,7 +208,7 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
     if (signature === undefined) throw new Error('Malformed test token');
     const replacement = signature.startsWith('A') ? 'B' : 'A';
     const tampered = `${header}.${payload}.${replacement}${signature.slice(1)}`;
-    const refused = await sendRaw(stsEnv(LOW_BALANCE_DUAL), '{', {
+    const refused = await sendRaw(stsEnv(LOW_BALANCE_STS), '{', {
       authorization: `Bearer ${tampered}`,
     });
 
@@ -215,7 +225,7 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
     const counter = { writeDataPoint: vi.fn() };
     const readCounter = vi.fn(() => counter);
     const vars = {
-      ...stsEnv(LOW_BALANCE_DUAL),
+      ...stsEnv(LOW_BALANCE_STS),
       get INTERNAL_AUTH_COUNTER() {
         return readCounter();
       },
@@ -237,7 +247,12 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
       cache: null,
       contentType: 'application/json',
     });
-    expect((await send(vars, { body: OTHER_KIND_BODY, credentials })).status).toBe(403);
+    const otherKind = await sendRaw(vars, JSON.stringify(OTHER_KIND_BODY), credentials);
+    expect(otherKind.status).toBe(403);
+    expect(otherKind.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${INTERNAL_CALL_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+    );
+    expect(otherKind.headers.get('cache-control')).toBe('no-store');
     expect({
       dispatches: dispatchCore.mock.calls.length,
       counterReads: readCounter.mock.calls.length,
@@ -261,11 +276,11 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
   });
 });
 
-describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
-  const dual = () => stsEnv(LOW_BALANCE_DUAL);
+describe('POST /internal/v1/dispatch with the gateway switch sts-only', () => {
+  const gatewaySts = () => stsEnv(LOW_BALANCE_STS);
 
   it("admits the AI gateway's organization low-balance alert on its own scope", async () => {
-    const result = await send(dual(), {
+    const result = await send(gatewaySts(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
     });
@@ -278,10 +293,13 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     expect(dispatchCore.mock.calls[0]?.[0]).toMatchObject({ kind: 'low_balance' });
   });
 
-  it.each(['legacy-only', 'disabled'])(
-    'keeps Gateway admission and discovery with Web %s',
-    async mode => {
-      const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: mode });
+  it.each([
+    ['legacy-only', 200, 2, [INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE]],
+    ['disabled', 401, 1, [LOW_BALANCE_SCOPE]],
+  ] as const)(
+    'applies the production Web profile with Web switch %s',
+    async (mode, webStatus, calls, scopes) => {
+      const vars = stsEnv({ ...LOW_BALANCE_STS, INTERNAL_CREDENTIAL_ACCEPT: mode });
       const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
       const gatewayBearer = `bEaReR  ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`;
       const webBearer = `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}`;
@@ -293,24 +311,24 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
 
       expect(
         await send(vars, { body: LOW_BALANCE_BODY, credentials: { authorization: webBearer } })
-      ).toMatchObject({ status: 401 });
+      ).toMatchObject({ status: webStatus });
       expect(
         await send(vars, {
           body: LOW_BALANCE_BODY,
           credentials: { 'X-Internal-Secret': LEGACY_SECRET },
         })
-      ).toMatchObject({ status: mode === 'legacy-only' ? 200 : 401 });
-      expect(dispatchCore).toHaveBeenCalledTimes(mode === 'legacy-only' ? 2 : 1);
+      ).toMatchObject({ status: 401 });
+      expect(dispatchCore).toHaveBeenCalledTimes(calls);
 
       expect(await metadata(vars)).toMatchObject({
         status: 200,
-        body: { resource: `${ORIGIN}/internal`, scopes_supported: [LOW_BALANCE_SCOPE] },
+        body: { resource: `${ORIGIN}/internal`, scopes_supported: scopes },
       });
     }
   );
 
   it('refuses the Gateway scope signed by a key outside the trusted JWKS', async () => {
-    const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' });
+    const vars = stsEnv({ ...LOW_BALANCE_STS, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' });
     const untrustedSigner = await testSigner(signer.kid);
     const token = await signToken(
       untrustedSigner,
@@ -332,7 +350,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
   });
 
   it('refuses a wrong audience and mixed credentials without trying the Web legacy secret', async () => {
-    const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' });
+    const vars = stsEnv({ ...LOW_BALANCE_STS, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' });
     const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
     const wrongAudience = await bearer('ai-gateway', LOW_BALANCE_SCOPE, { aud: 'ai-gateway' });
 
@@ -358,7 +376,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
   it('does not select the Gateway contract from an over-limit signed bearer', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const token = await bearer('ai-gateway', LOW_BALANCE_SCOPE, { padding: 'x'.repeat(8_192) });
-    const result = await send(dual(), {
+    const result = await send(gatewaySts(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${token}` },
     });
@@ -377,7 +395,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
   });
 
   it('keeps the web app on notifications:internal.call for every dispatch kind', async () => {
-    const web = dual();
+    const web = gatewaySts();
     const credentials = { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` };
 
     expect(await send(web, { body: OTHER_KIND_BODY, credentials })).toMatchObject({ status: 200 });
@@ -385,29 +403,124 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     expect(dispatchCore).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses the low-balance scope any dispatch kind but low_balance', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const result = await send(dual(), {
-      body: OTHER_KIND_BODY,
-      credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
+  it.each([
+    ['agent_briefing', OTHER_KIND_BODY],
+    [
+      'spend_alert',
+      {
+        kind: 'spend_alert',
+        recipientUserIds: ['user-a'],
+        scope: 'organization',
+        organizationId: 'org-1',
+        alertKind: 'threshold',
+        scopeName: 'Acme Corp',
+        amountUsd: 42.5,
+        thresholdUsd: 40,
+        dedupeKey: 'org:org-1:threshold:push:2026-01-01T00:00:00.000Z:armed',
+      },
+    ],
+    [
+      'security_finding',
+      {
+        kind: 'security_finding',
+        recipientUserId: 'user-a',
+        notificationId: 'notif-1',
+        findingId: 'finding-1',
+        scope: 'org-1',
+        notificationKind: 'new_finding',
+        severity: 'critical',
+        repoFullName: 'acme/api',
+        title: 'SQL injection in login',
+      },
+    ],
+    [
+      'security_lifecycle',
+      {
+        kind: 'security_lifecycle',
+        event: 'remediation_pr_opened',
+        findingId: 'finding-1',
+        scope: 'org-1',
+        remediationId: 'remediation-1',
+        prUrl: 'https://github.com/acme/api/pull/42',
+        recipientUserIds: ['user-a'],
+      },
+    ],
+  ] as const)(
+    'refuses the low-balance scope a %s dispatch and counts no acceptance',
+    async (kind, body) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const counter = { writeDataPoint: vi.fn() };
+      const response = await sendRaw(
+        { ...gatewaySts(), INTERNAL_AUTH_COUNTER: counter },
+        JSON.stringify(body),
+        { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` }
+      );
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'insufficient_scope',
+        scope: INTERNAL_CALL_SCOPE,
+      });
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer error="insufficient_scope", scope="${INTERNAL_CALL_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+      );
+      expect(dispatchCore).not.toHaveBeenCalled();
+      expect(counter.writeDataPoint).not.toHaveBeenCalled();
+      expect(warn.mock.calls.map(call => String(call[0]))).toContain(
+        JSON.stringify({
+          event: 'notifications_dispatch_kind_refused',
+          route: 'low_balance_dispatch',
+          kind,
+        })
+      );
+    }
+  );
+
+  it('omits the scope hint when the Web edge admits no STS token', async () => {
+    const nonProd = stsEnv({
+      ...LOW_BALANCE_STS,
+      INTERNAL_CREDENTIAL_ACCEPT: 'disabled',
+    });
+    const response = await sendRaw(nonProd, JSON.stringify(OTHER_KIND_BODY), {
+      authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`,
+    });
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'insufficient_scope' });
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+    );
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('refuses mixed Gateway STS and shared-secret credentials without reading the secret', async () => {
+    const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const result = await send(gatewaySts(), {
+      body: LOW_BALANCE_BODY,
+      credentials: {
+        authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`,
+        'X-Internal-Secret': LEGACY_SECRET,
+      },
     });
 
-    expect(result).toEqual({
-      status: 403,
-      body: { error: 'insufficient_scope', scope: LOW_BALANCE_SCOPE },
-    });
+    expect(result).toEqual({ status: 400, body: { error: 'invalid_request' } });
+    expect(readLegacy).not.toHaveBeenCalled();
     expect(dispatchCore).not.toHaveBeenCalled();
-    expect(warn.mock.calls.map(call => String(call[0]))).toContain(
-      JSON.stringify({
-        event: 'notifications_dispatch_kind_refused',
-        route: 'low_balance_dispatch',
-        kind: 'agent_briefing',
-      })
-    );
+  });
+
+  it('never admits the shared secret on the Gateway low-balance contract', async () => {
+    const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const result = await send(gatewaySts(), {
+      body: LOW_BALANCE_BODY,
+      credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+    });
+
+    expect(result.status).toBe(401);
+    expect(readLegacy).not.toHaveBeenCalled();
+    expect(dispatchCore).not.toHaveBeenCalled();
   });
 
   it('refuses the low-balance scope to the web workload', async () => {
-    const result = await send(dual(), {
+    const result = await send(gatewaySts(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${await bearer('web', LOW_BALANCE_SCOPE)}` },
     });
@@ -420,7 +533,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
   });
 
   it('refuses notifications:internal.call to the AI gateway', async () => {
-    const result = await send(dual(), {
+    const result = await send(gatewaySts(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${await bearer('ai-gateway', INTERNAL_CALL_SCOPE)}` },
     });
@@ -433,7 +546,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
   });
 
   it('refuses a token minted for another environment', async () => {
-    const result = await send(dual(), {
+    const result = await send(gatewaySts(), {
       body: LOW_BALANCE_BODY,
       credentials: {
         authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
@@ -446,9 +559,28 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     expect(dispatchCore).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy shared secret for both callers', async () => {
+  it('refuses the legacy shared secret to the web caller in production', async () => {
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
-    const web = dual();
+    const web = gatewaySts();
+
+    expect(
+      await send(web, {
+        body: LOW_BALANCE_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
+    ).toMatchObject({ status: 401 });
+    expect(
+      await send(web, {
+        body: OTHER_KIND_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
+    ).toMatchObject({ status: 401 });
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy shared secret on the staging profile', async () => {
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const web = { ...gatewaySts(), STS_ENVIRONMENT: 'staging' };
 
     expect(
       await send(web, {
@@ -456,17 +588,11 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
     ).toMatchObject({ status: 200 });
-    expect(
-      await send(web, {
-        body: OTHER_KIND_BODY,
-        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
-      })
-    ).toMatchObject({ status: 200 });
-    expect(dispatchCore).toHaveBeenCalledTimes(2);
+    expect(dispatchCore).toHaveBeenCalledTimes(1);
   });
 
   it('advertises both dispatch scopes in the resource metadata', async () => {
-    const result = await metadata(dual());
+    const result = await metadata(gatewaySts());
 
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
@@ -477,7 +603,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
 
   it('publishes only static metadata and never the shared secret', async () => {
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
-    const result = await metadata(stsEnv(LOW_BALANCE_DUAL));
+    const result = await metadata(stsEnv(LOW_BALANCE_STS));
 
     expect(result.status).toBe(200);
     expect(Object.keys(result.body as Record<string, unknown>).sort()).toEqual([

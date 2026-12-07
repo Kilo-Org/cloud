@@ -1,9 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { NoticeAttemptRowSchema, SignInRowSchema } from '../../src/db/rows';
+import { browserSessions } from '../../src/db/schema';
 import { credentialNotices } from '../../src/notices/credential';
 import { type NoticeDeps, dispatchNotice, sweepNotices } from '../../src/notices/dispatch';
 import {
@@ -13,8 +15,9 @@ import {
   fakeTransports,
 } from '../../src/notices/fake-transports';
 import type { NoticeKind } from '../../src/notices/kinds';
-import { type NoticeStore, identityStoreNotices } from '../../src/notices/store';
+import { type NoticeStore, identityStoreNotices, noticesAccess } from '../../src/notices/store';
 import { readSecurityView } from '../../src/notices/security-view';
+import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
 import {
   TestDatabase,
   insertAccount,
@@ -56,7 +59,8 @@ async function deviceSignIn(
   client: pg.Client,
   accountId: string,
   deviceKey: Buffer,
-  network: Network
+  network: Network,
+  record = true
 ): Promise<{ sessionId: string; grantId: string }> {
   const session = await client.query<{ id: string }>(
     `INSERT INTO uts.device_sessions
@@ -74,24 +78,35 @@ async function deviceSignIn(
      RETURNING id`,
     [accountId, session.rows[0].id, randomHash(), deviceKey]
   );
+  if (record) {
+    await recordDeviceSignIn(createUtsDb(client), {
+      accountId,
+      deviceSessionId: session.rows[0].id,
+      dpopJkt: deviceKey,
+      parentGrantId: null,
+    });
+  }
   return { sessionId: session.rows[0].id, grantId: grant.rows[0].id };
 }
 
 async function browserSignIn(
   accountId: string,
   deviceKey: Buffer | null,
-  network: Network
+  network: Network,
+  userAgent = 'Mozilla/5.0 (Macintosh) Firefox/140.0'
 ): Promise<string> {
+  const tokenHash = randomHash();
   const session = await owner.query<{ id: string }>(
     `INSERT INTO uts.browser_sessions
        (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, user_agent, client_ip,
         asn, country, city, device_key_hash)
      VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days',
-             'Mozilla/5.0 (Macintosh) Firefox/140.0', $3, $4, $5, $6, $7)
+             $3, $4, $5, $6, $7, $8)
      RETURNING id`,
     [
       accountId,
-      randomHash(),
+      tokenHash,
+      userAgent,
       network.ip,
       network.asn,
       network.country ?? null,
@@ -99,6 +114,18 @@ async function browserSignIn(
       deviceKey,
     ]
   );
+  await recordBrowserSignIn(createUtsDb(owner), {
+    id: session.rows[0].id,
+    accountId,
+    tokenHash,
+    deviceKeyHash: deviceKey,
+    amr: ['oauth'],
+    userAgent,
+    clientIp: network.ip,
+    asn: network.asn,
+    country: network.country ?? null,
+    city: network.city ?? null,
+  });
   return session.rows[0].id;
 }
 
@@ -149,7 +176,7 @@ async function insertNotice(
 
 function noticeDeps(answers: FakeAnswers, outbox: RecordedMessage[]): NoticeDeps {
   return {
-    notices: work => work(notices),
+    notices: noticesAccess(db.url('uts_app_a'), { waitUntil: () => undefined }),
     transports: fakeTransports(answers, outbox),
     now: () => new Date(),
   };
@@ -297,12 +324,7 @@ describe('sign-in recording and new-device-and-network detection', () => {
 
   it('records a browser with an empty user agent, without a label', async () => {
     const { accountId } = await accountWithBaseline();
-    await owner.query(
-      `INSERT INTO uts.browser_sessions
-         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, user_agent)
-       VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days', '')`,
-      [accountId, randomHash()]
-    );
+    await browserSignIn(accountId, null, BERLIN, '');
     expect((await signIns(accountId)).at(-1)).toMatchObject({
       session_kind: 'browser',
       device_label: null,
@@ -352,13 +374,13 @@ describe('sign-in recording and new-device-and-network detection', () => {
     expect(await signIns(accountId)).toHaveLength(50);
   });
 
-  it('lets only the session triggers write sign-in rows, not the app login', async () => {
+  it('does not let the app login backdate a sign-in record', async () => {
     const accountId = await insertAccount(owner);
     expect(
       await sqlStateOf(() =>
         app.query(
-          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network)
-           VALUES ($1, 'device', '{passkey}', true, true)`,
+          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network, signed_in_at)
+           VALUES ($1, 'device', '{passkey}', true, true, now() - interval '90 days')`,
           [accountId]
         )
       )
@@ -416,6 +438,37 @@ describe('notice delivery statements', () => {
       { round: 2, channel: 'email', outcome: 'sent' },
     ]);
     expect(outbox.map(entry => entry.channel)).toEqual(['push', 'email', 'email']);
+  });
+
+  it('requires the next delivery window on a retry', async () => {
+    const accountId = await insertAccount(owner);
+    const noticeId = await insertNotice(accountId, 'new_device_network', { deviceKind: 'browser' });
+    const claim = await notices.claimNotice(noticeId);
+    if (!claim) throw new Error('expected a delivery claim');
+    await expect(
+      app.query(
+        `UPDATE uts.notices SET delivery = 'pending', claim_id = NULL, claimed_at = NULL,
+           next_attempt_at = now() + interval '1 day' WHERE id = $1`,
+        [noticeId]
+      )
+    ).rejects.toThrow('invalid notice transition');
+    expect(
+      await notices.finishNotice({
+        noticeId,
+        claimId: claim.claimId,
+        planned: ['push', 'email'],
+        attempts: [
+          { channel: 'push', outcome: 'sent', attemptedAt: new Date() },
+          { channel: 'email', outcome: 'retryable_failure', attemptedAt: new Date() },
+        ],
+      })
+    ).toEqual({ outcome: 'finished', delivery: 'pending' });
+    await expect(
+      app.query(
+        "UPDATE uts.notices SET next_attempt_at = now() + interval '5 minutes' WHERE id = $1",
+        [noticeId]
+      )
+    ).rejects.toThrow('invalid notice transition');
   });
 
   it('delivers by email and never retries push after the push receiver refused', async () => {
@@ -693,15 +746,11 @@ describe('notice delivery statements', () => {
     // attempts go.
     expect(left.rows).toEqual([{ devices: 0, networks: ['as3320'], notices: [kept] }]);
     expect(await attempts(old)).toEqual([]);
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.maintain_notice_rows(5001)'))).toBe(
-      '22023'
-    );
+    await expect(notices.maintainNoticeRows(5001)).rejects.toMatchObject({ sqlState: '22023' });
   });
 
   it('refuses a claim of more than 100 notices', async () => {
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.claim_due_notices(101)'))).toBe(
-      '22023'
-    );
+    await expect(notices.claimDueNotices(101)).rejects.toMatchObject({ sqlState: '22023' });
   });
 });
 
@@ -709,7 +758,13 @@ describe('security view', () => {
   it('lists sign-ins, sessions, credentials and notices with their channel attempts', async () => {
     const { accountId } = await accountWithBaseline();
     // The gate pass's own browser session signs in without a network or device key.
-    const passId = await insertGatePass(owner, accountId, 'pat_create');
+    const passSession = await insertBrowserSession(owner, accountId);
+    const [passRow] = await createUtsDb(owner)
+      .select()
+      .from(browserSessions)
+      .where(eq(browserSessions.id, passSession));
+    await recordBrowserSignIn(createUtsDb(owner), passRow);
+    const passId = await insertGatePass(owner, accountId, 'pat_create', passSession);
     const { grantId } = await deviceSignIn(owner, accountId, randomBytes(32), PARIS);
     await browserSignIn(accountId, randomBytes(32), BERLIN);
     await owner.query(
@@ -842,7 +897,8 @@ describe('migration 0010 baseline', () => {
       await admin.query('SET ROLE uts_owner');
       const accountId = await insertAccount(admin);
       const laptop = randomBytes(32);
-      await deviceSignIn(admin, accountId, laptop, BERLIN);
+      // Before 0010 there is no sign-in table to record into; the sessions alone are the baseline.
+      await deviceSignIn(admin, accountId, laptop, BERLIN, false);
       await admin.query(
         `INSERT INTO uts.browser_sessions
            (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, client_ip)
@@ -874,5 +930,5 @@ describe('migration 0010 baseline', () => {
     } finally {
       await empty.drop();
     }
-  });
+  }, 60_000);
 });

@@ -3,11 +3,8 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import {
-  SESSION_INGEST_SENDER_AUTH,
-  SESSION_INGEST_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -17,6 +14,7 @@ import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  readTextWithinBudget,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import {
@@ -27,7 +25,15 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import type { SessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import type { ControlPlaneProgress } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  readSessionDeleteAttemptKey,
+  SESSION_DELETE_ATTEMPT_ID_HEADER,
+} from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
 import {
   kiloSdkMessageHistorySchema,
   sessionDiffReadSchema,
@@ -35,6 +41,7 @@ import {
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
+  SESSION_DELETE_RETRY,
   type SessionShareOptions,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
@@ -79,29 +86,22 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 export type SessionMessage = SessionSnapshot['messages'][number];
 
 /**
- * The STS audience and scope of Session Ingest's service-only
- * `POST /internal/session-access/invalidate`, granted to the `web` workload
- * only. It joins `STS_SCOPE_REGISTRY` in `@kilocode/sts-contracts` with the
- * registry-and-grants change; until then STS refuses it as `unknown_scope`.
- * The UTS user scopes under the same audience (`session-ingest:sessions.*`)
- * are a separate registry and never verify on this route.
- */
-export const SESSION_INGEST_INVALIDATE_SCOPE = {
-  audience: 'session-ingest',
-  scope: 'session-ingest:session-access.invalidate',
-} as const;
-
-/**
- * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
- * web's service-only calls to Session Ingest: `legacy` sends the internal API
- * secret in `X-Internal-Secret`, as before (also when unset); explicit `sts`
- * sends only a `SESSION_INGEST_INVALIDATE_SCOPE` token.
+ * The credential of web's service-only calls to Session Ingest. The invalidate
+ * route admits only a `STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE` token in every
+ * environment, so this sender always resolves `sts`: production mints from
+ * production STS for its own origin only, and a local development run from the
+ * loopback STS to the loopback Worker.
  */
 const sessionIngestSender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_SENDER_AUTH,
+  auth: 'sts',
   url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+const sessionIngestInvalidateBaseUrl =
+  sessionIngestSender.kind === 'sts' && sessionIngestSender.environment === 'production'
+    ? SESSION_INGEST_PRODUCTION_ORIGIN
+    : SESSION_INGEST_WORKER_URL;
 
 /**
  * Redact a request URL to an allow-listed route label for logging: the
@@ -167,14 +167,17 @@ async function fetchSessionIngest(
     return await fetchWithinBudget(requestUrl, init, budgetMs === undefined ? {} : { budgetMs });
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) {
+      const durationMs = Date.now() - startedAt;
+      const deleteAttemptKey = await readSessionDeleteAttemptKey(new Headers(init.headers));
       console.log(
         JSON.stringify({
           type: 'session_ingest_timeout',
           route: redactedRouteForLog(requestUrl),
           stage: error.stage,
           budget: 'control_plane_upstream',
-          durationMs: Date.now() - startedAt,
+          durationMs,
           outcome: 'timeout',
+          ...(deleteAttemptKey === undefined ? {} : { deleteAttemptKey }),
         })
       );
     }
@@ -213,7 +216,7 @@ function retryAfterSecondsOf(response: Response): number | null {
   return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
-type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare';
+type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
 
 /**
  * The error one refused Session Ingest answer becomes.
@@ -228,7 +231,8 @@ async function sessionIngestFailure(
   endpoint: SessionIngestFailureEndpoint,
   label: string,
   sessionId: string,
-  uts: boolean
+  uts: boolean,
+  readLegacyErrorText = () => response.text()
 ): Promise<Error> {
   if (uts) {
     void response.body?.cancel().catch(() => undefined);
@@ -245,7 +249,10 @@ async function sessionIngestFailure(
     return error;
   }
 
-  const errorText = await response.text().catch(() => '');
+  const errorText = await readLegacyErrorText().catch((error: unknown) => {
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    return '';
+  });
   const error = new Error(
     `${label} failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
   );
@@ -283,15 +290,17 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
 
 /**
  * The `Retry-After` a session-ingest procedure failure asks for, for the route
- * adapter's `responseMeta`; empty otherwise.
+ * adapter's `responseMeta`; empty otherwise. A worker's own 503 names its retry
+ * window, and so does the typed interactive-credential answer.
  */
 export function sessionIngestResponseHeaders(errors: readonly TRPCError[]): Record<string, string> {
   for (const error of errors) {
-    if (
-      error.cause instanceof SessionIngestUnavailableError &&
-      error.cause.retryAfterSeconds !== null
-    ) {
-      return { 'Retry-After': String(error.cause.retryAfterSeconds) };
+    const retryAfterSeconds =
+      error.cause instanceof SessionIngestUnavailableError
+        ? error.cause.retryAfterSeconds
+        : sessionIngestCredentialRetryAfterSeconds(error);
+    if (retryAfterSeconds !== null) {
+      return { 'Retry-After': String(retryAfterSeconds) };
     }
   }
   return {};
@@ -424,21 +433,22 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
-  // The headers and the body share the caller's deadline: the fetch timer
-  // disarms when the headers arrive, so an upstream that stalls the body must
-  // be bounded by what is left of the same budget.
   const budgetMs = options.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadlineAt = Date.now() + budgetMs;
+  const { token, ...transport } = await withinBudget(
+    sessionIngestUserBearer(credential),
+    deadlineAt - Date.now(),
+    'credential'
+  );
   if (progress) progress.pendingPhase = 'session_ingest_history_headers';
-  const response = await fetchSessionIngest(
+  const response = await fetchWithinBudget(
     url,
     {
       headers: { Authorization: `Bearer ${token}` },
       ...transport,
     },
-    deadlineAt - Date.now()
+    { budgetMs: deadlineAt - Date.now() }
   );
 
   if (response.status === 404) {
@@ -452,7 +462,8 @@ export async function fetchSessionMessagesPage(
       'messagesPage',
       'Session ingest messages page',
       sessionId,
-      typeof credential !== 'string'
+      typeof credential !== 'string',
+      () => readTextWithinBudget(response, deadlineAt - Date.now(), budgetMs)
     );
   }
 
@@ -828,16 +839,11 @@ export async function invalidateOrganizationSessionAccess(
   const credential = await withinBudget(
     serviceSenderHeaders({
       sender: sessionIngestSender,
-      variable: 'SESSION_INGEST_SENDER_AUTH',
+      variable: 'session ingest invalidate sender',
       label: 'session ingest invalidate',
-      request: SESSION_INGEST_INVALIDATE_SCOPE,
-      legacyHeaders: async () => {
-        const internalApiSecret = await readInternalApiSecret();
-        if (!internalApiSecret) {
-          throw new Error('INTERNAL_API_SECRET is not configured');
-        }
-        return { 'X-Internal-Secret': internalApiSecret };
-      },
+      request: STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+      // Unreachable: the invalidate route is `admitSts`-only and has no legacy arm.
+      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
@@ -855,15 +861,18 @@ export async function invalidateOrganizationSessionAccess(
   if (sessionIngestSender.kind === 'sts') init.redirect = 'error';
 
   const response = await fetchSessionIngest(
-    `${SESSION_INGEST_WORKER_URL}/internal/session-access/invalidate`,
+    `${sessionIngestInvalidateBaseUrl}/internal/session-access/invalidate`,
     init,
     Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt))
   );
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
+    // The error body is never read: an idle upstream could trickle it past the
+    // budget, and its text is upstream-controlled. Cancel it and name only the
+    // status and the endpoint label.
+    void response.body?.cancel().catch(() => undefined);
     const error = new Error(
-      `Session access invalidation failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+      `Session access invalidation failed: ${response.status} from invalidate-session-access`
     );
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint: 'invalidate-session-access' },
@@ -876,28 +885,37 @@ export async function invalidateOrganizationSessionAccess(
 /**
  * Delete a session via the session-ingest worker.
  *
- * The ingest worker owns all DB deletion (recursive child sessions) and
- * ingest DO / cache cleanup. Returns void on success.
+ * The ingest worker owns the subtree deletion and storage cleanup.
  */
-export async function deleteSession(sessionId: string, userId: string): Promise<void> {
+export async function deleteSession(
+  sessionId: string,
+  credential: SessionIngestUserCredential,
+  options?: { personalCloudSessionId: string }
+): Promise<'complete' | 'pending'> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
+  const sessionUrl = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const url =
+    options === undefined
+      ? sessionUrl
+      : `${sessionUrl}/managed-personal?${new URLSearchParams({ cloudAgentSessionId: options.personalCloudSessionId })}`;
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID(),
+    },
+    ...transport,
+    ...(options === undefined ? {} : { redirect: 'error' as const }),
   });
 
   if (response.status === 404) {
-    // Session already deleted or was never ingested — treat as success (idempotent delete).
-    return;
+    void response.body?.cancel().catch(() => undefined);
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
 
   if (response.status === 409) {
@@ -907,6 +925,7 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           WORKSPACE_REQUIRES_ROOT_SESSION,
           WORKSPACE_DELETING,
           WORKSPACE_IDENTITY_CONFLICT,
+          SESSION_DELETE_RETRY,
           'worktree_deleting',
         ]),
       })
@@ -917,19 +936,27 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           .catch(() => null)
       );
     if (parsed.success) {
+      // A repeated write-write race is an upstream condition, not a workspace
+      // conflict: the caller retries the same delete.
+      if (parsed.data.error === SESSION_DELETE_RETRY) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest delete was contended',
+        });
+      }
       throw new TRPCError({ code: 'CONFLICT', message: parsed.data.error });
     }
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest delete failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'delete',
+      'Session ingest delete',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'delete' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 202 ? 'pending' : 'complete';
 }

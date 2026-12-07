@@ -2,19 +2,20 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
   STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
-  LOCAL_STS_ISSUER,
-  stsIssuerOf,
-  StsEnvironmentSchema,
-  type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  createInternalServiceReceiver,
+  internalCredentialAcceptance,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { Env } from './types.js';
 
@@ -32,22 +33,29 @@ export const SKIP_BALANCE_CHECK_HEADER = 'x-skip-balance-check';
 export type ServiceContract = {
   scope: `${typeof CLOUD_AGENT_NEXT_STS_AUDIENCE}:${string}`;
   workloads: readonly string[];
+  /**
+   * The workloads a loopback local run additionally admits (the `dev-stack` driver). Read only by
+   * the shared receiver for a local run; a deployed environment admits `workloads` alone.
+   */
+  localWorkloads?: readonly string[];
 };
 
 /** The STS workload of code-review-infra (services/code-review-infra/wrangler.jsonc). */
 const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
+const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 
 /** The tRPC procedures behind `internalApiProtectedProcedure`, one action scope each. */
 export const INTERNAL_PROCEDURES = {
-  /** web (cloud-agent-client) and code-review-infra (code-review-orchestrator). */
   prepareSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-    workloads: ['web', CODE_REVIEW_WORKLOAD],
+    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis', WEBHOOK_WORKLOAD],
+    localWorkloads: ['dev-stack'],
   },
   /** code-review-infra only; web never calls it. */
   updateSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_UPDATE.scope,
     workloads: [CODE_REVIEW_WORKLOAD],
+    localWorkloads: ['dev-stack'],
   },
   /** web only. */
   cleanupSession: { scope: STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP.scope, workloads: ['web'] },
@@ -60,81 +68,45 @@ export const INTERNAL_PROCEDURES = {
 export const BALANCE_BYPASS = {
   scope: STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope,
   workloads: ['web', CODE_REVIEW_WORKLOAD],
+  localWorkloads: ['dev-stack'],
+} as const satisfies ServiceContract;
+
+export const ORG_PENDING_INTERACTIONS_FORWARD = {
+  scope: STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
+  workloads: ['web'],
+} as const satisfies ServiceContract;
+
+const INITIATE_BALANCE_BYPASS = {
+  ...BALANCE_BYPASS,
+  workloads: [...BALANCE_BYPASS.workloads, WEBHOOK_WORKLOAD],
 } as const satisfies ServiceContract;
 
 /**
- * Which credentials a guard accepts. Closed set: a value outside it refuses, never a default.
- * Unset or empty means `legacy-only`, the behaviour before phase 4, which reads neither service
- * header nor any STS setting. `INTERNAL_CREDENTIAL_ACCEPT` covers the tRPC guard and both
- * balance bypasses; `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` covers the Hono `/internal/*` routes.
+ * The receiver of this Worker's service tokens, shared by the HTTP routes, the internal tRPC
+ * procedures and the balance bypass. It holds one STS verifier per environment, origin and issuer,
+ * built on the first STS request, so its key set serves every later request of the isolate. Every
+ * value comes from code and the Worker's own configuration, never from a request.
+ *
+ * The protected resource is the internal service surface at `<origin>/internal`. Its RFC 9728
+ * metadata lives at the path-suffixed well-known URL, so the root
+ * `/.well-known/oauth-protected-resource` stays free for a future user-token resource. Only
+ * production deploys an origin: `cloud-agent-next-staging` shares production's database and secret,
+ * so an STS mode there refuses with 500. The loopback origin is `wrangler dev` on its fixed port.
+ *
+ * `routes` is empty because callers pass their own contract to `admitSts` (each surface has its own
+ * accept selector), and each metadata answer supplies the exact scopes that surface admits.
  */
-const CREDENTIAL_ACCEPTANCE = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-} as const;
-type CredentialAcceptance = (typeof CREDENTIAL_ACCEPTANCE)[keyof typeof CREDENTIAL_ACCEPTANCE];
+export const internalServiceReceiver = createInternalServiceReceiver({
+  receiver: 'cloud-agent-next',
+  audience: CLOUD_AGENT_NEXT_STS_AUDIENCE,
+  routes: [],
+  authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  resourcePath: '/internal',
+  resourceOrigins: { production: 'https://cloud-agent-next.kilosessions.ai' },
+  localOrigin: 'http://localhost:8794',
+});
 
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function credentialAcceptance(mode: string | undefined): CredentialAcceptance | null {
-  if (mode === undefined || mode === '') return CREDENTIAL_ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(CREDENTIAL_ACCEPTANCE, mode)
-    ? CREDENTIAL_ACCEPTANCE[mode as keyof typeof CREDENTIAL_ACCEPTANCE]
-    : null;
-}
-
-/**
- * This Worker's canonical origin in each STS environment. Fixed here, never read from the request.
- * Only production deploys one: `cloud-agent-next-staging` shares production's database and secret,
- * so an STS mode there refuses with 500.
- */
-const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
-  production: 'https://cloud-agent-next.kilosessions.ai',
-};
-
-/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
-const LOCAL_ORIGIN = 'http://localhost:8794';
-
-/**
- * The protected resource STS service tokens address: the internal service surface at
- * `<origin>/internal`. Its RFC 9728 metadata lives at the path-suffixed well-known URL, so the root
- * `/.well-known/oauth-protected-resource` stays free for a future user-token resource.
- */
-const INTERNAL_RESOURCE_PATH = '/internal';
-export const INTERNAL_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${INTERNAL_RESOURCE_PATH}`;
-
-export type StsResource = {
-  environment: StsEnvironment;
-  /** The `iss` the verifier requires and the base of its key-set URL. */
-  issuer: string;
-  /** RFC 9728 `resource`. */
-  resource: string;
-  /** The metadata URL every STS challenge names. */
-  metadataUrl: string;
-};
-
-/**
- * The STS resource of the configured `STS_ENVIRONMENT` and `STS_ISSUER`, or the configuration
- * error. A local run names the loopback issuer `sts-local` serves and its own origin.
- */
-export function stsResource(
-  environment: string | undefined,
-  issuer: string | undefined = undefined
-): StsResource | { error: string } {
-  const parsed = StsEnvironmentSchema.safeParse(environment);
-  if (!parsed.success) return { error: 'sts_environment' };
-  const resolved = stsIssuerOf(parsed.data, issuer);
-  if (resolved === null) return { error: 'sts_issuer' };
-  const origin = resolved === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[parsed.data];
-  if (origin === undefined) return { error: 'resource_origin' };
-  return {
-    environment: parsed.data,
-    issuer: resolved,
-    resource: `${origin}${INTERNAL_RESOURCE_PATH}`,
-    metadataUrl: `${origin}${INTERNAL_RESOURCE_METADATA_PATH}`,
-  };
-}
+export const INTERNAL_RESOURCE_METADATA_PATH = internalServiceReceiver.metadataPath;
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
@@ -167,73 +139,62 @@ export type ServiceTokenVerdict =
   | { ok: false; status: number; reason: string; response: Response };
 
 /**
- * Checks one STS service token (`Bearer <jwt>`) against one contract: issuer and `env` of the
- * configured `STS_ENVIRONMENT`, audience `cloud-agent-next`, exactly the contract's scope, and a
- * service caller in its workload list. Never throws for a bad token or an unavailable key set.
- * Create at module scope: it holds one verifier per environment, so the key set is shared.
+ * Checks one STS service token against one contract: the configured `STS_ENVIRONMENT`'s issuer
+ * and `env` claim, audience `cloud-agent-next`, exactly the contract's scope, and a service caller
+ * in its workload list. The shared receiver owns the verifier cache, the RFC 9728 challenge and
+ * the `dev-stack` local workload; this wrapper only adapts its verdict for the tRPC callers.
  */
 export function createServiceTokenVerifier() {
-  const verifiers = new Map<string, Verifier<false>>();
-
   return async function verifyServiceToken(
     env: Pick<Env, 'STS_ENVIRONMENT' | 'STS_ISSUER'>,
     credential: string | null,
-    contract: ServiceContract,
+    contract: ServiceContract & { label?: string; legacyHeader?: string },
     executionCtx: SecretsExecutionContext | undefined
   ): Promise<ServiceTokenVerdict> {
-    const config = stsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
-    if ('error' in config) {
-      logMisconfigured(config.error);
+    const request = new Request('https://cloud-agent-next.internal/', {
+      headers:
+        credential === null ? undefined : { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: credential },
+    });
+    const route: InternalRouteContract = {
+      label: contract.label ?? 'internal_service',
+      scope: contract.scope,
+      workloads: contract.workloads,
+      ...(contract.localWorkloads === undefined ? {} : { localWorkloads: contract.localWorkloads }),
+      legacyHeader: contract.legacyHeader ?? INTERNAL_API_KEY_HEADER,
+    };
+    let workload: string | undefined;
+    let refusalReason: string | undefined;
+    const refusal = await internalServiceReceiver.admitSts(request, env, route, {
+      waitUntil: promise => {
+        if (executionCtx) executionCtx.waitUntil(promise);
+        else void promise.catch(() => undefined);
+      },
+      onStsVerified: verified => {
+        workload = verified;
+      },
+      onRefusal: (response, reason) => {
+        refusalReason = reason;
+        return response;
+      },
+    });
+    if (refusal !== null) {
+      return {
+        ok: false,
+        status: refusal.status,
+        reason: refusalReason ?? 'refused',
+        response: refusal,
+      };
+    }
+    if (workload === undefined) {
+      // The receiver names every admitted service caller; without one no procedure may run.
+      logMisconfigured('workload_missing');
       return {
         ok: false,
         status: 500,
-        reason: config.error,
+        reason: 'workload_missing',
         response: Response.json(
           { error: 'server_misconfigured' },
           { status: 500, headers: NO_STORE }
-        ),
-      };
-    }
-    const verifierKey = `${config.environment}|${config.issuer}`;
-    let verifier = verifiers.get(verifierKey);
-    if (verifier === undefined) {
-      const { issuer } = config;
-      // The key set comes from the issuer's own origin; the STS binding serves no key set.
-      verifier = createVerifier({
-        audience: CLOUD_AGENT_NEXT_STS_AUDIENCE,
-        environment: config.environment,
-        resourceMetadataUrl: config.metadataUrl,
-        sts: { issuer, jwks: httpJwksSource(issuer) },
-      });
-      verifiers.set(verifierKey, verifier);
-    }
-    const result = await verifier.verify(
-      credential,
-      { issuer: 'sts', scope: contract.scope },
-      {
-        waitUntil: promise => {
-          if (executionCtx) executionCtx.waitUntil(promise);
-          else void promise.catch(() => undefined);
-        },
-      }
-    );
-    if (!result.ok) {
-      return {
-        ok: false,
-        status: result.status,
-        reason: result.reason,
-        response: failureResponse(result),
-      };
-    }
-    const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    if (workload === null || !contract.workloads.includes(workload)) {
-      return {
-        ok: false,
-        status: 403,
-        reason: 'workload_not_allowed',
-        response: Response.json(
-          { error: 'insufficient_scope', scope: contract.scope },
-          { status: 403, headers: NO_STORE }
         ),
       };
     }
@@ -242,6 +203,37 @@ export function createServiceTokenVerifier() {
 }
 
 export const verifyServiceToken = createServiceTokenVerifier();
+
+/**
+ * The refusal headers that must reach the HTTP answer even when the refusal is thrown out of a
+ * tRPC procedure. The challenge, retry hint and no-store directive are facts about the credential,
+ * not about the procedure envelope.
+ */
+export function serviceTokenRefusalCause(response: Response): {
+  kind: 'service_token_refused';
+  headers: Record<string, string>;
+} {
+  const headers: Record<string, string> = {};
+  for (const name of ['www-authenticate', 'retry-after', 'cache-control']) {
+    const value = response.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  return { kind: 'service_token_refused', headers };
+}
+
+/** Reads the headers `serviceTokenRefusalCause` put on a thrown error's cause. */
+export function serviceTokenRefusalHeaders(cause: unknown): Record<string, string> | null {
+  if (typeof cause !== 'object' || cause === null) return null;
+  if (!('kind' in cause) || cause.kind !== 'service_token_refused') return null;
+  if (!('headers' in cause)) return null;
+  const headers: unknown = cause.headers;
+  if (typeof headers !== 'object' || headers === null) return null;
+  const found: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (typeof value === 'string') found[name] = value;
+  }
+  return found;
+}
 
 /**
  * How a requested balance bypass (`x-skip-balance-check: true`) was decided:
@@ -275,6 +267,8 @@ export type BalanceBypassDecision =
  */
 export async function decideBalanceBypass(input: {
   site: 'balance' | 'authority_preflight';
+  /** The single, non-batched tRPC call, when decided by the balance middleware. */
+  procedure?: string;
   request: Request;
   env: Env;
   executionCtx: SecretsExecutionContext | undefined;
@@ -290,7 +284,9 @@ export async function decideBalanceBypass(input: {
     );
     return { kind: 'refused', reason };
   };
-  const acceptance = credentialAcceptance(input.env.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(input.env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: input.env.ENVIRONMENT === 'production',
+  });
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     return refuse('accept_mode');
@@ -324,7 +320,9 @@ export async function decideBalanceBypass(input: {
   const verdict = await verifyServiceToken(
     input.env,
     credential,
-    BALANCE_BYPASS,
+    input.site === 'balance' && input.procedure === 'initiateFromKilocodeSessionV2'
+      ? INITIATE_BALANCE_BYPASS
+      : BALANCE_BYPASS,
     input.executionCtx
   );
   if (!verdict.ok) return refuse(verdict.reason);

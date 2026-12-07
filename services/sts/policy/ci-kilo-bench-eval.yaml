@@ -1,0 +1,15 @@
+workload: ci-kilo-bench-eval
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-bench
+  repositoryId: '1160413907'
+  repositoryOwnerId: '201822503'
+  environment: bench
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/eval.yml@refs/heads/main]
+  events: [workflow_dispatch]
+  directWorkflow: true
+audiences: [uts]
+scopes: [uts:bot-token.mint]
+secrets: [KILO_BENCH_CF_ACCESS_CLIENT_ID, KILO_BENCH_CF_ACCESS_CLIENT_SECRET]

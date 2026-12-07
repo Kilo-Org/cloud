@@ -80,10 +80,7 @@ const MODEL_CAPABILITIES_KV_TTL_SECONDS = 3_600;
 // request budget.
 const MODEL_CAPABILITIES_LOOKUP_BUDGET_MS = 500;
 
-type ModelCapabilitiesEnv = Pick<
-  Env,
-  'AUTO_ROUTING_CONFIG' | 'HYPERDRIVE' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'
->;
+type ModelCapabilitiesEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'HYPERDRIVE' | 'BENCHMARK_SERVICE'>;
 
 type ModelCapabilitiesCacheRow = {
   inputModalities: string[];

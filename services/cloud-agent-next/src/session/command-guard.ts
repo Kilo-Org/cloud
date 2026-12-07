@@ -4,8 +4,12 @@ import { matchesKiloPermissionPattern } from '../shared/profile-permission-polic
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
 
+export function bitbucketReviewScratchDirectory(reviewId: string): string {
+  return `/tmp/bb-${reviewId}`;
+}
+
 export function bitbucketReviewInputPath(reviewId: string): string {
-  return `/tmp/bb-${reviewId}/input.json`;
+  return `${bitbucketReviewScratchDirectory(reviewId)}/input.json`;
 }
 
 // Keep in sync with: cloudflare-code-review-infra/src/code-review-orchestrator.ts
@@ -869,7 +873,16 @@ export function getCommandGuardPermissions(
       : bitbucketReviewPolicy && bitbucketReviewId
         ? {
             '*': 'deny',
-            [relative(workspacePath, bitbucketReviewInputPath(bitbucketReviewId))]: 'allow',
+            // Kilo v1 resolves a path outside the worktree to its worktree-relative
+            // spelling; Kilo v2 resolves it to its absolute spelling. Allow the one
+            // per-review scratch directory in both forms, so either harness can write
+            // the JSON without pinning a single file name. Both forms are exposed to
+            // the CLI's backslash normalization: a worktree file name can start with a
+            // backslash and normalize into either form. The CLI owns that path
+            // authorization. Do not add more scratch rules here.
+            [`${relative(workspacePath, bitbucketReviewScratchDirectory(bitbucketReviewId))}/*`]:
+              'allow',
+            [`${bitbucketReviewScratchDirectory(bitbucketReviewId)}/*`]: 'allow',
           }
         : 'deny',
     bash: buildCommandGuardBashPermissions(policy),

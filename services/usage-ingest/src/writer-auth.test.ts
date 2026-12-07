@@ -3,9 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import type { Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
-import { writerAuthMode } from './writer-auth';
 
-const WRITER_SECRET = 'synthetic-writer-secret';
 const RECORD_TOKEN = 'synthetic.record.token';
 
 function message(id = 'queue-1') {
@@ -77,8 +75,7 @@ function setup(overrides: Partial<Env>) {
         .map(([value]) => JSON.parse(String(value)) as Record<string, unknown>)
     );
   const env = {
-    USAGE_WRITER_URL: 'https://writer.test/api/internal/usage/record',
-    USAGE_WRITER_SECRET: WRITER_SECRET,
+    USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
     ...overrides,
   } as Env;
   const sentHeaders = () =>
@@ -110,35 +107,10 @@ async function expectRetriedWithoutWrite(
   for (const line of processing()) expect(line).toMatchObject({ reason, queue_action: 'retry' });
 }
 
-describe('writerAuthMode', () => {
-  it('defaults to legacy, knows sts and nothing else', () => {
-    expect(writerAuthMode(undefined)).toBe('legacy');
-    expect(writerAuthMode('legacy')).toBe('legacy');
-    expect(writerAuthMode('sts')).toBe('sts');
-    for (const value of ['', 'dual', 'STS', 'true']) expect(writerAuthMode(value)).toBeNull();
-  });
-});
-
 describe('usage writer credential', () => {
-  it('sends only the writer secret by default and never asks STS', async () => {
+  it('sends only an STS_USAGE_RECORD token, never a shared secret', async () => {
     const sts = binding(issued);
     const { env, sentHeaders } = setup({ STS: sts });
-    const delivered = message();
-    await worker.queue(batch([delivered]), env, context());
-    expect(delivered.ack).toHaveBeenCalledOnce();
-    expect(sentHeaders()).toEqual([
-      {
-        'content-type': 'application/json',
-        'x-internal-api-key': WRITER_SECRET,
-        'x-usage-write-source': 'queue',
-      },
-    ]);
-    expect(sts.mintTokens).not.toHaveBeenCalled();
-  });
-
-  it('sends only an STS_USAGE_RECORD token under sts, never the secret', async () => {
-    const sts = binding(issued);
-    const { env, sentHeaders } = setup({ STS: sts, USAGE_WRITER_AUTH: 'sts' });
     const delivered = [message(), message('queue-2')];
     await worker.queue(batch(delivered), env, context());
     for (const each of delivered) expect(each.ack).toHaveBeenCalledOnce();
@@ -157,15 +129,11 @@ describe('usage writer credential', () => {
 
   it('retries without writing when STS denies the token, logging once per batch', async () => {
     const messages = [message(), message('queue-2')];
-    await expectRetriedWithoutWrite(
-      { STS: binding(denied), USAGE_WRITER_AUTH: 'sts' },
-      'writer_token_unavailable',
-      messages
-    );
+    await expectRetriedWithoutWrite({ STS: binding(denied) }, 'writer_token_unavailable', messages);
   });
 
   it('logs the denial reason once per batch', async () => {
-    const { env, credentialWarnings } = setup({ STS: binding(denied), USAGE_WRITER_AUTH: 'sts' });
+    const { env, credentialWarnings } = setup({ STS: binding(denied) });
     await worker.queue(batch([message(), message('queue-2')]), env, context());
     expect(credentialWarnings()).toEqual([
       expect.objectContaining({ reason: 'denied', denied_reason: 'scope_not_allowed' }),
@@ -174,30 +142,28 @@ describe('usage writer credential', () => {
 
   it('retries without writing when STS is unavailable or the binding fails', async () => {
     await expectRetriedWithoutWrite(
-      {
-        STS: binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 })),
-        USAGE_WRITER_AUTH: 'sts',
-      },
+      { STS: binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 })) },
       'writer_token_unavailable'
     );
     await expectRetriedWithoutWrite(
-      {
-        STS: binding(() => Promise.reject(new Error('binding failed'))),
-        USAGE_WRITER_AUTH: 'sts',
-      },
+      { STS: binding(() => Promise.reject(new Error('binding failed'))) },
       'writer_token_unavailable'
     );
   });
 
-  it('retries without writing when sts has no STS binding', async () => {
-    await expectRetriedWithoutWrite({ USAGE_WRITER_AUTH: 'sts' }, 'writer_token_unavailable');
-  });
-
-  it('retries without writing for an unknown mode, never falling back to the secret', async () => {
-    await expectRetriedWithoutWrite(
-      { STS: binding(issued), USAGE_WRITER_AUTH: 'dual' },
-      'writer_auth_misconfigured'
-    );
+  it('retries without writing when the STS binding is missing', async () => {
+    const { env, fetch, processing, credentialWarnings } = setup({});
+    const delivered = message();
+    await worker.queue(batch([delivered]), env, context());
+    expect(delivered.ack).not.toHaveBeenCalled();
+    expect(delivered.retry).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(processing()).toMatchObject([
+      { reason: 'writer_token_unavailable', queue_action: 'retry' },
+    ]);
+    expect(credentialWarnings()).toEqual([
+      expect.objectContaining({ reason: 'sts_binding_missing' }),
+    ]);
   });
 
   it('starts no write when a slow mint spends the launch budget', async () => {
@@ -208,7 +174,7 @@ describe('usage writer credential', () => {
       now += 700_000;
       return issued(request);
     });
-    await expectRetriedWithoutWrite({ STS: slow, USAGE_WRITER_AUTH: 'sts' }, 'invocation_budget');
+    await expectRetriedWithoutWrite({ STS: slow }, 'invocation_budget');
     expect(slow.mintTokens).toHaveBeenCalledOnce();
   });
 });

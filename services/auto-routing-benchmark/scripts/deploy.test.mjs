@@ -31,9 +31,23 @@ import { sqliteD1 } from '../test/sqlite-d1.ts';
 const deployScript = fileURLToPath(new URL('./deploy.mjs', import.meta.url));
 const fixtureUrl = new URL('../test/fixtures/deploy-wrangler.mjs', import.meta.url).href;
 
+function runningFixtureProcesses(directory) {
+  return readdirSync(directory)
+    .filter(name => name.endsWith('.running'))
+    .map(name => Number(name.split('.').at(-2)))
+    .filter(pid => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+}
+
 function packageCopy(t) {
   const root = mkdtempSync(join(tmpdir(), 'benchmark-package-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
   mkdirSync(join(root, 'scripts'));
   cpSync(deployScript, join(root, 'scripts', 'deploy.mjs'));
   cpSync(
@@ -136,8 +150,10 @@ function fixture(t, overrides = {}) {
   t.after(async () => {
     if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await result;
+    const deadline = Date.now() + 2_000;
+    while (runningFixtureProcesses(directory).length > 0 && Date.now() < deadline) await sleep(20);
     db.close();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
   const addChunk = (id, status, slot, leaseUntil) => {
     db.prepare(`INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
@@ -1288,8 +1304,8 @@ test('production manual and automatic benchmark paths alone select the guarded p
     readFileSync(new URL('../../../.github/workflows/deploy-workers.yml', import.meta.url), 'utf8')
   );
   for (const [job, variable] of [
-    ['deploy-manual', 'inputs.worker'],
-    ['deploy-changed', 'matrix.worker'],
+    ['deploy-manual-sts', 'inputs.worker'],
+    ['deploy-changed-sts', 'matrix.worker'],
   ]) {
     const steps = workflow.jobs[job].steps;
     // Every upload sits behind the bundle gate: a skip runs neither the
@@ -1297,24 +1313,18 @@ test('production manual and automatic benchmark paths alone select the guarded p
     const gate = "steps.bundle.outputs.deploy != 'false'";
     const guarded = steps.filter(step => step.name === 'Drain and deploy benchmark');
     assert.equal(guarded.length, 1);
-    assert.equal(
-      guarded[0].if,
-      `${gate} && (${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')`
-    );
+    assert.equal(guarded[0].if, `${gate} && (${variable} == 'services/auto-routing-benchmark')`);
     assert.equal(guarded[0].run, 'pnpm run deploy');
     assert.equal(guarded[0]['working-directory'], `\${{ ${variable} }}`);
-    assert.equal(guarded[0].env.CLOUDFLARE_API_TOKEN, '${{ secrets.CLOUDFLARE_API_TOKEN }}');
+    assert.equal(guarded[0].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
     assert.equal(
       workflow.jobs[job]['timeout-minutes'],
-      `\${{ ${variable} == 'services/cloud-agent-next' && 90 || ${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}`
+      `\${{ ${variable} == 'services/cloud-agent-next' && 90 || ${variable} == 'services/auto-routing-benchmark' && 60 || 25 }}`
     );
     const standard = steps.find(step => step.name === 'Deploy to Cloudflare Workers');
-    assert.equal(
-      standard.if,
-      `${gate} && (${variable} != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')`
-    );
+    assert.equal(standard.if, `${gate} && ${variable} != 'services/auto-routing-benchmark'`);
     assert.match(standard.with.preCommands, /pnpm run predeploy/);
-    assert.match(standard.with.command, /deploy --env/);
+    assert.match(standard.with.command, /deploy/);
   }
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.scripts.deploy, 'node scripts/deploy.mjs');

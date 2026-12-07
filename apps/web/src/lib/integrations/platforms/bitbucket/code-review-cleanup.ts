@@ -5,6 +5,7 @@ import {
   disableBitbucketCodeReviewerForIntegration,
   type CancelledReviewRow,
 } from '@/lib/code-reviews/db/code-reviews';
+import { revokeBitbucketCodeReviewGrants } from './code-review-grant';
 import { deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort } from './code-review-webhooks';
 
 type BitbucketCodeReviewerCleanupWorkspace = {
@@ -43,13 +44,16 @@ export async function cleanupBitbucketCodeReviewerForIntegration(
   });
   await interruptDisabledBitbucketReviews(cancelledReviews);
 
-  if (!input.workspace) return;
-  await deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort({
-    organizationId: input.organizationId,
-    workspace: {
-      integrationId: input.integrationId,
-      workspaceUuid: input.workspace.uuid,
-      workspaceSlug: input.workspace.slug,
-    },
-  });
+  if (input.workspace) {
+    // The webhook delete still acts through the grant, so the grant ends after it.
+    await deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort({
+      organizationId: input.organizationId,
+      workspace: {
+        integrationId: input.integrationId,
+        workspaceUuid: input.workspace.uuid,
+        workspaceSlug: input.workspace.slug,
+      },
+    });
+  }
+  await revokeBitbucketCodeReviewGrants(input.organizationId, input.integrationId);
 }

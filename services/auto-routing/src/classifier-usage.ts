@@ -1,11 +1,10 @@
-import type { MirrorPayload } from '@kilocode/auto-routing-contracts';
+import type { AutoRoutingPreviewRequest, MirrorPayload } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   UsageRecordRequestSchema,
   toUsageRecordWireBody,
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
 import {
@@ -14,6 +13,7 @@ import {
 } from '@kilocode/worker-utils/usage-writer-client';
 import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
+  productionWebInternalAuth,
   resolveWebInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -21,7 +21,7 @@ import { ZodError } from 'zod';
 import type { DecisionScope } from './decision-cache';
 import { readAutoRoutingSecret } from './secrets';
 
-export type ClassifierCallKind = 'sync' | 'background' | 'speculative';
+export type ClassifierCallKind = 'sync' | 'background' | 'speculative' | 'preview';
 
 export type ClassifierUsageIdentity = {
   scope: DecisionScope;
@@ -33,12 +33,12 @@ export type ClassifierUsageIdentity = {
   requestStart: string;
   // The auto model the request named: a platform router or a custom router model ID.
   requestedModel: string;
+  bouncerSpendWatch?: AutoRoutingPreviewRequest['bouncerSpendWatch'];
 };
 
-type ClassifierUsageEnv = Pick<
-  Env,
-  'AUTO_ROUTING_DECISION_CACHE' | 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'
->;
+type ClassifierUsageEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE' | 'KILO_WEB_API_BASE_URL'> & {
+  STS_ENVIRONMENT?: string;
+};
 
 function clean(value: string | null): string | null {
   return value?.replaceAll('\u0000', '') ?? null;
@@ -69,11 +69,13 @@ export async function buildClassifierUsage(
     ])
   );
   const id = deterministicUuidV7(requestStartMilliseconds(identity.requestStart), hash);
+  const cost = Math.round(costUsd * 1_000_000);
+  const spendWatch = identity.bouncerSpendWatch;
   return UsageRecordRequestSchema.parse({
     core: {
       id,
       kilo_user_id: clean(payload.userId),
-      cost: Math.round(costUsd * 1_000_000),
+      cost,
       input_tokens: 0,
       output_tokens: 0,
       cache_write_tokens: 0,
@@ -110,38 +112,46 @@ export async function buildClassifierUsage(
       api_kind: payload.input.apiKind,
       has_tools: false,
       machine_id: clean(payload.machineId),
-      feature: null,
+      feature: clean(payload.feature ?? null),
       session_id: clean(payload.sessionId),
+      parent_session_id: clean(payload.parentSessionId ?? null),
       mode: clean(payload.mode),
       auto_model: clean(identity.requestedModel.toLowerCase()),
       reasoning_setting: null,
       inference_region: null,
-      market_cost: Math.round(costUsd * 1_000_000),
+      market_cost: cost,
       non_inference_cost: null,
       is_free: false,
       system_prompt_kind: null,
     },
     prior_microdollar_usage: 0,
     posthog_distinct_id: null,
+    ...(spendWatch && {
+      bouncer_usage_event: {
+        request_id: spendWatch.requestId,
+        payload: { ...spendWatch, costMicrodollars: cost },
+      },
+    }),
   });
 }
 
 export async function writeClassifierUsage(
-  env: Pick<ClassifierUsageEnv, 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'> &
-    WebInternalAuthEnv,
+  env: Pick<ClassifierUsageEnv, 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'> &
+    Omit<WebInternalAuthEnv, 'STS'> & { STS?: Parameters<typeof readAutoRoutingSecret>[0]['STS'] },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
   try {
-    // `WEB_INTERNAL_AUTH`: the internal secret unless set to `sts`, then a
+    const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
+    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
     // `web:usage.classifier.record` STS token. Without either the DO keeps the event and retries.
     const credential = await resolveWebInternalCredential(
-      env,
+      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_USAGE_RECORD_CLASSIFIER,
-      () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx)
+      () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
+      url
     );
     if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
-    const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
     return await recordLlmUsage(
       usage,
       credential.kind === 'sts'
@@ -176,13 +186,9 @@ export async function recordClassifierUsage(
     }
     return;
   }
-  await withDORetry(
-    () =>
-      env.AUTO_ROUTING_DECISION_CACHE.get(
-        env.AUTO_ROUTING_DECISION_CACHE.idFromName(`${identity.scope}:${identity.conversationKey}`)
-      ),
-    // A new Worker can reach a Durable Object still running the previous version.
-    stub => stub.recordClassifierUsage(toUsageRecordWireBody(usage)),
-    'recordClassifierUsage'
-  );
+  // One application attempt: the DO persists the event before delivery and its alarm owns
+  // retries, so a retryable or overloaded RPC failure propagates instead of replaying this call.
+  await env.AUTO_ROUTING_DECISION_CACHE.get(
+    env.AUTO_ROUTING_DECISION_CACHE.idFromName(`${identity.scope}:${identity.conversationKey}`)
+  ).recordClassifierUsage(toUsageRecordWireBody(usage));
 }

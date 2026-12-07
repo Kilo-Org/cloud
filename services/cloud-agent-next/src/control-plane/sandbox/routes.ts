@@ -1,3 +1,4 @@
+import { AwsScmContainmentError } from '../../scm-broker/aws-policy.js';
 import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
@@ -10,9 +11,11 @@ import {
   controlPlaneCredentialSourceSchema,
   controlPlaneFailureReasonSchema,
   controlPlaneRouteSpecSchema,
+  controlPlaneWorkspaceFailureSubtypeSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
@@ -44,6 +47,7 @@ import {
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -74,6 +78,12 @@ export type RouteRecord = {
   attemptId: string;
   attemptDeadlineAt: number;
   reason: ControlPlaneFailureReason | null;
+  /**
+   * The bounded workspace failure subtype of a failed route. Kept with the
+   * outcome so a recovery path that reads the passive view still sees the
+   * specific cause; cleared by the next attempt.
+   */
+  failureSubtype?: ControlPlaneWorkspaceFailureSubtype;
   billingFailure?: CustomerBillingFailure;
 };
 
@@ -124,6 +134,11 @@ export type RouteContext = {
    */
   applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
+  /**
+   * Starts making a restarted route's new attempt current in its Session DO, replacing
+   * `lostAttemptId`. It returns at once; every handle mint for that attempt waits for it.
+   */
+  announceRestart: (route: RouteRecord, lostAttemptId: string) => void;
 };
 
 type RouteRow = typeof routesTable.$inferSelect;
@@ -134,7 +149,21 @@ function parseRouteState(value: string): RouteState {
   return found;
 }
 
+/**
+ * A stored subtype this version does not recognise is dropped, never thrown:
+ * the failed route still carries its reason, and a value written by a newer
+ * release must not break the read of an older one.
+ */
+function parseFailureSubtype(
+  value: string | null | undefined
+): ControlPlaneWorkspaceFailureSubtype | undefined {
+  if (value === null || value === undefined) return undefined;
+  const parsed = controlPlaneWorkspaceFailureSubtypeSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
+  const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
     spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
@@ -151,6 +180,7 @@ export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
     attemptId: row.attempt_id,
     attemptDeadlineAt: row.attempt_deadline_at ?? 0,
     reason: row.reason === null ? null : controlPlaneFailureReasonSchema.parse(row.reason),
+    ...(failureSubtype === undefined ? {} : { failureSubtype }),
     ...(row.billing_failure == null
       ? {}
       : { billingFailure: readCustomerBillingFailure(row.billing_failure) }),
@@ -169,6 +199,7 @@ function routeToRow(route: RouteRecord): typeof routesTable.$inferInsert {
     attempt_id: route.attemptId,
     attempt_deadline_at: route.attemptDeadlineAt,
     reason: route.reason,
+    failure_subtype: route.failureSubtype ?? null,
     billing_failure:
       route.billingFailure === undefined ? null : JSON.stringify(route.billingFailure),
     updated_at: Date.now(),
@@ -218,6 +249,7 @@ export function routeView(
       state: 'failed',
       attemptId: route.attemptId,
       reason: route.reason ?? 'preparation_timeout',
+      ...(route.failureSubtype === undefined ? {} : { subtype: route.failureSubtype }),
       ...(route.billingFailure === undefined ? {} : { billingFailure: route.billingFailure }),
     };
   }
@@ -324,6 +356,7 @@ export async function failRoute(
     attemptId,
     attemptDeadlineAt: 0,
     reason,
+    ...(subtype === undefined ? {} : { failureSubtype: subtype }),
     ...(billingFailure === undefined ? {} : { billingFailure }),
   };
   writeRoute(ctx.db, route);
@@ -335,6 +368,9 @@ export async function failRoute(
     subtype,
     ...(diagnostic === undefined ? {} : pickGrantDiagnosticFields(diagnostic)),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(spec.sessionId, attemptId, reason, stage);
+  }
   await ctx.notify(spec.sessionId, {
     state: 'failed',
     attemptId,
@@ -396,6 +432,14 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
+  if (
+    error instanceof ScmCapabilityIssueError &&
+    error.githubCapabilityDenialReason !== undefined
+  ) {
+    // GitHub answered and refused the installation token. The attempt fails and
+    // a later attempt may succeed once the organization's access policy changes.
+    return { reason: error.githubCapabilityDenialReason, stage: fallbackStage };
+  }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
       reason: 'network_secret_configuration_invalid',
@@ -416,9 +460,18 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    return { reason: 'repository_access_failed', stage: memberCredentialFailureStage(error) };
+    // A member's bounded denial keeps the member stage; every other member
+    // failure keeps the existing repository-access reason.
+    const deniedReason =
+      error.cause instanceof ScmCapabilityIssueError
+        ? error.cause.githubCapabilityDenialReason
+        : undefined;
+    return {
+      reason: deniedReason ?? 'repository_access_failed',
+      stage: memberCredentialFailureStage(error),
+    };
   }
-  if (error instanceof VercelScmContainmentError) {
+  if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
   }
   return { reason: 'workspace_setup_failed', stage: admissionFailureStage(error, fallbackStage) };
@@ -437,7 +490,9 @@ export async function startAttempt(
   ctx: RouteContext,
   spec: ControlPlaneRouteSpec,
   source: ControlPlaneCredentialSource | null,
-  environment: SessionEnvironmentReference | null
+  environment: SessionEnvironmentReference | null,
+  /** The ready attempt a wrapper restart replaces; its Session DO learns the new one first. */
+  restartOf?: string
 ): Promise<RouteRecord> {
   const attemptId = crypto.randomUUID();
   const attemptSpec: ControlPlaneRouteSpec = { ...spec, attemptId };
@@ -480,6 +535,7 @@ export async function startAttempt(
   );
   for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
     if (await ctx.applyPolicy(issued.grant)) {
+      if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
       ctx.publishGrant(route);
       ctx.sendPrepare(route);
       return route;
@@ -584,7 +640,13 @@ export async function onWrapperConnected(ctx: RouteContext, restarted: boolean):
         attemptId: route.attemptId,
         reason: 'agent_restarted',
       });
-      await startAttempt(ctx, route.spec, route.credentialSource, route.environment);
+      await startAttempt(
+        ctx,
+        route.spec,
+        route.credentialSource,
+        route.environment,
+        route.attemptId
+      );
       continue;
     }
     if (route.state === 'ready') {
@@ -724,16 +786,37 @@ export async function notifyPreparingRoutes(
   }
 }
 
+const GIT_IP_ALLOW_LIST_BLOCKED_EVENT = 'git_ip_allow_list_blocked';
+
+/** One countable event when a clone is refused by the organization's GitHub IP allow list. */
+function logGitHubIpAllowListBlocked(
+  sessionId: string,
+  attemptId: string,
+  reason: ControlPlaneFailureReason,
+  stage: string
+): void {
+  logControlDiagnostic(
+    GIT_IP_ALLOW_LIST_BLOCKED_EVENT,
+    { sessionId, attemptId, reason, stage, subtype: 'git_ip_allow_list_blocked' },
+    'warn'
+  );
+}
+
 export async function onRouteReady(
   ctx: RouteContext,
   sessionId: string,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
-  logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
+  logControlDiagnostic('route_ready', {
+    sessionId,
+    attemptId: route.attemptId,
+    ...(reviewCheckout ?? {}),
+  });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
   if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
@@ -743,19 +826,24 @@ export async function onRouteFailed(
   sessionId: string,
   reason: ControlPlaneFailureReason,
   subtype: ControlPlaneWorkspaceFailureSubtype | undefined,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
-  writeRoute(ctx.db, { ...route, state: 'failed', reason });
+  writeRoute(ctx.db, { ...route, state: 'failed', reason, failureSubtype: subtype });
   logControlDiagnostic('route_failed', {
     sessionId,
     attemptId: route.attemptId,
     reason,
     stage: 'wrapper_reported',
     subtype,
+    ...(reviewCheckout ?? {}),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');
+  }
   await ctx.notify(sessionId, {
     state: 'failed',
     attemptId: route.attemptId,

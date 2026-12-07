@@ -12,8 +12,8 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { callerOf } from './callers';
 import type { KeySetShardResult } from './dos/UtsKeySetDO';
@@ -305,36 +305,32 @@ async function plainResult<Result extends object>(
 }
 
 /**
- * Every signer's and both feed objects' published keys, read in parallel, each call with the
- * shared Durable Object retry under the read's deadline.
+ * Every signer's and both feed objects' published keys, read in parallel, each call under the
+ * read's deadline with the runtime's own retries bounded by it.
  */
 export async function readSignerObjects(
   env: Env,
   config: UtsConfig,
   startedAt: number
 ): Promise<SignerAnswers> {
-  const retry = {
-    ...DEFAULT_DO_RETRY_CONFIG,
-    scope: { deadlineAt: startedAt + SIGNER_READ_DEADLINE_MS },
-  };
+  const deadlineAt = startedAt + SIGNER_READ_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
   const [signers, feeds] = await Promise.all([
     Promise.allSettled(
       Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
-        withDORetry(
-          () => getSignerStub(env, config, signer),
-          stub => plainResult<PublicKeysResult>(() => stub.publicKeys()),
-          'uts.signer.publicKeys',
-          retry
+        withCallScope({ deadlineAt }, () =>
+          plainResult<PublicKeysResult>(() =>
+            getSignerStub(env, config, signer, { retry }).publicKeys()
+          )
         )
       )
     ),
     Promise.allSettled(
       Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
-        withDORetry(
-          () => getFeedStub(env, config, feed),
-          stub => plainResult<FeedPublicKeysResult>(() => stub.publicKeys()),
-          'uts.feed.publicKeys',
-          retry
+        withCallScope({ deadlineAt }, () =>
+          plainResult<FeedPublicKeysResult>(() =>
+            getFeedStub(env, config, feed, { retry }).publicKeys()
+          )
         )
       )
     ),
@@ -414,11 +410,12 @@ export async function readKeySetShard(
   config: UtsConfig,
   shard: number
 ): Promise<SignerKeysRead> {
-  const result = await withDORetry(
-    () => getKeySetShardStub(env, config, shard),
-    stub => plainResult<KeySetShardResult>(() => stub.signerKeys()),
-    'uts.key_set_shard.signerKeys',
-    { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + KEY_SET_SHARD_DEADLINE_MS } }
+  const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
+  const result = await withCallScope({ deadlineAt }, () =>
+    plainResult<KeySetShardResult>(() =>
+      getKeySetShardStub(env, config, shard, { retry }).signerKeys()
+    )
   );
   if (result.status === 'misconfigured') {
     console.error(

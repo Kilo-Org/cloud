@@ -1,19 +1,21 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import {
+  agent_configs,
   kilocode_users,
   organization_memberships,
   organizations,
   platform_access_token_credentials,
   platform_integrations,
+  work_grant_root_retirements,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -27,9 +29,11 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
   GitLabProjectAccessTokenRevocationError,
+  GITLAB_ACCESS_LEVELS,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type * as GitLabService from './gitlab-service';
 import type * as GitLabProjectTokenHandles from './platforms/gitlab/project-token-handles';
+import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forge-grant';
 import type { fetchGitLabCredential as FetchGitLabCredential } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { isPlatformIntegrationSuspended } from './core/health';
 
@@ -39,6 +43,8 @@ const mockCreateProjectAccessToken = jest.fn<typeof GitLabAdapter.createProjectA
 const mockRotateProjectAccessToken = jest.fn<typeof GitLabAdapter.rotateProjectAccessToken>();
 const mockValidateProjectAccessToken = jest.fn<typeof GitLabAdapter.validateProjectAccessToken>();
 const mockRevokeProjectAccessToken = jest.fn<typeof GitLabAdapter.revokeProjectAccessToken>();
+const mockFetchGitLabProjectAccessLevel =
+  jest.fn<typeof GitLabAdapter.fetchGitLabProjectAccessLevel>();
 const mockFetchGitLabCredential = jest.fn<typeof FetchGitLabCredential>();
 const mockResetCodeReviewConfigForOwner =
   jest.fn<(owner: unknown, platform: string) => Promise<void>>();
@@ -51,6 +57,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   rotateProjectAccessToken: mockRotateProjectAccessToken,
   validateProjectAccessToken: mockValidateProjectAccessToken,
   revokeProjectAccessToken: mockRevokeProjectAccessToken,
+  fetchGitLabProjectAccessLevel: mockFetchGitLabProjectAccessLevel,
 }));
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
@@ -59,6 +66,15 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 
 jest.mock('@/lib/integrations/platforms/gitlab/credential-broker-client', () => ({
   fetchGitLabCredential: mockFetchGitLabCredential,
+}));
+
+jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({
+  ...jest.requireActual<typeof ForgeGrantModule>('@/lib/integrations/platforms/gitlab/forge-grant'),
+  gitLabForgeBearer: jest.fn(async () => ({
+    kind: 'token',
+    token: 'grant-proof',
+    actor: { userId: 'fixture-user' },
+  })),
 }));
 
 const KEY_ID = 'gitlab-service-test-key';
@@ -129,7 +145,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValue({
       id: 777,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-created-project-token',
+      token: 'glpat-fixture00',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -142,7 +158,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockRotateProjectAccessToken.mockResolvedValue({
       id: 778,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-rotated-project-token',
+      token: 'glpat-fixture04',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -156,14 +172,12 @@ describe('GitLab encrypted credential persistence', () => {
     mockRevokeProjectAccessToken.mockResolvedValue();
     mockFetchGitLabCredential.mockImplementation(async (_actor, selector) => ({
       status: 'available' as const,
-      token:
-        selector.credential === 'integration'
-          ? 'glpat-primary-token'
-          : 'glpat-created-project-token',
+      token: selector.credential === 'integration' ? 'glpat-primary-token' : 'glpat-fixture00',
       instanceUrl: 'https://gitlab.com',
       glabIsOAuth2: false,
     }));
     mockResetCodeReviewConfigForOwner.mockResolvedValue();
+    mockFetchGitLabProjectAccessLevel.mockResolvedValue(GITLAB_ACCESS_LEVELS.MAINTAINER);
   });
 
   afterEach(async () => {
@@ -173,6 +187,33 @@ describe('GitLab encrypted credential persistence', () => {
     await db.delete(organization_memberships);
     await db.delete(organizations);
     await db.delete(kilocode_users);
+  });
+
+  it('does not provision or fall back to the integration credential when the workflow read is refused', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'gitlab-fixture-pat',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockFetchGitLabCredential.mockClear();
+    mockFetchGitLabCredential.mockResolvedValueOnce({ status: 'reconnect_required' });
+    await expect(
+      getValidGitLabProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockFetchGitLabCredential.mock.calls).toEqual([
+      [
+        { userId: user.id },
+        { credential: 'project-exact', integrationId: integration.id, projectId: '42' },
+      ],
+    ]);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+    expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
   });
 
   it('stores a new personal PAT only in its encrypted row with supplier evidence', async () => {
@@ -310,7 +351,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -326,7 +367,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await expect(
       getOrCreateProjectAccessToken(integrationWithStaleMetadata, 42, { userId: user.id })
-    ).resolves.toBe('glpat-created-project-token');
+    ).resolves.toBe('glpat-fixture00');
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     expect(mockFetchGitLabCredential).not.toHaveBeenCalledWith(
       expect.anything(),
@@ -365,7 +406,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -420,7 +461,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -477,7 +518,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -537,7 +578,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -605,7 +646,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -670,7 +711,7 @@ describe('GitLab encrypted credential persistence', () => {
           ...(integration.metadata as Record<string, unknown>),
           project_tokens: {
             '42': {
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -893,7 +934,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     );
@@ -975,7 +1016,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1043,7 +1084,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const noCredentialRefusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1112,7 +1153,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1197,7 +1238,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const connected = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     );
@@ -1250,7 +1291,7 @@ describe('GitLab encrypted credential persistence', () => {
             },
             '77': {
               token_id: 777,
-              token: 'glpat-second-project-token',
+              token: 'glpat-fixture05',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -1286,7 +1327,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1373,7 +1414,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1443,7 +1484,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://gitlab.com',
       user.id
     ).catch((error: unknown) => error);
@@ -1501,7 +1542,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const inTransactionRefusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1582,7 +1623,7 @@ describe('GitLab encrypted credential persistence', () => {
     await expect(
       connectWithPAT(
         { type: 'user', id: user.id },
-        'glpat-other-instance-token',
+        'glpat-fixture03',
         'https://gitlab.example.com',
         user.id
       )
@@ -1625,7 +1666,7 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
 
-    expect(token).toBe('glpat-created-project-token');
+    expect(token).toBe('glpat-fixture00');
     expect(credential).toEqual(
       expect.objectContaining({
         platform_integration_id: connected.integration.id,
@@ -1656,7 +1697,7 @@ describe('GitLab encrypted credential persistence', () => {
           credentialVersion: 1,
         })
       )
-    ).toBe('glpat-created-project-token');
+    ).toBe('glpat-fixture00');
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
@@ -1675,7 +1716,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 777,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-expiring-project-token',
+      token: 'glpat-fixture01',
       expires_at: '2026-07-14',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -1698,6 +1739,21 @@ describe('GitLab encrypted credential persistence', () => {
       ...(integrationWithProject.metadata as Record<string, unknown>),
     };
     delete scrubbedMetadata.project_tokens;
+    scrubbedMetadata.uts_forge_grant = {
+      grant_id: randomUUID(),
+      subject_user_id: user.id,
+      organization_id: null,
+      provider_account_id: '123',
+      config_id: randomUUID(),
+      config_revision: 1,
+      projects: {
+        '42': {
+          credential_id: initialCredential.id,
+          credential_version: 1,
+          token_digest: createHash('sha256').update('glpat-fixture01').digest('hex'),
+        },
+      },
+    };
     await db
       .update(platform_integrations)
       .set({ metadata: scrubbedMetadata })
@@ -1720,7 +1776,7 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
 
-    expect(token).toBe('glpat-rotated-project-token');
+    expect(token).toBe('glpat-fixture04');
     expect(credential).toEqual(
       expect.objectContaining({
         id: initialCredential.id,
@@ -1746,8 +1802,23 @@ describe('GitLab encrypted credential persistence', () => {
           credentialVersion: 2,
         })
       )
-    ).toBe('glpat-rotated-project-token');
+    ).toBe('glpat-fixture04');
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
+    // The grant binding moves with the rotation in the same transaction, or the broker would
+    // keep refusing the new credential version and digest.
+    expect(
+      (updatedIntegration.metadata as Record<string, Record<string, unknown>>).uts_forge_grant
+    ).toEqual(
+      expect.objectContaining({
+        projects: {
+          '42': {
+            credential_id: credential.id,
+            credential_version: 2,
+            token_digest: createHash('sha256').update('glpat-fixture04').digest('hex'),
+          },
+        },
+      })
+    );
   });
 
   it('deletes only the invalid project credential before replacement', async () => {
@@ -1837,7 +1908,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 888,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-rotated-project-token',
+      token: 'glpat-fixture04',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -1849,7 +1920,7 @@ describe('GitLab encrypted credential persistence', () => {
     });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-rotated-project-token'
+      'glpat-fixture04'
     );
 
     const credentials = await db
@@ -1902,7 +1973,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockValidateProjectAccessToken.mockResolvedValue(validation);
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-created-project-token'
+      'glpat-fixture00'
     );
 
     const credentials = await db
@@ -1943,7 +2014,7 @@ describe('GitLab encrypted credential persistence', () => {
       .mockResolvedValueOnce({ status: 'valid' });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-created-project-token'
+      'glpat-fixture00'
     );
 
     expect(mockValidateProjectAccessToken).toHaveBeenCalledTimes(2);
@@ -2052,7 +2123,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -2252,6 +2323,71 @@ describe('GitLab encrypted credential persistence', () => {
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
+  it('revokes the minted token and keeps the credential a concurrent writer stored during creation', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockCreateProjectAccessToken.mockImplementationOnce(async () => {
+      await db.insert(platform_access_token_credentials).values({
+        platform_integration_id: integration.id,
+        token_encrypted: 'encrypted.concurrent-token',
+        provider_credential_type: 'project_access_token',
+        provider_resource_id: '42',
+        provider_base_url: 'https://gitlab.com',
+        provider_metadata: {
+          providerCredentialId: '999',
+          expiresOn: '2027-07-13',
+          authorizedAccountId: '123',
+        },
+        provider_scopes: ['api', 'self_rotate'],
+        credential_version: 1,
+      });
+      return {
+        id: 777,
+        name: 'Kilo Code Review Bot',
+        token: 'glpat-orphaned-token',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toThrow('GitLab project access token was replaced concurrently');
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      777,
+      'https://gitlab.com'
+    );
+    const credentials = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.provider_resource_id, '42'));
+    expect(credentials).toEqual([
+      expect.objectContaining({
+        token_encrypted: 'encrypted.concurrent-token',
+        credential_version: 1,
+      }),
+    ]);
+  });
+
   it('requires a connected account before serving a project credential', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
@@ -2301,7 +2437,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockRevokeProjectAccessToken.mockClear();
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-created-project-token'
+      'glpat-fixture00'
     );
 
     const [credential] = await db
@@ -2347,7 +2483,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 888,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-expiring-project-token',
+      token: 'glpat-fixture01',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -2359,7 +2495,7 @@ describe('GitLab encrypted credential persistence', () => {
     });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-expiring-project-token'
+      'glpat-fixture01'
     );
 
     const credentials = await db
@@ -2509,7 +2645,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 889,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-expiring-project-token',
+      token: 'glpat-fixture01',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -2521,7 +2657,7 @@ describe('GitLab encrypted credential persistence', () => {
     });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-expiring-project-token'
+      'glpat-fixture01'
     );
 
     const [replaced] = await db
@@ -3007,7 +3143,7 @@ describe('GitLab encrypted credential persistence', () => {
           ...(integration.metadata as Record<string, unknown>),
           project_tokens: {
             '42': {
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -3081,7 +3217,7 @@ describe('GitLab encrypted credential persistence', () => {
           ...(integration.metadata as Record<string, unknown>),
           project_tokens: {
             '43': {
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -3457,7 +3593,7 @@ describe('GitLab encrypted credential persistence', () => {
     expect(credential.authorized_by_user_id).toBe(user.id);
   });
 
-  it('clears the suspension markers when a PAT reconnect reactivates the row', async () => {
+  it('clears the suspension markers and old workflow grant on a PAT reconnect', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user', id: user.id } as const;
     const initial = await connectWithPAT(
@@ -3471,6 +3607,7 @@ describe('GitLab encrypted credential persistence', () => {
       .set({
         suspended_at: new Date().toISOString(),
         suspended_by: 'suspension-writer',
+        metadata: sql`${platform_integrations.metadata} || '{"uts_forge_grant":{"grant_id":"238a9b15-98de-4725-8f31-ce816725e00f"}}'::jsonb`,
       })
       .where(eq(platform_integrations.id, initial.integration.id));
 
@@ -3490,6 +3627,7 @@ describe('GitLab encrypted credential persistence', () => {
     expect(integration.suspended_at).toBeNull();
     expect(integration.suspended_by).toBeNull();
     expect(isPlatformIntegrationSuspended(integration)).toBe(false);
+    expect(integration.metadata).not.toHaveProperty('uts_forge_grant');
   });
 
   it('discards the previous instance cache when the repository list cannot be loaded', async () => {
@@ -4084,7 +4222,7 @@ describe('GitLab encrypted credential persistence', () => {
     expect(credential.credential_version).toBe(2);
   });
 
-  it('revokes a legacy project token id when the connected account changes', async () => {
+  it('revokes a legacy project token and fences unattended consent when the connected account changes', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
       { type: 'user', id: user.id },
@@ -4092,6 +4230,21 @@ describe('GitLab encrypted credential persistence', () => {
       'https://gitlab.com',
       user.id
     );
+    const root = `review-installation:${connected.integration.id}`;
+    const grant = randomUUID();
+    const [config] = await db
+      .insert(agent_configs)
+      .values({
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        owned_by_user_id: user.id,
+        created_by: user.id,
+        runtime_state: {
+          uts_work_grants: { [root]: grant },
+          uts_work_grant_integrations: { [root]: connected.integration.id },
+        },
+      })
+      .returning();
     const [integration] = await db
       .select()
       .from(platform_integrations)
@@ -4138,6 +4291,19 @@ describe('GitLab encrypted credential persistence', () => {
       undefined
     );
     expect(updated.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    const [fenced] = await db
+      .select({ state: agent_configs.runtime_state })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, config.id));
+    const [retired] = await db
+      .select()
+      .from(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grant));
+    expect(retired).toMatchObject({ grant_id: grant, target: root });
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grant));
+    expect(fenced?.state?.uts_work_grants).toEqual({});
   });
 
   it('keeps a legacy project token entry when the account change cannot revoke it', async () => {

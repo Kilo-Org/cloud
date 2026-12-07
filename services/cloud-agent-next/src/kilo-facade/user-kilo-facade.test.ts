@@ -44,6 +44,7 @@ import type { KiloSdkStoredMessage } from '../session-ingest-binding';
 import type { Env } from '../types';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import {
+  GLOBAL_NATIVE_REFRESH_INTERVAL_MS,
   handleKiloFacadeRequest,
   publicCloudAgentDirectory,
   UserKiloFacade,
@@ -818,8 +819,9 @@ describe('handleKiloFacadeRequest', () => {
 
   it('opens the system event feed for an owned root without waking the runtime', async () => {
     const env = envStub();
+    const ctx = { waitUntil: vi.fn() };
     const systemFeed = vi.fn(
-      () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
+      async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
     );
 
     const response = await handleKiloFacadeRequest({
@@ -827,6 +829,7 @@ describe('handleKiloFacadeRequest', () => {
         `http://worker.test/kilo/cloud-agent/event?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
       ),
       env,
+      ctx,
       userId: 'usr_1',
       deps: {
         resolveRootSessionForKiloSession: vi.fn(async () => ({
@@ -840,6 +843,7 @@ describe('handleKiloFacadeRequest', () => {
     expect(response.headers.get('content-type')).toContain('text/event-stream');
     expect(systemFeed).toHaveBeenCalledWith({
       env,
+      ctx,
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       kiloSessionId,
@@ -2763,7 +2767,7 @@ describe('hosted global native events', () => {
     }
   });
 
-  it('discovers a root added after global connection on the next heartbeat', async () => {
+  it('discovers a root added after global connection on the next root refresh', async () => {
     vi.useFakeTimers();
     const fixture = globalFixture([]);
     fixture.listCloudAgentRootSessions.mockResolvedValue(rootPage([]));
@@ -2773,7 +2777,11 @@ describe('hosted global native events', () => {
       await expectGlobalConnected(reader);
       expect(fixture.openNativeTail).not.toHaveBeenCalled();
       fixture.listCloudAgentRootSessions.mockResolvedValue(rootPage([rootSummary()]));
+      // The 10 s heartbeat keeps the connection alive but does not re-list.
       await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
+      expect(fixture.openNativeTail).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(GLOBAL_NATIVE_REFRESH_INTERVAL_MS - 10_000);
       await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
       expect(fixture.openNativeTail.mock.calls.map(([params]) => params.kiloSessionId)).toEqual([
         kiloSessionId,
@@ -2784,7 +2792,7 @@ describe('hosted global native events', () => {
     }
   });
 
-  it('closes a root tail removed from the owned list and stops its delivery', async () => {
+  it('closes a root tail removed from the owned list on the next root refresh', async () => {
     vi.useFakeTimers();
     const fixture = globalFixture([rootSummary()]);
     const reader = globalReader(fixture.facade, fixture.openNativeTail);
@@ -2795,6 +2803,9 @@ describe('hosted global native events', () => {
       expect(entries).toHaveLength(1);
       fixture.listCloudAgentRootSessions.mockResolvedValue(rootPage([]));
       await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
+      expect(entries.every(entry => entry.closed)).toBe(false);
+      await vi.advanceTimersByTimeAsync(GLOBAL_NATIVE_REFRESH_INTERVAL_MS - 10_000);
       await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
       expect(entries.every(entry => entry.closed)).toBe(true);
       await reader.cancel();

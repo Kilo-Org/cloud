@@ -37,6 +37,8 @@ export async function createSessionCallerForUser(
   opts?: {
     webSessionId?: string;
     webSessionPepper?: string | null;
+    browserSessionFamily?: 'uts';
+    interactiveUtsBrowser?: true;
     headers?: Record<string, string>;
   }
 ) {
@@ -46,11 +48,42 @@ export async function createSessionCallerForUser(
   }
   return createCaller({
     user,
-    credential: 'session',
+    // A UTS browser session authenticates as `uts_session`, not `session`.
+    credential: opts?.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
+    ...(opts?.browserSessionFamily === 'uts' && {
+      browserSessionFamily: 'uts' as const,
+      scopedUtsBrowserSession: true as const,
+    }),
+    ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
     headersList: new Headers(opts?.headers),
+  });
+}
+
+/** Test-only caller for the mobile app's UTS access-token bearer. */
+export async function createUtsBearerCallerForUser(
+  userId: string,
+  opts?: { headers?: Record<string, string>; userBearerClientId?: string }
+) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createCaller({
+    user,
+    credential: 'human_bearer',
+    authViaToken: true,
+    userBearerFamily: 'uts' as const,
+    ...(opts?.userBearerClientId !== undefined && {
+      userBearerClientId: opts.userBearerClientId,
+    }),
+    headersList: new Headers(
+      opts?.headers ?? {
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      }
+    ),
   });
 }
 

@@ -14,6 +14,7 @@ export const wiringSuites = [
   'scripts/typecheck-ci.test.mjs',
   'scripts/deploy-bundle.test.mjs',
   'scripts/deployment-workflows.test.mjs',
+  'scripts/preserve-kiloclaw-image.test.mjs',
   'scripts/vercel-live-commit.test.mjs',
   'scripts/vercel-app-decision.test.mjs',
   'scripts/workflow-fingerprint.test.mjs',
@@ -27,7 +28,10 @@ export const wiringSuites = [
   'scripts/inherit-secret-bindings.test.mjs',
   'scripts/r2-temp-credentials.test.mjs',
   'scripts/sts-bundle-action.test.mjs',
-  'scripts/cloud-agent-e2e-workflow.test.mjs',
+  'scripts/sts-db-lease-action.test.mjs',
+  'scripts/prod-operator-runner.test.mjs',
+  'scripts/sts-github-app-token.test.mjs',
+  'scripts/vercel-oidc-token-action.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
 ];
 

@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const path = process.env.BENCHMARK_DEPLOY_FIXTURE_DB;
 if (!path) throw new Error('The deployment fixture requires an isolated SQLite path');
+// The deploy script kills its children by signal, and a killed process cannot clean up.
+// Announce liveness so the test can wait for this process, and leave with the parent that
+// spawned it instead of writing into a fixture directory the test is deleting.
+const marker = `${path}.${process.pid}.running`;
+writeFileSync(marker, '');
+process.on('exit', () => rmSync(marker, { force: true }));
+const parent = process.ppid;
+setInterval(() => {
+  if (process.ppid !== parent) process.exit(0);
+}, 20).unref();
 const db = new DatabaseSync(path);
 db.exec('PRAGMA busy_timeout = 5000');
 const args = process.argv.slice(2);

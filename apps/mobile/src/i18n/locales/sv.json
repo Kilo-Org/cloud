@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Välkommen",
-    "retrySignIn": "Försök att logga in igen",
     "logo": "Kilos logotyp",
-    "continuingSignIn": "Inloggningen fortsätter.",
-    "signInCode": "Din inloggningskod:",
-    "signInCodeAccessibility": "Inloggningskod: {{code}}",
     "openSignInPageInBrowser": "Öppna inloggningssidan i webbläsaren",
-    "copySignInLink": "Kopiera inloggningslänken",
-    "cancelSignIn": "Avbryt inloggning",
-    "startingSignIn": "Startar inloggning…",
     "organizationUsesSso": "Din organisation använder enkel inloggning (SSO).",
     "continueWithSso": "Fortsätt med SSO",
     "useDifferentEmail": "Använd en annan e-postadress",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Din inloggningskod har upphört att gälla. Försök igen.",
     "accessDenied": "Åtkomst nekades.",
     "codeSent": "Kod skickad",
-    "accountCreated": "Konto skapat. Välkommen till Kilo.",
     "pleaseEnterEmail": "Ange din e-postadress.",
     "signInCodeField": "Inloggningskod",
     "or": "eller"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installera Kilos GitHub-app för att automatiskt synkronisera Dependabot-varningar och hantera säkerhetsfynd i dina kodarkiv.",
-      "connectOwnerOnly": "Be en organisationsägare eller administratör att ansluta {{platform}}.",
       "connectTitle": "Anslut GitHub för att komma igång",
       "couldNotLoad": "Kunde inte läsa in Säkerhetsagenten",
       "installApp": "Installera GitHub-appen",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Din enhet kan inte verifieras. Välj ”$t(login.moreSignInOptions)” för att logga in på en annan enhet eller via webben.",
     "default": "Något gick fel. Försök igen.",
     "retryableAdmission": "Det gick inte att verifiera den här enheten. Försök igen.",
-    "startSignInFailed": "Kunde inte starta inloggningen. Försök igen.",
     "couldNotOpenBrowser": "Kunde inte öppna webbläsaren. Försök igen.",
     "signInTimedOut": "Inloggningen tog för lång tid. Försök igen.",
-    "networkError": "Nätverksfel. Försök igen.",
-    "accessDeniedByUser": "Användaren nekade åtkomst.",
-    "codeExpired": "Koden har gått ut.",
     "tooManySignInAttempts": "För många inloggningsförsök. Vänta ett tag och försök igen."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Skannar varje indata med Enkrypt AI, inklusive verktygsresultat. När Enkrypt AI inte är tillgängligt skickas begäranden utan skanning i stället för att avvisas.",
     "outputTitle": "Skyddsräcken för utdata",
     "outputDescription": "Skannar svar med Enkrypt AI innan medlemmar får dem. Avstängt om du inte aktiverar det.",
-    "outputUnavailable": "Kilo har inte slagit på skanning av utdata för den här organisationen, så svar kontrolleras inte och det finns inget att ställa in här. Kontakta {{supportEmail}} för att begära det.",
     "detectorsHint": "Blockera avvisar en flaggad begäran. Endast logga registrerar den utan att fördröja begäran.",
     "detectorsHintOutput": "Blockera underkänner ett flaggat svar. Endast logga registrerar det utan att fördröja svaret.",
     "choiceLog": "Endast logga",

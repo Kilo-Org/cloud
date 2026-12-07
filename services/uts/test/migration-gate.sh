@@ -9,11 +9,27 @@ policy="$operator_home/$policy_suffix"
 checkout_policy="$checkout_home/$policy_suffix"
 name="uts-migration-gate-${fixture##*.}"
 local_name="$name-local"
-image=postgres:17.12
+if [[ -n "${UTS_PG_IMAGE:-}" ]]; then
+  image="$UTS_PG_IMAGE"
+elif [[ -n "${UTS_PG_CONTAINER:-}" ]]; then
+  image=$(docker container inspect --format '{{.Config.Image}}' "$UTS_PG_CONTAINER")
+elif docker image inspect postgres:17.12 >/dev/null 2>&1; then
+  image=postgres:17.12
+else
+  pinned_image=$(awk '/^pinned_image=/{gsub(/^pinned_image="|"/, ""); print; exit}' scripts/local-db.sh)
+  if [[ -n "$pinned_image" ]] && docker image inspect "$pinned_image" >/dev/null 2>&1; then
+    image="$pinned_image"
+  else
+    image=postgres:17.12
+  fi
+fi
 project=abcdefghijklmnopqrst
 other_project=tsrqponmlkjihgfedcba
 host="db.$project.supabase.co"
 other_host="db.$other_project.supabase.co"
+pooler=aws-0-eu-central-1.pooler.supabase.com
+other_pooler=aws-1-eu-west-1.pooler.supabase.com
+pooler_user="postgres.$project"
 password=$(openssl rand -hex 24)
 
 cleanup() {
@@ -27,7 +43,7 @@ mkdir -m 700 "$operator_home" "$operator_home/.config" "${policy%/*}" \
   "$checkout_home/.config" "${checkout_policy%/*}"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$host" \
-  -addext "subjectAltName=DNS:$host" -keyout "$fixture/server.key" \
+  -addext "subjectAltName=DNS:$host,DNS:$pooler,DNS:$other_pooler" -keyout "$fixture/server.key" \
   -out "$fixture/server.crt" 2>/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Unrelated test CA' \
   -keyout "$fixture/unrelated.key" -out "$fixture/unrelated.crt" 2>/dev/null
@@ -43,7 +59,7 @@ docker run --detach --pull never --network "$name" --name "$name" \
 fixture_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
 # Give the verified launcher a disposable OS-account home and local DNS mapping only in its
 # mount namespace; never change the runner's real policy, accounts, or name resolution.
-printf '%s %s %s\n' "$fixture_ip" "$host" "$other_host" >"$fixture/hosts"
+printf '%s %s %s %s %s\n' "$fixture_ip" "$host" "$other_host" "$pooler" "$other_pooler" >"$fixture/hosts"
 printf '%s\n' 'hosts: files' 'passwd: files' >"$fixture/nsswitch.conf"
 fixture_uid=$(id -u)
 fixture_gid=$(id -g)
@@ -62,7 +78,8 @@ done
 write_target() {
   local digest
   digest=$(sha256sum "$2")
-  printf '{"projectRef":"%s","caSha256":"%s"}\n' "$1" "${digest%% *}" >"$3"
+  jq -cn --arg ref "$1" --arg ca "${digest%% *}" --arg pooler "${4-}" \
+    '{projectRef: $ref, caSha256: $ca} + if $pooler == "" then {} else {poolerHost: $pooler} end' >"$3"
   chmod 600 "$3"
 }
 write_target "$project" "$fixture/server.crt" "$checkout_policy"
@@ -74,7 +91,7 @@ run_gate() {
     "${fixture_home:-$operator_home}" >"$fixture/passwd"
   HOME="$checkout_home" XDG_CONFIG_HOME="$checkout_home/.config" \
     UTS_MIGRATION_TARGET_FILE="$checkout_policy" \
-    UTS_MIGRATION_DATABASE_URL="postgres://postgres:$password@$endpoint/postgres?sslmode=verify-full&sslrootcert=$ca" \
+    UTS_MIGRATION_DATABASE_URL="postgres://${fixture_user:-postgres}:$password@$endpoint/postgres?sslmode=verify-full&sslrootcert=$ca" \
     sudo --preserve-env=HOME,XDG_CONFIG_HOME,UTS_MIGRATION_TARGET_FILE,UTS_MIGRATION_DATABASE_URL \
     unshare --mount --propagation private /bin/sh -eu -c '
       mount --bind "$1/hosts" /etc/hosts
@@ -102,12 +119,19 @@ refuses() {
   printf 'PASS %s\n' "$label"
 }
 
-LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2 >"$fixture/names"
+{
+  LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2
+  jq -r '.entries[1:][] | "drizzle/\(.tag).sql"' drizzle/meta/_journal.json
+} >"$fixture/names"
 expected=$(paste -sd, "$fixture/names")
 sed 's/^/pending /' "$fixture/names" >"$fixture/pending"
 sed 's/^/applied /' "$fixture/names" >"$fixture/applied"
 while IFS= read -r migration; do
-  digest=$(sha256sum "migrations/$migration")
+  if [[ $migration == drizzle/* ]]; then
+    digest=$(sha256sum "$migration")
+  else
+    digest=$(sha256sum "migrations/$migration")
+  fi
   printf '%s|%s\n' "$migration" "${digest%% *}"
 done <"$fixture/names" >"$fixture/expected-ledger"
 awk -F'|' '{ print "applied " $1 " " $2 }' "$fixture/expected-ledger" >"$fixture/status-applied"
@@ -194,20 +218,151 @@ query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "
 diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 echo 'PASS launcher dry run leaves the existing ledger unchanged'
 
-gate "--expect=$suffix" --apply >"$fixture/stdout"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner GRANT EXECUTE ON FUNCTIONS TO uts_app' >/dev/null
+refuses 'global owner function defaults drift before the legacy suffix' \
+  'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+  gate "--expect=$suffix" --apply
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE EXECUTE ON FUNCTIONS FROM uts_app' >/dev/null
+echo 'PASS drifted global function defaults stop the whole pending legacy suffix'
+
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner GRANT SELECT ON TABLES TO uts_app' >/dev/null
+refuses 'global owner table defaults drift before the legacy suffix' \
+  'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+  gate "--expect=$suffix" --apply
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE SELECT ON TABLES FROM uts_app' >/dev/null
+
+for schema in uts uts_read; do
+  query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema GRANT EXECUTE ON FUNCTIONS TO uts_app" >/dev/null
+  refuses "$schema owner function defaults drift before the legacy suffix" \
+    'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+    gate "--expect=$suffix" --apply
+  query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+  diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+  query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema REVOKE EXECUTE ON FUNCTIONS FROM uts_app" >/dev/null
+done
+echo 'PASS drifted per-schema function defaults stop the whole pending legacy suffix'
+
+# An apply bound to a window and to the freshness of main: refused with the ledger unchanged when
+# the lock stays held past the deadline, when the deadline has passed, when a file it would apply
+# changed on main, or when main inserted a migration before one of them. A newer migration on main
+# is allowed and waits for its own run.
+utc_in() {
+  date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
+}
+prefix_ledger_unchanged() {
+  query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+  diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+}
+# The launcher takes several seconds to start under the fixture's namespace, so the holder keeps
+# the lock well past a deadline that is itself past that start-up time.
+docker exec "$name" psql -XAtq -U postgres -d postgres \
+  -c 'SELECT pg_advisory_lock(7420310551), pg_sleep(40)' >/dev/null &
+holder=$!
+for ((attempt = 0; attempt < 50; attempt++)); do
+  [[ $(query "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted") == 1 ]] && break
+  sleep 0.1
+done
+((attempt < 50))
+refuses 'migration lock held past the deadline' \
+  'The migration lock was not free before the deadline; nothing was applied.' /dev/null \
+  gate "--expect=$suffix" --apply "--deadline=$(utc_in 20)"
+wait "$holder"
+prefix_ledger_unchanged
+refuses 'deadline passed before the write' 'The migration window has ended; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--deadline=$(utc_in -1)"
+prefix_ledger_unchanged
+git init -q --bare "$fixture/main.git"
+git rev-parse --path-format=absolute --git-path objects >"$fixture/main.git/objects/info/alternates"
+migrations_dir=services/uts/migrations
+first_pending=$(head -n 1 "$fixture/suffix-names")
+# A pending file whose bytes main replaced is refused, with the ledger unchanged.
+changed_blob=$(printf '%s\n' '-- changed while pending' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/changed-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/changed-index" git update-index --cacheinfo 100644,"$changed_blob","$migrations_dir/$first_pending"
+changed=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m changed \
+  "$(GIT_INDEX_FILE="$fixture/changed-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$changed"
+refuses 'main changed a pending migration' \
+  'main has changed the migrations since this commit; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
+prefix_ledger_unchanged
+# A migration main inserted before one this run applies would have to run first: refused.
+inserted_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/inserted-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/inserted-index" git update-index --add --cacheinfo 100644,"$inserted_blob","$migrations_dir/0037_inserted.sql"
+inserted=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m inserted \
+  "$(GIT_INDEX_FILE="$fixture/inserted-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$inserted"
+refuses 'main inserted a migration before this run applies' \
+  'main has changed the migrations since this commit; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
+prefix_ledger_unchanged
+refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
+echo 'PASS a bounded apply is refused with the ledger unchanged'
+
+# A Drizzle migration appended to main waits for its own run.
+drizzle_dir=services/uts/drizzle
+journal="$drizzle_dir/meta/_journal.json"
+printf -v late_tag '%04d_late' "$(jq '.entries | length' drizzle/meta/_journal.json)"
+late_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+late_journal=$(jq --arg tag "$late_tag" '
+  .entries += [(.entries[-1] | .idx += 1 | .when += 1 | .tag = $tag)]
+' drizzle/meta/_journal.json | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/late-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/late-index" git update-index --add --cacheinfo 100644,"$late_blob","$drizzle_dir/$late_tag.sql"
+GIT_INDEX_FILE="$fixture/late-index" git update-index --cacheinfo 100644,"$late_journal","$journal"
+late=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m late \
+  "$(GIT_INDEX_FILE="$fixture/late-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$late"
+gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" \
+  >"$fixture/stdout"
 diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"
 query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
 diff -u "$fixture/expected-ledger" "$fixture/ledger"
 gate --status >"$fixture/stdout"
 diff -u "$fixture/status-applied" "$fixture/stdout"
-echo 'PASS launcher exact suffix apply and TLS ledger readback'
+echo 'PASS launcher applies the exact suffix when main appends a later Drizzle migration'
 
 refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
 gate --expect= --apply >"$fixture/stdout"
 diff -u /dev/null "$fixture/stdout"
 echo 'PASS explicit empty pending list is a no-op'
 
-UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 bash scripts/local-db.sh up >/dev/null
+# The provider's session pooler: the pinned pooler host on port 5432 as postgres.<projectRef>.
+query "CREATE ROLE \"$pooler_user\" LOGIN SUPERUSER PASSWORD '$password'" >/dev/null
+write_target "$project" "$fixture/server.crt" "$policy" "$pooler"
+pooled() {
+  fixture_user=$pooler_user run_gate "$pooler:5432" "$fixture/server.crt" "$@"
+}
+pooled --status >"$fixture/stdout"
+diff -u "$fixture/status-applied" "$fixture/stdout"
+pooled --expect= >"$fixture/stdout"
+diff -u /dev/null "$fixture/stdout"
+pooled --expect= --apply >"$fixture/stdout"
+diff -u /dev/null "$fixture/stdout"
+echo 'PASS session pooler login reads the ledger and applies through the pinned pooler host'
+fixture_user=$pooler_user refuses 'transaction pooler port' "$policy_error" /dev/null \
+  run_gate "$pooler:6543" "$fixture/server.crt" --status
+fixture_user=$pooler_user refuses 'pooler without an explicit port' "$policy_error" /dev/null \
+  run_gate "$pooler" "$fixture/server.crt" --status
+fixture_user=$pooler_user refuses 'another pooler host' "$policy_error" /dev/null \
+  run_gate "$other_pooler:5432" "$fixture/server.crt" --status
+refuses 'plain postgres on the pooler' "$policy_error" /dev/null \
+  run_gate "$pooler:5432" "$fixture/server.crt" --status
+fixture_user=$pooler_user refuses 'pooler login on the direct host' "$policy_error" /dev/null \
+  gate --status
+write_target "$project" "$fixture/server.crt" "$policy"
+fixture_user=$pooler_user refuses 'pooler without a pinned pooler host' "$policy_error" /dev/null \
+  run_gate "$pooler:5432" "$fixture/server.crt" --status
+
+UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 UTS_PG_IMAGE="$image" bash scripts/local-db.sh up >/dev/null
 local_address=$(docker port "$local_name" 5432/tcp)
 [[ $local_address == 127.0.0.1:* ]]
 local_cli() {

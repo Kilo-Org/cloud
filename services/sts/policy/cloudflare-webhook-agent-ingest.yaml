@@ -1,18 +1,20 @@
 # The cloudflare-webhook-agent-ingest Worker (services/webhook-agent-ingest/wrangler.jsonc).
-# Production only: the config has no staging block, and its `dev` block binds no STS. Its three
-# runtime reads (src/secrets.ts WebhookSecretName), each resolved from /shared. Reads stay on the
-# Secrets Store until the Worker's SECRETS_SOURCE is `sts`.
+# Production authenticates its control API with a scoped STS token (#13809), so the Worker reads
+# only CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET. INTERNAL_API_SECRET stays only as the local
+# development Secrets Store binding. The local dev worker uses the separate loopback broker.
 workload: cloudflare-webhook-agent-ingest
 environments:
   - production
 identity:
   kind: worker-binding
 secrets:
-  - INTERNAL_API_SECRET
   - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
 audiences:
+  - cloud-agent-next
   - uts
 scopes:
+  - cloud-agent-next:session.prepare
+  - cloud-agent-next:balance.bypass
   - uts:token-exchange
   - uts:work-grant.revoke

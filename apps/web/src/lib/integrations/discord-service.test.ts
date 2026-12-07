@@ -11,6 +11,9 @@ const mockUpdateReturning = jest.fn();
 const mockInsertValues = jest.fn();
 const mockInsertReturning = jest.fn();
 const mockDeleteWhere = jest.fn();
+/** The bot-grant retirement every removal path runs inside the same transaction. */
+const mockBotGrantUpdateWhere = jest.fn();
+const mockTxDeleteReturning = jest.fn();
 /** The unlocked delete chain, used by `removeDbRowOnly`. */
 const mockDbDeleteWhere = jest.fn((_condition?: unknown) => ({ returning: mockDbDeleteReturning }));
 const mockDbDeleteReturning = jest.fn();
@@ -105,6 +108,7 @@ import {
   probeBotInGuild,
   releasePreviousDiscordGuild,
   removeBotFromGuild,
+  removeDbRowOnly,
   removeDiscordReaction,
   testConnection,
   uninstallApp,
@@ -186,6 +190,21 @@ function statementText(statement: unknown): string {
       return Array.isArray(value) ? value.join('') : String(value ?? '');
     })
     .join('');
+}
+
+/**
+ * Asserts the removal retired exactly the bot grants of the integration rows it
+ * deleted, so a reconnect cannot keep inference under a removed link.
+ */
+function expectRetiredIntegrationIds(...ids: string[]) {
+  expect(mockBotGrantUpdateWhere).toHaveBeenCalledTimes(1);
+  const rendered = new PgDialect().sqlToQuery(mockBotGrantUpdateWhere.mock.calls[0]?.[0] as SQL);
+  expect(rendered.sql).toContain('"platform_integration_id" in');
+  expect(rendered.sql).toContain('"revoked_at" is null');
+  for (const id of ids) {
+    expect(rendered.params).toContain(id);
+  }
+  expect(rendered.params).not.toContain('other-integration');
 }
 
 function buildDiscordIntegration(overrides: Record<string, unknown> = {}) {
@@ -769,10 +788,13 @@ describe('discord-service uninstall', () => {
     mockTxReadLimit.mockReset();
     mockTxGuardLimit.mockReset();
     mockDeleteWhere.mockReset();
+    mockBotGrantUpdateWhere.mockReset();
+    mockTxDeleteReturning.mockReset();
     mockTxExecute.mockReset();
     mockTxExecute.mockResolvedValue([]);
     mockTransaction.mockReset();
     mockTxGuardLimit.mockResolvedValue([]);
+    mockTxDeleteReturning.mockResolvedValue([{ id: 'integration-1' }]);
     lockState.depth = 0;
     mockTransaction.mockImplementation(async (operation: (tx: unknown) => Promise<unknown>) => {
       lockState.depth += 1;
@@ -780,7 +802,13 @@ describe('discord-service uninstall', () => {
         return await operation({
           execute: mockTxExecute,
           select: mockTxSelect,
-          delete: () => ({ where: mockDeleteWhere }),
+          delete: () => ({
+            where: (condition: unknown) => {
+              mockDeleteWhere(condition);
+              return { returning: mockTxDeleteReturning };
+            },
+          }),
+          update: () => ({ set: () => ({ where: mockBotGrantUpdateWhere }) }),
         });
       } finally {
         lockState.depth -= 1;
@@ -813,6 +841,7 @@ describe('discord-service uninstall', () => {
       expect(timeoutSpy).toHaveBeenCalledWith(DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
       expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
       expect(deleteDepths).toEqual([1]);
+      expectRetiredIntegrationIds('integration-1');
       expect(mockCaptureException).not.toHaveBeenCalled();
     }
   );
@@ -827,6 +856,7 @@ describe('discord-service uninstall', () => {
       message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
     expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
   });
 
   it('keeps the association and records the removal reason on a 401 answer', async () => {
@@ -959,6 +989,7 @@ describe('discord-service uninstall', () => {
     const rendered = new PgDialect().sqlToQuery(mockDeleteWhere.mock.calls[0][0] as SQL);
     expect(rendered.params).toContain(movedGuildId);
     expect(rendered.params).not.toContain(guildId);
+    expectRetiredIntegrationIds('integration-1');
 
     // The second section names the server the row recorded, not the one the
     // pre-read saw.
@@ -1111,6 +1142,7 @@ describe('discord-service guild row discard', () => {
   beforeEach(() => {
     jest.restoreAllMocks();
     mockDeleteWhere.mockReset();
+    mockBotGrantUpdateWhere.mockReset();
     mockTxExecute.mockReset();
     mockTxExecute.mockResolvedValue([]);
     mockTransaction.mockReset();
@@ -1128,6 +1160,7 @@ describe('discord-service guild row discard', () => {
               return { returning: mockDiscardReturning };
             },
           }),
+          update: () => ({ set: () => ({ where: mockBotGrantUpdateWhere }) }),
         });
       } finally {
         lockState.depth -= 1;
@@ -1174,16 +1207,18 @@ describe('discord-service guild row discard', () => {
     expect(deleteDepths).toEqual([1]);
   });
 
-  it('reports the row it removed', async () => {
+  it('reports the row it removed and retires its bot grants', async () => {
     mockDiscardReturning.mockResolvedValue([{ id: 'integration-1' }]);
 
     await expect(discardDiscordGuildRows(owner, guildId, row)).resolves.toBe(1);
+    expectRetiredIntegrationIds('integration-1');
   });
 
   it('reports no removal when the owner records no such row', async () => {
     mockDiscardReturning.mockResolvedValue([]);
 
     await expect(discardDiscordGuildRows(owner, guildId, row)).resolves.toBe(0);
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
   });
 
   it('deletes nothing and takes no lock when the row names no id', async () => {
@@ -1191,6 +1226,56 @@ describe('discord-service guild row discard', () => {
 
     expect(mockTransaction).not.toHaveBeenCalled();
     expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
+  });
+});
+
+describe('discord-service database-only removal', () => {
+  const lockState = { depth: 0 };
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    mockLimit.mockReset();
+    mockDeleteWhere.mockReset();
+    mockBotGrantUpdateWhere.mockReset();
+    mockTxDeleteReturning.mockReset();
+    mockTransaction.mockReset();
+    mockTxDeleteReturning.mockResolvedValue([{ id: 'integration-1' }]);
+    lockState.depth = 0;
+    mockTransaction.mockImplementation(async (operation: (tx: unknown) => Promise<unknown>) => {
+      lockState.depth += 1;
+      try {
+        return await operation({
+          delete: () => ({
+            where: (condition: unknown) => {
+              mockDeleteWhere(condition);
+              return { returning: mockTxDeleteReturning };
+            },
+          }),
+          update: () => ({ set: () => ({ where: mockBotGrantUpdateWhere }) }),
+        });
+      } finally {
+        lockState.depth -= 1;
+      }
+    });
+  });
+
+  it('retires the bot grants of the row it removes without the bot', async () => {
+    mockLimit.mockResolvedValue([buildDiscordIntegration()]);
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await expect(removeDbRowOnly(owner)).resolves.toEqual({ success: true });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expectRetiredIntegrationIds('integration-1');
+  });
+
+  it('reports a missing association without removing anything', async () => {
+    mockLimit.mockResolvedValue([]);
+
+    await expect(removeDbRowOnly(owner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
   });
 });
 

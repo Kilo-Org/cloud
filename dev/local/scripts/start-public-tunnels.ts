@@ -99,36 +99,42 @@ export async function probeFakeControlRoute(port: string, token: string): Promis
   }
 }
 
-export function parsePublicTunnelPorts(argv: string[]): {
+export type PublicTunnelPorts = {
   workerPort: string;
   nextjsPort: string;
   sessionIngestPort: string;
+  kiloMcpPort: string;
   fakeLlmPort?: string;
-} {
-  const [workerPort, nextjsPort, sessionIngestPort, fakeLlmPort] = argv;
-  if (!workerPort || !nextjsPort || !sessionIngestPort) {
+};
+
+export function parsePublicTunnelPorts(argv: string[]): PublicTunnelPorts {
+  const [workerPort, nextjsPort, sessionIngestPort, kiloMcpPort, fakeLlmPort] = argv;
+  if (!workerPort || !nextjsPort || !sessionIngestPort || !kiloMcpPort) {
     throw new Error(
-      'Usage: start-public-tunnels.ts <worker-port> <nextjs-port> <session-ingest-port> [fake-llm-port]'
+      'Usage: start-public-tunnels.ts <worker-port> <nextjs-port> <session-ingest-port> <kilo-mcp-port> [fake-llm-port]'
     );
   }
   return {
     workerPort,
     nextjsPort,
     sessionIngestPort,
+    kiloMcpPort,
     ...(fakeLlmPort ? { fakeLlmPort } : {}),
   };
 }
 
-export function publicTunnelSpecs(ports: {
-  workerPort: string;
-  nextjsPort: string;
-  sessionIngestPort: string;
-  fakeLlmPort?: string;
-}): PublicTunnelSpec[] {
+export function publicTunnelSpecs(ports: PublicTunnelPorts): PublicTunnelSpec[] {
   const specs: PublicTunnelSpec[] = [
     { label: 'worker', port: ports.workerPort, key: 'WORKER_URL' },
     { label: 'nextjs', port: ports.nextjsPort, key: 'KILOCODE_BACKEND_BASE_URL' },
     { label: 'session-ingest', port: ports.sessionIngestPort, key: 'KILO_SESSION_INGEST_URL' },
+    // A remote VM cannot reach the local MCP port, so the sandbox gets the tunnel instead.
+    {
+      label: 'kilo-mcp',
+      port: ports.kiloMcpPort,
+      key: 'CLOUD_AGENT_MCP_URL_OVERRIDE',
+      suffix: '/mcp',
+    },
   ];
   if (ports.fakeLlmPort) {
     specs.push({

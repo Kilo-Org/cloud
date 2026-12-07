@@ -3,20 +3,8 @@ import {
   SecureProxyRequestBodySchema,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import type { WaitUntil } from '@kilocode/verify';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { NextResponse, after } from 'next/server';
-import { createHash, timingSafeEqual } from 'node:crypto';
-import {
-  CREDENTIAL_ACCEPT_ENV,
-  SECURE_PROXY_SENDER,
-  createServiceTokenAdmission,
-  credentialAcceptance,
-  misconfigured,
-} from './credential-admission';
+import { createServiceTokenAdmission } from './credential-admission';
 
 function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
@@ -47,16 +35,6 @@ function isRedirect(response: Response) {
   return response.status >= 300 && response.status < 400;
 }
 
-function sha256(value: string) {
-  return createHash('sha256').update(value).digest();
-}
-
-// timingSafeEqual requires equal-length inputs; hashing first avoids an early length check that leaks the secret's length.
-function isAuthorized(request: Request, secret: string) {
-  const authorization = request.headers.get('authorization') ?? '';
-  return timingSafeEqual(sha256(authorization), sha256(`Bearer ${secret}`));
-}
-
 function describeFetchError(error: unknown) {
   const cause = error instanceof Error ? error.cause : undefined;
   return {
@@ -69,64 +47,29 @@ function describeFetchError(error: unknown) {
   };
 }
 
-/** The credential that admitted a request: the shared secret or an STS service token. */
-type Credential = 'legacy' | 'sts';
-
 export type SecureProxyHandlerOptions = {
   /** Keeps the verifier's key-set refresh alive after the response; Next's `after` by default. */
   waitUntil?: WaitUntil;
 };
 
 /**
- * The relay: the credential check first, then the body. Each check is decided once and never
- * retried: under `legacy-and-sts` the shared secret is compared exactly, and only a request it
- * does not match goes to the service-token check, whose refusal is final.
+ * The relay verifies the gateway service token before reading the body.
  */
 export function createSecureProxyHandler({ waitUntil = after }: SecureProxyHandlerOptions = {}): (
   request: Request
 ) => Promise<Response> {
   const admitServiceToken = createServiceTokenAdmission(waitUntil);
 
-  async function authenticate(request: Request): Promise<Credential | Response> {
-    const acceptance = credentialAcceptance(process.env[CREDENTIAL_ACCEPT_ENV]);
-    if (acceptance === null) return misconfigured(`unknown ${CREDENTIAL_ACCEPT_ENV} mode`);
-    if (acceptance.legacy) {
-      const secret = process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET;
-      if (!secret) {
-        console.error('[secure-proxy] KILO_AI_GATEWAY_SECURE_PROXY_SECRET is not configured');
-        return errorResponse(500, 'Secure proxy secret is not configured');
-      }
-      if (isAuthorized(request, secret)) {
-        observeInternalAuth(
-          'ai-gateway-secure-proxy',
-          'forward',
-          'legacy_shared_secret',
-          callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-        );
-        return 'legacy';
-      }
-    }
-    if (!acceptance.sts) {
-      console.warn('[secure-proxy] Rejected request with missing or invalid authorization');
-      return errorResponse(401, 'Unauthorized');
-    }
-    const refused = await admitServiceToken(request);
-    if (refused !== null) return refused;
-    // The admission accepts only this workload, so the label is the verified sender.
-    observeInternalAuth('ai-gateway-secure-proxy', 'forward', 'sts', SECURE_PROXY_SENDER);
-    return 'sts';
-  }
-
   return async request => {
-    const credential = await authenticate(request);
-    return credential instanceof Response ? credential : await forward(request, credential);
+    const refused = await admitServiceToken(request);
+    return refused ?? forward(request);
   };
 }
 
 export const handleSecureProxyRequest = createSecureProxyHandler();
 
 // Upstream URLs, headers, and error messages can carry credentials, so logs name only the host.
-async function forward(request: Request, credential: Credential): Promise<Response> {
+async function forward(request: Request): Promise<Response> {
   const parsed = SecureProxyRequestBodySchema.safeParse(
     await request.json().catch(() => undefined)
   );
@@ -156,10 +99,8 @@ async function forward(request: Request, credential: Credential): Promise<Respon
   try {
     // No SSRF check here on purpose: this is an internal service whose only
     // caller is the gateway, which applies its upstream URL policy to
-    // `config.url` before relaying. The endpoint is publicly reachable, and only
-    // the gateway may pass `authenticate`: with the shared secret, or with an STS
-    // forward token of the `ai-gateway` workload. Any other caller admitted here
-    // would have to run that check itself.
+    // `config.url` before relaying. The endpoint is publicly reachable, but
+    // admission requires an STS forward token from the `ai-gateway` workload.
     response = await fetch(config.url, {
       method: 'POST',
       headers,
@@ -196,7 +137,6 @@ async function forward(request: Request, credential: Credential): Promise<Respon
     upstreamHost,
     status: response.status,
     headersAfterMs,
-    credential,
   });
 
   return wrapInSafeNextResponse(response);

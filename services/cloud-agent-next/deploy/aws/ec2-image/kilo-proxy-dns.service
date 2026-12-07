@@ -1,0 +1,16 @@
+[Unit]
+Description=Kilo stack proxy DNS sinkhole
+ConditionPathExists=/etc/kilo/proxy.env
+Wants=network-online.target
+Requires=kilo-role.service
+After=network-online.target kilo-role.service
+
+[Service]
+EnvironmentFile=/etc/kilo/proxy.env
+# Every name resolves to the proxy, so sandboxes reach the public network only through it.
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts --no-poll --bind-interfaces --listen-address=${KILO_PROXY_ADDRESS} --address=/#/${KILO_PROXY_ADDRESS} --cache-size=0
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

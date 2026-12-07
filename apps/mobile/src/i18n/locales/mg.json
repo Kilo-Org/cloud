@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Tongasoa",
-    "retrySignIn": "Andramo indray ny fidirana",
     "logo": "Famantarana ny Kilo",
-    "continuingSignIn": "Mitohy ny fidiranao.",
-    "signInCode": "Kaody fidiranao:",
-    "signInCodeAccessibility": "Kaody fidirana: {{code}}",
     "openSignInPageInBrowser": "Sokafy ao amin'ny mpitety tranonkala ny pejy fidirana",
-    "copySignInLink": "Adikao ny rohy fidirana",
-    "cancelSignIn": "Foano ny fidirana",
-    "startingSignIn": "Manomboka ny fidirana…",
     "organizationUsesSso": "Ny fikambananao dia mampiasa fidirana tokana.",
     "continueWithSso": "Tohizo amin'ny SSO",
     "useDifferentEmail": "Mampiasà adiresy mailaka hafa",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Lany daty ny kaody fidiranao. Andramo indray azafady.",
     "accessDenied": "Nolavina ny fidirana.",
     "codeSent": "Nalefa ny kaody",
-    "accountCreated": "Voaforona ny kaonty. Tongasoa eto amin'ny Kilo.",
     "pleaseEnterEmail": "Ampidiro azafady ny adiresy mailakao.",
     "signInCodeField": "Kaody fidirana",
     "or": "na"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Apetraho ny rindranasa Kilo ao amin'ny GitHub mba hampifanarahana ho azy ny fampandrenesan'ny Dependabot sy hitantanana ny olana hita amin'ny fiarovana ao amin'ny tahirin-kaodinao.",
-      "connectOwnerOnly": "Mangataha amin'ny tompon'ny fikambanana na mpitantana iray mba hampifandray an'i {{platform}}.",
       "connectTitle": "Ampifandraiso ny GitHub mba hanombohana",
       "couldNotLoad": "Tsy nety nampidirina ny mpanampy amin'ny fiarovana.",
       "installApp": "Apetraho ny rindranasa GitHub",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Tsy azo hamarinina ny fitaovanao. Ampiasao ny '$t(login.moreSignInOptions)' hidirana amin'ny fitaovana hafa na amin'ny tranonkala.",
     "default": "Nisy olana. Andramo indray azafady.",
     "retryableAdmission": "Tsy afaka nanamarina ity fitaovana ity. Andramo indray.",
-    "startSignInFailed": "Tsy afaka nanomboka ny fidirana. Andramo indray azafady.",
     "couldNotOpenBrowser": "Tsy voasokatra ny mpitety tranonkala. Andramo indray azafady.",
     "signInTimedOut": "Tapitra ny fotoana nomena hidirana. Andramo indray azafady.",
-    "networkError": "Hadisoan'ny tambajotra. Andramo indray azafady.",
-    "accessDeniedByUser": "Nolavin'ny mpampiasa ny fidirana.",
-    "codeExpired": "Lany daty ny kaody.",
     "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Mikaroka ny fampidirana rehetra miaraka amin'ny Enkrypt AI, anisan'izany ny valin'ny fitaovana. Rehefa tsy misy Enkrypt, ny fangatahana dia alefa tsy voakaroka fa tsy nolavina.",
     "outputTitle": "Fefin-tandro fivoahana",
     "outputDescription": "Mikaroka ny valiny miaraka amin'ny Enkrypt AI alohan'ny hahazoan'ny mpikambana azy. Tsy miasa raha tsy velesinao.",
-    "outputUnavailable": "Tsy nampandeha ny fikarohana amin'ny fivoahana ho an'ity fikambanana ity ny Kilo, ka tsy voamarina ny valiny ary tsy misy azo amboarina eto. Mifandraisa amin'ny {{supportEmail}} raha mangataka izany.",
     "detectorsHint": "Ny Sakano dia mandà fangatahana voamarika. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny fangatahana.",
     "detectorsHintOutput": "Ny Sakano dia mahatonga ny valiny voamarika tsy hahomby. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny valiny.",
     "choiceLog": "Rakitra fotsiny",

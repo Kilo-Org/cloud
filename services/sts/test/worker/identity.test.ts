@@ -161,7 +161,6 @@ describe('Fly machine identity', () => {
       attestationExp: issuedAt + 900,
       attestationIat: issuedAt,
       run: null,
-      github: null,
     });
   });
 
@@ -211,7 +210,6 @@ describe('GitHub Actions identity', () => {
       attestationExp: issuedAt + 300,
       attestationIat: issuedAt,
       run: { jobWorkflowRef: RELEASE_WORKFLOW, runId: '9001' },
-      github: null,
     });
   });
 
@@ -580,12 +578,40 @@ describe('provider outages', () => {
     expect((await verify(token)).status).toBe('verified');
   });
 
+  it('answers unavailable, not a rejection, when a non-200 body cannot be cancelled', async () => {
+    const { provider, local } = await fixture('production');
+    const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+    const discoveryUrl = `${FLY_ISSUER}/.well-known/openid-configuration`;
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async (url, init) => {
+        if (url !== discoveryUrl) return local.fetch(url, init);
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{'));
+          },
+          cancel() {
+            throw new TypeError('provider connection lost');
+          },
+        });
+        return new Response(body, { status: 503 });
+      },
+    });
+    expect(await verifier.verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'discovery',
+      outcome: 'unavailable',
+    });
+  });
+
   describe.each([
     { issuer: FLY_ISSUER, claims: FLY_CLAIMS, workload: 'fly-app' },
     { issuer: GITHUB_ISSUER, claims: GITHUB_CLAIMS, workload: 'ci-release' },
   ])('$workload', ({ issuer, claims, workload }) => {
     it.each(['openid-configuration', 'jwks'])(
-      'rejects an interrupted 200 %s body without retrying',
+      'answers unavailable for an interrupted 200 %s body without retrying',
       async endpoint => {
         const provider = await createProvider(issuer, STS_ISSUER);
         const token = await signToken(provider, claims);
@@ -617,8 +643,9 @@ describe('provider outages', () => {
           },
         });
         expect(await verifier.verify(token)).toEqual({
-          status: 'denied',
-          reason: 'identity_rejected',
+          status: 'unavailable',
+          stage: endpoint === 'openid-configuration' ? 'discovery' : 'jwks',
+          outcome: 'unavailable',
         });
         expect(interruptedRequests).toBe(1);
         expect(readFailures).toBe(1);

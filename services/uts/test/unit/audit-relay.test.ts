@@ -53,6 +53,8 @@ function randomText(length: number): string {
 class MemoryOutbox implements AuditOutbox {
   watermark: ShardWatermark = { txid: 0n, id: 0n, seq: 0n };
   failAdvance = 0;
+  /** Names committed rows past the watermark that wait behind the oldest open transaction. */
+  waitingBehindHorizon = false;
   readonly rows: OutboxRow[];
 
   constructor(count: number, makeEvent: (index: number) => AuditEvent = () => event()) {
@@ -70,7 +72,7 @@ class MemoryOutbox implements AuditOutbox {
       .filter(row => row.txid > txid || (row.txid === txid && row.id > id))
       .slice(0, limit);
     return rows.length === 0
-      ? { status: 'empty' as const }
+      ? { status: 'empty' as const, waitingBehindHorizon: this.waitingBehindHorizon }
       : { status: 'rows' as const, watermarkSeq: this.watermark.seq, rows };
   }
 
@@ -131,6 +133,30 @@ describe('UTS audit outbox relay', () => {
     });
     expect(result).toEqual({ status: 'idle', sent: 0 });
     expect(sent).toEqual([]);
+  });
+
+  it('reports rows waiting behind the transaction horizon instead of idle', async () => {
+    const outbox = new MemoryOutbox(0);
+    outbox.waitingBehindHorizon = true;
+    const result = await relayShard({
+      outbox,
+      shard: SHARD,
+      stream: STREAM,
+      send: sender(new StreamSink()),
+    });
+    expect(result).toEqual({ status: 'waiting_horizon', sent: 0 });
+  });
+
+  it('reports a drained run when a later read finds only rows behind the horizon', async () => {
+    const outbox = new MemoryOutbox(RELAY_READ_LIMIT);
+    outbox.waitingBehindHorizon = true;
+    const result = await relayShard({
+      outbox,
+      shard: SHARD,
+      stream: STREAM,
+      send: sender(new StreamSink()),
+    });
+    expect(result).toEqual({ status: 'drained', sent: RELAY_READ_LIMIT });
   });
 
   it('sends contiguous batches of at most 500 rows and moves the watermark after each', async () => {

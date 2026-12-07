@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
@@ -129,6 +130,10 @@ beforeEach(() => {
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: GATEWAY,
     INTERNAL_API_SECRET_PROD: { get: async () => SECRET },
+    STS: stsBinding({
+      BENCHMARK_CASE_CAPABILITY_SECRET: SECRET,
+      INTERNAL_API_SECRET: SECRET,
+    }),
   } as unknown as CaseInferenceBindings;
 });
 

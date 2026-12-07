@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "ברוך הבא",
-    "retrySignIn": "ניסיון כניסה חוזר",
     "logo": "לוגו Kilo",
-    "continuingSignIn": "תהליך הכניסה נמשך.",
-    "signInCode": "קוד הכניסה שלך:",
-    "signInCodeAccessibility": "קוד כניסה: {{code}}",
     "openSignInPageInBrowser": "פתיחת דף הכניסה בדפדפן",
-    "copySignInLink": "העתקת קישור הכניסה",
-    "cancelSignIn": "ביטול הכניסה",
-    "startingSignIn": "הכניסה מתחילה…",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",
     "useDifferentEmail": "שימוש בכתובת דוא״ל אחרת",
@@ -265,7 +258,6 @@
     "accessDenied": "הגישה נדחתה.",
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
-    "accountCreated": "החשבון נוצר. ברוך הבא ל-Kilo.",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",
     "or": "או"
   },
@@ -1428,7 +1420,6 @@
     },
     "scopeEntry": {
       "connectDescription": "התקן את אפליקציית Kilo ב-GitHub כדי לסנכרן אוטומטית התראות Dependabot ולנהל ממצאי אבטחה בכל המאגרים שלך.",
-      "connectOwnerOnly": "בקש מבעל הארגון או מנהל לחבר את {{platform}}.",
       "connectTitle": "חיבור GitHub לתחילת העבודה",
       "couldNotLoad": "לא ניתן לטעון את סוכן האבטחה.",
       "installApp": "התקנת אפליקציית GitHub",
@@ -3970,12 +3961,8 @@
     "admissionRequired": "לא ניתן לאמת את המכשיר שלך. בחר ב-'$t(login.moreSignInOptions)' כדי להתחבר ממכשיר אחר או דרך האתר.",
     "default": "משהו השתבש. אפשר לנסות שוב.",
     "retryableAdmission": "לא ניתן היה לאמת את המכשיר הזה. נסה שוב.",
-    "startSignInFailed": "לא ניתן היה להתחיל את ההתחברות. נסה שוב.",
     "couldNotOpenBrowser": "לא ניתן היה לפתוח את הדפדפן. נסה שוב.",
     "signInTimedOut": "תם הזמן שהוקצב להתחברות. נסה שוב.",
-    "networkError": "שגיאת רשת. נסה שוב.",
-    "accessDeniedByUser": "המשתמש דחה את בקשת הגישה.",
-    "codeExpired": "תוקף הקוד פג.",
     "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב."
   },
   "models": {
@@ -5267,7 +5254,6 @@
     "inputDescription": "סורק כל קלט עם Enkrypt AI, כולל תוצאות כלים. כאשר Enkrypt אינו זמין, בקשות נשלחות ללא סריקה במקום להידחות.",
     "outputTitle": "מעקות בטיחות לפלט",
     "outputDescription": "סורק תגובות עם Enkrypt AI לפני שחברי הארגון מקבלים אותן. כבוי אלא אם תפעיל אותו.",
-    "outputUnavailable": "Kilo לא הפעילה סריקת פלט עבור הארגון הזה, לכן התגובות אינן נבדקות ואין כאן מה להגדיר. צרו קשר עם {{supportEmail}} כדי לבקש זאת.",
     "detectorsHint": "חסימה דוחה בקשה שסומנה. רישום בלבד מתעד אותה בלי לעכב את הבקשה.",
     "detectorsHintOutput": "חסימה מכשילה תגובה שסומנה. רישום בלבד מתעד אותה בלי לעכב את התגובה.",
     "choiceLog": "רישום בלבד",

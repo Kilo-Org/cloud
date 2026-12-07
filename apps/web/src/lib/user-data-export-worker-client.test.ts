@@ -5,6 +5,7 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 const mockBrowserCredential = jest.fn();
 const mockBrowserMint = jest.fn();
+const mockCurrentPepper = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get USER_DATA_EXPORT_WORKER_URL() {
@@ -14,9 +15,17 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isBoundedInternalServiceTokenIssuanceEnabled: () => false,
 }));
 
-jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-  serviceSenderToken: jest.fn(),
-}));
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateBoundedInternalServiceToken: jest.fn(actual.generateBoundedInternalServiceToken),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
+  return { ...actual, stsCallerToken: jest.fn() };
+});
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
@@ -31,13 +40,29 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  readWebSessionPepper: (...args: unknown[]) => mockCurrentPepper(...args),
+}));
+
 import { SignJWT, generateKeyPair } from 'jose';
 import jwt from 'jsonwebtoken';
-import { __test__, requestUserDataExportDownload } from '@/lib/user-data-export-worker-client';
-import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
+import {
+  __test__,
+  dispatchUserDataExport,
+  requestUserDataExportDownload,
+} from '@/lib/user-data-export-worker-client';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+} from '@kilocode/worker-utils/export-dispatch-target';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
-const mockMint = jest.mocked(serviceSenderToken);
+const mockMint = jest.mocked(stsCallerToken);
+const mockAssertion = jest.mocked(generateBoundedInternalServiceToken);
+const PRODUCTION_ORIGIN = 'https://user-data-export.kilosessions.ai';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -49,7 +74,9 @@ afterEach(() => {
   jest.restoreAllMocks();
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  mockWorkerUrl = LEGACY_WORKER_URL;
   mockMint.mockReset();
+  mockAssertion.mockClear();
 });
 
 describe('user data export Worker client', () => {
@@ -57,7 +84,7 @@ describe('user data export Worker client', () => {
     ['http://127.0.0.1:8787', true],
     ['http://localhost:8787', true],
     ['http://[::1]:8787', true],
-    ['https://user-data-export.kilosessions.ai', true],
+    [PRODUCTION_ORIGIN, true],
     ['https://example.com', false],
     ['https://user-data-export.kiloapps.io', false],
     ['http://user-data-export.kilosessions.ai', false],
@@ -66,7 +93,57 @@ describe('user data export Worker client', () => {
     expect(__test__.exportWorkerUrl(value) !== null).toBe(allowed);
   });
 
-  it('uses the internal API secret plus a five-minute audience-bound user assertion', async () => {
+  it.each(['http://127.0.0.1:8787', `${PRODUCTION_ORIGIN}:8443`])(
+    'keeps the legacy secret and the bounded assertion outside Vercel production at %s',
+    async baseUrl => {
+      mockWorkerUrl = baseUrl;
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_ENV: undefined,
+        VERCEL_TARGET_ENV: undefined,
+        USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
+      });
+      const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
+      const response = await __test__.postExportWorker(
+        '/internal/exports/dispatch',
+        'user-id',
+        { exportId: 'id' },
+        fetchImpl
+      );
+
+      const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
+      const authorization = new Headers(request?.headers).get('authorization');
+      expect(authorization).toMatch(/^Bearer /);
+      const decoded = jwt.decode(authorization?.slice(7) ?? '') as jwt.JwtPayload;
+      expect(decoded.kiloUserId).toBe('user-id');
+      expect(decoded.aud).toBe('user-data-export');
+      expect(decoded.exp! - decoded.iat!).toBe(300);
+      expect(JSON.parse(String(request?.body))).toEqual({ exportId: 'id' });
+      expect(fetchImpl).toHaveBeenCalledWith(
+        new URL('/internal/exports/dispatch', baseUrl),
+        expect.objectContaining({
+          redirect: 'error',
+          headers: expect.objectContaining({
+            authorization: expect.stringMatching(/^Bearer /),
+            'x-internal-api-key': 'test-secret',
+          }),
+          signal: expect.any(AbortSignal),
+        })
+      );
+      expect(response?.status).toBe(202);
+      expect(mockMint).not.toHaveBeenCalled();
+    }
+  );
+
+  it('sends only the STS credential in Vercel production even with a legacy switch', async () => {
+    mockWorkerUrl = PRODUCTION_ORIGIN;
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
+    });
+    mockMint.mockResolvedValue('synthetic-service-proof');
     const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
     const response = await __test__.postExportWorker(
       '/internal/exports/dispatch',
@@ -75,54 +152,75 @@ describe('user data export Worker client', () => {
       fetchImpl
     );
 
+    expect(mockMint).toHaveBeenCalled();
     const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
-    const authorization = new Headers(request?.headers).get('authorization');
-    expect(authorization).toMatch(/^Bearer /);
-    const decoded = jwt.decode(authorization?.slice(7) ?? '') as jwt.JwtPayload;
-    expect(decoded.kiloUserId).toBe('user-id');
-    expect(decoded.aud).toBe('user-data-export');
-    expect(decoded.exp! - decoded.iat!).toBe(300);
-    expect(JSON.parse(String(request?.body))).toEqual({ exportId: 'id' });
-    expect(fetchImpl).toHaveBeenCalledWith(
-      new URL('http://127.0.0.1:8787/internal/exports/dispatch'),
-      expect.objectContaining({
-        redirect: 'error',
-        headers: expect.objectContaining({
-          authorization: expect.stringMatching(/^Bearer /),
-          'x-internal-api-key': 'test-secret',
-        }),
-        signal: expect.any(AbortSignal),
-      })
-    );
+    const headers = new Headers(request?.headers);
+    expect(headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toMatch(/^Bearer ./);
+    expect(headers.get('x-internal-api-key')).toBeNull();
     expect(response?.status).toBe(202);
   });
 
-  it.each(['dispatch', 'download'] as const)(
-    'sends a separate STS proof for %s',
-    async operation => {
+  it.each([
+    ['dispatch', 'development', 'http://127.0.0.1:8787'],
+    ['download', 'development', 'http://127.0.0.1:8787'],
+    ['dispatch', 'production', PRODUCTION_ORIGIN],
+    ['download', 'production', `${PRODUCTION_ORIGIN}/`],
+  ] as const)(
+    'sends a separate STS proof for %s in %s',
+    async (operation, environment, baseUrl) => {
+      mockWorkerUrl = baseUrl;
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        VERCEL_ENV: undefined,
-        VERCEL_TARGET_ENV: undefined,
+        VERCEL_ENV: environment === 'production' ? 'production' : undefined,
+        VERCEL_TARGET_ENV: environment === 'production' ? 'production' : undefined,
         USER_DATA_EXPORT_SENDER_AUTH: 'sts',
       });
       const serviceProof = 'synthetic-service-proof';
-      mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
+      mockMint.mockResolvedValue(serviceProof);
       const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
       await __test__.postExportWorker(`/internal/exports/${operation}`, 'user-id', {}, fetchImpl);
 
-      expect(mockMint).toHaveBeenCalledWith('development', {
+      expect(mockMint).toHaveBeenCalledWith(environment, {
         audience: 'user-data-export',
         scope: `user-data-export:internal.${operation}`,
       });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(fetchImpl.mock.calls[0]?.[0]).toEqual(
+        new URL(`/internal/exports/${operation}`, baseUrl)
+      );
       const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
       const headers = new Headers(request?.headers);
       expect(headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(`Bearer ${serviceProof}`);
       expect(headers.get('x-internal-api-key')).toBeNull();
       const bearer = headers.get('authorization')?.slice(7) ?? '';
       expect(jwt.decode(bearer)).toMatchObject({ aud: 'user-data-export', kiloUserId: 'user-id' });
+      expect(request?.redirect).toBe('error');
     }
   );
+
+  it.each([
+    ['an unexpected host', 'https://other.example.test'],
+    ['a nondefault port', `${PRODUCTION_ORIGIN}:8443`],
+    ['URL userinfo', 'https://fixture@user-data-export.kilosessions.ai'],
+  ])('refuses %s before either mint or fetch', async (_kind, url) => {
+    mockWorkerUrl = url;
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      USER_DATA_EXPORT_SENDER_AUTH: 'sts',
+    });
+    mockMint.mockResolvedValue('synthetic-service-proof');
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+    const input = { exportId: 'id', kiloUserId: 'user-id', generation: 1 };
+    const unavailable = { kind: 'unavailable', reason: 'not_configured' };
+
+    await expect(dispatchUserDataExport(input)).resolves.toEqual(unavailable);
+    await expect(requestUserDataExportDownload(input)).resolves.toEqual(unavailable);
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockAssertion).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it('does not send a legacy credential when STS cannot mint', async () => {
     jest.replaceProperty(process, 'env', {
@@ -131,14 +229,12 @@ describe('user data export Worker client', () => {
       VERCEL_TARGET_ENV: undefined,
       USER_DATA_EXPORT_SENDER_AUTH: 'sts',
     });
-    mockMint.mockResolvedValue({
-      kind: 'failed',
-      failure: { errorName: 'synthetic unavailable issuer' },
-    });
+    mockMint.mockRejectedValue(new Error('synthetic unavailable issuer'));
     const fetchImpl = jest.fn();
     await expect(
       __test__.postExportWorker('/internal/exports/dispatch', 'user-id', {}, fetchImpl)
     ).resolves.toBeNull();
+    expect(mockMint).toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -224,7 +320,148 @@ describe('personal export download from a UTS browser session', () => {
       handle: 'fixture-browser-handle',
     });
     mockBrowserMint.mockReset();
-    mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
+    // The primary pepper the recheck reads, matching the cookie's binding.
+    mockCurrentPepper.mockReset().mockResolvedValue(input.browserSession.webSessionPepper);
+    mockMint.mockResolvedValue(serviceProof);
+  });
+
+  describe('personal immediate dispatch', () => {
+    const dispatchScope = 'user-data-export:exports.dispatch';
+    const dispatchInput = { ...input, generation: 7 };
+
+    it('sends the exact generation with a scoped bearer and an independent service proof', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      const token = await signedToken({ scope: dispatchScope });
+      mockBrowserMint.mockResolvedValue({ kind: 'ok', value: token });
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toEqual({ kind: 'accepted' });
+      expect(mockBrowserMint).toHaveBeenCalledWith('fixture-browser-handle', {
+        scope: dispatchScope,
+      });
+      expect(mockMint).toHaveBeenCalledWith('development', {
+        audience: 'user-data-export',
+        scope: 'user-data-export:internal.dispatch',
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const targetHeader = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(
+        EXPORT_DISPATCH_TARGET_HEADER
+      );
+      expect(jwt.decode(targetHeader ?? '')).toMatchObject({
+        aud: EXPORT_DISPATCH_TARGET_AUDIENCE,
+        kiloUserId: userId,
+        utsJti: jti,
+        exportId,
+        generation: 7,
+      });
+      expect(fetchImpl).toHaveBeenCalledWith(
+        new URL(`${UTS_WORKER_URL}/internal/exports/dispatch`),
+        expect.objectContaining({
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+            [EXPORT_DISPATCH_TARGET_HEADER]: expect.any(String),
+            [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${serviceProof}`,
+          },
+          body: JSON.stringify({ version: 1, operation: 'generate', exportId, generation: 7 }),
+        })
+      );
+    });
+
+    it('mints nothing when the account pepper rotated after the request authenticated', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      mockCurrentPepper.mockResolvedValue('rotated-after-authentication');
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toEqual({
+        kind: 'unavailable',
+        reason: 'not_configured',
+      });
+      expect(mockCurrentPepper).toHaveBeenCalledWith(userId);
+      expect(mockBrowserMint).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('mints nothing when the primary cannot be read', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      mockCurrentPepper.mockRejectedValue(new Error('primary unavailable'));
+      const fetchImpl = jest.spyOn(globalThis, 'fetch');
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toMatchObject({
+        kind: 'unavailable',
+      });
+      expect(mockBrowserMint).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it.each(['fixed cookie', 'no session'] as const)('keeps the legacy bearer: %s', async arm => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      const browserSession =
+        arm === 'fixed cookie'
+          ? { ...dispatchInput.browserSession, scopedUtsBrowserSession: undefined }
+          : undefined;
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+      await expect(dispatchUserDataExport({ ...dispatchInput, browserSession })).resolves.toEqual({
+        kind: 'accepted',
+      });
+      expect(mockBrowserSetup).not.toHaveBeenCalled();
+      const bearer = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization');
+      expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({
+        kiloUserId: userId,
+        aud: 'user-data-export',
+      });
+    });
+
+    it.each([
+      ['origin', 0],
+      ['refused mint', 0],
+      ['download scope', 0],
+      ['another audience', 0],
+      ['another owner', 0],
+      ['receiver refusal', 1],
+    ] as const)('never falls back to the legacy bearer after %s', async (fault, requests) => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      if (fault === 'origin') mockWorkerUrl = LEGACY_WORKER_URL;
+      if (fault === 'refused mint') mockBrowserMint.mockResolvedValue({ kind: 'invalid_session' });
+      if (fault === 'download scope')
+        mockBrowserMint.mockResolvedValue({ kind: 'ok', value: await signedToken({ scope }) });
+      if (fault === 'another audience')
+        mockBrowserMint.mockResolvedValue({
+          kind: 'ok',
+          value: await signedToken({ scope: dispatchScope, aud: 'another-service' }),
+        });
+      if (fault === 'another owner')
+        mockBrowserMint.mockResolvedValue({
+          kind: 'ok',
+          value: await signedToken({ scope: dispatchScope, sub: 'other-user' }),
+        });
+      if (fault === 'receiver refusal')
+        mockBrowserMint.mockResolvedValue({
+          kind: 'ok',
+          value: await signedToken({ scope: dispatchScope }),
+        });
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 401 }));
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toMatchObject({
+        kind: 'unavailable',
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(requests);
+      expect(mockBrowserMint).toHaveBeenCalledTimes(fault === 'origin' ? 0 : 1);
+      if (requests === 1) {
+        const bearer =
+          new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization')?.slice(7) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({ scope: dispatchScope, sub: userId });
+      }
+    });
   });
 
   afterEach(() => {
@@ -261,12 +498,12 @@ describe('personal export download from a UTS browser session', () => {
     );
   });
 
-  it.each(['off', 'no browser grant'])('keeps the legacy user assertion: %s', async arm => {
-    if (arm === 'off') delete process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER;
+  it('keeps the legacy user assertion: no browser grant', async () => {
     const fetchImpl = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(artifact));
-    await expect(
-      requestUserDataExportDownload(arm === 'off' ? input : { exportId, kiloUserId: userId })
-    ).resolves.toEqual({ kind: 'available', ...artifact });
+    await expect(requestUserDataExportDownload({ exportId, kiloUserId: userId })).resolves.toEqual({
+      kind: 'available',
+      ...artifact,
+    });
     expect(mockBrowserSetup).not.toHaveBeenCalled();
     const bearer = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization');
     expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({

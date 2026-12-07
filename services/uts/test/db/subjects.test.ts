@@ -6,20 +6,29 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { liveWebSession } from '../../src/bff/session-queries';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
+import { signInWithMethod } from '../../src/signin/identity-settlement';
+import { importAccountRows } from '../../src/subjects/account-import';
+import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
-import { identityStoreSsoAuthority } from '../../src/subjects/authority';
-import { type ImportRow, type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  insertGatePass,
+  sqlStateOf,
+} from './harness';
 
 /**
- * Identity import, authority sync, subject operations and the user-created event (migration 0014)
- * through the Worker's own statements (`src/subjects/store.ts`), run as the app login. Fixtures
- * that other slices write (sessions, grants, PATs, families, bot keys) are inserted as the owner.
+ * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
+ * statements (`src/subjects/store.ts`), run as the app login. Fixtures that other slices write
+ * (sessions, grants, PATs, families, bot keys) are inserted as the owner.
  */
 
 let db: TestDatabase;
@@ -35,6 +44,8 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
   subjects = identityStoreSubjects(store);
+  const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects.importAccount = importer.importAccount;
   signIn = identityStoreSignIn(store);
   grants = identityStoreGrants(store);
 });
@@ -273,18 +284,22 @@ describe('credential removal authority', () => {
     credential: IdentityRemoval,
     client = owner
   ) {
-    const attempt = await client.query<{ outcome: string }>(
-      `SELECT outcome FROM uts.sign_in_with_method('development', $1, $2, $3, true, NULL, 'oauth',
-        $4, NULL, NULL, NULL, NULL, NULL, $5)`,
-      [
-        credential.provider,
-        credential.provider_subject,
-        request.primary_email,
-        randomBytes(32),
-        `uts_${'z'.repeat(26)}`,
-      ]
+    const result = await signInWithMethod(
+      createUtsDb(client),
+      {
+        environment: 'development',
+        network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+        sessionTokenHash: randomBytes(32),
+      },
+      {
+        provider: credential.provider,
+        subject: credential.provider_subject,
+        email: request.primary_email,
+        connectionId: null,
+      },
+      'oauth'
     );
-    return attempt.rows[0]?.outcome;
+    return result.outcome;
   }
 
   it('rejects older snapshots and equal-version snapshots carrying either exact obsolete target', async () => {
@@ -332,7 +347,7 @@ describe('credential removal authority', () => {
     ).toEqual({ outcome: 'refused', error: 'stale' });
   });
 
-  it('removes only the rebound import, revokes live credentials and refuses mailbox reattachment', async () => {
+  it('removes the rebound import and its native exact overlap but not unrelated accounts', async () => {
     const legacy = identity('linkedin');
     const rebound = identity('linkedin');
     const retained = identity('google', legacy.provider_subject);
@@ -387,7 +402,6 @@ describe('credential removal authority', () => {
     );
     expect(rows.rows).toEqual([
       { provider_subject: retained.provider_subject, added_at: new Date('2025-01-02T03:04:05Z') },
-      { provider_subject: legacy.provider_subject, added_at: expect.any(Date) },
     ]);
     const other = await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
       unrelated.app_user_id,
@@ -396,7 +410,7 @@ describe('credential removal authority', () => {
     expect(await importAccount(request)).toEqual({ outcome: 'refused', error: 'stale' });
     expect(
       await signInAs({ ...request, primary_email: `changed-${request.primary_email}` }, rebound)
-    ).toBe('link_required');
+    ).toBe('account_missing');
     expect(await signInAs(request, retained)).toBe('signed_in');
     const notice = await owner.query(
       `SELECT notice.details, audit.event #> '{data,attributes}' AS attributes FROM uts.notices AS notice
@@ -463,7 +477,59 @@ describe('credential removal authority', () => {
     ).toEqual([{ provider_subject: stripped.provider_subject }]);
   });
 
-  it('does not let an old passkey removal delete a newer import or a UTS-added key', async () => {
+  it('preserves credential removal fence provenance as authority advances the version', async () => {
+    const method = identity('openai', 'fence-fixture');
+    const exact = 'https://auth.openai.com#fence-fixture';
+    const request = importRequest({
+      verified_identities: [imported(identity('google')), imported(method, exact)],
+    });
+    const subject = request.app_user_id;
+    const gone = identity('openai', exact);
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    expect(await removal(subject, gone, 2)).toMatchObject({ outcome: 'applied' });
+    const login = await db.connect('uts_app_a');
+    for (const change of [
+      'effective_ref = NULL',
+      "effective_ref = sha256('other'::bytea)",
+      'source_version = 1',
+    ]) {
+      await expect(
+        login.query(`UPDATE uts.credential_removal_fences SET ${change} WHERE subject = $1`, [
+          subject,
+        ])
+      ).rejects.toMatchObject({ code: '23514' });
+    }
+    expect(await removal(subject, gone, 3)).toMatchObject({ outcome: 'already_applied' });
+    const saved = await owner.query(
+      `SELECT source_version, effective_ref = sha256(convert_to('identity:openai:fence-fixture', 'UTF8')) AS exact
+       FROM uts.credential_removal_fences WHERE subject = $1`,
+      [subject]
+    );
+    expect(saved.rows).toEqual([{ source_version: 3n, exact: true }]);
+
+    const absent = randomUUID();
+    const removedKey = { kind: 'passkey', credential_id: passkey().credential_id } as const;
+    expect(await removal(absent, removedKey, 1)).toMatchObject({ outcome: 'no_subject' });
+    for (const value of [null, 'sso']) {
+      await expect(
+        login.query(
+          'UPDATE uts.credential_removal_fences SET legacy_class = $2 WHERE subject = $1',
+          [absent, value]
+        )
+      ).rejects.toMatchObject({ code: '23514' });
+    }
+    expect(await removal(absent, removedKey, 2)).toMatchObject({ outcome: 'no_subject' });
+    expect(
+      (
+        await owner.query(
+          'SELECT source_version, legacy_class FROM uts.credential_removal_fences WHERE subject = $1',
+          [absent]
+        )
+      ).rows
+    ).toEqual([{ source_version: 2n, legacy_class: 'passkey' }]);
+  });
+
+  it('orders exact passkey removal for imported and native credentials', async () => {
     const key = passkey();
     const request = importRequest({ source_version: 9, passkeys: [key] });
     const id = request.app_user_id;
@@ -475,16 +541,28 @@ describe('credential removal authority', () => {
        VALUES ($1, $2, $3, false, false, 'localhost', 'UTS key', $4, $5)`,
       [id, native, randomBytes(77), randomBytes(32), await insertGatePass(owner, id, 'passkey_add')]
     );
+    const login = await db.connect('uts_app_a');
+    await expect(
+      login.query(
+        'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+        [id, Buffer.from(key.credential_id, 'base64url')]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      login.query(
+        'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+        [id, native]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
     const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
+    const nativeKey = { kind: 'passkey', credential_id: native.toString('base64url') } as const;
     expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });
-    expect(
-      await removal(id, { kind: 'passkey', credential_id: native.toString('base64url') }, 10)
-    ).toMatchObject({ outcome: 'already_applied' });
+    expect(await removal(id, nativeKey, 8)).toMatchObject({ outcome: 'already_applied' });
     expect(
       (await owner.query('SELECT 1 FROM uts.passkey_credentials WHERE account_id = $1', [id]))
         .rowCount
     ).toBe(2);
-    expect(await removal(id, importedKey, 11)).toMatchObject({ outcome: 'applied' });
+    expect(await removal(id, nativeKey, 10)).toMatchObject({ outcome: 'applied' });
     expect(
       (
         await owner.query(
@@ -492,7 +570,7 @@ describe('credential removal authority', () => {
           [id]
         )
       ).rows
-    ).toEqual([{ credential_id: native }]);
+    ).toEqual([{ credential_id: Buffer.from(key.credential_id, 'base64url') }]);
   });
 
   it.each([8, 9])(
@@ -699,218 +777,6 @@ describe('credential removal authority', () => {
     ]);
   });
 
-  it('rechecks a known callback after the concurrent removal releases the account lock', async () => {
-    const removed = identity('linkedin');
-    const retained = identity('google');
-    const request = importRequest({ verified_identities: [imported(removed), imported(retained)] });
-    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-    await owner.query(
-      'UPDATE uts.sign_in_methods SET last_used_at = now() WHERE provider = $1 AND provider_subject = $2',
-      [removed.provider, removed.provider_subject]
-    );
-    const callback = await db.connectAsOwner();
-    const callbackPid = (await callback.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
-      .rows[0].pid;
-    await owner.query('BEGIN');
-    let pending: Promise<string | undefined> | undefined;
-    try {
-      const stop = await owner.query<{ outcome: string; pid: number }>(
-        `SELECT outcome, pg_backend_pid() AS pid FROM uts.sync_credential_removal('development', $1, $2, $3, $4, 'web', 1)`,
-        [randomUUID(), request.app_user_id, removed, actor]
-      );
-      expect(stop.rows[0].outcome).toBe('applied');
-      pending = signInAs(request, removed, callback);
-      let blocked = false;
-      for (let attempt = 0; attempt < 200 && !blocked; attempt += 1) {
-        const waiting = await owner.query<{ blocked: boolean }>(
-          'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS blocked',
-          [stop.rows[0].pid, callbackPid]
-        );
-        blocked = waiting.rows[0].blocked;
-      }
-      expect(blocked).toBe(true);
-      await owner.query('COMMIT');
-    } finally {
-      await owner.query('ROLLBACK');
-      await pending;
-    }
-    expect(await pending).toBe('link_required');
-    expect(
-      (
-        await owner.query('SELECT 1 FROM uts.browser_sessions WHERE account_id = $1', [
-          request.app_user_id,
-        ])
-      ).rowCount
-    ).toBe(0);
-    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
-    expect(await signInAs(request, retained)).toBe('signed_in');
-  });
-
-  it.each(['removal', 'sign-in'] as const)(
-    'serializes passkey use when %s holds the account first',
-    async first => {
-      const key = passkey();
-      const request = importRequest({ passkeys: [key, passkey()] });
-      const subject = request.app_user_id;
-      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-      const held = await owner.query<{ id: string }>(
-        'SELECT id FROM uts.passkey_credentials WHERE credential_id = $1',
-        [Buffer.from(key.credential_id, 'base64url')]
-      );
-      const challengeHash = randomBytes(32);
-      expect(
-        await signIn.createChallenge({
-          ceremony: 'sign_in',
-          challengeHash,
-          rpId: 'localhost',
-          sessionTokenHash: null,
-          newUserHandle: null,
-        })
-      ).toMatchObject({ outcome: 'created' });
-      const passkeyId = held.rows[0].id;
-      const tokenHash = randomBytes(32);
-      const remover = async (client: pg.Client) =>
-        (
-          await client.query<{ outcome: string }>(
-            `SELECT outcome FROM uts.sync_credential_removal('development', $1, $2, $3, 'system:test', 'web', 1)`,
-            [randomUUID(), subject, { kind: 'passkey', credential_id: key.credential_id }]
-          )
-        ).rows[0].outcome;
-      const complete = async (client: pg.Client) =>
-        (
-          await client.query<{ outcome: string }>(
-            `SELECT outcome FROM uts.complete_passkey_sign_in('development', $1, $2, 0, 1, false, $3, NULL, NULL, NULL, NULL, NULL)`,
-            [challengeHash, passkeyId, tokenHash]
-          )
-        ).rows[0].outcome;
-      const other = await db.connectAsOwner();
-      const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
-        .rows[0].pid;
-      await owner.query('BEGIN');
-      let pending: Promise<string> | undefined;
-      try {
-        const holderPid = (await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
-          .rows[0].pid;
-        if (first === 'removal') {
-          await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1 FOR UPDATE', [subject]);
-          pending = complete(other);
-        } else {
-          expect(await complete(owner)).toBe('signed_in');
-          pending = remover(other);
-        }
-        let waiting = false;
-        for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
-          waiting = (
-            await owner.query<{ waiting: boolean }>(
-              'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS waiting',
-              [holderPid, otherPid]
-            )
-          ).rows[0].waiting;
-        }
-        expect(waiting).toBe(true);
-        if (first === 'removal') expect(await remover(owner)).toBe('applied');
-        await owner.query('COMMIT');
-      } finally {
-        await owner.query('ROLLBACK');
-        await pending;
-      }
-      expect(await pending).toBe(first === 'removal' ? 'counter_conflict' : 'applied');
-      const sessions = await owner.query(
-        'SELECT status::text FROM uts.browser_sessions WHERE token_hash = $1',
-        [tokenHash]
-      );
-      expect(sessions.rows).toEqual(first === 'removal' ? [] : [{ status: 'revoked' }]);
-      expect(await accountRow(subject)).toMatchObject({ status: 'active' });
-    }
-  );
-
-  it.each(['move', 'approval'] as const)(
-    'linearizes an email device approval when %s holds the account first',
-    async first => {
-      const request = importRequest();
-      const subject = request.app_user_id;
-      request.verified_identities.push(imported(identity('email', request.primary_email)));
-      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-      const sessionHash = randomBytes(32);
-      await owner.query(
-        `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-       VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
-        [subject, sessionHash]
-      );
-      const code = token();
-      const userCodeHash = randomBytes(32);
-      const unrelated = token();
-      await owner.query(
-        `INSERT INTO uts.device_codes (device_code_hash, user_code_hash, client_id, scopes, expires_at)
-       VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '5 minutes'),
-              ($3, $4, 'kilo-cli', '{gateway:models.read}', now() + interval '5 minutes')`,
-        [sha256(code), userCodeHash, sha256(unrelated), randomBytes(32)]
-      );
-      const oauth = await approvedDeviceCode(subject);
-      const move = (client: pg.Client) =>
-        client.query<{ outcome: string }>(
-          `SELECT outcome FROM uts.sync_primary_email('development', $1, $2, $3, 'system:test', 'web', 1, true)`,
-          [randomUUID(), subject, `new-${request.primary_email}`]
-        );
-      const approve = (client: pg.Client) =>
-        client.query<{ outcome: string }>(
-          `SELECT outcome FROM uts.decide_device_code('development', $1, $2, '192.0.2.10', true, true)`,
-          [userCodeHash, sessionHash]
-        );
-      const other = await db.connectAsOwner();
-      const otherPid = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
-        .rows[0].pid;
-      await owner.query('BEGIN');
-      let pending: Promise<pg.QueryResult<{ outcome: string }>> | undefined;
-      try {
-        const holderPid = (await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
-          .rows[0].pid;
-        if (first === 'move') {
-          expect((await move(owner)).rows).toEqual([{ outcome: 'applied' }]);
-          pending = approve(other);
-        } else {
-          expect((await approve(owner)).rows).toEqual([{ outcome: 'approved' }]);
-          pending = move(other);
-        }
-        let waiting = false;
-        for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
-          waiting = (
-            await owner.query<{ waiting: boolean }>(
-              'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS waiting',
-              [holderPid, otherPid]
-            )
-          ).rows[0].waiting;
-        }
-        expect(waiting).toBe(true);
-        await owner.query('COMMIT');
-      } finally {
-        await owner.query('ROLLBACK');
-        await pending;
-      }
-      expect((await pending)?.rows).toEqual([
-        { outcome: first === 'move' ? 'no_session' : 'applied' },
-      ]);
-      expect((await deviceExchange(code)).outcome).toBe('access_denied');
-      expect(
-        (
-          await owner.query(
-            'SELECT status::text, grant_id FROM uts.device_codes WHERE device_code_hash = $1',
-            [sha256(code)]
-          )
-        ).rows
-      ).toEqual([{ status: 'denied', grant_id: null }]);
-      expect(
-        (
-          await owner.query(
-            'SELECT status::text FROM uts.device_codes WHERE device_code_hash = $1',
-            [sha256(unrelated)]
-          )
-        ).rows
-      ).toEqual([{ status: 'pending' }]);
-      expect((await deviceExchange(oauth)).outcome).toBe('issued');
-    }
-  );
-
   it('retires unredeemed email approvals and email-origin third-party refresh', async () => {
     const request = importRequest();
     const email = identity('email', request.primary_email);
@@ -951,7 +817,6 @@ describe('credential removal authority', () => {
       subject,
       primaryEmail: `new-${request.primary_email}`,
       sourceVersion: 2,
-      revokeEmailAccess: true,
     } as const;
     const applied = await subjects.syncPrimaryEmail(move);
     expect(applied).toMatchObject({
@@ -960,7 +825,7 @@ describe('credential removal authority', () => {
         expect.objectContaining({ kind: 'third_party_family', id: family.rows[0].id }),
       ]),
     });
-    expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toEqual({
+    expect(await subjects.syncPrimaryEmail({ ...move })).toEqual({
       ...applied,
       outcome: 'already_applied',
     });
@@ -1026,7 +891,6 @@ describe('credential removal authority', () => {
         subject,
         primaryEmail: `new-${request.primary_email}`,
         sourceVersion: 2,
-        revokeEmailAccess: true,
       } as const;
       const answer = await subjects.syncPrimaryEmail(sync);
       expect(answer).toMatchObject(
@@ -1076,37 +940,6 @@ describe('credential removal authority', () => {
     }
   );
 
-  it('leaves mailbox behavior unchanged when removal sync is off', async () => {
-    const request = importRequest();
-    const subject = request.app_user_id;
-    request.verified_identities = [imported(identity('email', request.primary_email))];
-    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-    await owner.query(
-      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-       VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
-      [subject, randomBytes(32)]
-    );
-    const moved = await subjects.syncPrimaryEmail({
-      environment,
-      workload,
-      actor,
-      operationId: randomUUID(),
-      subject,
-      primaryEmail: `new-${request.primary_email}`,
-      sourceVersion: 2,
-      revokeEmailAccess: false,
-    });
-    expect(moved).toEqual({ outcome: 'applied', feedEntries: [] });
-    expect(await accountRow(subject)).toMatchObject({ status: 'active', revoked_before: null });
-    expect(
-      (
-        await owner.query('SELECT status::text FROM uts.browser_sessions WHERE account_id = $1', [
-          subject,
-        ])
-      ).rows
-    ).toEqual([{ status: 'active' }]);
-  });
-
   it('contains the last-method case even after an access unblock, and deletion stays terminal', async () => {
     const method = identity('google');
     const request = importRequest({ verified_identities: [imported(method)], source_version: 7 });
@@ -1124,7 +957,7 @@ describe('credential removal authority', () => {
       outcome: 'refused',
       error: 'credential_recovery_required',
     });
-    expect(await signInAs(request, identity('google'))).toBe('account_blocked');
+    expect(await signInAs(request, identity('google'))).toBe('account_missing');
     expect(await operation('revoke', id, 'account_deleted', 91)).toMatchObject({
       outcome: 'applied',
     });
@@ -1139,19 +972,27 @@ describe('credential removal authority', () => {
     });
   });
 
-  it('does not infer provenance on an older import', async () => {
+  it('removes the exact credential and contains recovery on an older import', async () => {
     const method = identity('google');
     const request = importRequest({ verified_identities: [imported(method)] });
     const id = request.app_user_id;
-    await owner.query(
-      `SELECT * FROM uts.import_account_rows($1, $2, $3, $4, 'active', $5, NULL, '[]', 'localhost', 0)`,
-      [
+    await importAccountRows(
+      createUtsDb(owner),
+      {
         environment,
         workload,
-        id,
-        request.primary_email,
-        JSON.stringify(request.verified_identities),
-      ]
+        request: {
+          app_user_id: id,
+          primary_email: request.primary_email,
+          status: 'active',
+          verified_identities: request.verified_identities,
+          sso_authority: null,
+          passkeys: [],
+          source_version: 0,
+        },
+        rpId: 'localhost',
+      },
+      false
     );
     expect(await removal(id, method, 1)).toMatchObject({
       outcome: 'refused',
@@ -1165,43 +1006,7 @@ describe('credential removal authority', () => {
           [id]
         )
       ).rows
-    ).toEqual([{ provider_subject: method.provider_subject }]);
-  });
-
-  it('serializes import behind a removal that has acquired the subject lock but not committed', async () => {
-    const gone = identity('google');
-    const request = importRequest({ verified_identities: [imported(gone)], source_version: 4 });
-    const id = request.app_user_id;
-    await owner.query('BEGIN');
-    let blockedImport: Promise<ImportRow> | undefined;
-    try {
-      const lock = await owner.query<{ pid: number }>(
-        'SELECT pg_backend_pid() AS pid, uts.lock_subject($1)',
-        [id]
-      );
-      const pid = lock.rows[0].pid;
-      blockedImport = importAccount(request);
-      let waiting = false;
-      const monitor = await db.connect();
-      for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
-        const result = await monitor.query(
-          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
-          [pid]
-        );
-        waiting = result.rowCount === 1;
-      }
-      expect(waiting).toBe(true);
-      const result = await owner.query(
-        'SELECT outcome FROM uts.sync_credential_removal($1, $2, $3, $4, $5, $6, $7)',
-        [environment, randomUUID(), id, gone, actor, workload, 4]
-      );
-      expect(result.rows).toEqual([{ outcome: 'no_subject' }]);
-      await owner.query('COMMIT');
-    } finally {
-      await owner.query('ROLLBACK');
-      await blockedImport;
-    }
-    expect(await blockedImport).toEqual({ outcome: 'refused', error: 'stale' });
+    ).toEqual([]);
   });
 });
 
@@ -1288,22 +1093,10 @@ describe('uts.import_account', () => {
         aaguid: null,
       },
     ]);
-    const check = identityStoreSsoAuthority(new IdentityStore(app));
-    expect(
-      await check({
-        subject: request.app_user_id,
-        workosConnectionId: connection,
-        workosOrganizationId: workosOrg,
-      })
-    ).toEqual({ status: 'verified', appOrganizationId: orgId });
     const audit = await auditTypes(request.app_user_id);
     expect(audit).toEqual([
       { event_type: 'ai.kilo.uts.account.imported', actor: { kind: 'workload', id: 'web' } },
     ]);
-    const events = await owner.query('SELECT 1 FROM uts.app_account_events WHERE account_id = $1', [
-      request.app_user_id,
-    ]);
-    expect(events.rowCount).toBe(0);
   });
 
   it('waits for the SSO sync, and refuses a tie the sync does not hold, writing nothing', async () => {
@@ -1418,9 +1211,7 @@ describe('tombstones and source versions', () => {
       "UPDATE uts.subject_operations SET created_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE operation_id = $1",
       [deletion]
     );
-    const maintained = await app.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()'
-    );
+    const maintained = { rows: await maintainSubjectOperationRows(createUtsDb(app)) };
     expect(maintained.rows[0]).toMatchObject({ kind: 'subject_operations' });
     expect(maintained.rows[0].deleted).toBeGreaterThanOrEqual(1);
     expect(await importAccount({ ...request, source_version: 99 })).toEqual({
@@ -1592,6 +1383,48 @@ describe('uts.apply_subject_operation', () => {
     ).rejects.toMatchObject({ sqlState: '22023' });
   });
 
+  it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
+    const accountId = await insertAccount(owner);
+    await credentials(accountId);
+    const ended = await operation('end-browser-sessions', accountId, 'sign_out', 1);
+    if (ended.outcome !== 'applied') throw new Error(`sign-out end answered ${ended.outcome}`);
+    expect(new Set(kindsOf(ended.feedEntries))).toEqual(new Set(['session']));
+    expect(await statuses(accountId)).toMatchObject({ browser: 'revoked', 'kilo-cli': 'active' });
+    await expect(
+      operation('end-browser-sessions', accountId, 'user_signout', 2)
+    ).rejects.toMatchObject({ sqlState: '22023' });
+    await expect(operation('end-device-sessions', accountId, 'sign_out', 3)).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+  });
+
+  it('requires an authority operation for a direct access block or version change', async () => {
+    const accountId = await insertAccount(owner);
+    await expect(
+      app.query("UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1", [
+        accountId,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      app.query('UPDATE uts.accounts SET status_version = 4 WHERE id = $1', [accountId])
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await operation('revoke', accountId, 'access_block', 4)).toMatchObject({
+      outcome: 'applied',
+    });
+  });
+
+  it('erases only through its account_deleted operation', async () => {
+    const accountId = await insertAccount(owner);
+    await expect(
+      app.query('DELETE FROM uts.accounts WHERE id = $1', [accountId])
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await accountRow(accountId)).not.toBeNull();
+    expect(await operation('revoke', accountId, 'account_deleted', 4)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await accountRow(accountId)).toBeNull();
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
@@ -1723,12 +1556,34 @@ describe('authority sync', () => {
     expect((await sync('member', 1)).outcome).toBe('applied');
     expect((await sync('admin', 1)).outcome).toBe('already_applied');
     expect((await sync('admin', 2)).outcome).toBe('applied');
+    await expect(
+      app.query(
+        "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      app.query(
+        "UPDATE uts.org_memberships SET role = 'owner', event_version = 3 WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      )
+    ).rejects.toThrow('membership change requires its authority operation receipt and audit');
     await owner.query(
       `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
          scope, org_id, gate_pass_id, expires_at)
        VALUES ($1, 'org', $2, 'efgh', 'uts', 'uts:probe.read', $3, $4, now() + interval '30 days')`,
       [accountId, randomBytes(32), orgId, await insertGatePass(owner, accountId, 'pat_create')]
     );
+    await app.query('BEGIN');
+    try {
+      await app.query(
+        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 3
+         WHERE account_id = $1 AND org_id = $2`,
+        [accountId, orgId]
+      );
+    } finally {
+      await app.query('ROLLBACK');
+    }
     const removed = await sync(null, 3);
     if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
     expect(kindsOf(removed.feedEntries)).toEqual(['pat']);
@@ -1738,69 +1593,6 @@ describe('authority sync', () => {
       [orgId, accountId]
     );
     expect(membership.rows).toEqual([{ status: 'removed', role: 'admin' }]);
-  });
-
-  it('maps a WorkOS connection to the app organization only while every link holds', async () => {
-    const accountId = await insertAccount(owner);
-    const orgId = randomUUID();
-    const workosOrg = `org_${randomUUID()}`;
-    const [first, second] = [`conn_${randomUUID()}`, `conn_${randomUUID()}`];
-    const check = identityStoreSsoAuthority(new IdentityStore(app));
-    const verify = (connection: string, organization = workosOrg) =>
-      check({
-        subject: accountId,
-        workosConnectionId: connection,
-        workosOrganizationId: organization,
-      });
-    expect((await syncSso(orgId, workosOrg, [first, second], 5)).outcome).toBe('applied');
-    expect((await syncSso(orgId, workosOrg, [first, second], 5)).outcome).toBe('already_applied');
-    expect(await verify(first)).toEqual({ status: 'unverified' });
-    await subjects.syncMembership({
-      environment,
-      workload,
-      operationId: randomUUID(),
-      actor: 'system:scim',
-      sourceVersion: 1,
-      subject: accountId,
-      orgId,
-      role: 'member',
-    });
-    expect(await verify(first)).toEqual({ status: 'verified', appOrganizationId: orgId });
-    expect(await verify(first, 'org_other')).toEqual({ status: 'unverified' });
-    expect((await syncSso(orgId, workosOrg, [second], 4)).outcome).toBe('already_applied');
-    expect((await syncSso(orgId, workosOrg, [second], 6)).outcome).toBe('applied');
-    expect(await verify(first)).toEqual({ status: 'unverified' });
-    expect(await verify(second)).toEqual({ status: 'verified', appOrganizationId: orgId });
-    const policy = await owner.query(
-      'SELECT enforcement::text, event_version FROM uts.org_sso_policies WHERE org_id = $1',
-      [orgId]
-    );
-    expect(policy.rows).toEqual([{ enforcement: 'required', event_version: 6n }]);
-    await operation('revoke', accountId, 'access_block', 2);
-    expect(await verify(second)).toEqual({ status: 'unverified' });
-  });
-});
-
-describe('uts.subject_revoked_since after migrations 0013 and 0014', () => {
-  it('keeps the attributes 0013 gave it: SQL, STABLE, invoker rights, fixed search_path, no grant', async () => {
-    const result = await owner.query(
-      `SELECT l.lanname AS language, p.provolatile AS volatility, p.prosecdef AS definer,
-              p.proconfig AS config, pg_get_function_identity_arguments(p.oid) AS arguments,
-              (SELECT count(*)::int FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl
-               WHERE acl.grantee <> p.proowner) AS other_grantees
-       FROM pg_proc AS p JOIN pg_language AS l ON l.oid = p.prolang
-       WHERE p.pronamespace = 'uts'::regnamespace AND p.proname = 'subject_revoked_since'`
-    );
-    expect(result.rows).toEqual([
-      {
-        language: 'sql',
-        volatility: 's',
-        definer: false,
-        config: ['search_path=pg_catalog, pg_temp'],
-        arguments: 'p_account_id text, p_issued_at timestamp with time zone',
-        other_grantees: 0,
-      },
-    ]);
   });
 });
 
@@ -1844,20 +1636,37 @@ describe('round-1 review fixes', () => {
 
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
-    const issuedBefore = new Date(Date.now() - 60_000);
-    await operation('revoke', accountId, 'account_reset', 1);
-    await owner.query("DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1", [
-      accountId,
-    ]);
-    const check = async (issuedAt: Date) =>
+    const reader = new IdentityStore(await db.connect('uts_app_a'));
+    const live = (handle: Buffer) => reader.drizzle(tx => liveWebSession(tx, handle));
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    const oldHandle = randomBytes(32);
+    const oldSession = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() - interval '2 minutes', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
+      [oldSession, oldHandle]
+    );
+    expect(
+      (await owner.query('SELECT status FROM uts.accounts WHERE id = $1', [accountId])).rows
+    ).toEqual([{ status: 'active' }]);
+    expect(
       (
-        await owner.query<{ revoked: boolean }>(
-          'SELECT uts.subject_revoked_since($1, $2) AS revoked',
-          [accountId, issuedAt]
+        await owner.query(
+          "SELECT 1 FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1",
+          [accountId]
         )
-      ).rows[0].revoked;
-    expect(await check(issuedBefore)).toBe(true);
-    expect(await check(new Date(Date.now() + 60_000))).toBe(false);
+      ).rowCount
+    ).toBe(0);
+    expect(await live(oldHandle)).toBeNull();
+    const newHandle = randomBytes(32);
+    const newSession = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
+      [newSession, newHandle]
+    );
+    expect(await live(newHandle)).not.toBeNull();
   });
 
   it('refuses a WorkOS identity outside the SSO tie, without one, or on an inactive connection', async () => {
@@ -1961,9 +1770,9 @@ describe('round-1 review fixes', () => {
   it('keeps a revoked CI trust policy and an ended sandbox grant final', async () => {
     const accountId = await insertAccount(owner);
     await owner.query(
-      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, allowed_scopes, expires_at, status, ended_at)
-       VALUES ($1, $2, '{uts:probe.read}', now() + interval '1 hour', 'ended', now())`,
-      [accountId, randomUUID()]
+      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id, allocation_id, allowed_scopes, expires_at, status, ended_at)
+       VALUES ($1, $2, $3, $4, '{uts:probe.read}', now() + interval '1 hour', 'ended', now())`,
+      [accountId, randomUUID(), `auth-${randomUUID()}`, `alloc-${randomUUID()}`]
     );
     await owner.query(
       `INSERT INTO uts.ci_trust_policies (account_id, gate_pass_id, repository, repository_id,
@@ -2038,6 +1847,8 @@ describe('SSO domain sync (migration 0015)', () => {
       provider: 'workos',
       intent: { kind: 'sign_in' },
       ssoDomain: domain,
+      ssoConnectionId: null,
+      ssoConfirmed: null,
       returnTo: '/authorize?client_id=kilo-cli',
     });
   }
@@ -2240,37 +2051,6 @@ describe('SSO domain sync (migration 0015)', () => {
       [syncing, domain]
     );
     expect(left.rows).toEqual([{ policies: 0, connections: 0, org_id: taker }]);
-  });
-});
-
-describe('the user-created event', () => {
-  it('is written with every uts_ account, read oldest first, and leaves on acknowledgement', async () => {
-    const id = `uts_${Array.from(randomBytes(26), byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')}`;
-    await owner.query(
-      "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'new@example.com')",
-      [id]
-    );
-    const events = await subjects.readAppEvents(100);
-    const event = events.find(item => item.account.id === id);
-    expect(event).toMatchObject({
-      type: 'user.created',
-      account: { id, primary_email: 'new@example.com' },
-    });
-    expect(await subjects.ackAppEvents([event?.event_id ?? randomUUID(), randomUUID()])).toBe(1);
-    expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.app_account_events LIMIT 1'))).toBe(
-      '42501'
-    );
-  });
-
-  it('leaves with an account deleted before the app read it', async () => {
-    const id = `uts_${'b'.repeat(26)}`;
-    await owner.query(
-      "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'gone@example.com')",
-      [id]
-    );
-    await operation('revoke', id, 'account_deleted', 0);
-    expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
   });
 });
 

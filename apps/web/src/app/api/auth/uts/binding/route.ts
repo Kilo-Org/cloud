@@ -42,7 +42,7 @@ export async function POST(request: Request): Promise<Response> {
     if (selected.kind !== 'unbound') return browserSessionResponse({ status: 204, setCookies });
     return browserSessionResponse({
       status: 204,
-      setCookies: [await createBrowserBinding(secure)],
+      setCookies: [...setCookies, await createBrowserBinding(secure)],
     });
   } catch {
     return browserSessionResponse({ status: 503, setCookies });

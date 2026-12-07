@@ -2,6 +2,7 @@ import { AutoRouterSchema, DEFAULT_AUTO_ROUTER } from '@kilocode/auto-routing-co
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { cancelBenchmarkRun } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -27,6 +28,6 @@ export const POST = auditedAdminRoute(
     if (!router.success) return NextResponse.json({ error: 'Invalid router' }, { status: 400 });
     addAdminAuditMetadata({ router: router.data });
     const result = await cancelBenchmarkRun((await params).runId, router.data);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

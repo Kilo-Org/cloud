@@ -1,6 +1,11 @@
 import { randomUUID } from 'crypto';
+import {
+  resolveFindingRepository,
+  type FindingRepositoryResolution,
+} from './repository-identity.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   claimRowsForOwner,
   clearOwnerActorResolutionFailure,
@@ -266,32 +271,6 @@ async function releasePendingClaims(params: {
   }
 }
 
-async function resolveGitHubToken(params: {
-  env: CloudflareEnv;
-  owner: QueueOwner;
-  actorUserId: string;
-  githubRepo: string;
-  expectedIntegrationId: string | null;
-}): Promise<string | undefined> {
-  if (!params.expectedIntegrationId) return undefined;
-  const lookup = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
-    githubRepo: params.githubRepo,
-    userId: params.actorUserId,
-    orgId: params.owner.type === 'org' ? params.owner.id : undefined,
-    expectedIntegrationId: params.expectedIntegrationId,
-  });
-
-  if (!lookup.success) {
-    if (lookup.reason === 'database_not_configured') {
-      throw new Error('database_not_configured');
-    }
-
-    return undefined;
-  }
-
-  return lookup.token;
-}
-
 async function processOwnerMessage(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -334,11 +313,10 @@ async function processOwnerMessage(params: {
   // The claim above marked every row `pending`; `claimRowsForOwner` only reads `queued`, so a
   // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
   // this message's retry before rethrowing.
-  let servingSecrets: [string, string, string];
+  let servingSecrets: [string, string];
   try {
     servingSecrets = await Promise.all([
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
       readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
     ]);
   } catch (error) {
@@ -351,7 +329,7 @@ async function processOwnerMessage(params: {
     throw error;
   }
 
-  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = servingSecrets;
+  const [nextAuthSecret, callbackTokenSecret] = servingSecrets;
 
   ownerLoop: for (const [rowIndex, row] of claim.rows.entries()) {
     counters.processed += 1;
@@ -387,6 +365,25 @@ async function processOwnerMessage(params: {
       });
 
       if (!stillEligible) {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          logContext: {
+            jobId,
+            owner: params.owner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.completed += 1;
+        continue;
+      }
+
+      // Analysis is bound to the immutable repository ID; a finding without one is refused.
+      if (!finding.provider_repository_id) {
         await markQueuePendingState({
           db,
           rowId: row.id,
@@ -466,13 +463,13 @@ async function processOwnerMessage(params: {
 
       await clearOwnerActorResolutionFailure(db, launchOwner);
 
-      let githubToken: string | undefined;
+      let repository: FindingRepositoryResolution;
       try {
-        githubToken = await resolveGitHubToken({
+        repository = await resolveFindingRepository({
           env: params.env,
-          owner: launchOwner,
-          actorUserId: actorResolution.user.id,
-          githubRepo: finding.repo_full_name,
+          providerRepositoryId: finding.provider_repository_id,
+          userId: actorResolution.user.id,
+          orgId: launchOwner.type === 'org' ? launchOwner.id : undefined,
           expectedIntegrationId: finding.platform_integration_id,
         });
       } catch (error) {
@@ -497,7 +494,7 @@ async function processOwnerMessage(params: {
         continue;
       }
 
-      if (!githubToken) {
+      if (repository.status === 'token_unavailable') {
         const nextAttemptCount = row.attempt_count + 1;
         const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
         await markQueuePendingState({
@@ -524,19 +521,37 @@ async function processOwnerMessage(params: {
         }
         continue;
       }
+      if (repository.status === 'missing') {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          logContext: {
+            jobId,
+            owner: launchOwner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.completed += 1;
+        continue;
+      }
 
       const models = resolveSecurityAgentModels(claim.config);
       const startResult = await startSecurityAnalysis({
         db,
         env: params.env,
+        ctx: params.ctx,
         findingId: finding.id,
         actorUser: actorResolution.user,
-        githubToken,
+        githubToken: repository.token,
+        githubRepo: repository.fullName,
         triageModel: models.triageModel,
         analysisModel: models.analysisModel,
         analysisMode: claim.config.analysis_mode,
         nextAuthSecret,
-        internalApiSecret,
         callbackTokenSecret,
         lifecycleClaim: {
           source: 'scheduled',
@@ -551,6 +566,36 @@ async function processOwnerMessage(params: {
           counters.completed += 1;
         } else {
           counters.launched += 1;
+        }
+        continue;
+      }
+
+      if (startResult.registrationUnconfirmed) {
+        const settle = () =>
+          transitionAnalysisStartLifecycle(db, {
+            claim: {
+              source: 'scheduled',
+              findingId: row.finding_id,
+              queueRowId: row.id,
+              claimToken: row.claim_token,
+            },
+            outcome: {
+              type: 'start-failed',
+              errorMessage: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+              queueStatus: 'failed',
+              failureCode: 'START_CALL_AMBIGUOUS',
+              incrementAttempt: true,
+              nextRetryAt: null,
+            },
+          });
+        try {
+          await settle().catch(settle);
+          counters.failed += 1;
+        } catch (error) {
+          logger.warn('Unconfirmed analysis registration settlement left for stale recovery', {
+            queue_id: row.id,
+            exception_name: sanitizedExceptionName(error),
+          });
         }
         continue;
       }

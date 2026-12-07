@@ -6,7 +6,7 @@ import { modelValidationAudience } from '../model-validation-audience.js';
 import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/types.js';
 import { fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
+import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
 import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
 
@@ -17,6 +17,7 @@ type StoredSessionPreflightInput = {
   userId: string;
   cloudAgentSessionId: string;
   procedure: string;
+  replayBudget?: DOReplayBudget;
 };
 
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
@@ -26,7 +27,12 @@ type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput
 ): Promise<CloudAgentSessionState> {
-  const metadata = await fetchSessionMetadata(input.env, input.userId, input.cloudAgentSessionId);
+  const metadata = await fetchSessionMetadata(
+    input.env,
+    input.userId,
+    input.cloudAgentSessionId,
+    input.replayBudget
+  );
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
@@ -46,24 +52,25 @@ async function assertModelFromStoredContext(
   metadata: CloudAgentSessionState,
   submittedModel: string | undefined
 ): Promise<void> {
+  // The stored UTS delegation permits inference only. Its gateway checks model policy on every
+  // inference; it must never be presented to the model-catalog authorization path.
+  if (metadata.auth.runtimeCredentialKind === 'uts-inference') return;
   let token = metadata.auth.kilocodeToken;
   if (hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
-    const outcome = await withDORetry(
-      () => getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId),
-      async stub => stub.getRuntimeToken(destination, 'return-revoked'),
-      'getRuntimeTokenForModelPreflight'
-    ).catch((error: unknown) => {
-      const isOpaquePlatformError =
-        error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
-      if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Could not check model availability for this session',
-        cause: error,
+    const outcome = await getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId)
+      .getRuntimeToken(destination, 'return-revoked')
+      .catch((error: unknown) => {
+        const isOpaquePlatformError =
+          error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
+        if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Could not check model availability for this session',
+          cause: error,
+        });
       });
-    });
     if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({
         code: 'FORBIDDEN',

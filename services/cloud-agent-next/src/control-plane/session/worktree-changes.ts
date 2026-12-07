@@ -20,7 +20,6 @@ import type { SessionId } from '../../types/ids.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SandboxControlV2 } from '../sandbox/sandbox-do.js';
 import type { SharedWorktreeChangesInput } from '../sandbox/worktree-changes.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
 import type { HostedWorkspaceChangeState } from '../../shared/hosted-workspace-changes.js';
 
@@ -140,19 +139,12 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     current: NonNullable<ReturnType<typeof context>>,
     operation: (peer: SharedWorktreeChangesPeer, input: SharedWorktreeChangesInput) => Promise<T>
   ): Promise<T> {
-    const result = await withDORetry(
-      () => {
-        const peer = deps.getSharedPeer(current.sandboxId);
-        if (!peer) throw new Error('Sandbox is not available');
-        return peer;
-      },
-      peer =>
-        operation(peer, {
-          context: current,
-          saved: seededWorktree === current.worktreeId ? undefined : manager.saved(),
-        }),
-      'sharedWorktreeChanges'
-    );
+    const peer = deps.getSharedPeer(current.sandboxId);
+    if (!peer) throw new Error('Sandbox is not available');
+    const result = await operation(peer, {
+      context: current,
+      saved: seededWorktree === current.worktreeId ? undefined : manager.saved(),
+    });
     seededWorktree = current.worktreeId;
     return result;
   }

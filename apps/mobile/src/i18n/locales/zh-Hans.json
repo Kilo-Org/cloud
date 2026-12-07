@@ -225,15 +225,8 @@
   },
   "login": {
     "welcome": "欢迎",
-    "retrySignIn": "重新尝试登录",
     "logo": "Kilo 标志",
-    "continuingSignIn": "正在继续登录流程。",
-    "signInCode": "你的登录验证码：",
-    "signInCodeAccessibility": "登录验证码：{{code}}",
     "openSignInPageInBrowser": "在浏览器中打开登录页面",
-    "copySignInLink": "复制登录链接",
-    "cancelSignIn": "取消登录",
-    "startingSignIn": "正在启动登录流程…",
     "organizationUsesSso": "你的组织使用单点登录。",
     "continueWithSso": "通过单点登录继续",
     "useDifferentEmail": "使用其他邮箱",
@@ -263,7 +256,6 @@
     "accessDenied": "访问遭拒。",
     "codeSent": "验证码已发送",
     "signInCodeField": "登录验证码",
-    "accountCreated": "账户已创建。欢迎使用 Kilo。",
     "pleaseEnterEmail": "请输入邮箱地址。",
     "or": "或"
   },
@@ -1395,7 +1387,6 @@
     },
     "scopeEntry": {
       "connectDescription": "安装 Kilo GitHub 应用，即可自动同步 Dependabot 警报，并统一管理各仓库的安全问题。",
-      "connectOwnerOnly": "请组织所有者或管理员连接 {{platform}}。",
       "connectTitle": "连接 GitHub 开始使用",
       "couldNotLoad": "无法加载安全智能体",
       "installApp": "安装 GitHub 应用",
@@ -3836,12 +3827,8 @@
     "admissionRequired": "无法验证你的设备。请选择“$t(login.moreSignInOptions)”，在其他设备或网页端登录。",
     "default": "出了点问题。请重试。",
     "retryableAdmission": "无法验证此设备。请重试。",
-    "startSignInFailed": "无法发起登录。请重试。",
     "couldNotOpenBrowser": "无法打开浏览器。请重试。",
     "signInTimedOut": "登录超时。请重试。",
-    "networkError": "网络错误。请重试。",
-    "accessDeniedByUser": "你已拒绝访问。",
-    "codeExpired": "验证码已过期。",
     "tooManySignInAttempts": "登录尝试次数过多。请稍等片刻再试。"
   },
   "models": {
@@ -5085,7 +5072,6 @@
     "inputDescription": "使用 Enkrypt AI 扫描每个输入，包括工具结果。当 Enkrypt 不可用时，请求不会被拒绝，而是在未经扫描的情况下发送。",
     "outputTitle": "输出护栏",
     "outputDescription": "在成员收到响应之前，使用 Enkrypt AI 扫描响应。除非你将其开启，否则处于关闭状态。",
-    "outputUnavailable": "Kilo 尚未为这个组织启用输出扫描，因此响应不会被检查，这里也没有可设置的内容。如需申请启用，请联系 {{supportEmail}}。",
     "detectorsHint": "阻止会拒绝被标记的请求。仅记录会将其记录下来，但不会延迟请求。",
     "detectorsHintOutput": "阻止会让被标记的响应失败。仅记录会将其记录下来，但不会延迟响应。",
     "choiceLog": "仅记录",

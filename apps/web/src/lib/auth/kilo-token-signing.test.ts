@@ -24,6 +24,7 @@ import {
 import {
   generateApiToken,
   generateBoundedInternalServiceToken,
+  generatePurposeLabelledInternalServiceToken,
   generateInternalServiceToken,
   generateOrganizationApiToken,
   TOKEN_EXPIRY,
@@ -81,6 +82,42 @@ const mockUser: User = {
 };
 
 describe('Token Functions', () => {
+  describe('generatePurposeLabelledInternalServiceToken', () => {
+    const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
+    const originalBoundedTokenFlag = process.env[boundedTokenFlag];
+
+    afterEach(() => {
+      if (originalBoundedTokenFlag === undefined) {
+        delete process.env[boundedTokenFlag];
+      } else {
+        process.env[boundedTokenFlag] = originalBoundedTokenFlag;
+      }
+    });
+
+    it.each([undefined, 'false'])(
+      'names internal-service provenance with the flag %s',
+      async value => {
+        if (value === undefined) {
+          delete process.env[boundedTokenFlag];
+        } else {
+          process.env[boundedTokenFlag] = value;
+        }
+
+        const token = await generatePurposeLabelledInternalServiceToken(mockUser.id, {
+          audience: SESSION_INGEST_AUDIENCE,
+          expiresIn: 60 * 60,
+        });
+        const claims = jwt.decode(token) as jwt.JwtPayload;
+
+        expect(claims.tokenPurpose).toBe('internal-service');
+        expect(claims.credentialExchange).toBe(false);
+        expect(claims.aud).toBe(SESSION_INGEST_AUDIENCE);
+        expect(claims.apiTokenPepper).toBeUndefined();
+        expect(claims.exp! - claims.iat!).toBe(60 * 60);
+      }
+    );
+  });
+
   describe('generateBoundedInternalServiceToken', () => {
     const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
     const originalBoundedTokenFlag = process.env[boundedTokenFlag];

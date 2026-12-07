@@ -2,6 +2,7 @@ import { ReadmitBenchmarkProfileRequestSchema } from '@kilocode/auto-routing-con
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { readmitBenchmarkProfile } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -32,6 +33,6 @@ export const POST = auditedAdminRoute(
     addAdminAuditMetadata({ model: entry.model, variant: entry.variant, router });
 
     const result = await readmitBenchmarkProfile(entry, router);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

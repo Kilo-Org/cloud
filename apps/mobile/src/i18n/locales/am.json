@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "እንኳን ደህና መጡ",
-    "retrySignIn": "ለመግባት እንደገና ይሞክሩ",
     "logo": "የKilo አርማ",
-    "continuingSignIn": "የመግባት ሂደትዎ እየቀጠለ ነው።",
-    "signInCode": "የመግቢያ ኮድዎ፦",
-    "signInCodeAccessibility": "የመግቢያ ኮድ፦ {{code}}",
     "openSignInPageInBrowser": "የመግቢያ ገጹን በአሳሽ ውስጥ ይክፈቱ",
-    "copySignInLink": "የመግቢያ አገናኙን ይቅዱ",
-    "cancelSignIn": "የመግባት ሂደቱን ይሰርዙ",
-    "startingSignIn": "የመግባት ሂደት በመጀመር ላይ…",
     "organizationUsesSso": "ድርጅትዎ ነጠላ መግቢያ ይጠቀማል።",
     "continueWithSso": "በSSO ይቀጥሉ",
     "useDifferentEmail": "ሌላ ኢሜይል ይጠቀሙ",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "የመግቢያ ኮድዎ ጊዜው አልፏል። እባክዎ እንደገና ይሞክሩ።",
     "accessDenied": "መዳረሻ ተከልክሏል።",
     "codeSent": "ኮድ ተልኳል",
-    "accountCreated": "መለያ ተፈጥሯል። ወደ Kilo እንኳን ደህና መጡ።",
     "pleaseEnterEmail": "እባክዎ የኢሜይል አድራሻዎን ያስገቡ።",
     "signInCodeField": "የመግቢያ ኮድ",
     "or": "ወይም"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "የDependabot ማስጠንቀቂያዎችን በራስ-ሰር ለማመሳሰል እና በማከማቻዎችዎ ያሉትን የደህንነት ግኝቶች ለማስተዳደር የKilo የGitHub መተግበሪያን ይጫኑ።",
-      "connectOwnerOnly": "አንድ የድርጅት ባለቤት ወይም አስተዳዳሪ {{platform}}ን እንዲያገናኝ ይጠይቁ።",
       "connectTitle": "ለመጀመር GitHubን ያገናኙ",
       "couldNotLoad": "የደህንነት ወኪሉን መጫን አልተቻለም።",
       "installApp": "የGitHub መተግበሪያን ይጫኑ",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "መሣሪያህን ማረጋገጥ አይቻልም። በሌላ መሣሪያ ወይም በድረ ገጹ ለመግባት '$t(login.moreSignInOptions)'ን ተጠቀም።",
     "default": "ችግር ተከስቷል። እባክህ እንደገና ሞክር።",
     "retryableAdmission": "ይህን መሣሪያ ማረጋገጥ አልተቻለም። እንደገና ሞክር።",
-    "startSignInFailed": "የመግቢያ ሂደቱን መጀመር አልተቻለም። እንደገና ሞክር።",
     "couldNotOpenBrowser": "አሳሹን መክፈት አልተቻለም። እንደገና ሞክር።",
     "signInTimedOut": "ለመግባት የተፈቀደው ጊዜ አልቋል። እንደገና ሞክር።",
-    "networkError": "የአውታረ መረብ ስህተት አለ። እንደገና ሞክር።",
-    "accessDeniedByUser": "ተጠቃሚው ፈቃድ አልሰጠም።",
-    "codeExpired": "የኮዱ ጊዜ አልፏል።",
     "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።"
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "የመሣሪያ ውጤቶችን ጨምሮ እያንዳንዱን ግብዓት በEnkrypt AI ይቃኛል። Enkrypt በማይገኝበት ጊዜ ጥያቄዎች ውድቅ ከመደረግ ይልቅ ሳይቃኙ ይላካሉ።",
     "outputTitle": "የውጤት ጥበቃ ገደቦች",
     "outputDescription": "አባላት ምላሾችን ከመቀበላቸው በፊት በEnkrypt AI ይቃኛል። እርስዎ ካላበሩት በስተቀር ጠፍቷል።",
-    "outputUnavailable": "Kilo ለዚህ ድርጅት የውጤት ቅኝት አልከፈተም፣ ስለዚህ ምላሾች አይመረመሩም እና እዚህ የሚያዘጋጁት ነገር የለም። እንዲከፈት ለመጠየቅ {{supportEmail}} ያግኙ።",
     "detectorsHint": "«አግድ» የተጠቆመ ጥያቄን ውድቅ ያደርጋል። «መዝግብ ብቻ» ጥያቄውን ሳያዘገይ ይመዘግበዋል።",
     "detectorsHintOutput": "«አግድ» የተጠቆመ ምላሽን ያከሽፋል። «መዝግብ ብቻ» ምላሹን ሳያዘገይ ይመዘግበዋል።",
     "choiceLog": "መዝግብ ብቻ",

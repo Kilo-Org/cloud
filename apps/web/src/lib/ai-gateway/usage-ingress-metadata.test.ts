@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, expect, test } from '@jest/globals';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { UsageRecordRequestSchema, type LlmUsageQueueMessage } from '@kilocode/usage-contracts';
+import type {
+  AnswerRoutingUsage,
+  MicrodollarUsageContext,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import {
+  RoutingUsageMetadataSchema,
+  UsageRecordRequestSchema,
+  type LlmUsageQueueMessage,
+} from '@kilocode/usage-contracts';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {}, readDb: {} }));
 jest.mock('@sentry/nextjs', () => ({
@@ -20,6 +27,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { enqueueUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
+import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 
 // Every input below is a synthetic reproduction of a rejection class (path, code and received
 // type) seen at ingress. The rejected production values were never captured.
@@ -32,7 +40,11 @@ const send = jest
 const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
-    env: { USAGE_INGEST_PUBLISH_SECRET: string; USAGE_INGEST_QUEUE: { send: typeof send } }
+    env: {
+      STS_ENVIRONMENT: 'staging';
+      USAGE_INGEST_PUBLISH_SECRET: string;
+      USAGE_INGEST_QUEUE: { send: typeof send };
+    }
   ) => Promise<Response>;
 }>('../../../../../services/usage-ingest/src/publish-usage');
 
@@ -84,6 +96,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
+      STS_ENVIRONMENT: 'staging',
       USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })
@@ -118,17 +131,25 @@ function upstreamResponse({
 async function produceAndPublish({
   request = clientRequest('chat_completions', null),
   response = upstreamResponse(),
-}: { request?: GatewayRequest; response?: string } = {}) {
+  statusCode = 200,
+  routing = {},
+}: {
+  request?: GatewayRequest;
+  response?: string;
+  statusCode?: number;
+  routing?: Pick<MicrodollarUsageContext, 'routing_usage' | 'parent_session_id'>;
+} = {}) {
   const usageStats = parseMicrodollarUsageFromString(
     response,
     context.kiloUserId,
-    200,
+    statusCode,
     'openrouter'
   );
   const record = await toInsertableDbUsageRecord(
     usageStats,
     extractUsageContextInfo({
       ...context,
+      ...routing,
       api_kind: request.kind,
       max_tokens: getMaxTokens(request),
     })
@@ -293,4 +314,119 @@ test('ingress still rejects a fractional billing token count from the producer',
   expect(record.core.input_tokens).toBe(10.5);
   expect(publication).toEqual({ kind: 'unavailable', reason: 'http_400' });
   expect(send).not.toHaveBeenCalled();
+});
+
+const routingUsage = {
+  ...toRoutingUsageMetadata('kilo-auto/frontier', null),
+  task_type: 5,
+  subtask_type: 13,
+  context_complexity: 1,
+  reasoning_complexity: 3,
+  risk_level: 2,
+  execution_mode: 1,
+  requires_tools: false,
+  classification_source: 2,
+  model_switched: true,
+  switch_reason: 3,
+  picked_model: 'synthetic/pick',
+  picked_variant: null,
+  routing_table_version: 'table-9',
+  routing_outcome: 1,
+  fresh_pick_mode: 3,
+  routing_mode_setting: 3,
+  routing_mode_source: 3,
+  routing_mode_override: null,
+  fresh_pick_model: 'synthetic/fresh',
+  fresh_pick_variant: null,
+  routing_candidates: [
+    {
+      model: 'synthetic/fresh',
+      variant: null,
+      accuracy: 0.5,
+      avgCostUsd: 0.001,
+      estimatedRequestCostUsd: 0.0005,
+    },
+  ],
+  routing_candidate_count: 1,
+} satisfies AnswerRoutingUsage;
+
+test('queues the Auto decision, served route and parent session with the billed answer', async () => {
+  const { record, publication } = await produceAndPublish({
+    routing: { routing_usage: routingUsage, parent_session_id: 'ses_parent' },
+  });
+
+  expect(publication).toEqual({ kind: 'accepted' });
+  const payload = queuedPayload();
+  expect(payload.metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
+  expect(payload.core).toEqual(record.core);
+  expect(unrecordableLogs()).toHaveLength(0);
+});
+
+test('queues a malformed optional routing field as unknown without losing the record', async () => {
+  // Simulates a future or corrupted producer value reaching the writer.
+  const malformed = {
+    ...routingUsage,
+    classification_source: 0,
+    requires_tools: 'no',
+    picked_model: 'synthetic/\u0000pick',
+    picked_variant: 'v'.repeat(129),
+    routing_table_version: { version: 9 },
+  } as unknown as AnswerRoutingUsage;
+
+  const { record, publication } = await produceAndPublish({
+    routing: { routing_usage: malformed, parent_session_id: 'ses_parent' },
+  });
+
+  expect(publication).toEqual({ kind: 'accepted' });
+  const payload = queuedPayload();
+  expect(payload.metadata).toMatchObject({
+    ...routingUsage,
+    classification_source: null,
+    requires_tools: null,
+    picked_model: null,
+    picked_variant: null,
+    routing_table_version: null,
+    parent_session_id: 'ses_parent',
+  });
+  expect(payload.core).toEqual(record.core);
+  expect(unrecordableLogs()).toEqual([
+    [
+      expect.any(String),
+      expect.objectContaining({
+        usageId,
+        fields: [
+          { field: 'classification_source', received: 'number' },
+          { field: 'requires_tools', received: 'string' },
+          { field: 'picked_model', received: 'string' },
+          { field: 'picked_variant', received: 'string' },
+          { field: 'routing_table_version', received: 'object' },
+        ],
+      }),
+    ],
+  ]);
+});
+
+test('queues manual usage with null routing fields and its parent session', async () => {
+  const { publication } = await produceAndPublish({ routing: { parent_session_id: 'ses_parent' } });
+
+  expect(publication).toEqual({ kind: 'accepted' });
+  expect(queuedPayload().metadata).toMatchObject({
+    ...RoutingUsageMetadataSchema.parse({}),
+    parent_session_id: 'ses_parent',
+  });
+});
+
+test('queues a failed dispatched answer with its route, error flag and bill', async () => {
+  const { record, publication } = await produceAndPublish({
+    response: '{"id":"gen-synthetic","model":"synthetic","error":{"message":"rate limited"}}',
+    statusCode: 429,
+    routing: { routing_usage: routingUsage, parent_session_id: 'ses_parent' },
+  });
+
+  expect(publication).toEqual({ kind: 'accepted' });
+  const payload = queuedPayload();
+  // The outcome is the gateway's dispatch; the upstream error does not erase it.
+  expect(payload.metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
+  expect(payload.core).toEqual(record.core);
+  expect(payload.core).toMatchObject({ has_error: true, input_tokens: 0, output_tokens: 0 });
 });

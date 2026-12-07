@@ -129,89 +129,82 @@ describe.each(CASES)('$workload', entry => {
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
       expect(identity.repoContextRef).toEqual({ callerWorkflowRef: workflow(entry.caller) });
       expect(policy.secrets).toEqual(entry.names);
-      expect(policy.localOnlySecrets).toEqual(entry.names);
+      // Every name resolves through /shared; a plain local /ci row may still shadow its /shared
+      // twin until the cleanup deletes it, so none is local-only.
+      expect(policy.localOnlySecrets).toBeUndefined();
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
-      const aliasNames =
-        entry.environment === 'preview' && entry.job !== 'publish_sentry_sts.yml'
-          ? SIGNING_NAMES
-          : [];
-      const aliases: Record<string, string> = Object.fromEntries(
-        aliasNames.map(name => [name, `DESKTOP_${entry.environment.toUpperCase()}_${name}`])
-      );
-      expect(policy.aliases).toEqual(aliasNames.length === 0 ? undefined : aliases);
+      // Wave 4 drops the temporary Desktop preview aliases; no Desktop CI policy approves an
+      // alias, so every granted name resolves straight from its canonical /shared row.
+      expect(policy.aliases).toBeUndefined();
       const shared = {
-        entries: [...entry.names, ...Object.values(aliases), 'SENTRY_AUTH_TOKEN'].map(name => ({
+        entries: [...entry.names, 'SENTRY_AUTH_TOKEN'].map(name => ({
           path: '/shared',
           name,
-          value: `fixture-for-${name}`,
+          value: `shared-fixture-for-${name}`,
           id: name,
           version: 1,
         })),
         refused: [],
       };
-      const plain = [...RELEASE_NAMES, 'UNRELATED_TOKEN'].map(name => ({
-        path,
-        name,
-        value: `fixture-for-${name}`,
-        id: name,
-        version: 1,
-      }));
-      const { copy: own } = acceptFolderRead(
-        plain.map(row => {
-          const target = aliases[row.name];
-          return target === undefined ? row : { ...row, value: `\${prod.shared.${target}}` };
-        }),
-        null,
-        'prod',
-        sharedReferenceTargets(shared),
-        new Map([[path, aliases]])
-      );
-      const bundle = resolveWorkloadSecrets(
+      const fallback = resolveWorkloadSecrets(
         path,
         policy.secrets,
-        own,
+        { entries: [], refused: [] },
         shared,
         policy.aliases,
         policy.localOnlySecrets
       );
-      expect(bundle).toMatchObject({
+      expect(fallback).toMatchObject({
         missing: [],
         secrets: Object.fromEntries(
-          entry.names.map(name => {
-            const target = aliases[name];
-            return [
-              name,
-              {
-                value: `fixture-for-${target ?? name}`,
-                source: 'own',
-                ...(target === undefined ? {} : { sharedTarget: target }),
-              },
-            ];
-          })
+          entry.names.map(name => [name, { value: `shared-fixture-for-${name}`, source: 'shared' }])
         ),
       });
-      expect(Object.keys(bundle.secrets)).toEqual(entry.names);
-      expect(
-        resolveWorkloadSecrets(
-          path,
-          policy.secrets,
-          { entries: [], refused: [] },
-          shared,
-          policy.aliases,
-          policy.localOnlySecrets
-        )
-      ).toEqual({ secrets: {}, missing: entry.names });
-      expect(
-        resolveWorkloadSecrets(
-          path,
-          policy.secrets,
-          { entries: plain, refused: [] },
-          shared,
-          policy.aliases,
-          policy.localOnlySecrets
-        ).missing
-      ).toEqual(aliasNames);
+      expect(Object.keys(fallback.secrets)).toEqual(entry.names);
+      // The local /ci plain rows stay until the Infisical cleanup deletes them; while they exist
+      // they serve first with their own value, so a same-named /shared row never masks them.
+      const plain = [...RELEASE_NAMES, 'UNRELATED_TOKEN'].map(name => ({
+        path,
+        name,
+        value: `own-fixture-for-${name}`,
+        id: name,
+        version: 1,
+      }));
+      const rollout = resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries: plain, refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+      expect(rollout.missing).toEqual([]);
+      for (const name of entry.names) {
+        expect(rollout.secrets[name]).toMatchObject({
+          value: `own-fixture-for-${name}`,
+          source: 'own',
+        });
+      }
+      // With no approved alias every ${...} reference is refused, even one naming a row /shared
+      // holds; the refused name stays missing instead of falling back to /shared.
+      const unapproved = acceptFolderRead(
+        plain.map(row => ({ ...row, value: '${prod.shared.SENTRY_AUTH_TOKEN}' })),
+        null,
+        'prod',
+        sharedReferenceTargets(shared),
+        new Map([[path, {}]])
+      );
+      const refused = resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        unapproved.copy,
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+      expect(refused.secrets).toEqual({});
+      expect(refused.missing).toEqual(entry.names);
     }
   );
 

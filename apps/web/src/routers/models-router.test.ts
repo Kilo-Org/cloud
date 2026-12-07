@@ -58,7 +58,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
-  mockGetCustomPricingConfig.mockReturnValue({});
+  mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
   mockResolveOrganizationAccess.mockResolvedValue({ kind: 'member', role: 'member' });
@@ -151,6 +151,54 @@ describe('modelsRouter.list', () => {
  * `organizations.settings.listAvailableModels`.
  */
 describe('modelsRouter.selectorList', () => {
+  it('checks a provider-qualified saved model without rewriting the catalog', async () => {
+    const catalog = { data: [{ id: 'test/replacement' }] };
+    mockGetPersonalModelList.mockResolvedValue(catalog);
+    await expect(
+      caller().selectorList({ cloudAgentSelectedModel: 'kilo/test/replacement' })
+    ).resolves.toEqual({ ...catalog, cloudAgentModelAvailable: true });
+  });
+
+  it('reports a missing saved model against the owning organization catalog', async () => {
+    mockLoadAvailableModelsForOrganization.mockResolvedValue(ORGANIZATION_LIST);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        caller().selectorList({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSelectedModel: 'kilo/personal',
+        })
+      ).resolves.toEqual({ ...ORGANIZATION_LIST, cloudAgentModelAvailable: false });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'cloud_agent_composer_model_unavailable',
+          organizationPresent: true,
+        })
+      );
+      expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a catalog lookup failure separately from an unavailable model', async () => {
+    mockGetPersonalModelList.mockRejectedValue(new Error('test catalog failure'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        caller().selectorList({ cloudAgentSelectedModel: 'kilo/personal' })
+      ).rejects.toThrow('test catalog failure');
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'cloud_agent_composer_catalog_failed',
+          organizationPresent: false,
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('answers a personal caller with their own catalog', async () => {
     mockGetPersonalModelList.mockResolvedValue(PERSONAL_LIST);
 

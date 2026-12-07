@@ -2,12 +2,12 @@ import {
   type IssuedToken,
   type TokenResponse,
   type UtsAccessTokenClaims,
+  KILO_API_HOME_WIDGET_SCOPE,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -39,12 +39,13 @@ export function accessTokenClaims(
   clientId: string,
   grantId: string,
   minted: Minted,
-  nowSeconds: number
+  nowSeconds: number,
+  expiresAtSeconds = Infinity
 ): UtsAccessTokenClaims[] {
   return minted.scopes.map((scope, index) =>
     UtsAccessTokenClaimsSchema.parse({
       iss: config.endpoints.issuer,
-      exp: nowSeconds + accessTokenLifetimeSeconds(scope),
+      exp: Math.min(nowSeconds + accessTokenLifetimeSeconds(scope), expiresAtSeconds),
       aud: audienceOfScope(scope),
       sub: minted.subjectId,
       client_id: clientId,
@@ -53,6 +54,14 @@ export function accessTokenClaims(
       scope,
       ...(minted.orgId === null ? {} : { org: minted.orgId }),
       sid: grantId,
+      ...(scope === KILO_API_HOME_WIDGET_SCOPE &&
+      minted.grantRevision !== undefined &&
+      minted.grantExpiresAt !== undefined
+        ? {
+            grant_exp: Math.floor(minted.grantExpiresAt.getTime() / 1000),
+            grant_rev: minted.grantRevision,
+          }
+        : {}),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       env: config.environment,
@@ -67,7 +76,7 @@ export function accessTokenClaims(
 export type SignOutcome =
   | { status: 'signed'; tokens: string[] }
   | { status: 'unavailable' }
-  | { status: 'misconfigured' };
+  | { status: 'misconfigured'; reason?: string };
 
 export type SignerAccess = (
   grantId: string,
@@ -79,11 +88,7 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
     const signer = await signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      result = await withDORetry(
-        () => getSignerStub(env, config, signer),
-        async (stub): Promise<SignManyResult> => await stub.signMany(claims),
-        'uts.signer.sign_many'
-      );
+      result = await getSignerStub(env, config, signer).signMany(claims);
     } catch (error) {
       console.error(
         JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })
@@ -95,7 +100,7 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
     console.error(
       JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
     );
-    return { status: 'misconfigured' };
+    return { status: 'misconfigured', reason: result.reason };
   };
 }
 
@@ -107,12 +112,13 @@ export function tokenResponseBody(
   claims: readonly UtsAccessTokenClaims[],
   tokens: readonly string[],
   refresh: { token: string; expiresAt: Date } | null,
-  nowMs: number
+  nowMs: number,
+  accessLifetimeFromSeconds?: number
 ): TokenResponse {
   const issued: IssuedToken[] = claims.map((claimSet, index) => ({
     access_token: tokens[index],
     token_type: 'Bearer',
-    expires_in: claimSet.exp - claimSet.iat,
+    expires_in: claimSet.exp - (accessLifetimeFromSeconds ?? claimSet.iat),
     audience: claimSet.aud,
     scope: claimSet.scope,
   }));

@@ -83,6 +83,42 @@ export async function resolveSecret(
   }
 }
 
+/**
+ * `jsonwebtoken` reports every verification failure as a `JsonWebTokenError`
+ * whose message names the check that failed. Report each cause separately so
+ * the Worker log counts a malformed ticket apart from a forged one.
+ */
+function streamTicketRejection(error: unknown): string {
+  if (error instanceof jwt.TokenExpiredError) {
+    return 'Ticket expired';
+  }
+  if (error instanceof jwt.NotBeforeError) {
+    return 'Ticket not active';
+  }
+  // A token with a `typ: JWT` header and a payload that is not JSON makes the
+  // decoder throw a SyntaxError before jsonwebtoken can classify it.
+  if (error instanceof SyntaxError) {
+    return 'Ticket malformed';
+  }
+  if (error instanceof jwt.JsonWebTokenError) {
+    switch (error.message) {
+      // A value that is not a usable JWT. `jwt signature is required` means the
+      // ticket was clipped after the second dot: three parts, no signature.
+      case 'jwt malformed':
+      case 'invalid token':
+      case 'jwt signature is required':
+        return 'Ticket malformed';
+      case 'invalid algorithm':
+        return 'Invalid ticket algorithm';
+      case 'invalid signature':
+        return 'Invalid ticket signature';
+      default:
+        return 'Invalid ticket';
+    }
+  }
+  return 'Ticket validation failed';
+}
+
 export function validateStreamTicket(
   ticket: string | null,
   secret: string | null | undefined,
@@ -111,13 +147,7 @@ export function validateStreamTicket(
 
     return { success: true, payload: parsed.data };
   } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return { success: false, error: 'Ticket expired' };
-    }
-    if (error instanceof jwt.JsonWebTokenError) {
-      return { success: false, error: 'Invalid ticket signature' };
-    }
-    return { success: false, error: 'Ticket validation failed' };
+    return { success: false, error: streamTicketRejection(error) };
   }
 }
 

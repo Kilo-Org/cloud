@@ -26,12 +26,38 @@ describe('terminalReasonFromCloudAgentFailure', () => {
         subtype: 'git_authentication_failed',
       })
     ).toBe('repository_auth_failed');
+
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'git_ip_allow_list_blocked',
+      })
+    ).toBe('repository_auth_failed');
   });
 
   it('falls back to the generic workspace reason without a subtype', () => {
     expect(terminalReasonFromCloudAgentFailure({ code: 'workspace_setup_failed' })).toBe(
       'workspace_setup_failed'
     );
+  });
+
+  it('groups a commit-read timeout with the workspace failure reason exactly', () => {
+    // The live public callback carries the legacy subtype with the specific
+    // sentence, so this new subtype is unreachable from the wire; it stays
+    // exhaustive and maps to the same terminal reason as the other unknown
+    // workspace setup causes.
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'commit_read_timeout',
+      })
+    ).toBe('workspace_setup_failed');
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'workspace_setup_unknown',
+      })
+    ).toBe('workspace_setup_failed');
   });
 
   it.each(['base_branch_changed', 'base_branch_missing', 'base_branch_stale'] as const)(

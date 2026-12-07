@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -38,6 +39,8 @@ describe('GET /api/models/up', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       MODELS_HEALTH_SECRET: 'test-models-monitor-secret',
+      MODELS_HEALTH_RECEIVER_AUTH: 'legacy',
+      INTERNAL_AUTH_OBSERVATION_ENABLED: 'true',
       R2_ACCOUNT_ID: 'test-analytics-account',
       CF_ANALYTICS_ENGINE_TOKEN: 'test-analytics-token',
     });
@@ -62,6 +65,7 @@ describe('GET /api/models/up', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    resetInternalAuthObservation();
   });
 
   it('reports monitored models under their normalized Analytics Engine IDs', async () => {
@@ -69,6 +73,7 @@ describe('GET /api/models/up', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('x-kilo-models-health-outcome')).toBe('healthy');
     const body = await response.json();
     expect(Object.keys(body.models).sort()).toEqual([
       'minimax/minimax-m3',
@@ -118,6 +123,34 @@ describe('GET /api/models/up', () => {
     consoleError.mockRestore();
   });
 
+  it('keeps the legacy response on an indeterminate evaluation', async () => {
+    fetchSpy.mockRejectedValueOnce(new Error('fixture Analytics Engine unavailable'));
+
+    const response = await GET(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-kilo-models-health-outcome')).toBe('indeterminate');
+    expect(await response.json()).toMatchObject({
+      healthy: true,
+      models: {},
+      metadata: { queryExecutionTimeMs: -1 },
+    });
+  });
+
+  it('reports an evaluated model outage separately from a query failure', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    fetchSpy.mockResolvedValueOnce(
+      analyticsEngineResponse([
+        { model: 'minimax/minimax-m3', bucket: 'baseline', requests: 2400, unique_users: 30 },
+      ])
+    );
+
+    const response = await GET(makeRequest());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('x-kilo-models-health-outcome')).toBe('unhealthy');
+  });
+
   it('queries each normalized model ID once', async () => {
     await GET(makeRequest());
 
@@ -126,6 +159,23 @@ describe('GET /api/models/up', () => {
   });
 
   describe('credential handling', () => {
+    it('records only accepted legacy requests with an allowlisted caller label', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const refused = makeRequest('not-the-monitor-secret');
+      refused.headers.set('x-kilo-caller', 'models-health-check');
+      expect((await GET(refused)).status).toBe(401);
+      expect(log).not.toHaveBeenCalled();
+
+      const accepted = makeRequest();
+      accepted.headers.set('x-kilo-caller', 'fixture-unknown-caller');
+      expect((await GET(accepted)).status).toBe(200);
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          '"route":"models_health","auth":"legacy_shared_secret","caller":"unknown"'
+        )
+      );
+    });
+
     it('rejects a request without an authorization header', async () => {
       const response = await GET(makeRequest(null));
 

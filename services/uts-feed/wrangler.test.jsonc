@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. The tests pass their own signer-keys and feed-reads
+  // Test configuration for @cloudflare/vitest-plugin. The tests pass their own signer-keys and feed-reads
   // bindings; the two bindings below reach this Worker's own FeedReader entrypoint, with and
   // without a caller.
   "name": "uts-feed-test",

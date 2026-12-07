@@ -93,7 +93,7 @@ brew install --cask docker
 
 ### Stripe CLI (optional, for payment testing)
 
-Install it to enable local Stripe webhook forwarding. `pnpm dev:start` skips the Stripe forwarder when the CLI is not installed.
+Install it only to [test Stripe webhooks](#stripe-webhook-testing). The default local stack does not run the forwarder.
 
 ```bash
 brew install stripe/stripe-cli/stripe
@@ -119,29 +119,34 @@ git lfs pull
 
 ### 3. Set up environment variables
 
-Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+#### a. Generate local configuration
 
-#### a. Set up manually
-
-Run the interactive setup CLI to bootstrap `.env.local`:
+Run the setup command from the repository root:
 
 ```bash
 pnpm dev:setup-env
 ```
 
-This prompts for the 8 required env vars only, generates secrets automatically, and writes `.env.local`. It warns if `.env.local` already exists before making changes.
+This writes `.env.local` from `.env.local.example` without prompts, a Vercel account,
+or `vercel env pull`. It uses loopback Postgres and Redis, and derives stable
+signing and encryption keys from a private seed generated for this worktree.
+The command leaves an existing file untouched.
+To replace a legacy file, move it aside first. Keep both files out of Git.
 
-After it completes, run:
+Use [fake login](#fake-login-local-authentication) without provider credentials.
+Start `pnpm dev:start fake-llm` when you also need a local model.
+For an integration such as GitHub OAuth, OpenAI, Stripe, or
+Mailgun, add only that integration's sandbox credentials to your `.env.local`. Obtain them
+from the provider or an approved Infisical or 1Password entry. Never use production credentials
+in the local stack. After editing the file, run `pnpm dev:env -y` for the services that need the
+changes and restart them. For a custom web origin, set `NEXTAUTH_URL` and `APP_URL_OVERRIDE`
+to the same origin in `.env.local`.
 
-```bash
-pnpm dev:env
-```
-
-The setup covers: `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `POSTGRES_URL`, `CALLBACK_TOKEN_SECRET`, `BYOK_ENCRYPTION_KEY`, `INTERNAL_API_SECRET`, `STRIPE_SECRET_KEY`, and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`.
-
-It also provisions the credential-envelope keypairs that the code-review providers need. The GitHub user-token and Bitbucket/GitLab platform-credential envelopes each keep a public half in the web app and a private half in `git-token-service`, so setup generates a local 4096-bit RSA keypair for each one that is unconfigured and writes the key ID plus both halves into `.env.local`; `pnpm dev:env` copies the private halves into the Worker's `.dev.vars`. Values that already exist are kept, read from `.env.local` first and from the Worker's `.dev.vars` second, so re-running setup neither rotates a keypair the Worker already stored credentials under nor drops a half that lives only in the Worker file. Without a complete pair the web app still reports a connected provider, but every review read answers 503 from the Worker.
-
-These changes will allow you to do local testing with a fake account.
+The local stack generates its own credential-envelope keypairs. The Web app
+receives only the public keys and key IDs. Git Token Service reads the private
+keys from its local STS bundle, not from `.env.local` or the local Secrets Store.
+Existing credentials encrypted with keys from the old setup need to be
+reconnected in the local stack.
 
 #### b. Add or rotate a production secret
 
@@ -150,11 +155,62 @@ STS-backed secrets live in Infisical Cloud EU, project `kilo`: add or rotate the
 read it; a GitHub Actions workload uses `/ci/<workload>`. Granting the name is not enough on its
 own: add it to the target environment's `secrets:` in `services/sts/policy/<workload>.yaml`, enroll
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
-in `apps/web/src/production-secret-names.ts`, read only under `SECRETS_SOURCE=sts`), and use
+in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
 stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
 Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
+
+#### c. Wire the internal Factory PoC
+
+Use the dedicated Neon and Private Blob stores in `kilocode-app` Production only.
+Leave `FACTORY_ENABLED` unset until provisioning is complete. Do not connect the
+Neon integration to the app or change `POSTGRES_URL`.
+
+1. In the dedicated Neon project, create a database named `factory` and a login
+   role `factory_app` with no owner or administrative role membership. Keep the
+   direct owner connection for this database in 1Password. Supply it to the
+   operator shell as `FACTORY_MIGRATION_DATABASE_URL` and run:
+
+   ```bash
+   pnpm --filter web factory:migrate --apply
+   ```
+
+2. As the Factory database owner, give the app role only the runtime grants:
+
+   ```sql
+   REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
+   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+   GRANT CONNECT ON DATABASE factory TO factory_app;
+   GRANT USAGE ON SCHEMA factory TO factory_app;
+   GRANT SELECT ON factory.access_grants TO factory_app;
+   GRANT INSERT ON factory.journal TO factory_app;
+   GRANT SELECT, INSERT ON factory.attempt_instructions TO factory_app;
+   GRANT SELECT, INSERT, DELETE ON factory.instruction_versions TO factory_app;
+   GRANT UPDATE (state) ON factory.instruction_versions TO factory_app;
+   ```
+
+   Put the pooled TLS connection for `factory_app` in Infisical Cloud EU, project
+   `kilo`, production `/workloads/web`, as `FACTORY_DATABASE_URL`. The production
+   Web STS policy must include the name. Never deploy the owner URL.
+3. In the private store's **Projects** tab, connect it to `kilocode-app` for
+   **Production only**. Use the `FACTORY_BLOB` prefix and leave the static
+   read-write token unchecked. Confirm `FACTORY_BLOB_STORE_ID` is set for
+   Production. Do not provide a static token or put either store in staging,
+   previews, Development, or the AI gateway.
+4. In the operator shell with the Factory owner credential, use the exact Kilo
+   account IDs. The grant command checks both accounts through the existing
+   script database configuration (`POSTGRES_SCRIPT_URL`); it does not write there.
+
+   ```bash
+   pnpm --filter web script:run factory access grant '<user-id>' '<operator-id>'
+   pnpm --filter web script:run factory access revoke '<user-id>' '<operator-id>'
+   ```
+
+5. Set `FACTORY_ENABLED=true` in `kilocode-app` Production and redeploy. Verify
+   an enrolled account can open `/factory` and an unenrolled account cannot.
+   Unset the switch and redeploy to turn off new Factory browser access. This
+   slice does not start any dispatch or create any instruction content in the UI.
 
 ### 4. Prepare the database
 
@@ -200,10 +256,42 @@ pnpm drizzle:verify-bootstrap
 pnpm dev:start
 ```
 
-This generates the local environment files and launches a tmux dashboard with the Next.js app and local infrastructure. It does not run database migrations.
+This generates the local environment files and launches the Next.js app and local infrastructure in tmux. It prepares and migrates the separate local UTS identity database; run `pnpm test:db` separately for the application database.
 It also starts `git-token-service`, because every code-review read and write resolves the caller's GitHub, GitLab or Bitbucket credential through that Worker; without it the web app reports a connected provider while the review inbox and overview fail as a service outage.
 Port offset selection is automatic by default, keeping secondary worktrees from colliding with the root checkout. This setup order assumes no port conflicts; if startup selects a different offset, run `pnpm test:db` again in another terminal in the same worktree.
-When the Stripe CLI is installed, the command also starts the Stripe webhook forwarder. Run `pnpm dev:status` to get the web app's port.
+Run `pnpm dev:status` to get the web app's port.
+
+#### Local identity stack
+
+The local STS broker, UTS issuer and revocation feed listen on `localhost:8825`,
+`localhost:8800` and `localhost:8801`. The synthetic manager listens on port `8826`.
+Session Ingest uses `localhost:8821` so it can run alongside the UTS issuer.
+These identity ports are fixed, even when the application and its service ports
+use an offset. Stop another local identity stack before starting a different
+worktree. Do not point a local client at a hosted issuer to resolve a port conflict.
+
+The Workers that use this stack run from generated dev-only profiles. The
+profiles bind the exact workload name and use the local feeds instead of hosted
+keys or legacy bearer credentials. Their synthetic secret values and the file-based
+local workload identities stay in the worktree's private `.wrangler/dev-auth`
+directory. Do not copy values from a hosted secret store into this directory.
+
+For an isolated identity smoke test, bring up the local stack with offset zero
+and Event Service selected, and migrate the application database. Seed the same
+synthetic account that the identity stack provisioned:
+
+```sql
+INSERT INTO kilocode_users
+  (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id)
+VALUES ('dev:uts-local', 'local-developer@example.test', 'Local Developer', '', '')
+ON CONFLICT DO NOTHING;
+```
+
+Then run `pnpm exec tsx services/uts/scripts/dev-stack-proof.ts`. This checks a
+scoped STS account read, an OAuth code and device-proof exchange, and the resulting
+Event Service ticket. It also checks that the local stack refuses a hosted issuer,
+the old test bearer and the raw-signing route. Run the smoke test on an isolated
+machine with outbound network access blocked.
 
 To stop all services:
 
@@ -343,7 +431,8 @@ An empty credit block list shows no expiring credits, not an error.
 | Command | Description |
 |---|---|
 | `KILO_PORT_OFFSET=auto pnpm dev:start` | Start all local services in a tmux dashboard with worktree-safe ports |
-| `pnpm dev:start agents cloud-agent-public-tunnels` | Same as `dev:start agents`, plus Cloudflare quick tunnels for sandbox-facing Worker/Next/session-ingest URLs |
+| `pnpm dev:start agents cloud-agent-public-tunnels` | Same as `dev:start agents`, plus Cloudflare quick tunnels for sandbox-facing Worker/Next/session-ingest/MCP URLs |
+| `pnpm dev:check:cloud-agent` | With the `cloud-agent` stack running, complete a fake-model cold and warm turn, load the transcript in a browser, and check the browser relay in two browsers. Screenshots go to `.e2e-evidence/cloud-agent-check` |
 | `pnpm dev:restart ai-gateway` | Restart the AI gateway app (`apps/ai-gateway`, port 3010 plus the port offset). Every `dev:start` runs it, because the web app rewrites its AI gateway routes to it |
 | `pnpm dev:stop` | Stop the tmux session and all services |
 | `pnpm dev:env` | Sync `.dev.vars` files from `.env.local` (see [Worker `.dev.vars` setup](#worker-dev-vars-setup)) |
@@ -361,6 +450,10 @@ An empty credit block list shows no expiring credits, not an error.
 | `pnpm --filter web stripe` | Start Stripe webhook forwarding to localhost |
 | `pnpm test:e2e` | Run Playwright end-to-end tests |
 | `pnpm dev:pixel-diff --before <png> --after <png> --out <new-dir>` | Compare existing proof screenshots without uploading them |
+
+The local secret manager and STS read `dev/local/auth/workloads.json` when they start. After that
+file changes on a running stack, run `pnpm dev:stop` and `pnpm dev:start` again; restarting one
+consumer worker alone keeps the old secret inventory.
 
 ## Browser pixel proof
 
@@ -414,9 +507,10 @@ This captures the extension document, not browser-owned dialogs or other browser
 
 To test Stripe integration locally:
 
-1. Install and log in to Stripe CLI: `stripe login`
-2. Start local development: `pnpm dev:start`
-3. The dev launcher starts the webhook forwarder and writes `STRIPE_WEBHOOK_SECRET` to `apps/web/.env.development.local`.
+1. Set `STRIPE_SECRET_KEY` and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` to Stripe test keys and set `SKIP_STRIPE_API=false` in `.env.local`.
+2. Install the Stripe CLI and run `stripe login` for the test account.
+3. Start local development: `pnpm dev:start`
+4. The dev launcher starts the webhook forwarder and writes `STRIPE_WEBHOOK_SECRET` to `apps/web/.env.development.local`.
 
 If the Stripe CLI is not installed, `pnpm dev:start` skips webhook forwarding. To run only the webhook forwarder manually, use `pnpm --filter web stripe`.
 
@@ -543,7 +637,7 @@ The personal, organization-member, and shared-services settings cards show the r
 
 ### Running workers locally
 
-Each worker in the workspace can be started individually with `wrangler dev` (or `pnpm dev`) from its directory. Workers communicate with Next.js over HTTP using env vars like `CLOUD_AGENT_NEXT_API_URL`, `CODE_REVIEW_WORKER_URL`, etc. Dev ports are defined in each worker's `wrangler.jsonc`.
+Each worker in the workspace can be started individually with `pnpm dev` from its directory (which renders local `.dev.vars`/config; bare `wrangler dev` bypasses the local launcher and requires copying `.dev.vars.example` to `.dev.vars`, e.g., `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` for `session-ingest`). Workers communicate with Next.js over HTTP using env vars like `CLOUD_AGENT_NEXT_API_URL`, `CODE_REVIEW_WORKER_URL`, etc. Dev ports are defined in each worker's `wrangler.jsonc`.
 
 The easiest way to run workers is with `pnpm dev:start` (see [Common Development Commands](#common-development-commands)), which starts groups of related services in a tmux dashboard.
 
@@ -638,6 +732,10 @@ If `CF_AE_TOKEN` is missing, Grafana will still boot — only dashboard queries 
 The core Next.js app handles profiles, organizations, usage tracking, billing, and the OpenRouter inference proxy without any workers. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
 
 ### Multi-worktree support
+
+Run `pnpm dev:worktree:prepare` in a new worktree to install dependencies and
+generate its local environment. It does not copy environment files from another
+checkout. Set any optional integration overrides in the new worktree explicitly.
 
 If you use `git worktree` to run multiple checkouts simultaneously, set the `KILO_PORT_OFFSET` environment variable to avoid port collisions between worktrees:
 
@@ -768,7 +866,6 @@ A delayed receipt can still permit another charged attempt; this check does not 
 Settlement waits for every recorded receipt, within the existing delivery window.
 A later receipt reopens settlement after an earlier attempt settled.
 The displayed cost sums usage rows once, including rows delivered after another attempt.
-Tiered custom pricing uses the highest tier reachable from the request’s bounded input length.
 The default summary model is `~deepseek/deepseek-flash-latest`.
 
 The protected cron routes are `/api/cron/agent-briefing` and `/api/cron/agent-briefing-summaries`.

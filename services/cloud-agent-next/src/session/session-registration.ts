@@ -17,7 +17,9 @@ import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
  * are never stored in registration metadata; generic git repositories may still
  * carry an explicit token.
  */
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { TRPCError } from '@trpc/server';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -53,6 +55,7 @@ import {
 } from '@kilocode/db/operation-ledger';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 import {
+  cloudAgentWorktreeProvider,
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
   type CreateSessionForCloudAgentParams,
@@ -93,15 +96,18 @@ import {
   ByocCredentialMissingError,
 } from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { withCallScope } from '@kilocode/worker-utils';
+import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
+import type { RegistrationRejectionReason } from '../control-plane/session/registration-rejection.js';
 import { buildSignedPromptAttachments } from '../execution/attachment-prompt-parts.js';
 import {
   buildControlPlaneCreateInput,
   buildControlPlaneRegisterInput,
   ControlPlaneRegistrationError,
 } from './control-plane-session-input.js';
+import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
 import { generateSessionId, isControlSession } from '../session-identity.js';
@@ -122,6 +128,14 @@ import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
+import type { AutomationRepository } from '@kilocode/uts-contracts';
+import {
+  authorizeBotSession,
+  botDependencyUnavailable,
+  botGrantDenied,
+  type BotWorkGrant,
+} from '../bot-work-grant.js';
+import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { initialAdmissionFailure } from './admission-failure.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
@@ -171,6 +185,19 @@ import {
 
 export type SessionRegistrationInput = SessionCreateRequest;
 
+export function automationRepositoryIdentity(
+  repository: SessionRepositoryRequest
+): AutomationRepository {
+  if (repository.type === 'github') return { platform: 'github', identity: repository.repo };
+  if (repository.type !== 'gitlab' && repository.type !== 'bitbucket') throw botGrantDenied();
+  const url = new URL(repository.url);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    throw botGrantDenied();
+  return repository.type === 'gitlab'
+    ? { platform: 'gitlab', identity: url.href }
+    : { platform: 'bitbucket', identity: repository.repositoryUuid, cloneUrl: url.href };
+}
+
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
   options?: { billingOrigin?: string }
@@ -207,15 +234,11 @@ function assertEgressPolicyAllocation(
   input: SessionRegistrationInput,
   allocation: Pick<SessionRegistrationResult, 'sandboxProvider'>
 ): void {
-  if (
-    Object.keys(input.profile?.resolved?.networkSecrets ?? {}).length > 0 &&
-    allocation.sandboxProvider !== 'cloudflare-containers'
-  ) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Network secrets require a Cloudflare sandbox',
-    });
-  }
+  const secretError = networkSecretProviderError(
+    allocation.sandboxProvider,
+    input.profile?.resolved?.networkSecrets
+  );
+  if (secretError) throw new TRPCError({ code: 'BAD_REQUEST', message: secretError });
   const request = input.runtime ?? {};
   const provider = allocation.sandboxProvider;
   if (egressRequestSupported(provider, request)) return;
@@ -241,11 +264,15 @@ function unsupportedEgressMessage(
 
 export type SessionRegistrationContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  sidebarAdmission?: string;
   env: Env;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
+  signal?: AbortSignal;
   userId: string;
   authToken: string;
+  utsPrepareBearer?: string;
+  botWorkGrant?: BotWorkGrant;
   botId?: string;
 };
 
@@ -309,6 +336,7 @@ type NewSessionAllocation = SessionRegistrationResult & {
   credentialContainment: CredentialContainment;
   rollbackCliSession: () => Promise<void>;
   runtimeAuthorization?: DelegatedRuntimeTokens & { seal: string };
+  botRuntimeToken?: string;
   builtinAgents?: RuntimeBuiltinAgents;
 };
 
@@ -402,7 +430,7 @@ const SESSION_CREATE_LEDGER_LEASE_SECONDS = 120;
  * conflicting with `creation_in_progress`.
  *
  * 900 seconds is 7.5x the 120-second create lease and far longer than any
- * Durable Object RPC (or its `withDORetry` budget) can survive, so a merely slow
+ * Durable Object RPC (or its retry budget) can survive, so a merely slow
  * or in-flight create is never abandoned. One call site, one value: do not make
  * it configurable.
  */
@@ -731,7 +759,7 @@ function ownershipRequestForCreate(
       ? {
           cloudAgentWorktreeLocation: {
             sandboxId: allocation.sandboxId,
-            provider: allocation.sandboxProvider,
+            provider: cloudAgentWorktreeProvider(allocation.sandboxProvider),
           },
         }
       : {}),
@@ -884,18 +912,11 @@ async function recordParentChildSession(
   const parentSessionId = input.parentCloudAgentSessionId;
   if (parentSessionId === undefined) return;
   try {
-    await withDORetry(
-      () => getWorkspaceStub(ctx.env, ctx.userId, parentSessionId),
-      stub =>
-        stub.recordChild({
-          cloudAgentSessionId: child.cloudAgentSessionId,
-          ...(child.initialMessageId === undefined
-            ? {}
-            : { initialMessageId: child.initialMessageId }),
-          ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-        }),
-      'recordChild'
-    );
+    await getWorkspaceStub(ctx.env, ctx.userId, parentSessionId).recordChild({
+      cloudAgentSessionId: child.cloudAgentSessionId,
+      ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
+      ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+    });
   } catch (error) {
     logger
       .withFields({
@@ -937,24 +958,25 @@ async function issueSessionRuntimeAuthorization(
   }
   if (ctx.cloudAgentAuthority) {
     const authority = ctx.cloudAgentAuthority;
-    const runtimeAuthorization = await withDORetry(
-      () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-      stub =>
-        stub.authorizeChild({
-          authority,
-          childSessionId: cloudAgentSessionId,
-          stackOnWorktreeId: input.parentWorktreeId,
-        }),
-      'authorizeChild'
-    ).catch((error: unknown) => {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message:
-          error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
-            ? CLOUD_AGENT_STACK_TARGET_DENIED
-            : 'Cloud Agent parent authorization unavailable',
+    const runtimeAuthorization = await getWorkspaceStub(
+      ctx.env,
+      ctx.userId,
+      authority.parentSessionId
+    )
+      .authorizeChild({
+        authority,
+        childSessionId: cloudAgentSessionId,
+        stackOnWorktreeId: input.parentWorktreeId,
+      })
+      .catch((error: unknown) => {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message:
+            error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
+              ? CLOUD_AGENT_STACK_TARGET_DENIED
+              : 'Cloud Agent parent authorization unavailable',
+        });
       });
-    });
     await assertKiloModelAvailable({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -986,7 +1008,7 @@ async function issueSessionRuntimeAuthorization(
       resourceId: cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
-      audienceMode: runtimeTokenAudienceMode(ctx.env),
+      audienceMode: runtimeTokenAudienceMode(),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
       ...(orgId ? { organizationId: orgId } : {}),
@@ -1030,6 +1052,7 @@ async function filterUnavailableBuiltinAgentModels(
   builtinAgents: RuntimeBuiltinAgents | undefined,
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  sessionId: string,
   runtimeAuthorization: NewSessionAllocation['runtimeAuthorization']
 ): Promise<RuntimeBuiltinAgents | undefined> {
   if (builtinAgents === undefined) return undefined;
@@ -1045,22 +1068,40 @@ async function filterUnavailableBuiltinAgentModels(
         filtered[slug] = override;
         return;
       }
+      const modelId = dispatchedKilocodeModelId(model) ?? model;
+      const procedure = ctx.botWorkGrant
+        ? 'builtin_agent_model_bot_grant'
+        : 'builtin_agent_model_validation';
       let validation = availability.get(model);
       if (!validation) {
-        validation = assertKiloModelAvailable({
-          env: ctx.env,
-          ctx: ctx.executionCtx,
-          submittedModel: model,
-          originalToken: runtimeAuthorization
-            ? issuedRuntimeToken(
-                runtimeAuthorization,
-                modelValidationAudience(ctx.env, organizationId)
-              )
-            : ctx.authToken,
-          originalOrganizationId: organizationId,
-          createdOnPlatform: input.options?.createdOnPlatform,
-          procedure: 'builtin_agent_model_validation',
-        }).then(
+        const grant = ctx.botWorkGrant;
+        const check = grant
+          ? authorizeBotSession({
+              env: ctx.env,
+              ctx: ctx.executionCtx,
+              binding: grant.binding,
+              sessionId,
+              phase: 'prepare',
+              modelId,
+              ...('scope' in grant.binding
+                ? { repository: automationRepositoryIdentity(input.repository) }
+                : {}),
+            })
+          : assertKiloModelAvailable({
+              env: ctx.env,
+              ctx: ctx.executionCtx,
+              submittedModel: model,
+              originalToken: runtimeAuthorization
+                ? issuedRuntimeToken(
+                    runtimeAuthorization,
+                    modelValidationAudience(ctx.env, organizationId)
+                  )
+                : ctx.authToken,
+              originalOrganizationId: organizationId,
+              createdOnPlatform: input.options?.createdOnPlatform,
+              procedure,
+            });
+        validation = check.then(
           () => true,
           (error: unknown) => {
             logger
@@ -1068,6 +1109,8 @@ async function filterUnavailableBuiltinAgentModels(
                 userId: ctx.userId,
                 orgId: organizationId,
                 slug,
+                model: modelId,
+                procedure,
                 errorClass: error instanceof Error ? error.name : typeof error,
                 ...(error instanceof TRPCError ? { errorCode: error.code } : {}),
               })
@@ -1139,7 +1182,73 @@ async function allocateNewSession(
     );
   }
   const initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
-  const cloudAgentSessionId = generateSessionId();
+  const grant = ctx.botWorkGrant;
+  if (grant && !grant.launch) throw botGrantDenied();
+  const cloudAgentSessionId = grant?.launch?.sessionId ?? generateSessionId();
+  let kiloSessionId = input.options?.kiloSessionId ?? generateKiloSessionId();
+  let botRuntimeToken: string | undefined;
+  if (grant?.launch) {
+    const { sessionId, deadline } = grant.launch;
+    const modelId = dispatchedKilocodeModelId(input.agent.model);
+    if (initialTurn?.type !== 'prompt' || !modelId || input.clone) throw botGrantDenied();
+    await authorizeBotSession({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      binding: grant.binding,
+      sessionId,
+      phase: 'prepare',
+      modelId,
+      ...('scope' in grant.binding
+        ? { repository: automationRepositoryIdentity(input.repository) }
+        : {}),
+    });
+    const secret = await readCloudAgentNextSecret(
+      ctx.env,
+      'NEXTAUTH_SECRET',
+      ctx.executionCtx
+    ).catch(() => undefined);
+    if (!secret) throw botDependencyUnavailable();
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const mac = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      encoder.encode(
+        canonicalJson([
+          'cloud-agent-next:bot-launch-intent:v1',
+          sessionId,
+          await sessionCreateIntentFingerprint(input),
+          input.options?.callbackTarget ?? null,
+          input.initialTurn?.id ?? null,
+          input.profile?.resolved?.envVars ?? input.profile?.overrides?.envVars ?? {},
+        ])
+      )
+    );
+    const intentFingerprint = Buffer.from(mac).toString('hex');
+    const reservation = {
+      binding: grant.binding,
+      sessionId,
+      deadline,
+      kiloSessionId,
+      initialMessageId: initialTurn.messageId,
+      intentFingerprint,
+    };
+    const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).reserveBotRuntime(
+      reservation,
+      grant.token
+    );
+    if (result.kind === 'denied') throw botGrantDenied();
+    if (result.kind === 'unavailable') throw botDependencyUnavailable();
+    botRuntimeToken = result.token;
+    kiloSessionId = result.kiloSessionId;
+    initialTurn.messageId = result.initialMessageId;
+  }
   const sandboxAllocation = resolveNewSessionSandboxAllocation({
     env: ctx.env,
     orgId,
@@ -1160,21 +1269,19 @@ async function allocateNewSession(
     // row must settle failed so a retry does not wait on its lease.
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
-  const kiloSessionId = input.options?.kiloSessionId ?? generateKiloSessionId();
   const worktreeId = ledger?.worktreeEnabled
     ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
-  const runtimeAuthorization = await issueSessionRuntimeAuthorization(
-    input,
-    ctx,
-    cloudAgentSessionId,
-    initialTurn
-  );
+  const runtimeAuthorization =
+    ctx.botWorkGrant || ctx.utsPrepareBearer !== undefined
+      ? undefined
+      : await issueSessionRuntimeAuthorization(input, ctx, cloudAgentSessionId, initialTurn);
   const builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
     input,
     ctx,
+    cloudAgentSessionId,
     runtimeAuthorization
   );
 
@@ -1193,7 +1300,10 @@ async function allocateNewSession(
         ...(initialTurn ? { initialMessageId: initialTurn.messageId } : {}),
         [SESSION_CREATE_WORKTREE_ENABLED_KEY]: worktreeId !== undefined,
         [SESSION_CREATE_FINALIZATION_VERSION_KEY]: ledger.finalizationVersion,
-        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(input),
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+          input,
+          ctx.utsPrepareBearer !== undefined
+        ),
         ...(isSelectableSandboxAllocation(input.savedSandboxAllocation ?? undefined)
           ? { [SESSION_CREATE_SAVED_ALLOCATION_KEY]: input.savedSandboxAllocation }
           : {}),
@@ -1258,7 +1368,7 @@ async function allocateNewSession(
           credentialId: enrollment.credentialId,
         },
       };
-    } else if (sandboxProvider === 'aws') {
+    } else if (sandboxProvider === 'aws-ec2') {
       let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
       try {
         connection = await fetchAwsByocConnection(
@@ -1276,7 +1386,7 @@ async function allocateNewSession(
       if (connection.setupStatus !== 'ready')
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_aws_not_ready' });
       sandboxProviderBinding = {
-        kind: 'aws',
+        kind: sandboxProvider,
         source: {
           kind: 'byoc',
           ...byocVercelOwnerFields(connection),
@@ -1335,22 +1445,24 @@ async function allocateNewSession(
     orgId: input.options?.kilocodeOrganizationId ?? '(personal)',
     sandboxId,
   });
-  logger.info('Creating new session ownership row');
 
   const cloneFromKiloSessionId = input.clone?.cloneFromKiloSessionId;
   let ingestResult: CreateSessionForCloudAgentResult | undefined;
   try {
-    ingestResult = await createIngestOwnershipRow(
-      ctx.env,
-      ownershipRequestForCreate(input, ctx, {
-        cloudAgentSessionId,
-        kiloSessionId,
-        sandboxId,
-        sandboxProvider,
-        generatedBranch,
-        ...(worktreeId ? { worktreeId } : {}),
-      })
-    );
+    if (!grant) {
+      logger.info('Creating new session ownership row');
+      ingestResult = await createIngestOwnershipRow(
+        ctx.env,
+        ownershipRequestForCreate(input, ctx, {
+          cloudAgentSessionId,
+          kiloSessionId,
+          sandboxId,
+          sandboxProvider,
+          generatedBranch,
+          ...(worktreeId ? { worktreeId } : {}),
+        })
+      );
+    }
   } catch (error) {
     await recordPostSetupFailure(() =>
       recordCloudAgentSessionFailure(
@@ -1457,6 +1569,7 @@ async function allocateNewSession(
       }
     },
     ...(runtimeAuthorization ? { runtimeAuthorization } : {}),
+    ...(botRuntimeToken === undefined ? {} : { botRuntimeToken }),
   };
 }
 
@@ -1620,14 +1733,20 @@ function buildSessionRegistrationCommand(
 ) {
   return {
     generatedBranch: allocation.generatedBranch,
-    allowSubagentSessions: ctx.botId === undefined && isPolicyBearingAuthToken(ctx.authToken),
+    allowSubagentSessions:
+      ctx.botWorkGrant === undefined &&
+      ctx.botId === undefined &&
+      isPolicyBearingAuthToken(ctx.authToken),
     parentCloudAgentSessionId: input.parentCloudAgentSessionId,
     ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
     identity: {
       sessionId: allocation.cloudAgentSessionId,
       userId: ctx.userId,
       orgId: input.options?.kilocodeOrganizationId,
-      botId: ctx.botId,
+      botId:
+        ctx.botWorkGrant && 'purpose' in ctx.botWorkGrant.binding
+          ? ctx.botWorkGrant.binding.purpose
+          : ctx.botId,
       createdOnPlatform: input.options?.createdOnPlatform,
       billingOrigin: options?.billingOrigin,
     },
@@ -1635,7 +1754,11 @@ function buildSessionRegistrationCommand(
       kiloSessionId: allocation.kiloSessionId,
       ...(allocation.runtimeAuthorization
         ? issuedRuntimeTokenAuth(allocation.runtimeAuthorization)
-        : { kilocodeToken: ctx.authToken }),
+        : allocation.botRuntimeToken !== undefined
+          ? { kilocodeToken: allocation.botRuntimeToken, botRuntime: true as const }
+          : ctx.utsPrepareBearer === undefined
+            ? { kilocodeToken: ctx.authToken }
+            : {}),
     },
     ...(allocation.runtimeAuthorization
       ? { runtimeAuthorizationSeal: allocation.runtimeAuthorization.seal }
@@ -1713,16 +1836,82 @@ function buildSessionRegistrationCommand(
   };
 }
 
+const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
+type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
+
+function canReplaySplitRegistration(error: unknown): boolean {
+  if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
+    return false;
+  }
+  const message = error.message.replace(/^remote exception: /, '');
+  return (
+    /^Durable Object reset because its code was updated\.?$/.test(message) ||
+    ('retryable' in error &&
+      error.retryable === true &&
+      /^internal error; reference = \S+$/.test(message))
+  );
+}
+
+function unconfirmedSplitRegistration(cause: unknown): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+    cause: { error: 'SERVICE_UNAVAILABLE', retryable: false, cause },
+  });
+}
+
+async function registerSplitSessionWithReplay(
+  getStub: () => SessionStub,
+  register: RegisterSessionRpc,
+  signal?: AbortSignal
+): Promise<ControlPlaneSessionRegisterResult> {
+  try {
+    return await register(getStub());
+  } catch (firstError) {
+    if (!canReplaySplitRegistration(firstError) || signal?.aborted) {
+      throw unconfirmedSplitRegistration(firstError);
+    }
+    const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
+    try {
+      const replay = await withCallScope(
+        { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+        async scopeSignal => {
+          const waited = Promise.withResolvers<void>();
+          setTimeout(waited.resolve, 25 + Math.random() * 75);
+          await waited.promise;
+          scopeSignal.throwIfAborted();
+          return register(getStub());
+        }
+      );
+      if (replay.success) return replay;
+    } catch (replayError) {
+      throw unconfirmedSplitRegistration(replayError);
+    }
+    // A replay rejection cannot prove that the first call did not commit.
+    throw unconfirmedSplitRegistration(firstError);
+  }
+}
+
+type ControlPlaneRegisterOutcome =
+  | { success: true }
+  | { success: false; error: string; rejectionReason?: RegistrationRejectionReason };
+
 /**
  * Registers a control-plane session without an initial turn through the V2
  * `registerSessionFromMetadata` RPC. A metadata rejection maps to the split
- * registration rejection shape so the retry/idempotency handling is unchanged.
+ * registration rejection shape so the retry/idempotency handling is unchanged;
+ * the session's typed rejection reason travels with it.
  */
 async function registerControlPlaneSession(
   command: GroupedRegisterSessionInput,
   ctx: SessionRegistrationContext,
-  allocation: NewSessionAllocation
-): Promise<{ success: true } | { success: false; error: string }> {
+  allocation: NewSessionAllocation,
+  invoke: (
+    getStub: () => SessionStub,
+    register: RegisterSessionRpc
+  ) => Promise<ControlPlaneSessionRegisterResult>,
+  botOwnership?: CreateSessionForCloudAgentParams
+): Promise<ControlPlaneRegisterOutcome> {
   let input: Awaited<ReturnType<typeof buildControlPlaneRegisterInput>>;
   try {
     input = await buildControlPlaneRegisterInput({ command, env: ctx.env });
@@ -1730,38 +1919,64 @@ async function registerControlPlaneSession(
     if (!(error instanceof ControlPlaneRegistrationError)) throw error;
     return { success: false, error: error.detail };
   }
-  const result = await withDORetry<
-    DurableObjectStub<SandboxSessionV2>,
-    { success: true } | { success: false; error: string }
-  >(
+  return invoke(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.registerSessionFromMetadata(input),
-    'registerSessionFromMetadata'
+    stub =>
+      ctx.utsPrepareBearer !== undefined || ctx.sidebarAdmission !== undefined
+        ? stub.registerSessionFromMetadata(
+            input,
+            botOwnership,
+            ctx.utsPrepareBearer,
+            ctx.sidebarAdmission
+          )
+        : botOwnership === undefined
+          ? stub.registerSessionFromMetadata(input)
+          : stub.registerSessionFromMetadata(input, botOwnership)
   );
-  return result.success ? { success: true } : { success: false, error: result.error };
+}
+
+/**
+ * The error for a registration the session explicitly rejected. A refused authorization (the
+ * issuer denied the runtime delegation, or the credential does not match the session) is a
+ * definite denial before any turn exists, so it answers FORBIDDEN and the caller can release
+ * what it staged for the send. Every other rejection stays a server error.
+ */
+function registrationRejectedError(
+  result: Extract<ControlPlaneRegisterOutcome, { success: false }>
+) {
+  const denied =
+    result.rejectionReason === 'authorization_invalid' ||
+    result.rejectionReason === 'authorization_revoked';
+  return new TRPCError({
+    code: denied ? 'FORBIDDEN' : 'INTERNAL_SERVER_ERROR',
+    message: result.error,
+  });
 }
 
 /**
  * Register a new cloud-agent session for a retained split preparation flow.
  * No initial turn is admitted until a subsequent initiation request queues it.
- * This non-idempotent RPC is issued once: explicit rejection triggers best-effort
- * empty ownership-row compensation, while thrown/unknown outcomes retain the
- * ownership row because the metadata write may have committed.
+ * Only a definitive first-attempt rejection permits empty ownership-row cleanup.
+ * A replay uses the same allocation and input, never a second prepare request.
  */
 export async function registerNewSession(
   rawInput: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
-  options?: { billingOrigin?: string }
+  options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options);
   const input = rawInput;
   const allocation = await allocateNewSession(input, ctx, options);
-  let registerResult: { success: boolean; error?: string };
+  let registerResult: ControlPlaneRegisterOutcome;
   try {
     registerResult = await registerControlPlaneSession(
       buildSessionRegistrationCommand(input, ctx, allocation, options),
       ctx,
-      allocation
+      allocation,
+      ctx.botWorkGrant !== undefined
+        ? (getStub, register) => register(getStub())
+        : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
+      ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -1784,12 +1999,10 @@ export async function registerNewSession(
         ctx.env
       )
     );
-    await allocation.rollbackCliSession();
+    // A bot retry uses the same ownership row as any concurrent prepare.
+    if (!ctx.botWorkGrant) await allocation.rollbackCliSession();
     logger.withFields({ error: registerResult.error }).error('Failed to register session in DO');
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: registerResult.error ?? 'Failed to register session',
-    });
+    throw registrationRejectedError(registerResult);
   }
 
   await recordParentChildSession(input, ctx, {
@@ -1843,17 +2056,19 @@ async function admitInitialTurn(
       failureBoundary: 'registration',
     };
   }
-  return await withDORetry<DurableObjectStub<SandboxSessionV2>, SessionMessageAdmissionResult>(
+  return createWithInitialAdmissionReplay(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.createSessionWithInitialAdmission(v2Input),
-    'createSessionWithInitialAdmission'
+    v2Input,
+    ctx.signal,
+    ctx.utsPrepareBearer,
+    ctx.sidebarAdmission
   );
 }
 
 /**
  * Register the allocated session in its Durable Object and durably admit the
  * canonical initial turn through one grouped operation. The ownership row is an
- * external prerequisite; an explicit Durable Object rejection triggers
+ * external prerequisite; an explicit first-attempt rejection triggers
  * best-effort deletion of that row. RPC retries use the same DO key and
  * canonical message identity; an unrecovered transport error leaves the row in
  * place because the Durable Object commit outcome is unknown and may require
@@ -1983,9 +2198,14 @@ async function registerAllocatedSession(
   ledger: SessionCreationLedgerHooks | undefined
 ): Promise<{ cloudAgentSessionId: string; kiloSessionId: string }> {
   const command = buildSessionRegistrationCommand(input, ctx, allocation, options);
-  let registerResult: { success: boolean; error?: string };
+  let registerResult: ControlPlaneRegisterOutcome;
   try {
-    registerResult = await registerControlPlaneSession(command, ctx, allocation);
+    registerResult = await registerControlPlaneSession(
+      command,
+      ctx,
+      allocation,
+      (getStub, register) => register(getStub())
+    );
   } catch (error) {
     await recordPostSetupFailure(() =>
       recordCloudAgentSessionFailure(
@@ -2021,10 +2241,7 @@ async function registerAllocatedSession(
       }
       await ledger.onFailure(failure.stage, failure.code);
     }
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: registerResult.error ?? 'Failed to register session',
-    });
+    throw registrationRejectedError(registerResult);
   }
 
   // The registration RPC replays a repeated call with the stored intent, so a
@@ -2157,13 +2374,19 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         type: 'github',
         repo: repository.repo,
         githubIntegrationId: repository.githubIntegrationId,
+        githubRepositoryId: repository.githubRepositoryId,
         githubAccessPurpose: repository.githubAccessPurpose === 'agent' ? 'agent' : undefined,
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
         branch: repository.branch,
       };
     case 'gitlab':
-      return { type: 'gitlab', url: repository.url, branch: repository.branch };
+      return {
+        type: 'gitlab',
+        url: repository.url,
+        mergeRequestIid: repository.mergeRequestIid,
+        branch: repository.branch,
+      };
     case 'bitbucket':
       return {
         type: 'bitbucket',
@@ -2171,6 +2394,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         workspaceUuid: repository.workspaceUuid,
         repositoryUuid: repository.repositoryUuid,
         bitbucketIntegrationId: repository.bitbucketIntegrationId,
+        reviewTarget: repository.reviewTarget,
         branch: repository.branch,
       };
     case 'git':
@@ -2240,7 +2464,8 @@ function profileCreateIntent(
  * and mutable continuation fields such as `callbackTarget`.
  */
 export async function sessionCreateIntentFingerprint(
-  input: SessionRegistrationInput
+  input: SessionRegistrationInput,
+  utsRuntime = false
 ): Promise<string> {
   const initialTurn =
     input.initialTurn === undefined
@@ -2259,6 +2484,7 @@ export async function sessionCreateIntentFingerprint(
           };
   return sha256Hex(
     canonicalJson({
+      ...(utsRuntime ? { utsRuntime: true } : {}),
       parentCloudAgentSessionId: input.parentCloudAgentSessionId,
       ...stackedOwnershipFields(input),
       initialTurn,
@@ -2378,9 +2604,11 @@ async function assertCreateIntentUnchanged(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'session_creation_failed' });
   }
   if (typeof stored !== 'string' || stored.length === 0) {
+    if (ctx.utsPrepareBearer !== undefined)
+      throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
     return;
   }
-  const current = await sessionCreateIntentFingerprint(input);
+  const current = await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined);
   if (current === stored) return;
   // Deployed scoped children used the forced origin's profile policy, without web defaults.
   const scopedChild =
@@ -2493,8 +2721,10 @@ export async function createSessionWithLedger(
     taxonomy: 'safe-retry',
     leaseSeconds: SESSION_CREATE_LEDGER_LEASE_SECONDS,
     initialCanonicalResult: {
-      [SESSION_CREATE_INTENT_FINGERPRINT_KEY]:
-        await sessionCreateIntentFingerprint(initialEffectiveInput),
+      [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+        initialEffectiveInput,
+        ctx.utsPrepareBearer !== undefined
+      ),
       [SESSION_CREATE_WORKTREE_ENABLED_KEY]: initialWorktreeEnabled,
       [SESSION_CREATE_FINALIZATION_VERSION_KEY]: 2,
       // Match the replay comparison, which only considers explicit choices.
@@ -2926,16 +3156,19 @@ async function resumeAllocatedSession(
   allocation: NewSessionAllocation,
   hooks: SessionCreationLedgerHooks
 ): Promise<LedgerSessionCreateResult> {
-  allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
-    input,
-    ctx,
-    allocation.cloudAgentSessionId,
-    allocation.initialTurn
-  );
+  if (ctx.utsPrepareBearer === undefined) {
+    allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
+      input,
+      ctx,
+      allocation.cloudAgentSessionId,
+      allocation.initialTurn
+    );
+  }
   allocation.builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
     input,
     ctx,
+    allocation.cloudAgentSessionId,
     allocation.runtimeAuthorization
   );
   const billingOrigin = { billingOrigin: options.billingOrigin };
@@ -2970,11 +3203,7 @@ async function readSessionMetadata(
 ): Promise<SessionMetadata | null> {
   let metadata: SessionMetadata | null;
   try {
-    metadata = await withDORetry<SessionStub, SessionMetadata | null>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      s => s.getMetadata(),
-      'getMetadata'
-    );
+    metadata = await readSessionStubMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
     throw creationInProgressError();
   }
@@ -3048,6 +3277,7 @@ async function failUnrecoverableCreate(
  *      a fresh allocation; an un-tombstoned clone resumes its stored IDs;
  *      an old non-clone create keeps the existing fresh allocation.
  *   c. Ownership row present, both metadata reads absent → `creation_in_progress`
+ *      (a UTS create instead resumes its recorded allocation in the same DO)
  *      while the row is younger than `SESSION_CREATE_ABANDON_AFTER_SECONDS`;
  *      older than that the create RPC is definitively lost, so the row settles
  *      `failed` and the client receives the typed terminal failure.
@@ -3132,7 +3362,7 @@ async function reconcileLedgerCreate(
 
   // (c) Ownership present → read the DO state.
   if (!(await readSessionMetadata(ctx, ids.cloudAgentSessionId, input))) {
-    if (worktreeAllocation) {
+    if (worktreeAllocation && ctx.utsPrepareBearer === undefined) {
       return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
     }
     // A single null metadata read is NOT proof of no registration (a transient
@@ -3150,12 +3380,24 @@ async function reconcileLedgerCreate(
     //
     // Past the abandonment age the RPC cannot still be in flight, so a row that
     // never produced DO state is definitively lost. The next attempt uses a new
-    // operation key, new IDs, and a new DO.
+    // operation key, new IDs, and a new DO. A UTS reservation the DO still holds
+    // is bounded by the same age, never by its delegation deadline.
     if (isCreateAbandonable(row)) {
       logger
         .withFields({ rowId: row.id, cloudAgentSessionId: ids.cloudAgentSessionId })
         .error('Abandoned session create: the Durable Object create RPC was never delivered');
       return failUnrecoverableCreate(input, ctx, options, db, row);
+    }
+
+    if (ctx.utsPrepareBearer !== undefined) {
+      // The same Session DO serializes retries against its exchange reservation. Only a
+      // definite non-issuance can exchange again; a known abandoned handle is revoked there.
+      if (worktreeAllocation) {
+        return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
+      }
+      const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
+      const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+      return resumeAllocatedSession(input, ctx, options, allocation, hooks);
     }
 
     throw creationInProgressError();
@@ -3212,11 +3454,11 @@ async function confirmInitialMessageAdmitted(args: {
 
   let messageResult: MessageResultRPCResponse;
   try {
-    messageResult = await withDORetry<SessionStub, MessageResultRPCResponse>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, ids.cloudAgentSessionId),
-      stub => stub.getMessageResult(initialMessageId),
-      'getMessageResult'
-    );
+    messageResult = await getSandboxSessionStub(
+      ctx.env,
+      ctx.userId,
+      ids.cloudAgentSessionId
+    ).getMessageResult(initialMessageId);
   } catch {
     throw creationInProgressError();
   }

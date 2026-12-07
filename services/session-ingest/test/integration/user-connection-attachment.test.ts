@@ -106,3 +106,25 @@ it('keeps the acknowledgement and a saveable attachment when a heartbeat exceeds
   expect(written.persistedBytes).toBeLessThanOrEqual(FRAME_LIMIT_BYTES);
   expect(written.messages).toEqual([{ type: 'heartbeat_ack' }]);
 });
+
+it('closes live web and CLI sockets for the account', async () => {
+  const stub = env.USER_CONNECTION_DO.get(env.USER_CONNECTION_DO.idFromName('user-1'));
+  const sockets: WebSocket[] = [];
+  for (const role of ['web', 'cli']) {
+    const response = await stub.fetch(`http://local/${role}?kiloUserId=user-1`, {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(response.status).toBe(101);
+    if (!response.webSocket) throw new Error('Expected a WebSocket');
+    response.webSocket.accept();
+    sockets.push(response.webSocket);
+  }
+  const closed = sockets.map(
+    socket =>
+      new Promise<number>(resolve =>
+        socket.addEventListener('close', event => resolve(event.code), { once: true })
+      )
+  );
+  expect(await stub.closeAllSockets()).toBe(2);
+  await expect(Promise.all(closed)).resolves.toEqual([1000, 1000]);
+});

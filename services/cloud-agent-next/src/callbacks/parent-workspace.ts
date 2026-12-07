@@ -10,7 +10,6 @@ import { isCanonicalMessageId } from '../session/message-id.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { createWorkspaceCallbackSession } from '../router/handlers/session-worktree.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { classifyCallbackError, type DeliveryResult } from './delivery.js';
 import { callbackResultInfo, resolveCallbackWorkspace } from './parent-session.js';
 import type { CallbackQueueJob, ExecutionCallbackPayload } from './types.js';
@@ -95,11 +94,11 @@ export async function deliverParentWorkspaceCallback(
         : job.payload,
       source.messageId
     );
-    const delegated = await withDORetry(
-      () => getWorkspaceStub(env, source.userId, workspace.workspaceSessionId),
-      stub => stub.authorizeChat({ chatSessionId: siblingSessionId }),
-      'authorizeChat'
-    );
+    const delegated = await getWorkspaceStub(
+      env,
+      source.userId,
+      workspace.workspaceSessionId
+    ).authorizeChat({ chatSessionId: siblingSessionId });
     if (delegated.worktreeId !== workspaceId) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Parent workspace callback denied' });
     }

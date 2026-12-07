@@ -3,12 +3,14 @@ import { z } from 'zod';
 
 const ticketStateSchema = z.object({
   userId: z.string().min(1),
+  deviceSessionId: z.string().min(1).optional(),
   secret: z.string().min(1),
   expiresAt: z.number().int(),
 });
 
 export const connectionTicketConsumeResponseSchema = z.object({
   userId: z.string().min(1),
+  deviceSessionId: z.string().min(1).optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
@@ -41,7 +43,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
-    const userId = await this.ctx.storage.transaction(async txn => {
+    const state = await this.ctx.storage.transaction(async txn => {
       const stored = await txn.get<TicketState>('ticket');
       const parsed = ticketStateSchema.safeParse(stored);
       await txn.delete('ticket');
@@ -53,22 +55,28 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         return null;
       }
 
-      return parsed.data.userId;
+      return {
+        userId: parsed.data.userId,
+        ...(parsed.data.deviceSessionId ? { deviceSessionId: parsed.data.deviceSessionId } : {}),
+      };
     });
 
-    if (!userId) {
-      return null;
-    }
-
+    // This attempt burned the ticket, matching secret or not, so the object has no
+    // further purpose: drop its alarm and every stored key. `deleteAll()` also clears
+    // the SQLite metadata Cloudflare keeps for the object, which a bare `delete()`
+    // left behind for every per-connect object.
     await this.ctx.storage.deleteAlarm();
-    return { userId } satisfies ConnectionTicketConsumeResponse;
+    await this.ctx.storage.deleteAll();
+
+    return state;
   }
 
   async alarm(): Promise<void> {
     const stored = await this.ctx.storage.get<TicketState>('ticket');
     const parsed = ticketStateSchema.safeParse(stored);
     if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
-      await this.ctx.storage.delete('ticket');
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
     }
   }
 }

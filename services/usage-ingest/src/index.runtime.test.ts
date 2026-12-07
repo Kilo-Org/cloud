@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { stsStandIn } from './sts-stand-in.test-fixture';
+import {
+  STS_STAND_IN_TOKEN,
+  devOptions,
+  startStsStandIn,
+  stsService,
+  stsStandIn,
+} from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 it('starts the production Worker in workerd with strict STS publish admission', async () => {
@@ -43,11 +49,17 @@ it('starts the production Worker in workerd with strict STS publish admission', 
   }
 }, 20_000);
 
-it.each(['url', 'secret'])(
-  'retries valid and invalid messages in workerd with missing writer %s',
-  async missing => {
+it.each([
+  { missing: 'url', reason: 'missing_config' },
+  { missing: 'sts', reason: 'writer_token_unavailable' },
+] as const)(
+  'retries valid and invalid messages in workerd with missing writer $missing',
+  async ({ missing, reason }) => {
     const directory = await mkdtemp(join(tmpdir(), 'usage-missing-config-'));
+    const registry = join(directory, 'registry');
+    const stsName = `usage-missing-${missing}-sts`;
     let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
+    let sts: Awaited<ReturnType<typeof startStsStandIn>> | undefined;
     const logs: unknown[] = [];
     try {
       const service = unstable_readConfig({
@@ -57,28 +69,24 @@ it.each(['url', 'secret'])(
       await writeFile(
         config,
         JSON.stringify({
-          name: 'usage-missing-config',
+          name: `usage-missing-${missing}`,
           main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
           compatibility_date: service.compatibility_date,
           compatibility_flags: service.compatibility_flags,
           vars: {
             ...service.vars,
+            // The loopback writer of the `sts` case is a local destination.
+            STS_ENVIRONMENT: 'staging',
             USAGE_WRITER_URL:
               missing === 'url' ? undefined : 'http://127.0.0.1:1/api/internal/usage/record',
-            USAGE_WRITER_SECRET: missing === 'secret' ? undefined : 'synthetic-writer-secret',
           },
+          ...(missing === 'url' ? { services: [stsService(stsName)] } : {}),
         })
       );
+      if (missing === 'url') sts = await startStsStandIn(stsName, registry);
       worker = await unstable_startWorker({
         config,
-        dev: {
-          remote: false,
-          persist: false,
-          server: { hostname: '127.0.0.1', port: 0 },
-          inspector: false,
-          watch: false,
-          structuredLogsHandler: (log: unknown) => logs.push(log),
-        },
+        dev: { ...devOptions(registry), structuredLogsHandler: (log: unknown) => logs.push(log) },
       });
       expect((await worker.fetch('http://usage-ingest.test/')).status).toBe(404);
       const runtime = worker.raw.runtimes.find(runtime => runtime.mf)?.mf;
@@ -101,15 +109,16 @@ it.each(['url', 'secret'])(
         'queue-1',
       ]);
       const serialized = JSON.stringify(logs);
-      expect(serialized).toContain('missing_config');
+      expect(serialized).toContain(reason);
       expect(serialized).toContain('invalid_event');
       expect(serialized).not.toContain('usage_ingest_receipt');
-      expect(serialized).not.toContain('synthetic-writer-secret');
+      expect(serialized).not.toContain(STS_STAND_IN_TOKEN);
       expect(serialized).not.toContain(usage.metadata.http_user_agent);
     } finally {
       try {
         await worker?.dispose();
       } finally {
+        await sts?.dispose();
         await rm(directory, { recursive: true, force: true });
       }
     }

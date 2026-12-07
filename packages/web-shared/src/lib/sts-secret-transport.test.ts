@@ -2,16 +2,20 @@ import { SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
 import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
+import { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
+import { resetReportWindowsForTest } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { installSelectedSecretRead, internalApiSecretFromSts } from './sts-secret-reader';
+import { installStsSecretRead } from './sts-secret-reader';
 import {
   createStsSecretReader,
+  createVercelStsSecretReader,
+  resetStsSecretClientsForTest,
   stsEnvironmentOfDeployment,
   stsIssuerOfDeployment,
 } from './sts-secret-transport';
 
-// The shipped wiring end to end in one process: `installSelectedSecretRead` loads the
+// The shipped wiring end to end in one process: `installStsSecretRead` loads the
 // real transport on the first STS read, which uses the real `createHttpSecrets` against a faked
 // fetch.
 
@@ -37,7 +41,7 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
 const DELIVERED = 'sts-delivered-secret';
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const realFetch = global.fetch;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'SECRETS_SOURCE'] as const;
+const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const originalEnv = process.env;
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
@@ -72,6 +76,8 @@ beforeEach(() => {
   mockIdentity.mockClear();
   jest.mocked(getCache).mockClear();
   jest.mocked(vercelIdentity).mockClear();
+  resetReportWindowsForTest();
+  resetStsSecretClientsForTest();
   global.fetch = mockFetch as unknown as typeof fetch;
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   setRuntime({});
@@ -144,9 +150,193 @@ describe('createStsSecretReader', () => {
   function fakeSecrets(): Secrets {
     return {
       get: jest.fn(async () => DELIVERED),
+      getMany: jest.fn(),
       snapshot: jest.fn(),
     };
   }
+
+  const production = {
+    runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+    stsUrl: STS_ISSUERS.production,
+  };
+
+  function bundleValues(etag: string, values: Record<string, string>, missing: string[] = []) {
+    return {
+      etag,
+      fetchedAt: new Date().toISOString(),
+      stale: false,
+      values,
+      missing: new Set(missing),
+    };
+  }
+
+  it('serves a multi-name read from one getMany snapshot and marks missing names', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'from-a-later-bundle'),
+      getMany: jest.fn(async () =>
+        bundleValues(
+          '"etag-pair"',
+          {
+            REQUIRED_NAME: 'required',
+            FIRST_HALF: 'first',
+            SECOND_HALF: 'second',
+          },
+          ['ABSENT_NAME']
+        )
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const readMany = read.readMany;
+    if (readMany === undefined) throw new Error('expected a snapshot read');
+
+    await expect(readMany(['FIRST_HALF', 'SECOND_HALF', 'ABSENT_NAME'])).resolves.toEqual({
+      values: { FIRST_HALF: 'first', SECOND_HALF: 'second' },
+      missing: new Set(['ABSENT_NAME']),
+    });
+    expect(secrets.getMany).toHaveBeenCalledTimes(1);
+    expect(secrets.getMany).toHaveBeenCalledWith(
+      ['REQUIRED_NAME', 'FIRST_HALF', 'SECOND_HALF', 'ABSENT_NAME'],
+      {
+        waitUntil: expect.any(Function),
+      }
+    );
+    expect(secrets.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses a snapshot read whose bundle marks a required name missing', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'rotated-required'),
+      getMany: jest.fn(async () =>
+        bundleValues('"etag-pair-missing"', { FIRST_HALF: 'first' }, ['REQUIRED_NAME'])
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const readMany = read.readMany;
+    if (readMany === undefined) throw new Error('expected a snapshot read');
+
+    await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'missing' });
+    expect(secrets.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses a snapshot read whose bundle does not grant a required name', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'from-a-later-bundle'),
+      getMany: jest.fn(async () => bundleValues('"etag-pair-ungranted"', { FIRST_HALF: 'first' })),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const readMany = read.readMany;
+    if (readMany === undefined) throw new Error('expected a snapshot read');
+
+    await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'not_granted' });
+    expect(secrets.get).not.toHaveBeenCalled();
+  });
+
+  it('validates the required names and serves the requested value from one getMany read', async () => {
+    const secrets: Secrets = {
+      // A background refresh could serve this later bundle; the read below must not use it for a
+      // name the same `getMany` already delivered.
+      get: jest.fn(async () => 'from-a-later-bundle'),
+      getMany: jest.fn(async () =>
+        bundleValues('"etag-a"', { REQUIRED_NAME: 'required', INTERNAL_API_SECRET: DELIVERED })
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+
+    expect(secrets.getMany).toHaveBeenCalledWith(['REQUIRED_NAME', 'INTERNAL_API_SECRET'], {
+      waitUntil: expect.any(Function),
+    });
+    expect(secrets.get).not.toHaveBeenCalled();
+    expect(secrets.snapshot).not.toHaveBeenCalled();
+  });
+
+  it('refuses an incomplete snapshot as missing even when a rotation completes the name', async () => {
+    const secrets: Secrets = {
+      // The second call sees the rotated name. The snapshot validated now is still incomplete,
+      // so it must not become the checked version.
+      get: jest.fn(async () => 'rotated-required'),
+      getMany: jest.fn(async () =>
+        bundleValues('"etag-b"', { INTERNAL_API_SECRET: DELIVERED }, ['REQUIRED_NAME'])
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('INTERNAL_API_SECRET')).rejects.toMatchObject({ reason: 'missing' });
+    await expect(read('INTERNAL_API_SECRET')).rejects.toMatchObject({ reason: 'missing' });
+
+    // The snapshot names the reason; no later read may complete the refused name.
+    expect(secrets.get).not.toHaveBeenCalled();
+    // The etag of the refused bundle was not cached, so the next read validates it again.
+    expect(secrets.getMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a requested name missing from the checked bundle even when a rotation completes it', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'rotated-secret'),
+      getMany: jest.fn(async () =>
+        bundleValues('"etag-c"', { REQUIRED_NAME: 'required' }, ['INTERNAL_API_SECRET'])
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('INTERNAL_API_SECRET')).rejects.toMatchObject({ reason: 'missing' });
+    expect(secrets.get).not.toHaveBeenCalled();
+  });
+
+  it('serves nothing for a prototype-named secret the bundle lacks', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'rotated-secret'),
+      getMany: jest.fn(async () => bundleValues('"etag-d"', { REQUIRED_NAME: 'required' })),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('constructor')).rejects.toMatchObject({ reason: 'not_granted' });
+    expect(secrets.get).not.toHaveBeenCalled();
+  });
 
   it('drops the cause of an invalid STS response before rethrowing', async () => {
     const marker = 'synthetic-credential-marker';
@@ -167,6 +357,35 @@ describe('createStsSecretReader', () => {
     await expect(result).rejects.not.toHaveProperty('cause');
     await expect(result).rejects.not.toHaveProperty('message', expect.stringContaining(marker));
   });
+
+  it.each([
+    ['unavailable', true],
+    ['denied', false],
+  ] as const)(
+    'drops the cause of a failed snapshot read and keeps the %s reason',
+    async (reason, retryable) => {
+      const marker = 'synthetic-credential-marker';
+      const secrets: Secrets = {
+        get: jest.fn(),
+        getMany: jest.fn(async () => {
+          throw new SecretUnavailableError(reason, { cause: new SyntaxError(marker) });
+        }),
+        snapshot: jest.fn(),
+      };
+      const read = createStsSecretReader({
+        ...production,
+        createSecrets: () => secrets,
+        waitUntil: () => undefined,
+      });
+      const readMany = read.readMany;
+      if (readMany === undefined) throw new Error('expected a snapshot read');
+
+      const result = readMany(['INTERNAL_API_SECRET']);
+      await expect(result).rejects.toMatchObject({ reason, retryable });
+      await expect(result).rejects.not.toHaveProperty('cause');
+      await expect(result).rejects.not.toHaveProperty('message', expect.stringContaining(marker));
+    }
+  );
 
   it.each([
     ['staging with production STS', 'staging', STS_ISSUERS.production],
@@ -240,70 +459,40 @@ describe('createStsSecretReader', () => {
   });
 });
 
-describe('internalApiSecretFromSts', () => {
-  it.each(['sts', 'secrets-store'])(
-    'is false without the installed read, whatever SECRETS_SOURCE says (%s)',
-    source => {
-      setRuntime({ SECRETS_SOURCE: source });
-      expect(internalApiSecretFromSts()).toBe(false);
-    }
-  );
+describe('createVercelStsSecretReader', () => {
+  it('shares one bundle client, and one bundle request, between readers of one issuer', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, MISTRAL_API_KEY: 'delivered-mistral' }), 200);
+    const first = createVercelStsSecretReader(new Set(['INTERNAL_API_SECRET']));
+    const second = createVercelStsSecretReader(new Set(['MISTRAL_API_KEY']));
 
-  it('follows the selector once the read is installed', () => {
-    installSelectedSecretRead();
-    expect(internalApiSecretFromSts()).toBe(false);
-    setRuntime({ SECRETS_SOURCE: 'sts' });
-    expect(internalApiSecretFromSts()).toBe(true);
-    setRuntime({ SECRETS_SOURCE: 'secrets-store' });
-    expect(() => internalApiSecretFromSts()).toThrow('SECRETS_SOURCE must be either');
+    await expect(first('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    await expect(second('MISTRAL_API_KEY')).resolves.toBe('delivered-mistral');
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(vercelIdentity).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('installSelectedSecretRead', () => {
-  beforeEach(() => {
-    installSelectedSecretRead();
+describe('installStsSecretRead', () => {
+  it.each([
+    ['a plain preview target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+    ['the staging custom target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }],
+    ['no deployment labels', {}],
+  ])('constructs nothing and calls nothing on %s', async (_label, labels) => {
+    setRuntime(labels);
+    installStsSecretRead(GATEWAY_PRODUCTION_SECRET_NAMES, { requireCompleteBundle: true });
+    const envBytes = '  env-fallback\r\nwith spacing  ';
+    await expect(readServerSecret('MISTRAL_API_KEY', envBytes)).resolves.toBe(envBytes);
+    await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+    expect(getCache).not.toHaveBeenCalled();
+    expect(vercelIdentity).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'env'])(
-    'constructs nothing and calls nothing while the source is %s',
-    async source => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: source,
-      });
-      const envBytes = '  env-fallback\r\nwith spacing  ';
-      installSelectedSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
-      await expect(readServerSecret('MISTRAL_API_KEY', envBytes)).resolves.toBe(envBytes);
-      await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-      expect(getCache).not.toHaveBeenCalled();
-      expect(vercelIdentity).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(['', 'STS', 'secrets-store'])(
-    'refuses SECRETS_SOURCE=%j without reading either source',
-    async source => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: source,
-      });
-      await expect(readInternalApiSecret()).rejects.toThrow(
-        'SECRETS_SOURCE must be either "env" or "sts"'
-      );
-      expect(vercelIdentity).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
-
   it('reads the delivered value from production STS with the exchanged Vercel identity', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      SECRETS_SOURCE: 'sts',
-    });
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(['INTERNAL_API_SECRET']);
     answer(okBundle({ INTERNAL_API_SECRET: DELIVERED }), 200);
 
     await expect(readInternalApiSecret()).resolves.toBe(DELIVERED);
@@ -319,19 +508,15 @@ describe('installSelectedSecretRead', () => {
   });
 
   it('shares one complete bundle across named reads', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      SECRETS_SOURCE: 'sts',
-    });
-    installSelectedSecretRead(['MISTRAL_API_KEY', 'O11Y_KILO_GATEWAY_CLIENT_SECRET'], {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(['INTERNAL_API_SECRET', 'MISTRAL_API_KEY', 'STRIPE_SECRET_KEY'], {
       requireCompleteBundle: true,
     });
     answer(
       okBundle({
         INTERNAL_API_SECRET: DELIVERED,
         MISTRAL_API_KEY: 'delivered-mistral',
-        O11Y_KILO_GATEWAY_CLIENT_SECRET: 'delivered-o11y',
+        STRIPE_SECRET_KEY: 'delivered-stripe',
       }),
       200
     );
@@ -339,21 +524,64 @@ describe('installSelectedSecretRead', () => {
     await expect(
       Promise.all([readInternalApiSecret(), readServerSecret('MISTRAL_API_KEY', 'legacy-mistral')])
     ).resolves.toEqual([DELIVERED, 'delivered-mistral']);
-    await expect(readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', 'legacy-o11y')).resolves.toBe(
-      'delivered-o11y'
+    await expect(readServerSecret('STRIPE_SECRET_KEY', 'legacy-stripe')).resolves.toBe(
+      'delivered-stripe'
     );
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a fresh complete Gateway bundle without the removed enrollments', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(GATEWAY_PRODUCTION_SECRET_NAMES, { requireCompleteBundle: true });
+    answer(
+      okBundle(
+        Object.fromEntries(GATEWAY_PRODUCTION_SECRET_NAMES.map(name => [name, `delivered-${name}`]))
+      ),
+      200
+    );
+
+    await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).resolves.toBe(
+      'delivered-MISTRAL_API_KEY'
+    );
+    // G5-2F step 1 removed the usage, o11y and BYOK KMS enrollments; this change removes
+    // INTERNAL_API_SECRET from the Gateway's list. Each keeps its environment value, and none is
+    // part of the bundle this deployment must receive in full.
+    await expect(readServerSecret('USAGE_INGEST_PUBLISH_SECRET', 'env-usage')).resolves.toBe(
+      'env-usage'
+    );
+    await expect(readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', 'env-o11y')).resolves.toBe(
+      'env-o11y'
+    );
+    await expect(readServerSecret('BYOK_KMS_SERVICE_TOKEN', 'env-byok-kms')).resolves.toBe(
+      'env-byok-kms'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('still fails the first read closed when a retained Gateway name is missing', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(GATEWAY_PRODUCTION_SECRET_NAMES, { requireCompleteBundle: true });
+    const delivered = Object.fromEntries(
+      GATEWAY_PRODUCTION_SECRET_NAMES.filter(name => name !== 'MISTRAL_API_KEY').map(name => [
+        name,
+        `delivered-${name}`,
+      ])
+    );
+    answer(okBundle(delivered, ['MISTRAL_API_KEY']), 200);
+
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).rejects.toMatchObject({
+      reason: 'missing',
+    });
   });
 
   it.each(['missing', 'not_granted'] as const)(
     'refuses even an available name on the first request when another required name is %s',
     async reason => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: 'sts',
+      setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+      installStsSecretRead(['INTERNAL_API_SECRET', 'MISTRAL_API_KEY'], {
+        requireCompleteBundle: true,
       });
-      installSelectedSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
       answer(
         okBundle(
           { INTERNAL_API_SECRET: DELIVERED },
@@ -375,27 +603,16 @@ describe('installSelectedSecretRead', () => {
   );
 
   it('rejects a bundle with an empty enrolled replica URL rather than using env', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      SECRETS_SOURCE: 'sts',
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(['INTERNAL_API_SECRET', 'POSTGRES_REPLICA_US_URL'], {
+      requireCompleteBundle: true,
     });
-    installSelectedSecretRead(['POSTGRES_REPLICA_US_URL'], { requireCompleteBundle: true });
     answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, POSTGRES_REPLICA_US_URL: '' }), 200);
 
     await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'missing' });
     await expect(
       readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
     ).rejects.toMatchObject({ reason: 'missing' });
-  });
-
-  it('refuses a staging deployment whose STS_URL is production without any request', async () => {
-    setRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', SECRETS_SOURCE: 'sts' });
-    await expect(readInternalApiSecret()).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
-    expect(vercelIdentity).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -415,11 +632,8 @@ describe('installSelectedSecretRead', () => {
   ])(
     'rejects on %s and never falls back to the environment value',
     async (_case, result, status, reason) => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: 'sts',
-      });
+      setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+      installStsSecretRead(['INTERNAL_API_SECRET']);
       answer(result, status);
       const read = readInternalApiSecret();
       await expect(read).rejects.toBeInstanceOf(SecretUnavailableError);

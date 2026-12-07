@@ -5,7 +5,9 @@ import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { EXA_SCOPE } from '@/lib/auth/uts-config';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { API_BASE_URL } from '@/lib/config';
 
 import { chatFetch } from './fetch';
@@ -237,17 +239,15 @@ type TokenRead =
   | { readonly kind: 'failed'; readonly error: unknown };
 
 /**
- * The token for this attempt. A failing keystore read rethrows from
- * `getAuthTokenForRequest` on Android, and a search that never leaves the
- * device must spend neither slot, so the failure comes back as a value the
- * attempt can answer with instead of escaping the tool.
+ * The token for this attempt. A failing keystore read rethrows, and a search that never leaves the
+ * device must spend neither slot, so the failure comes back as a value the attempt can answer with
+ * instead of escaping the tool. A missing grant is the signed-out answer.
  */
 async function readToken(): Promise<TokenRead> {
   try {
-    const token = await getAuthTokenForRequest();
-    return token === null ? { kind: 'signed-out' } : { kind: 'token', token };
+    return { kind: 'token', token: await kiloApiAccessToken(EXA_SCOPE) };
   } catch (error: unknown) {
-    return { kind: 'failed', error };
+    return error instanceof MobileUtsError ? { kind: 'signed-out' } : { kind: 'failed', error };
   }
 }
 

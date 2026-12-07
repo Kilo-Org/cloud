@@ -6,7 +6,8 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
+import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
@@ -15,6 +16,7 @@ let db: TestDatabase;
 let owner: pg.Client;
 let pat: pg.Client;
 let subjects: SubjectStore;
+let importer: SubjectStore;
 const caller = { environment: 'development', workload: 'web' } as const;
 const actor = 'system:test';
 
@@ -24,6 +26,7 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   pat = await db.connect('uts_pat_a');
   subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db.drop());
 
@@ -49,7 +52,7 @@ function snapshot(): AccountImportRequest {
 
 async function subjectFixture() {
   const request = snapshot();
-  expect(await subjects.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
     outcome: 'imported',
   });
   const subject = request.app_user_id;
@@ -89,7 +92,7 @@ function changeEmail(subject: string, primary_email: string, source_version: num
   } as const;
 }
 
-async function deliverEmail(body: EmailEffect['body'], revokeEmailAccess = true) {
+async function deliverEmail(body: EmailEffect['body']) {
   return await subjects.syncPrimaryEmail({
     ...caller,
     operationId: body.operation_id,
@@ -97,7 +100,6 @@ async function deliverEmail(body: EmailEffect['body'], revokeEmailAccess = true)
     sourceVersion: body.source_version,
     subject: body.subject,
     primaryEmail: body.primary_email,
-    revokeEmailAccess,
   });
 }
 
@@ -124,20 +126,32 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   };
   expect(await workingPat(hash)).toBe(true);
   const ref = await heldReference(batch);
-  expect(await workingPat(hash)).toBe(false);
-  const attempt = await owner.query(
-    `SELECT outcome FROM uts.sign_in_with_method('development', 'google', $1, $2, true, NULL, 'oauth',
-      $3, NULL, NULL, NULL, NULL, NULL, $4)`,
-    [
-      fixture.verified_identities[0].provider_subject,
-      fixture.primary_email,
-      randomBytes(32),
-      `uts_${'b'.repeat(26)}`,
-    ]
-  );
-  expect(attempt.rows).toEqual([{ outcome: 'account_blocked' }]);
+  const app = await db.connect('uts_app_b');
   await expect(
-    subjects.importAccount({ ...caller, rpId: 'localhost', request: fixture })
+    app.query("UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1", [
+      subject,
+    ])
+  ).rejects.toMatchObject({ code: '23514' });
+  expect(await workingPat(hash)).toBe(false);
+  expect(
+    await signInWithMethod(
+      createUtsDb(app),
+      {
+        environment: 'development',
+        network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+        sessionTokenHash: randomBytes(32),
+      },
+      {
+        provider: 'google',
+        subject: fixture.verified_identities[0].provider_subject,
+        email: fixture.primary_email,
+        connectionId: null,
+      },
+      'oauth'
+    )
+  ).toEqual({ outcome: 'account_blocked' });
+  await expect(
+    importer.importAccount({ ...caller, rpId: 'localhost', request: fixture })
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(await prepare(batch)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
   expect(await prepare({ ...batch, mutation_digest: 'b'.repeat(64) })).toEqual({
@@ -149,7 +163,6 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
     error: 'intent_conflict',
   });
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
-  await expect(deliverEmail(email.body, false)).rejects.toMatchObject({ sqlState: '40001' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
   const deliverBlock = () =>
     subjects.applyOperation({
@@ -203,6 +216,13 @@ it('only permits a durable abort before effects, and a replay cannot reopen or r
     error: 'intent_unknown',
   });
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
+  const app = await db.connect('uts_app_b');
+  await expect(
+    app.query(
+      "UPDATE uts.authority_holds SET state = 'prepared', resolved_at = NULL WHERE intent_id = $1",
+      [ref.intent_id]
+    )
+  ).rejects.toMatchObject({ code: '23514' });
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
   expect(await prepare(batch)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
   expect(await workingPat(hash)).toBe(true);
@@ -255,7 +275,7 @@ it('keeps an email-only import closed when the applied batch removes its last cr
       linked_at: '2025-01-02T03:04:05Z',
     },
   ];
-  expect(await subjects.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
     outcome: 'imported',
   });
   const email = changeEmail(subject, 'new@example.test', 9);
@@ -324,7 +344,7 @@ it('fences an absent-account import without pretending an absent membership was 
   } as const;
   const held = await heldReference({ ...batch, intent_id: randomUUID(), effects: [deletion] });
   await expect(
-    subjects.importAccount({ ...caller, rpId: 'localhost', request })
+    importer.importAccount({ ...caller, rpId: 'localhost', request })
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(
     await subjects.applyOperation({
@@ -338,7 +358,7 @@ it('fences an absent-account import without pretending an absent membership was 
     })
   ).toMatchObject({ outcome: 'no_subject' });
   expect(await act('commit', held)).toMatchObject({ outcome: 'committed', applied_count: 1 });
-  expect(await subjects.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
+  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
     outcome: 'refused',
     error: 'deleted',
   });
@@ -371,28 +391,37 @@ it('does not commit a stale membership removal or change the newer access', asyn
   );
   expect(await prepare(batch)).toEqual({ outcome: 'refused', error: 'version_conflict' });
   expect(await workingPat(hash)).toBe(true);
-  const current = () =>
+  const current = (orgId: string) =>
     owner.query(
       'SELECT status, event_version FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
-      [org, subject]
+      [orgId, subject]
     );
-  expect((await current()).rows).toEqual([{ status: 'active', event_version: 10n }]);
+  expect((await current(org)).rows).toEqual([{ status: 'active', event_version: 10n }]);
 
+  const racingOrg = randomUUID();
   await owner.query(
-    'UPDATE uts.org_memberships SET event_version = 8 WHERE org_id = $1 AND account_id = $2',
-    [org, subject]
+    "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 8)",
+    [racingOrg, subject]
   );
-  const ref = await heldReference(batch);
+  const ref = await heldReference({
+    ...batch,
+    effects: [
+      {
+        ...membership,
+        body: { ...membership.body, app_organization_id: racingOrg },
+      },
+    ],
+  });
   await owner.query(
     'UPDATE uts.org_memberships SET event_version = 10 WHERE org_id = $1 AND account_id = $2',
-    [org, subject]
+    [racingOrg, subject]
   );
   await expect(
     subjects.syncMembership({
       ...caller,
       subject,
       actor,
-      orgId: org,
+      orgId: racingOrg,
       role: null,
       operationId: membership.body.operation_id,
       sourceVersion: membership.body.source_version,
@@ -400,13 +429,13 @@ it('does not commit a stale membership removal or change the newer access', asyn
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
-  expect((await current()).rows).toEqual([{ status: 'active', event_version: 10n }]);
+  expect((await current(racingOrg)).rows).toEqual([{ status: 'active', event_version: 10n }]);
   expect(await workingPat(hash)).toBe(false);
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
   expect(await workingPat(hash)).toBe(true);
 });
 
-it('lets unknown-method sign-in finish while a held mailbox move waits on the address lock', async () => {
+it('applies a held mailbox move after the address lock it waits on is released', async () => {
   const { subject, primary_email } = await subjectFixture();
   const email = changeEmail(subject, `z-${primary_email}`, 9);
   const ref = await heldReference({
@@ -440,11 +469,6 @@ it('lets unknown-method sign-in finish while a held mailbox move waits on the ad
       },
       { timeout: 2000, interval: 20 }
     );
-    const refused = await signin.query(
-      "SELECT outcome FROM uts.settle_new_method('development', 'github', $1, $2, true, NULL, $3)",
-      [randomUUID(), primary_email, 'uts_abcdefghijklmnopqrstuvwxyz']
-    );
-    expect(refused.rows).toEqual([{ outcome: 'account_blocked' }]);
     await signin.query('COMMIT');
     expect(await pending).toMatchObject({ outcome: 'applied' });
     expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });

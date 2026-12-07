@@ -1,21 +1,16 @@
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import {
-  NOTICE_ATTEMPT_OUTCOMES,
-  NOTICE_CHANNELS,
-  NOTICE_DELIVERIES,
-  NOTICE_KINDS,
-} from '../db/enums';
+  IdentityStoreError,
+  type IdentityStore,
+  type UtsDb,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
+import { NOTICE_ATTEMPT_OUTCOMES, NOTICE_CHANNELS, NOTICE_KINDS } from '../db/enums';
+import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
-
-/**
- * The notice delivery statements (migration `0010_notices.sql`), each one SQL statement through
- * the primary config: claim a notice (`pending` to `sending`, one claim per round), finish the
- * claim with the round's attempts, and one bounded retention step. The claim is the admission
- * guard: only the statement that moves a row to `sending` gets it, so two Workers never send one
- * round twice.
- */
 
 /** A notice claimed for one delivery round. */
 export type ClaimedNotice = {
@@ -91,7 +86,10 @@ const ClaimedRowSchema = z
     account_id: z.string(),
     kind: z.enum(NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
-    created_at: z.date(),
+    created_at: z
+      .string()
+      .transform(value => new Date(value))
+      .pipe(z.date()),
     round: z.number().int().min(1).max(3),
     recipient_email: z.string(),
     primary_email: z.string(),
@@ -112,71 +110,214 @@ const ClaimedRowSchema = z
     settledChannels: row.settled_channels,
   }));
 
-const FinishRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('finished'),
-    delivery: z.enum(NOTICE_DELIVERIES).exclude(['sending']),
-  }),
-  z.object({ outcome: z.literal('stale_claim'), delivery: z.null() }),
-]);
+const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
+  AND created_at >= now() - interval '24 hours'`;
+const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
+const retry = sql`${expiredClaim} AND rounds < 3`;
 
-function attemptJson(attempt: NoticeAttempt) {
-  return {
-    channel: attempt.channel,
-    outcome: z.enum(NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome),
-    attemptedAt: attempt.attemptedAt.toISOString(),
-  };
+function requireBatchSize(size: number, maximum: number) {
+  if (!Number.isInteger(size) || size < 1 || size > maximum) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  }
+}
+
+async function claim(tx: UtsDb, ids: SQL) {
+  // Keep the candidate limit ahead of SKIP LOCKED, as in the original claim. An
+  // overlapping runner may return a short batch, without waiting on the other claim.
+  const { rows } = await tx.execute(sql`
+    WITH due AS (
+      SELECT id FROM ${notices}
+      WHERE id IN (${ids}) AND ((${pending}) OR (${retry}))
+      FOR UPDATE SKIP LOCKED
+    ), claimed AS (
+      UPDATE ${notices} AS notice
+      SET delivery = 'sending', claim_id = gen_random_uuid(), claimed_at = now(),
+        rounds = notice.rounds + 1
+      FROM due
+      WHERE notice.id = due.id
+      RETURNING notice.id, notice.claim_id, notice.account_id, notice.kind, notice.details,
+        notice.created_at, notice.rounds, notice.recipient_email, notice.old_email
+    )
+    SELECT claimed.id AS notice_id, claimed.claim_id, claimed.account_id::text, claimed.kind,
+      claimed.details, claimed.created_at, claimed.rounds AS round, claimed.recipient_email::text,
+      account.primary_email::text, claimed.old_email::text,
+      ARRAY(
+        SELECT DISTINCT attempt.channel FROM ${noticeAttempts} AS attempt
+        WHERE attempt.notice_id = claimed.id
+          AND attempt.outcome IN ('sent', 'no_target', 'not_configured', 'permanent_failure')
+        ORDER BY attempt.channel
+      ) AS settled_channels
+    FROM claimed
+    JOIN ${accounts} AS account ON account.id = claimed.account_id
+  `);
+  return rows.map(row => ClaimedRowSchema.parse(row));
 }
 
 export function identityStoreNotices(store: IdentityStore): NoticeStore {
-  async function claimOne(text: string, values: readonly unknown[]) {
-    return await store.maybeOne({ text, values }, ClaimedRowSchema);
+  async function claimOne(ids: SQL) {
+    const rows = await store.transaction(tx => claim(tx, ids));
+    if (rows.length > 1) throw new Error('Expected at most one row');
+    return rows[0] ?? null;
   }
 
   return {
-    async claimNotice(noticeId) {
-      return await claimOne('SELECT * FROM uts.claim_notice($1)', [noticeId]);
+    claimNotice(noticeId) {
+      return claimOne(sql`SELECT ${noticeId}::uuid`);
     },
 
-    async claimCredentialNotice(accountId, credential, credentialId) {
-      return await claimOne('SELECT * FROM uts.claim_credential_notice($1, $2, $3)', [
-        accountId,
-        credential,
-        credentialId,
-      ]);
+    claimCredentialNotice(accountId, credential, credentialId) {
+      return claimOne(sql`
+        SELECT id FROM ${notices}
+        WHERE account_id = ${accountId} AND created_at > now() - interval '1 hour'
+          AND delivery = 'pending' AND kind = 'credential_created'
+          AND details @> jsonb_build_object(
+            'credential', ${credential}::text,
+            ${credential === 'pat' ? 'patId' : 'botKeyId'}::text, ${credentialId}::uuid
+          )
+      `);
     },
 
     async claimDueNotices(limit) {
-      return await store.rows(
-        { text: 'SELECT * FROM uts.claim_due_notices($1)', values: [limit] },
-        ClaimedRowSchema
-      );
+      requireBatchSize(limit, 100);
+      return store.transaction(async tx => {
+        await tx.execute(sql`
+          WITH given_up AS (
+            SELECT id, EXISTS (
+              SELECT 1 FROM ${noticeAttempts} AS attempt
+              WHERE attempt.notice_id = stale.id AND attempt.outcome = 'sent'
+            ) AS sent
+            FROM ${notices} AS stale
+            WHERE (delivery = 'pending' AND next_attempt_at <= now()
+                AND created_at < now() - interval '24 hours')
+              OR (${expiredClaim} AND rounds = 3)
+            LIMIT 500
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE ${notices} AS notice
+          SET delivery = CASE WHEN given_up.sent THEN 'delivered' ELSE 'failed' END::uts.notice_delivery,
+            delivered_at = CASE WHEN given_up.sent THEN now() END,
+            failed_at = CASE WHEN given_up.sent THEN NULL ELSE now() END,
+            claim_id = NULL, claimed_at = NULL, recipient_email = NULL, old_email = NULL
+          FROM given_up
+          WHERE notice.id = given_up.id
+        `);
+        return claim(
+          tx,
+          sql`
+          SELECT due.id FROM (
+            (SELECT id, next_attempt_at AS due_at FROM ${notices}
+             WHERE ${pending} ORDER BY next_attempt_at LIMIT ${limit})
+            UNION ALL
+            (SELECT id, claimed_at FROM ${notices}
+             WHERE ${retry} ORDER BY claimed_at LIMIT ${limit})
+          ) AS due
+          ORDER BY due.due_at LIMIT ${limit}
+        `
+        );
+      });
     },
 
-    async finishNotice(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.finish_notice($1, $2, $3, $4)',
-          values: [
-            input.noticeId,
-            input.claimId,
-            input.planned,
-            JSON.stringify(input.attempts.map(attemptJson)),
-          ],
-        },
-        FinishRowSchema
-      );
-      if (row === null) throw new Error('uts.finish_notice returned no row');
-      return row.outcome === 'finished'
-        ? { outcome: 'finished', delivery: row.delivery }
-        : { outcome: 'stale_claim' };
+    async finishNotice({ noticeId, claimId, planned, attempts }) {
+      const roundAttempts = attempts.map((attempt, index) => ({
+        noticeId,
+        position: index + 1,
+        channel: attempt.channel,
+        outcome: z.enum(NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome),
+        attemptedAt: attempt.attemptedAt.toISOString(),
+      }));
+      return store.transaction<FinishResult>(async tx => {
+        const [claim] = await tx
+          .select({ round: notices.rounds })
+          .from(notices)
+          .where(
+            and(
+              eq(notices.id, noticeId),
+              eq(notices.claimId, claimId),
+              eq(notices.delivery, 'sending')
+            )
+          )
+          .for('update');
+        if (!claim) return { outcome: 'stale_claim' };
+
+        if (roundAttempts.length) {
+          await tx
+            .insert(noticeAttempts)
+            .values(roundAttempts.map(attempt => ({ ...attempt, round: claim.round })));
+        }
+
+        const history = await tx
+          .select({ channel: noticeAttempts.channel, outcome: noticeAttempts.outcome })
+          .from(noticeAttempts)
+          .where(eq(noticeAttempts.noticeId, noticeId));
+        const unsettled = planned.some(
+          channel =>
+            !history.some(
+              attempt => attempt.channel === channel && attempt.outcome !== 'retryable_failure'
+            )
+        );
+        const sent = history.some(attempt => attempt.outcome === 'sent');
+        const delivery = unsettled && claim.round < 3 ? 'pending' : sent ? 'delivered' : 'failed';
+
+        await tx
+          .update(notices)
+          .set({
+            delivery,
+            claimId: null,
+            claimedAt: null,
+            ...(delivery === 'pending'
+              ? {
+                  nextAttemptAt:
+                    claim.round === 1
+                      ? sql`now() + interval '1 minute'`
+                      : sql`now() + interval '5 minutes'`,
+                }
+              : {
+                  recipientEmail: null,
+                  oldEmail: null,
+                  deliveredAt: delivery === 'delivered' ? sql`now()` : null,
+                  failedAt: delivery === 'failed' ? sql`now()` : null,
+                }),
+          })
+          .where(eq(notices.id, noticeId));
+        return { outcome: 'finished', delivery };
+      });
     },
 
     async maintainNoticeRows(batch) {
-      return await store.rows(
-        { text: 'SELECT kind, deleted FROM uts.maintain_notice_rows($1)', values: [batch] },
-        z.object({ kind: z.string(), deleted: z.number().int().nonnegative() })
-      );
+      requireBatchSize(batch, 5000);
+      return store.transaction(async tx => {
+        const devices = await tx.execute(sql`
+          DELETE FROM ${knownDevices}
+          WHERE (account_id, device_key) IN (
+            SELECT account_id, device_key FROM ${knownDevices}
+            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
+          ) AND last_seen_at < now() - interval '90 days'
+        `);
+        const networks = await tx.execute(sql`
+          DELETE FROM ${knownNetworks}
+          WHERE (account_id, network_key) IN (
+            SELECT account_id, network_key FROM ${knownNetworks}
+            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
+          ) AND last_seen_at < now() - interval '90 days'
+        `);
+        const finished = sql`delivery IN ('delivered', 'failed')
+          AND created_at < now() - interval '400 days'`;
+        const oldNotices = await tx.execute(sql`
+          DELETE FROM ${notices} WHERE id IN (
+            SELECT id FROM ${notices} WHERE ${finished} LIMIT ${batch}
+          ) AND ${finished}
+        `);
+        return [
+          { kind: 'known_devices', deleted: devices.rowCount ?? 0 },
+          { kind: 'known_networks', deleted: networks.rowCount ?? 0 },
+          { kind: 'notices', deleted: oldNotices.rowCount ?? 0 },
+        ];
+      });
     },
   };
 }

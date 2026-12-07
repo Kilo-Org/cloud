@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  readCloudAgentNextAttachmentsR2Credentials,
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
   secretsSource,
@@ -12,6 +13,7 @@ const NAMES: CloudAgentNextSecretName[] = [
   'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
   'AGENT_ENV_VARS_PRIVATE_KEY',
+  'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
 ];
 const ETAG = '"0123456789abcdef"';
@@ -48,7 +50,7 @@ function storeSecret(value: string) {
 function legacyEnv(
   name: CloudAgentNextSecretName,
   value: LegacyValue,
-  extra: { STS?: BundleBinding; SECRETS_SOURCE?: string } = {}
+  extra: { STS?: BundleBinding; ENVIRONMENT?: string; SECRETS_SOURCE?: string } = {}
 ): CloudAgentNextSecretsEnv {
   const bindings: Partial<Record<CloudAgentNextSecretName, LegacyValue>> = {};
   bindings[name] = value;
@@ -60,12 +62,22 @@ describe('secretsSource', () => {
     expect(secretsSource({})).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
+  it.each(['secrets-store', 'sts'] as const)('accepts %s outside production', source => {
+    expect(secretsSource({ ENVIRONMENT: 'development', SECRETS_SOURCE: source })).toBe(source);
   });
 
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
+  it('pins production to the bundle whatever the selector says', () => {
+    expect(secretsSource({ ENVIRONMENT: 'production' })).toBe('sts');
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'sts'
+    );
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'infisical' })).toBe('sts');
+  });
+
+  it('fails closed on an unknown source outside production', () => {
+    expect(() =>
+      secretsSource({ ENVIRONMENT: 'development', SECRETS_SOURCE: 'infisical' })
+    ).toThrow(/SECRETS_SOURCE/);
   });
 });
 
@@ -94,6 +106,19 @@ describe('readCloudAgentNextSecret', () => {
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
+
+  it('reads production from the bundle without a selector', async () => {
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-value' }));
+    const env = legacyEnv('NEXTAUTH_SECRET', store.secret, {
+      ENVIRONMENT: 'production',
+      SECRETS_SOURCE: 'secrets-store',
+      STS: sts.binding,
+    });
+
+    expect(await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-value');
+    expect(store.get).not.toHaveBeenCalled();
+  });
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(
@@ -144,6 +169,60 @@ describe('readCloudAgentNextSecret', () => {
     expect(await readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('readCloudAgentNextAttachmentsR2Credentials', () => {
+  const ID = 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID';
+  const SECRET = 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY';
+
+  it('reads both halves from one bundle snapshot', async () => {
+    const sts = stsBinding(okBundle({ [ID]: 'bundle-access-key-id', [SECRET]: 'bundle-secret' }));
+    const env = legacyEnv(ID, 'legacy-value', { STS: sts.binding, SECRETS_SOURCE: 'sts' });
+
+    expect(await readCloudAgentNextAttachmentsR2Credentials(env)).toEqual({
+      accessKeyId: 'bundle-access-key-id',
+      secretAccessKey: 'bundle-secret',
+    });
+    expect(sts.getBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves the phase-one key id only when the snapshot marks the grant missing', async () => {
+    const sts = stsBinding(okBundle({ [SECRET]: 'bundle-secret' }, [ID]));
+    const env = legacyEnv(ID, 'legacy-value', { STS: sts.binding, SECRETS_SOURCE: 'sts' });
+
+    expect(await readCloudAgentNextAttachmentsR2Credentials(env)).toEqual({
+      accessKeyId: '0ebd35a0ab4771f6d230dd09364e0cc0',
+      secretAccessKey: 'bundle-secret',
+    });
+  });
+
+  it('fails closed when the snapshot does not grant the key id', async () => {
+    const sts = stsBinding(okBundle({ [SECRET]: 'bundle-secret' }));
+    const env = legacyEnv(ID, 'legacy-value', { STS: sts.binding, SECRETS_SOURCE: 'sts' });
+
+    // Only `missing` may serve the phase-one id; an ungranted name uses no fallback.
+    expect(await readCloudAgentNextAttachmentsR2Credentials(env)).toBeUndefined();
+  });
+
+  it('fails closed when the snapshot holds no secret', async () => {
+    const sts = stsBinding(okBundle({ [ID]: 'bundle-access-key-id' }, [SECRET]));
+    const env = legacyEnv(ID, 'legacy-value', { STS: sts.binding, SECRETS_SOURCE: 'sts' });
+
+    expect(await readCloudAgentNextAttachmentsR2Credentials(env)).toBeUndefined();
+  });
+
+  it('reads the legacy pair outside the STS source', async () => {
+    expect(
+      await readCloudAgentNextAttachmentsR2Credentials({
+        [ID]: 'plain-access-key-id',
+        [SECRET]: 'plain-secret',
+      })
+    ).toEqual({ accessKeyId: 'plain-access-key-id', secretAccessKey: 'plain-secret' });
+  });
+
+  it('keeps an absent legacy binding failing closed', async () => {
+    expect(await readCloudAgentNextAttachmentsR2Credentials({})).toBeUndefined();
   });
 });
 

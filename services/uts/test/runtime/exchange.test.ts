@@ -1,5 +1,7 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
@@ -8,7 +10,10 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { createExecutionContext } from 'cloudflare:test';
+import { createVerifier } from '@kilocode/verify';
 import {
   SignJWT,
   calculateJwkThumbprint,
@@ -17,7 +22,7 @@ import {
   generateKeyPair,
   jwtVerify,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AccessTokenKeys } from '../../src/account/bearer';
 import {
   type ExchangeService,
@@ -29,7 +34,7 @@ import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import type { SignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, oauthDeps, storeFailure } from './oauth-support';
-import { keySet } from './support';
+import { keySet, utsFeed } from './support';
 import { config } from './test-env';
 
 /**
@@ -138,8 +143,9 @@ async function call(
 describe('work source exchange', () => {
   const scope = 'cloud-agent-next:security-analysis.control';
   const actor = 'security-auto-analysis';
-  const grant = crypto.randomUUID();
-  const target = `finding:${crypto.randomUUID()}`;
+  const grant = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const finding = `finding:${crypto.randomUUID()}`;
+  const target = `${finding}:${'a'.repeat(64)}`;
   const parent = crypto.randomUUID();
   const root = `security-config:${crypto.randomUUID()}`;
   const org = crypto.randomUUID();
@@ -175,11 +181,15 @@ describe('work source exchange', () => {
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },
         validateLink: async input =>
-          input.org === org && input.target === target && input.root === root && input.grant_id === parent && input.scope === scope
+          input.org === org &&
+          input.target === target &&
+          input.root === root &&
+          input.grant_id === parent &&
+          input.scope === scope
             ? 'valid'
             : 'not_found',
         resolvePrincipal: async input =>
-          input.org === org && input.target === target && input.grant_id === grant
+          input.org === org && input.target === finding && input.grant_id === grant
             ? { status: 'resolved', subject: resolved }
             : { status: 'not_found' },
       },
@@ -201,7 +211,7 @@ describe('work source exchange', () => {
   }
 
   it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
-    const response = await exchangeBound(grant);
+    const response = await exchangeBound(grant.toUpperCase());
     expect(response.status).toBe(200);
     const body = TokenExchangeResponseSchema.parse(await response.json());
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
@@ -226,8 +236,46 @@ describe('work source exchange', () => {
     ).toBe(400);
   });
 
+  it('rejects a child exchanged with a mixed-case grant ID after child-only revocation', async () => {
+    const response = await exchangeBound(grant.toUpperCase());
+    const { access_token } = TokenExchangeResponseSchema.parse(await response.json());
+    const feed = await utsFeed();
+    const keys = [...(await keySet()).keys, feed.key];
+    const verifier = createVerifier({
+      audience: 'cloud-agent-next',
+      environment: 'development',
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: config.endpoints.issuer,
+        jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
+        scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
+        revocation: feed.source,
+      },
+    });
+    const ctx = createExecutionContext();
+    const verify = () => verifier.verify(`Bearer ${access_token}`, { issuer: 'uts', scope }, ctx);
+    expect(await verify()).toMatchObject({ ok: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      const now = Date.now();
+      feed.entries = [
+        {
+          kind: 'workflow_grant',
+          id: grant,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 1_200_000,
+        },
+      ];
+      expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses a changed target and a destination for another actor', async () => {
-    const otherTarget = await exchangeBound(grant, { target: `finding:${crypto.randomUUID()}` });
+    const otherTarget = await exchangeBound(grant, { target: `${finding}:${'b'.repeat(64)}` });
     expect(await errorOf(otherTarget)).toBe('invalid_grant');
     const otherActor = await exchangeBound(grant, {
       scope: 'cloud-agent-next:webhook.org-bot.execute',
@@ -293,6 +341,102 @@ describe('the broker exchange', () => {
     // The statement named the token id in its audit row, and the signed token carries it.
     expect(claims.jti).toBe(tokenId);
     expect(grants.calls).toHaveLength(1);
+  });
+
+  it('issues a target-bound kilo-api:mcp.call for an invoke consent and signs the target', async () => {
+    const sid = crypto.randomUUID();
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, sid });
+    const grants = issuedStore();
+    const response = await call(
+      await exchangeRequest(subject, {
+        scope: KILO_API_MCP_CALL_SCOPE,
+        target: 'models.preferred',
+      }),
+      grants
+    );
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    expect(body.scope).toBe(KILO_API_MCP_CALL_SCOPE);
+    const claims = UtsAccessTokenClaimsSchema.parse(
+      (await jwtVerify(body.access_token, createLocalJWKSet(await keySet()))).payload
+    );
+    expect(claims).toMatchObject({
+      sub: ACCOUNT,
+      sid,
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'models.preferred',
+      act: { sub: 'kilo-mcp' },
+      req: 'kilo-mcp',
+    });
+    const input = grants.calls[0]?.input as DelegatedExchangeInput;
+    expect(input).toMatchObject({
+      subjectScope: KILO_MCP_CATALOG_INVOKE_SCOPE,
+      scope: KILO_API_MCP_CALL_SCOPE,
+      actor: 'kilo-mcp',
+      lifetimeSeconds: 300,
+    });
+  });
+
+  it('refuses a targetless read exchange from an invoke consent', async () => {
+    const grants = issuedStore();
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE });
+    const response = await call(await exchangeRequest(subject), grants);
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
+  });
+
+  it.each([
+    [
+      'org grant for a personal target',
+      'user.getMe',
+      { org: crypto.randomUUID() },
+      'invalid_target',
+    ],
+    ['personal grant for an org target', 'organizations.usageStats', {}, 'invalid_target'],
+    ['first-party invoke subject', 'models.preferred', { client_id: 'kilo-cli' }, 'invalid_grant'],
+  ] as const)(
+    'refuses %s before the exchange statement',
+    async (_label, target, overrides, error) => {
+      const grants = issuedStore();
+      const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, ...overrides });
+      const response = await call(
+        await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target }),
+        grants
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe(error);
+      expect(grants.calls).toEqual([]);
+    }
+  );
+
+  it.each<[string, Record<string, string>, string]>([
+    ['the call scope without a target', { scope: KILO_API_MCP_CALL_SCOPE }, 'invalid_request'],
+    ...[
+      'kiloChat.getToken',
+      'organizations.seatPurchases',
+      'user.getAutocompleteMetrics',
+      'models.newQuery',
+    ].map((target): [string, Record<string, string>, string] => [
+      target,
+      { scope: KILO_API_MCP_CALL_SCOPE, target },
+      'invalid_target',
+    ]),
+    [
+      'a malformed target',
+      { scope: KILO_API_MCP_CALL_SCOPE, target: 'models list' },
+      'invalid_request',
+    ],
+    ['a target on the read scope', { target: 'models.list' }, 'invalid_request'],
+  ])('refuses %s with no statement', async (_name, fields, error) => {
+    const grants = issuedStore();
+    const response = await call(
+      await exchangeRequest(await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE }), fields),
+      grants
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe(error);
+    expect(grants.calls).toEqual([]);
   });
 
   it('carries no org when the subject has none, never a new one, and serves a kilo-cli subject', async () => {

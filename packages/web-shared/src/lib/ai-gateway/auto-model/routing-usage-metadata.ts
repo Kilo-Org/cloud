@@ -5,13 +5,16 @@ import {
   EXECUTION_MODE_CODES,
   REASONING_COMPLEXITY_CODES,
   RISK_LEVEL_CODES,
+  ROUTING_CANDIDATES_MAX_LENGTH,
   ROUTING_MODE_CODES,
   ROUTING_MODE_SOURCE_CODES,
   ROUTING_MODE_OVERRIDE_CODES,
+  RoutingCandidateSchema,
   RoutingUsageMetadataSchema,
   SUBTASK_TYPE_CODES,
   SWITCH_REASON_CODES,
   TASK_TYPE_CODES,
+  type RoutingCandidate,
   type RoutingUsageMetadata,
 } from '@kilocode/usage-contracts';
 
@@ -27,6 +30,18 @@ const LABEL_SOURCE_CODES = {
   cached: CLASSIFICATION_SOURCE_CODES.cache,
   sticky: CLASSIFICATION_SOURCE_CODES.sticky,
 } as const;
+
+function toUsageCandidates(candidates: readonly RoutingCandidate[] | null | undefined) {
+  if (!candidates || candidates.length > ROUTING_CANDIDATES_MAX_LENGTH) return null;
+  if (candidates.length === 0) return [];
+
+  const valid: RoutingCandidate[] = [];
+  for (const candidate of candidates) {
+    const parsed = RoutingCandidateSchema.safeParse(candidate);
+    if (parsed.success) valid.push(parsed.data);
+  }
+  return valid.length > 0 ? valid : null;
+}
 
 /**
  * Project an already parsed Efficient/Frontier response onto reportable usage fields only.
@@ -61,14 +76,7 @@ export function toRoutingUsageMetadata(
     // T1 recovers these members independently; a missing model must not erase a valid variant.
     fresh_pick_model: routing?.freshPick?.model ?? null,
     fresh_pick_variant: routing?.freshPick?.variant ?? null,
-    routing_candidates:
-      routing?.candidates?.map(candidate => ({
-        model: candidate.model,
-        variant: candidate.variant,
-        accuracy: candidate.accuracy,
-        avgCostUsd: candidate.avgCostUsd,
-        estimatedRequestCostUsd: candidate.estimatedRequestCostUsd,
-      })) ?? null,
+    routing_candidates: toUsageCandidates(routing?.candidates),
     routing_candidate_count: routing?.candidateCount ?? null,
     task_type: task ? TASK_TYPE_CODES[task] : null,
     subtask_type: subtask ? SUBTASK_TYPE_CODES[subtask] : null,

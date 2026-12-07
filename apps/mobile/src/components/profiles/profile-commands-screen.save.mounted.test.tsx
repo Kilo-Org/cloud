@@ -154,6 +154,40 @@ describe('ProfileCommandsScreen Back', () => {
     unmount();
   });
 
+  it('saves a multi-line edit typed without blurring when Back is pressed', async () => {
+    h.query.data = testCommands(['git fetch']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+    const script = [
+      'if [ -f pnpm-lock.yaml ]; then',
+      '  pnpm install --frozen-lockfile',
+      'fi',
+    ].join('\n');
+
+    // The field keeps focus while the whole script sits in the row, line
+    // breaks included; Back persists exactly that text.
+    changeRowText(renderer.root, 0, script);
+    pressBack(renderer.root);
+
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      commands: [script],
+    });
+    expect(h.back).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.back).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
   it('does not write twice when a blur save is already in flight for Back', async () => {
     h.query.data = testCommands(['a']);
     h.query.isPending = false;

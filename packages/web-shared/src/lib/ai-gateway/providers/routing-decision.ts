@@ -86,7 +86,13 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('custom-llm'),
     outcome: z.literal('rejected'),
     visibility: CustomLlmVisibilitySchema,
-    reason: z.enum(['country-denied', 'not-eligible', 'invalid-credentials']),
+    /** `unreadable-credential`: the KMS service did not open the stored credentials. */
+    reason: z.enum([
+      'country-denied',
+      'not-eligible',
+      'invalid-credentials',
+      'unreadable-credential',
+    ]),
   }),
   z.object({
     step: z.literal('direct-byok-model'),
@@ -142,7 +148,11 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
-    reason: z.literal('unavailable'),
+    /**
+     * `disabled`: the connection exists but is disabled, either turned off by a person or
+     * after OpenAI rejected its tokens. The row is not decrypted, so the two are not told apart.
+     */
+    reason: z.enum(['unavailable', 'disabled']),
   }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */
   z.object({
@@ -246,6 +256,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
       'claude-billing-unavailable',
       'claude-billing-reconnect',
       'custom-llm-unavailable',
+      'custom-llm-credential-unreadable',
       'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
     ]),

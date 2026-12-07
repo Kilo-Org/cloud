@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
@@ -11,9 +12,9 @@ import {
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -29,10 +30,8 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
-  STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -50,6 +49,7 @@ import {
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
@@ -64,13 +64,14 @@ import {
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
-  STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_COMPUTE_BALANCE_ALERT,
   STS_WEB_GLANCEABLE_SNAPSHOT_READ,
   STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_PAGES_AUTH_EXCHANGE,
+  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SCIM_SYNC,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
@@ -247,20 +248,30 @@ describe('STS scope registry', () => {
           'web:usage.benchmark-grader.record',
           'web:usage.classifier.record',
           'web:usage.region-handoff.record',
-          'web:claude-billing.payer-state.read',
           'web:glanceable-snapshot.read',
           'web:byoc-credentials.read',
           'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
           'web:bot-session.callback',
+          'web:cloud-agent-bot.authorize',
           'web:security-analysis.callback',
           'web:security-analysis.principal.resolve',
           'web:work-grant-link.validate',
+          'web:cloud-agent-automation.authorize',
+          'web:bot-link.validate',
+          'web:uts-sign-in.resolve',
+          'web:uts-sign-in.create',
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:models-health.read',
+          'web:uptime.read',
+          'web:code-reviews-health.read',
+          'web:dispatch-health.read',
           'web:bot-token.watch.mint',
           'web:bot-token.benchmark.mint',
+          'web:pages-auth.exchange',
+          'web:pages-auth.organization-members.read',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -269,23 +280,38 @@ describe('STS scope registry', () => {
       'uts-feed': { scopes: ['uts-feed:revocation.read'] },
       uts: {
         scopes: [
+          'uts:authority.sync',
           'uts:subjects.revoke',
           'uts:browser-sessions.end',
+          'uts:device-sessions.end',
           'uts:api-credentials.revoke',
           'uts:token-exchange',
           'uts:delegation-renew',
           'uts:bot-token.mint',
+          'uts:ci-bot-account.provision',
           'uts:workflow-token.mint',
           'uts:work-grant.revoke',
           'uts:work-grant.derive',
+          'uts:work-grant.runtime',
+          'uts:discord-stream.register',
+          'uts:discord-stream.issue',
+          'uts:discord-stream.redeem',
           'uts:accounts.import',
           'uts:accounts.read',
-          'uts:accounts.guided.start',
-          'uts:accounts.guided.claim',
-          'uts:accounts.guided.resume',
+          'uts:grants.live.read',
+          'uts:sandbox-grant.issue',
+          'uts:sandbox-token.mint',
+          'uts:runtime-handle.issue',
+          'uts:runtime-handle.verify',
+          'uts:preview-session.issue',
+          'uts:preview-session.verify',
+          'uts:pats.lookup',
+          'uts:bot-keys.lookup',
+          'uts:selected-organization-grants.current',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
+      'byok-kms': { scopes: ['byok-kms:envelope.create', 'byok-kms:envelope.decrypt'] },
       o11y: { scopes: ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'] },
       'ai-attribution': {
         scopes: ['ai-attribution:admin.read', 'ai-attribution:admin.write'],
@@ -293,20 +319,29 @@ describe('STS scope registry', () => {
       'security-sync': {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
-      'github-relay': {
+      'github-app-relay': {
+        scopes: ['github-app-relay:sts.github-app-mint'],
+      },
+      'github-egress-rest': {
         scopes: [
-          'github-relay:migration-proxy.read',
-          'github-relay:migration-proxy.mint',
-          'github-relay:migration-proxy.mint-proof',
+          'github-egress-rest:git-token-service',
+          'github-egress-rest:cloud-agent-next',
+          'github-egress-rest:web',
+          'github-egress-rest:cloudflare-security-sync',
+          'github-egress-rest:security-auto-analysis',
+        ],
+      },
+      'github-egress-git': {
+        scopes: [
+          'github-egress-git:git-token-service',
+          'github-egress-git:cloud-agent-next',
+          'github-egress-git:web',
+          'github-egress-git:cloudflare-security-sync',
+          'github-egress-git:security-auto-analysis',
         ],
       },
       bouncer: {
-        scopes: [
-          'bouncer:decide',
-          'bouncer:usage.write',
-          'bouncer:signup.decide',
-          'bouncer:signup.history',
-        ],
+        scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
         scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
@@ -329,11 +364,27 @@ describe('STS scope registry', () => {
       'user-data-export': {
         scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
       },
+      'git-token-service': {
+        scopes: [
+          'git-token-service:github-user-authorizations.disconnect',
+          'git-token-service:github-user-authorizations.token',
+          'git-token-service:gitlab-credentials.resolve',
+          'git-token-service:bitbucket.repositories.read',
+          'git-token-service:bitbucket.workspace-access-token',
+          'git-token-service:bitbucket.pull-request.read',
+          'git-token-service:bitbucket.webhooks.ensure',
+          'git-token-service:bitbucket.webhooks.delete',
+        ],
+      },
+      'event-service': { scopes: ['event-service:device-sessions.close'] },
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:device-sessions.close',
+          'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
+          'session-ingest:security-analysis.result.read',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -345,7 +396,12 @@ describe('STS scope registry', () => {
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
-      'ai-gateway': { scopes: ['ai-gateway:auto-routing.denied-models.read'] },
+      'ai-gateway': {
+        scopes: [
+          'ai-gateway:auto-routing.denied-models.read',
+          'ai-gateway:benchmark-case.inference',
+        ],
+      },
       'auto-routing-benchmark': {
         scopes: [
           'auto-routing-benchmark:routing-tables.read',
@@ -367,12 +423,11 @@ describe('STS scope registry', () => {
           'cloud-agent-next:byoc-runtime-identity.read',
           'cloud-agent-next:byoc-snapshot-build.start',
           'cloud-agent-next:byoc-snapshot-build.cleanup',
+          'cloud-agent-next:byoc.aws-setup',
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
+          'cloud-agent-next:org-pending-interactions.forward',
         ],
-      },
-      'community-contributions-dashboard': {
-        scopes: ['community-contributions-dashboard:opencode.sync'],
       },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
@@ -397,12 +452,6 @@ describe('STS scope registry', () => {
     );
     // UTS's user scopes under the session-ingest audience are not STS scopes.
     expect(isRegisteredStsScope('session-ingest', 'session-ingest:sessions.read')).toBe(false);
-    expect(isRegisteredStsScope('web', 'community-contributions-dashboard:opencode.sync')).toBe(
-      false
-    );
-    expect(
-      isRegisteredStsScope('community-contributions-dashboard', 'web:mcp-catalog-token.mint')
-    ).toBe(false);
     expect(isRegisteredStsScope('web', 'cloud-agent-next:session.prepare')).toBe(false);
     expect(isRegisteredStsScope('cloud-agent-next', 'web:byoc-credentials.read')).toBe(false);
     // One scope per action: no catch-all internal scope under the Cloud Agent audience.
@@ -432,17 +481,10 @@ describe('STS scope registry', () => {
     ['security-sync:manual-sync.enqueue', 'security-sync', STS_SECURITY_SYNC_MANUAL_SYNC],
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
-    ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
-    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
-    [
-      'github-relay:migration-proxy.mint-proof',
-      'github-relay',
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-    ],
+    ['github-app-relay:sts.github-app-mint', 'github-app-relay', STS_GITHUB_APP_RELAY_STS_MINT],
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],
-    ['bouncer:signup.history', 'bouncer', STS_BOUNCER_SIGNUP_HISTORY],
     ['web:security-notifications.lifecycle', 'web', STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE],
     ['web:compute-balance-alert.send', 'web', STS_WEB_COMPUTE_BALANCE_ALERT],
     ['web:scim.sync', 'web', STS_WEB_SCIM_SYNC],
@@ -457,7 +499,6 @@ describe('STS scope registry', () => {
     ['web:usage.benchmark-grader.record', 'web', STS_WEB_USAGE_RECORD_BENCHMARK_GRADER],
     ['web:usage.classifier.record', 'web', STS_WEB_USAGE_RECORD_CLASSIFIER],
     ['web:usage.region-handoff.record', 'web', STS_WEB_USAGE_RECORD_REGION_HANDOFF],
-    ['web:claude-billing.payer-state.read', 'web', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ],
     ['web:glanceable-snapshot.read', 'web', STS_WEB_GLANCEABLE_SNAPSHOT_READ],
     ['web:byoc-credentials.read', 'web', STS_WEB_BYOC_CREDENTIALS_READ],
     ['web:byoc-credentials.write', 'web', STS_WEB_BYOC_CREDENTIALS_WRITE],
@@ -492,6 +533,46 @@ describe('STS scope registry', () => {
     ['user-data-export:internal.dispatch', 'user-data-export', STS_USER_DATA_EXPORT_DISPATCH],
     ['user-data-export:internal.download', 'user-data-export', STS_USER_DATA_EXPORT_DOWNLOAD],
     [
+      'git-token-service:github-user-authorizations.disconnect',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/github-user-authorizations/disconnect'],
+    ],
+    [
+      'git-token-service:github-user-authorizations.token',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/github-user-authorizations/token'],
+    ],
+    [
+      'git-token-service:gitlab-credentials.resolve',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/gitlab/credentials'],
+    ],
+    [
+      'git-token-service:bitbucket.repositories.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/repositories'],
+    ],
+    [
+      'git-token-service:bitbucket.workspace-access-token',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/workspace-access-token'],
+    ],
+    [
+      'git-token-service:bitbucket.pull-request.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/pull-request'],
+    ],
+    [
+      'git-token-service:bitbucket.webhooks.ensure',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/webhooks/ensure'],
+    ],
+    [
+      'git-token-service:bitbucket.webhooks.delete',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/webhooks/delete'],
+    ],
+    [
       'session-ingest:session-access.invalidate',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
@@ -505,6 +586,11 @@ describe('STS scope registry', () => {
       'session-ingest:session-rename.notify',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+    ],
+    [
+      'session-ingest:security-analysis.result.read',
+      'session-ingest',
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
     ],
     [
       'security-auto-analysis:internal.call',
@@ -549,19 +635,21 @@ describe('STS scope registry', () => {
       'ai-gateway',
       STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
     ],
+    ['ai-gateway:benchmark-case.inference', 'ai-gateway', STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE],
     [
       'auto-routing-benchmark:client-eval.execute',
       'auto-routing-benchmark',
       STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
+    ['web:pages-auth.exchange', 'web', STS_WEB_PAGES_AUTH_EXCHANGE],
+    [
+      'web:pages-auth.organization-members.read',
+      'web',
+      STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
+    ],
     ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
     ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
-    [
-      'community-contributions-dashboard:opencode.sync',
-      'community-contributions-dashboard',
-      STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
-    ],
     ['cloud-agent-next:session.prepare', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_PREPARE],
     ['cloud-agent-next:session.update', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_UPDATE],
     ['cloud-agent-next:session.cleanup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP],
@@ -596,6 +684,7 @@ describe('STS scope registry', () => {
       'cloud-agent-next',
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
     ],
+    ['cloud-agent-next:byoc.aws-setup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP],
     ['cloud-agent-next:streams.close', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE],
     [
       'cloud-agent-next:widget-approval-key.read',

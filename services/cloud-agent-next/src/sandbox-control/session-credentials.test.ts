@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import {
   buildControlNetworkPolicy,
   prepareCredentialGrant,
@@ -66,6 +68,60 @@ describe('contained runtime organization projection', () => {
     expect(payload.kilo).not.toHaveProperty('organizationId');
     expect(payload.env).not.toHaveProperty('KILOCODE_ORGANIZATION_ID');
   });
+
+  it('prepares UTS inference without a stored API bearer and refuses a sibling chat', async () => {
+    const input = localPreparation();
+    delete input.source.kiloToken;
+    input.source.runtimeCredentialKind = 'uts-inference';
+    const { grant, payload } = await prepareCredentialGrant(input);
+
+    expect(grant.kilo).not.toHaveProperty('token');
+    expect(payload.kilo.token).toBe(grant.kilo.alias);
+    await expect(
+      prepareCredentialGrant({
+        ...input,
+        existing: grant,
+        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        source: { ...input.source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbb' },
+      })
+    ).rejects.toThrow();
+  });
+});
+
+describe('Bitbucket review target projection', () => {
+  it.each(['code-review', 'cloud-agent-web'])(
+    'only projects the target from trusted review metadata for %s',
+    async createdOnPlatform => {
+      const input = localPreparation();
+      const gitUrl = 'https://bitbucket.org/o/r.git';
+      const reviewTarget = { pullRequestId: 42, expectedHeadSha: 'a'.repeat(40) };
+      input.source.orgId = 'org-1';
+      input.source.createdOnPlatform = createdOnPlatform;
+      input.source.repository = {
+        type: 'bitbucket',
+        url: gitUrl,
+        workspaceUuid: '33333333-3333-4333-8333-333333333333',
+        repositoryUuid: '44444444-4444-4444-8444-444444444444',
+        reviewTarget,
+      };
+      input.payload.env = { [BITBUCKET_REVIEW_TARGET_ENV]: 'not-trusted' };
+      Object.assign(input.env, {
+        GIT_TOKEN_SERVICE: {
+          issueBitbucketSessionCapability: vi.fn().mockResolvedValue({
+            success: true,
+            capability: `${CURRENT_CAPABILITY_PREFIX.bitbucket}synthetic`,
+            gitUrl,
+          }),
+        },
+      });
+
+      const { payload } = await prepareCredentialGrant(input);
+
+      expect(payload.env?.[BITBUCKET_REVIEW_TARGET_ENV]).toBe(
+        createdOnPlatform === 'code-review' ? JSON.stringify(reviewTarget) : undefined
+      );
+    }
+  );
 });
 
 describe('Vercel credentials with private control-plane upstreams', () => {
@@ -236,6 +292,71 @@ describe('prepared Vercel capability grants', () => {
     ]);
     expect(JSON.stringify(policy)).not.toContain(grant.scm!.capability!.credential);
     expect(JSON.stringify(policy)).not.toContain(grant.scm!.alias!);
+  });
+});
+
+describe('Security Agent repository-ID grants', () => {
+  it('mints every credential for the repository ID, also after the repository is renamed', async () => {
+    const integrationId = '123e4567-e89b-42d3-a456-426614174099';
+    const input = localPreparation();
+    input.source.createdOnPlatform = 'security-remediation';
+    input.source.repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      githubIntegrationId: integrationId,
+      githubRepositoryId: 4242,
+    };
+    const authorize = vi.fn();
+    const issue = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      success: true,
+      capability: 'kgh2.repository-id',
+      source: 'installation',
+      installationId: '123',
+      appType: 'standard',
+      gitAuthor: { name: 'Kilo', email: 'bot@example.com' },
+    }));
+    Object.assign(input.env, {
+      GIT_TOKEN_SERVICE: {
+        authorizeCloudAgentGitHubRepo: authorize,
+        issueGitHubSessionCapability: issue,
+      },
+    });
+    const { grant } = await prepareCredentialGrant(input);
+
+    // The repository is renamed mid-session: the re-issue must still bind to the same ID.
+    const resolved = await resolveSessionCredential({
+      env: input.env,
+      grant,
+      credential: grant.scm!.alias!,
+      url: 'https://github.com/acme/widgets.git',
+      method: 'GET',
+      outboundContainerId: 'allocation-binding',
+      now: grant.scm!.capability!.expiresAt + 1,
+    });
+
+    expect(resolved?.credential).toBe('kgh2.repository-id');
+    expect(issue).toHaveBeenCalledTimes(2);
+    for (const call of issue.mock.calls) {
+      expect(call[0]).toMatchObject({ repositoryId: 4242, expectedIntegrationId: integrationId });
+    }
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('leaves sessions without a repository ID unchanged', async () => {
+    const input = localPreparation();
+    input.source.createdOnPlatform = 'automation';
+    input.source.repository = { type: 'github', repo: 'acme/widgets' };
+    const issue = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      success: true,
+      capability: 'kgh2.name',
+      source: 'installation',
+      installationId: '123',
+      appType: 'standard',
+      gitAuthor: { name: 'Kilo', email: 'bot@example.com' },
+    }));
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+    await prepareCredentialGrant(input);
+    expect(issue.mock.calls[0]?.[0]).not.toHaveProperty('repositoryId');
   });
 });
 
@@ -501,8 +622,94 @@ describe('hosted multi-repository grants', () => {
       gitAuthor: { name: 'Kilo', email: 'bot@example.com' },
     }));
     await expect(prepareCredentialGrant(input)).rejects.toThrow(
-      'GitHub capability issuance is unavailable'
+      'SCM capability issuance is unavailable'
     );
     expect(issue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('EC2 managed SCM certificate scope', () => {
+  const provider = 'aws-ec2';
+  it('rejects a custom additional repository before issuing any capability', async () => {
+    const input = localPreparation();
+    input.provider = provider;
+    input.source.repository = { type: 'github', repo: 'acme/widgets' };
+    input.environment = {
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/widgets' },
+          repoFullName: 'acme/widgets',
+          leaf: 'widgets',
+        },
+        {
+          identity: {
+            platform: 'gitlab',
+            cloneUrl: 'https://custom.gitlab.example/group/repo.git',
+          },
+          repoFullName: 'group/repo',
+          leaf: 'repo',
+        },
+      ],
+    };
+    const issue = vi.fn();
+    input.env.GIT_TOKEN_SERVICE = {
+      issueGitHubSessionCapability: issue,
+    } as unknown as typeof input.env.GIT_TOKEN_SERVICE;
+    await expect(prepareCredentialGrant(input)).rejects.toMatchObject({
+      reason: 'byoc_aws_scm_host_unsupported',
+    });
+    expect(issue).not.toHaveBeenCalled();
+  });
+  it('rejects a custom managed GitLab host before credential issuance', async () => {
+    const input = localPreparation();
+    input.provider = provider;
+    input.source.repository = {
+      type: 'gitlab',
+      url: 'https://custom.gitlab.example/acme/repo.git',
+    };
+    const issue = vi.fn();
+    input.env.GIT_TOKEN_SERVICE = {
+      issueGitLabSessionCapability: issue,
+    } as unknown as typeof input.env.GIT_TOKEN_SERVICE;
+    await expect(prepareCredentialGrant(input)).rejects.toMatchObject({
+      reason: 'byoc_aws_scm_host_unsupported',
+    });
+    expect(issue).not.toHaveBeenCalled();
+  });
+});
+
+describe('managed GitLab CLI environment', () => {
+  function gitlabPreparation() {
+    const input = localPreparation();
+    input.source.repository = {
+      type: 'gitlab',
+      url: 'https://gitlab.example/acme/widgets.git',
+    };
+    input.payload.env = { GLAB_SEND_TELEMETRY: 'true' };
+    const issue = vi.fn().mockResolvedValue({
+      success: true,
+      capability: 'kgl2.synthetic',
+      instanceOrigin: 'https://gitlab.example',
+      instanceHost: 'gitlab.example',
+      projectPath: 'acme/widgets',
+      integrationId: '33333333-3333-4333-8333-333333333333',
+      authType: 'oauth',
+      identity: { accountId: 'synthetic-account', accountLogin: null },
+      glabIsOAuth2: true,
+    });
+    input.env.GIT_TOKEN_SERVICE = {
+      issueGitLabSessionCapability: issue,
+    } as unknown as typeof input.env.GIT_TOKEN_SERVICE;
+    return { input, issue };
+  }
+
+  // glab sends its usage event to an instance-level endpoint the project-scoped
+  // capability must refuse, so the grant disables that telemetry.
+  it('disables the GitLab CLI telemetry over a profile value', async () => {
+    const { input } = gitlabPreparation();
+    const { payload } = await prepareCredentialGrant(input);
+
+    expect(payload.env?.GITLAB_HOST).toBe('gitlab.example');
+    expect(payload.env?.GLAB_SEND_TELEMETRY).toBe('false');
   });
 });

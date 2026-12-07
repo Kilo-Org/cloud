@@ -3,6 +3,7 @@ import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudfla
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import { CloudAgentQueueReportSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -148,6 +149,31 @@ afterEach(async () => {
   await reset();
 });
 
+describe('session alarm fault isolation', () => {
+  it('still arms the alarm after an earlier obligation throws', async () => {
+    const { stub } = await setup();
+    let failureObserved = false;
+    let armedAfterFailure = 0;
+    await runInDurableObject(stub, instance => {
+      const internals = instance as unknown as {
+        repairOutboxes(): Promise<void>;
+        armAlarm(): Promise<void>;
+      };
+      internals.repairOutboxes = async () => {
+        failureObserved = true;
+        throw new Error('report queue unavailable');
+      };
+      internals.armAlarm = async () => {
+        if (failureObserved) armedAfterFailure += 1;
+      };
+    });
+
+    await expect(runInDurableObject(stub, instance => instance.alarm())).resolves.toBeUndefined();
+    // Later obligations may re-arm as well; the finally re-arm must be one of them.
+    expect(armedAfterFailure).toBeGreaterThanOrEqual(1);
+  });
+});
+
 describe('SandboxSessionV2 reports and callbacks', () => {
   it.each(['terminal_only', 'persisted', 'replacement', 'initial'] as const)(
     'captures attempted preparation runtime before dispatch: %s',
@@ -205,6 +231,91 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       expect(captured.reports[0]?.run.dispatchAcceptedAt).toBeUndefined();
     }
   );
+
+  it('keeps the specific sentence on the public callback and the real subtype in the report', async () => {
+    const { stub, peer } = await setup();
+    const captured = await installCapturedQueues(stub);
+    peer.prepareView = { state: 'preparing', attemptId: peer.attemptId };
+    await stub.send(promptPayload('m1'));
+
+    const failed = {
+      state: 'failed' as const,
+      attemptId: peer.attemptId,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    peer.prepareView = failed;
+    await stub.onRoute(failed);
+    await flush(stub);
+
+    // The internal queue report keeps the real subtype and its diagnostic.
+    expect(captured.reports).toHaveLength(1);
+    expect(captured.reports[0]?.run).toMatchObject({
+      status: 'failed',
+      failureCode: 'workspace_setup_failed',
+      workspaceFailureSubtype: 'commit_read_timeout',
+      diagnostic: { errorMessageRedacted: 'Reading the repository commit timed out' },
+    });
+    // The public callback keeps the legacy subtype but names the exact cause, so
+    // an arbitrary receiver is not dropped by a strict reader.
+    expect(captured.callbacks).toHaveLength(1);
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      status: 'failed',
+      errorMessage: 'Reading the repository commit timed out',
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
+        subtype: 'workspace_setup_unknown',
+        message: 'Reading the repository commit timed out',
+      },
+    });
+  });
+
+  it('retains and repairs a commit-read report while the launch gate is absent', async () => {
+    const { stub, peer } = await setup();
+    const reports: CloudAgentQueueReport[] = [];
+    let attempts = 0;
+    await installQueues(
+      stub,
+      async report => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('report queue down');
+        reports.push(report);
+      },
+      async () => {}
+    );
+    peer.prepareView = { state: 'preparing', attemptId: peer.attemptId };
+    await stub.send(promptPayload('m1'));
+    const failed = {
+      state: 'failed' as const,
+      attemptId: peer.attemptId,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    peer.prepareView = failed;
+    await stub.onRoute(failed);
+    await flush(stub);
+
+    // The first send failed: nothing was delivered and the outbox keeps the
+    // report with its retry alarm armed.
+    expect(reports).toHaveLength(0);
+    expect(await readAlarm(stub)).not.toBeNull();
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'report_outbox:' })) {
+        const entry = value as { report: CloudAgentQueueReport; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+    await flush(stub);
+
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(reports).toHaveLength(1);
+    const repaired = reports[0];
+    expect(repaired?.run.workspaceFailureSubtype).toBe('commit_read_timeout');
+    // The repaired report still parses with the compatible updated reader.
+    expect(CloudAgentQueueReportSchema.safeParse(repaired).success).toBe(true);
+  });
 
   it('captures a lost preparing route without attributing queued work to the replacement', async () => {
     const { stub, peer } = await setup();

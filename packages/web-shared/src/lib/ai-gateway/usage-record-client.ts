@@ -4,9 +4,9 @@ import { captureException } from '@sentry/nextjs';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
-  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   webInternalSenderCredential,
   type WebInternalSenderCredential,
 } from '@kilocode/web-shared/lib/web-internal-sts';
@@ -83,16 +83,18 @@ function isRetryableError(error: unknown): boolean {
 export async function recordUsageInPrimaryRegion(
   payload: UsageRecordRequest
 ): Promise<RemoteUsageRecordOutcome> {
-  // `WEB_INTERNAL_SENDER_AUTH`: the internal secret unless set to `sts`, then a
-  // `web:usage.region-handoff.record` STS token. Without one the caller writes locally. A cold
-  // mint waits at most `REGION_HANDOFF_TOKEN_WAIT_MS`, taken out of the first attempt's budget,
-  // so the whole handoff stays within the attempts' timeouts.
+  // `WEB_INTERNAL_SENDER_AUTH`: the internal secret unless set to `sts` (or the deployment is
+  // confirmed production), then a `web:usage.region-handoff.record` STS token for this deployment's
+  // canonical web origin only. Without one the caller writes locally. A cold mint waits at most
+  // `REGION_HANDOFF_TOKEN_WAIT_MS`, taken out of the first attempt's budget, so the whole handoff
+  // stays within the attempts' timeouts.
   const startedAt = Date.now();
   let credential: WebInternalSenderCredential;
   try {
     credential = await webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
       legacySecret: readInternalApiSecret,
       tokenWait: REGION_HANDOFF_TOKEN_WAIT_MS,
+      url: APP_URL,
     });
   } catch {
     return { kind: 'unavailable', reason: 'internal_api_secret_unavailable' };
@@ -130,6 +132,8 @@ export async function recordUsageInPrimaryRegion(
         body,
         signal: AbortSignal.timeout(attempt === 1 ? firstAttemptTimeoutMs : ATTEMPT_TIMEOUT_MS),
         cache: 'no-store',
+        // A token is for this origin only: a redirect fails rather than hop to another host.
+        redirect: 'error',
       });
 
       if (!response.ok) {

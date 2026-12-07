@@ -287,9 +287,10 @@ describe('verified scoped web authentication', () => {
     );
     expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
     expect(await (await getIdentity()).json()).toEqual(toClientUser(user));
+    // A browser that holds only the retired NextAuth credential is not signed in here.
     mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
-    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-    expect(mockGetServerSession).toHaveBeenCalled();
+    expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
   it('rejects scoped general credential exchange and missing trusted path in lower-level validation', async () => {
     expect(

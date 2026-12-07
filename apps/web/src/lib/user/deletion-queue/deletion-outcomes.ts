@@ -16,6 +16,7 @@ import {
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
@@ -108,13 +109,16 @@ async function persistAnonymizeSuccessTx(params: {
   outcome: DeletionHandlerOutcome;
   handlerDeadlineAt?: number;
 }): Promise<PersistTaskOutcomeResult> {
-  return db.transaction(async tx => {
+  const persist = async (
+    tx: DrizzleTransaction,
+    fenceWaitExpired = false
+  ): Promise<PersistTaskOutcomeResult> => {
     const locked = await lockClaimedStep(tx, params);
     if (locked.kind !== 'running') return locked;
 
     const remainingMs = (params.handlerDeadlineAt ?? Date.now()) - Date.now();
     const timeoutMs = remainingMs - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS;
-    if (timeoutMs < USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS) {
+    if (fenceWaitExpired || timeoutMs < USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS) {
       const outcome: DeletionHandlerOutcome = { kind: 'continue' };
       await persistTaskDispositionTx(tx, {
         request: locked.request,
@@ -208,7 +212,26 @@ async function persistAnonymizeSuccessTx(params: {
       effectiveOutcome: params.outcome,
       anonymizedUserId: userId,
     };
-  });
+  };
+  const abortWaitAfterMs =
+    (params.handlerDeadlineAt ?? Date.now()) -
+    Date.now() -
+    USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS -
+    USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS;
+  if (abortWaitAfterMs <= 0) return db.transaction(tx => persist(tx, true));
+
+  const signal = AbortSignal.timeout(abortWaitAfterMs);
+  try {
+    return await withWebAuthorityWriter(persist, { signal });
+  } catch (error) {
+    if (
+      !signal.aborted ||
+      (error !== signal.reason && !(error instanceof Error && error.cause === signal.reason))
+    ) {
+      throw error;
+    }
+    return db.transaction(tx => persist(tx, true));
+  }
 }
 
 async function lockClaimedStep(
@@ -600,13 +623,18 @@ export async function retryBlockedPreflight(params: {
 }
 
 export type PersistPreflightOutcomeResult =
-  | { kind: 'applied'; outcome: DeletionPreflightOutcome }
+  | {
+      kind: 'applied';
+      outcome: DeletionPreflightOutcome;
+      accessDisabledUserId?: string;
+    }
   | { kind: 'skipped'; reason: 'not_found' | 'not_pending' | 'already_blocked' };
 
 export async function persistPreflightOutcomeTx(
   tx: DrizzleTransaction,
   request: UserDeletionRequest,
-  outcome: DeletionPreflightOutcome
+  outcome: DeletionPreflightOutcome,
+  preparedAccess: { subject: string; nowIso: string } | null = null
 ): Promise<PersistPreflightOutcomeResult> {
   if (outcome.kind === 'skipped') {
     return { kind: 'skipped', reason: outcome.reason };
@@ -638,10 +666,13 @@ export async function persistPreflightOutcomeTx(
 
   const adoptedUserId = outcome.adoptedUserId;
   if (adoptedUserId) {
+    if (preparedAccess && preparedAccess.subject !== adoptedUserId)
+      throw new Error('Deletion authority target changed');
     await disableUserAccessForDeletion(tx, {
       userId: adoptedUserId,
       requestedByKiloUserId: request.requested_by_kilo_user_id,
-      nowIso: new Date().toISOString(),
+      nowIso: preparedAccess?.nowIso ?? new Date().toISOString(),
+      prepared: preparedAccess !== null,
     });
   }
 
@@ -671,7 +702,11 @@ export async function persistPreflightOutcomeTx(
     })
     .where(eq(user_deletion_requests.id, request.id));
 
-  return { kind: 'applied', outcome };
+  return {
+    kind: 'applied',
+    outcome,
+    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId } : {}),
+  };
 }
 
 export async function persistRejectedPreflight(requestId: string): Promise<boolean> {

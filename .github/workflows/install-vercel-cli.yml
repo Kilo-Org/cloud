@@ -2,10 +2,15 @@ name: Install Vercel CLI
 
 # Installs the pinned Vercel CLI once per run attempt, in a job without
 # id-token, and hands it over as an artifact with its SHA-256.
-# stage-vercel-deployment.yml and promote-vercel-deployment.yml read their STS
-# bundle first, then download this artifact, check the digest before they unpack
-# it, and run the CLI by its path; neither installs anything
-# (.github/actions/sts-bundle/README.md, rules for a calling job).
+# stage-vercel-deployment.yml and promote-vercel-deployment.yml exchange their
+# GitHub OIDC token for a Vercel token first, then download this artifact, check
+# the digest before they unpack it, and run the CLI by its path; neither installs
+# anything (.github/actions/sts-bundle/README.md, rules for a calling job).
+#
+# 68.7.0 resolves a Vercel CLI OIDC app token natively: it reads the principal
+# from token introspection and matches `--scope` against the token's team. 59.x
+# gates that path behind APP_PRINCIPAL_ENABLED and otherwise resolves `--scope`
+# through GET /v2/user, which refuses an app token.
 on:
   workflow_call:
     outputs:
@@ -26,7 +31,7 @@ jobs:
     timeout-minutes: 15
     permissions: {}
     env:
-      VERCEL_VERSION: '59.5.0'
+      VERCEL_VERSION: '68.7.0'
     outputs:
       artifact: vercel-cli-${{ github.run_attempt }}
       sha256: ${{ steps.pack.outputs.sha256 }}
@@ -36,18 +41,46 @@ jobs:
       # checks each tarball it fetches against the registry's integrity. The
       # install runs once per deploy run, after the gate, so its time adds to
       # each deploy.
+      #
+      # The handoff is the native executable itself. vercel@68's `bin/vercel` is
+      # a launcher that downloads a native binary at runtime when the optional
+      # platform package is absent (dist/vc.js), and a credential-bearing stage,
+      # promote or decide job must never download and run an unverified binary
+      # next to its Vercel token. This job has no credentials: it checks the
+      # platform package's ELF executable, keeps only that file as
+      # `bin/vercel`, and packs it. The readers unpack the same bytes and verify
+      # the digest this job publishes.
       - name: Install Vercel CLI
         env:
           VERCEL_CLI_PREFIX: ${{ runner.temp }}/vercel-cli
         run: |
           manifest="$VERCEL_CLI_PREFIX/lib/node_modules/vercel/package.json"
+          native="$VERCEL_CLI_PREFIX/lib/node_modules/vercel/node_modules/@vercel/vc-native-linux-x64/bin/vercel"
           npm install --global --prefix "$VERCEL_CLI_PREFIX" "vercel@$VERCEL_VERSION" --no-audit --no-fund
           installed=$(node -p "require('$manifest').version")
           if [ "$installed" != "$VERCEL_VERSION" ]; then
             echo "::error::Resolved vercel@$installed but the pinned version is $VERCEL_VERSION"
             exit 1
           fi
-          "$VERCEL_CLI_PREFIX/bin/vercel" --version
+          if [ ! -x "$native" ] || [ "$(head -c 4 "$native" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+            echo "::error::vercel@$VERCEL_VERSION installed no native Linux x64 executable"
+            exit 1
+          fi
+          reported=$("$native" --version 2>&1 | head -n 1)
+          case "$reported" in
+            *"$VERCEL_VERSION"*) echo "$reported" ;;
+            *)
+              echo "::error::The native executable reports '$reported', not vercel@$VERCEL_VERSION"
+              exit 1
+              ;;
+          esac
+          cp "$native" "$RUNNER_TEMP/vercel-cli-native"
+          rm -rf "$VERCEL_CLI_PREFIX"
+          mkdir -p "$VERCEL_CLI_PREFIX/bin"
+          cp "$RUNNER_TEMP/vercel-cli-native" "$VERCEL_CLI_PREFIX/bin/vercel"
+          chmod 0755 "$VERCEL_CLI_PREFIX/bin/vercel"
+          rm -f "$RUNNER_TEMP/vercel-cli-native"
+          [ "$(head -c 4 "$VERCEL_CLI_PREFIX/bin/vercel" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
 
       # Symlinks and file modes survive only inside an archive. Its digest goes
       # to the readers as a job output, so an artifact another job of the run

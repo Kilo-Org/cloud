@@ -83,13 +83,20 @@ const stsBinding = (service: string, extra: Record<string, unknown> = {}) => ({
 const problemsOf = (...configs: WorkerConfig[]) =>
   workerConfigProblems(configs, [workerBindingPolicy('consumer')]);
 
+const utsAdmission = {
+  binding: 'WEBHOOK_RUNTIME_ADMISSION',
+  service: 'cloudflare-webhook-agent-ingest',
+  entrypoint: 'WebhookRuntimeAdmission',
+  props: { caller: 'uts' },
+};
+
 describe('repository Worker configs', () => {
   it('lists every config a deploy can read, test fixtures included', () => {
     const paths = workerConfigPaths(repoRoot);
     expect(paths).toContain('services/sts/wrangler.jsonc');
     expect(paths).toContain('services/o11y/wrangler.jsonc');
     expect(paths).toContain('services/sts/wrangler.test.jsonc');
-    // cloud-agent-e2e.yml deploys this one to the account.
+    // The manual e2e deploy script deploys this one to the account.
     expect(paths).toContain('services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc');
     expect(paths.filter(path => path.includes('node_modules/'))).toEqual([]);
   });
@@ -151,8 +158,38 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
+  it('routes production STS GitHub App calls through the GitHub relay and keeps staging/local direct', () => {
+    const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
+    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
+      'https://github-app-relay.kiloapps.io/sts-github-app'
+    );
+    expect(sts?.config.env?.staging?.vars?.GITHUB_APP_RELAY_URL).toBe('');
+    expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
+  });
+
+  it('deploys the ai-attribution admin receiver on sts-only', () => {
+    const worker = repoConfigs().find(candidate => candidate.config.name === 'kilo-ai-attribution');
+    expect(worker?.path).toBe('services/ai-attribution/wrangler.jsonc');
+    // Wrangler inherits no vars into a named environment, so the top level is production's.
+    expect(worker?.config.vars).toMatchObject({
+      ENVIRONMENT: 'production',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://ai-attribution.kiloapps.io',
+    });
+    expect(worker?.config.routes).toEqual([
+      { pattern: 'ai-attribution.kiloapps.io/*', zone_name: 'kiloapps.io' },
+    ]);
+  });
+
   it('bind STS as every worker-binding policy, unless its Worker is listed as external', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
+  });
+
+  it('deploy the benchmark bot mint without a Web-mint selector', () => {
+    const { config } = readWorkerConfig(repoRoot, 'services/auto-routing-benchmark/wrangler.jsonc');
+    expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBeUndefined();
+    expect(config.vars?.BENCHMARK_BOT_TOKEN_SOURCE).toBeUndefined();
+    expect(config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER).toBeUndefined();
   });
 
   it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {
@@ -320,11 +357,9 @@ describe('reading a Worker config', () => {
 });
 
 describe('Worker-to-Worker caller props', () => {
-  const webhook = {
-    binding: 'WEBHOOK_AGENT_INGEST',
-    service: 'cloudflare-webhook-agent-ingest',
-    props: { caller: 'cloud-agent-next' },
-  };
+  const admission = { ...utsAdmission, props: { caller: 'cloud-agent-next' } };
+  const uts = (services: unknown[]) =>
+    parseWorkerConfig('services/uts/wrangler.jsonc', { name: 'uts', services });
   const security = {
     binding: 'SECURITY_AUTO_ANALYSIS',
     service: 'security-auto-analysis',
@@ -342,7 +377,7 @@ describe('Worker-to-Worker caller props', () => {
     props: { caller: 'kilo-code-review-worker' },
   };
   const agent = (
-    services: unknown[] = [webhook, security, session],
+    services: unknown[] = [admission, security, session],
     devServices: unknown[] = [session],
     previews?: unknown
   ) =>
@@ -355,11 +390,15 @@ describe('Worker-to-Worker caller props', () => {
 
   it('accepts the required top-level and dev bindings', () => {
     expect(
-      problemsOf(agent(), consumer({ name: 'kilo-code-review-worker', services: [codeReview] }))
+      problemsOf(
+        agent(),
+        uts([utsAdmission]),
+        consumer({ name: 'kilo-code-review-worker', services: [codeReview] })
+      )
     ).toEqual([]);
   });
 
-  it.each([webhook, security, session, codeReview])(
+  it.each([admission, security, session, codeReview])(
     'rejects a forged caller for $binding',
     binding => {
       expect(problemsOf(consumer({ services: [binding] }))).toContain(
@@ -368,11 +407,31 @@ describe('Worker-to-Worker caller props', () => {
     }
   );
 
+  it('lets UTS bind only the named webhook admission entrypoint', () => {
+    expect(
+      problemsOf(
+        uts([
+          utsAdmission,
+          {
+            binding: 'WEBHOOK_ENTRY',
+            service: 'cloudflare-webhook-agent-ingest',
+            props: { caller: 'uts' },
+          },
+        ])
+      )
+    ).toContain(
+      'services/uts/wrangler.jsonc (top level): WEBHOOK_ENTRY: caller uts is not allowed by cloudflare-webhook-agent-ingest'
+    );
+    expect(problemsOf(agent([admission, security, session], [session, admission]))).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_RUNTIME_ADMISSION is not required or permitted in this block'
+    );
+  });
+
   it('requires the exact props shape and logical name, including in dev', () => {
     expect(
       problemsOf(
         agent(
-          [webhook, { ...security, props: { caller: 'cloud-agent-next', extra: true } }, session],
+          [admission, { ...security, props: { caller: 'cloud-agent-next', extra: true } }, session],
           [{ ...session, props: { caller: 'cloud-agent-next-dev' } }]
         )
       )
@@ -385,25 +444,31 @@ describe('Worker-to-Worker caller props', () => {
   });
 
   it('rejects a missing edge, wrong entrypoint, or callback binding in dev', () => {
+    expect(problemsOf(agent([admission, session], [session]))).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
+      ])
+    );
     expect(
-      problemsOf(agent([{ ...security, entrypoint: 'Unexpected' }, session], [session, webhook]))
+      problemsOf(
+        agent([admission, { ...security, entrypoint: 'Unexpected' }, session], [session, security])
+      )
     ).toEqual(
       expect.arrayContaining([
-        'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next',
         'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
-        'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block',
+        'services/cloud-agent-next/wrangler.jsonc (env.dev): SECURITY_AUTO_ANALYSIS is not required or permitted in this block',
       ])
     );
   });
 
   it('rejects aliases that duplicate a receiver, replace its binding, or appear in dev', () => {
-    const alias = { ...webhook, binding: 'WEBHOOK_ALIAS' };
+    const alias = { ...security, binding: 'SECURITY_ALIAS' };
     const expected =
-      'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next';
-    expect(problemsOf(agent([alias, security, session]))).toContain(expected);
-    expect(problemsOf(agent([webhook, security, session, alias]))).toContain(expected);
+      'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next';
+    expect(problemsOf(agent([admission, alias, session]))).toContain(expected);
+    expect(problemsOf(agent([admission, security, session, alias]))).toContain(expected);
     expect(problemsOf(agent(undefined, [session, alias]))).toContain(
-      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): SECURITY_AUTO_ANALYSIS is not required or permitted in this block'
     );
   });
 
@@ -412,17 +477,13 @@ describe('Worker-to-Worker caller props', () => {
       name: 'session-ingest',
       env: { staging: { name: 'session-ingest-staging' } },
     });
-    const webhookConfig = parseWorkerConfig('services/webhook-agent-ingest/wrangler.jsonc', {
-      name: 'cloudflare-webhook-agent-ingest',
-      env: { dev: {} },
-    });
     const staging = {
       ...session,
       binding: 'SESSION_INGEST_STAGING',
       service: 'session-ingest-staging',
     };
-    expect(problemsOf(agent(), ingest, webhookConfig)).toEqual([]);
-    expect(problemsOf(agent([webhook, security, session, staging]), ingest)).toEqual(
+    expect(problemsOf(agent(), ingest)).toEqual([]);
+    expect(problemsOf(agent([admission, security, session, staging]), ingest)).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging',
         'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST must bind session-ingest as cloud-agent-next',
@@ -432,17 +493,6 @@ describe('Worker-to-Worker caller props', () => {
       problemsOf(consumer({ services: [{ ...staging, props: { caller: 'consumer' } }] }), ingest)
     ).toContain(
       `${PATH} (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging`
-    );
-    expect(
-      problemsOf(
-        agent(undefined, [
-          session,
-          { binding: 'WEBHOOK_DEV', service: 'cloudflare-webhook-agent-ingest-dev' },
-        ]),
-        webhookConfig
-      )
-    ).toContain(
-      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
     );
   });
 
@@ -458,11 +508,11 @@ describe('Worker-to-Worker caller props', () => {
   });
 
   it('refuses preview props and does not apply the scoped rule to test harnesses', () => {
-    expect(problemsOf(agent(undefined, undefined, { services: [webhook] }))).toContain(
-      'services/cloud-agent-next/wrangler.jsonc (top level) previews: WEBHOOK_AGENT_INGEST: a preview may not set service binding caller props'
+    expect(problemsOf(agent(undefined, undefined, { services: [security] }))).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (top level) previews: SECURITY_AUTO_ANALYSIS: a preview may not set service binding caller props'
     );
     expect(
-      problemsOf(consumer({ services: [webhook] }, 'services/uts/test/fixtures/wrangler.jsonc'))
+      problemsOf(consumer({ services: [security] }, 'services/uts/test/fixtures/wrangler.jsonc'))
     ).toEqual([]);
   });
 });
@@ -526,14 +576,13 @@ describe('worker config rules', () => {
       STS_ISSUER: 'https://sts-staging.kiloapps.io',
       MANAGER_BASE_URL: 'https://eu.infisical.com',
       MANAGER_PROJECT_ID: 'project',
-      MANAGER_PROJECT_SLUG: '',
       MANAGER_ENVIRONMENT_SLUG: 'staging',
       MANAGER_IDENTITY_ID: 'identity',
+      MINTING_MANAGER_IDENTITY_ID: 'minting-identity',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
+      GITHUB_APP_RELAY_URL: '',
       CF_DEPLOY_ACCOUNT_ID: '',
-      LEASE_REPLICA_SWEEP_BINDINGS: '',
     };
     const sts = (blockVars: Record<string, string>) =>
       parseWorkerConfig('services/sts/wrangler.jsonc', { name: 'sts', vars: blockVars });
@@ -552,19 +601,16 @@ describe('worker config rules', () => {
       stsVarProblems([
         sts({
           ...vars,
-          MANAGER_PROJECT_SLUG: 'kilo-project',
-          MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
+          GITHUB_APP_RELAY_URL: 'https://github-app-relay.kiloapps.io/sts-github-app',
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
     ).toEqual([]);
     for (const bad of [
-      { MANAGER_PROJECT_SLUG: 'Kilo Project' },
-      { MIGRATION_PROXY_AUDIENCE: 'http://migration-proxy-staging.kiloapps.io' },
-      { MIGRATION_PROXY_AUDIENCE: 'migration-proxy-staging' },
+      { GITHUB_APP_RELAY_URL: 'http://github-app-relay.kiloapps.io/sts-github-app' },
+      { GITHUB_APP_RELAY_URL: 'github-app-relay' },
       { CF_DEPLOY_ACCOUNT_ID: 'cfat_not-an-account-id' },
-      { LEASE_REPLICA_SWEEP_BINDINGS: 'REPLICA' },
-      { LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_A,LEASE_SWEEP_A' },
+      { MINTING_MANAGER_IDENTITY_ID: '' },
     ]) {
       expect(stsVarProblems([sts({ ...vars, ...bad })]), JSON.stringify(bad)).toEqual([
         expect.stringContaining('vars do not pass EnvVarsSchema'),
@@ -576,33 +622,6 @@ describe('worker config rules', () => {
     // Only the local block names the loopback issuer; a deployed block never does.
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
-    ]);
-  });
-
-  it('refuses an STS block that sweeps a replica it has no Hyperdrive binding for', () => {
-    const vars = {
-      STS_ENVIRONMENT: 'staging',
-      STS_ISSUER: 'https://sts-staging.kiloapps.io',
-      MANAGER_BASE_URL: 'https://eu.infisical.com',
-      MANAGER_PROJECT_ID: 'project',
-      MANAGER_PROJECT_SLUG: '',
-      MANAGER_ENVIRONMENT_SLUG: 'staging',
-      MANAGER_IDENTITY_ID: 'identity',
-      DO_JURISDICTION: 'eu',
-      TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
-      CF_DEPLOY_ACCOUNT_ID: '',
-      LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_EU_WEST, LEASE_SWEEP_EU_NORTH',
-    };
-    const sts = (hyperdrive: string[]) =>
-      parseWorkerConfig('services/sts/wrangler.jsonc', {
-        name: 'sts',
-        vars,
-        hyperdrive: hyperdrive.map(binding => ({ binding, id: `${binding.toLowerCase()}-id` })),
-      });
-    expect(stsVarProblems([sts(['LEASE_SWEEP_EU_WEST', 'LEASE_SWEEP_EU_NORTH'])])).toEqual([]);
-    expect(stsVarProblems([sts(['LEASE_SWEEP_EU_WEST'])])).toEqual([
-      'services/sts/wrangler.jsonc (top level): LEASE_REPLICA_SWEEP_BINDINGS names LEASE_SWEEP_EU_NORTH, which is no Hyperdrive binding of this block',
     ]);
   });
 
@@ -853,7 +872,7 @@ describe('worker config rules', () => {
         name: 'uts',
         ...NO_TRACES,
         queues: audit('kilo-audit-uts'),
-        services: [utsBinding('sts'), rotationBinding('sts')],
+        services: [utsBinding('sts'), rotationBinding('sts'), utsAdmission],
         env: {
           staging: {
             name: 'uts-staging',
@@ -906,6 +925,7 @@ describe('worker config rules', () => {
       name: 'uts',
       ...NO_TRACES,
       queues: audit('kilo-audit'),
+      services: [utsAdmission],
     });
     expect(problemsOf(foreign, crossed, relay, utsOnSts)).toEqual([
       `${PATH} (top level): AUDIT produces to kilo-audit; only sts may`,
@@ -968,6 +988,13 @@ describe('worker config rules', () => {
     expect(workerConfigProblems([impostor, renamed], policies)).toEqual([
       'services/impostor/wrangler.jsonc (top level) deploys as bouncer-watch, whose config lives in Kilo-Org/bouncer',
       `${PATH} (env.x) deploys as bouncer-watch, whose config lives in Kilo-Org/bouncer`,
+    ]);
+  });
+
+  it('reserves an external deployment name without a worker-binding policy', () => {
+    const policyFree = consumer({ env: { x: { name: 'bouncer' } } });
+    expect(problemsOf(policyFree)).toEqual([
+      `${PATH} (env.x) deploys as bouncer, whose config lives in Kilo-Org/bouncer`,
     ]);
   });
 
@@ -1241,7 +1268,6 @@ describe('deployment lists', () => {
       workerBindingPolicy('consumer'),
       workerBindingPolicy('other'),
       workerBindingPolicy('absent'),
-      workerBindingPolicy('bouncer', ['production']),
       workerBindingPolicy('bouncer-watch', ['production']),
       fly,
     ];
@@ -1251,7 +1277,6 @@ describe('deployment lists', () => {
       `policy absent has no config here that binds STS as absent; ${hint}`,
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
-      'EXTERNAL_WORKLOADS lists bouncer (Kilo-Org/bouncer), which has no worker-binding policy',
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
     ]);
   });

@@ -1,4 +1,10 @@
+import { inspect } from 'node:util';
 import type * as DbClient from '@kilocode/db/client';
+import {
+  STS_ISSUERS,
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +39,8 @@ vi.mock('../../src/services/session-local-state', () => ({
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../../src/env';
+import { app } from '../../src/app';
+import { serviceClaims, signToken, testSigner } from '../../src/sts-token.test-fixture';
 import { api } from '../../src/routes/api';
 import { clearSessionLocalState } from '../../src/services/session-local-state';
 import { beforeEach as clearCounters } from 'vitest';
@@ -47,6 +55,7 @@ const rootLeafSessionId = 'ses_leafleafleafleafleafleafle';
 const rootCloudSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 
 let client: ReturnType<typeof createDrizzleClient>;
+let testSchema: string;
 
 beforeAll(async () => {
   const connectionString = process.env.POSTGRES_URL;
@@ -54,10 +63,30 @@ beforeAll(async () => {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
     throw new Error('The user-deletion session delete tests require a local PostgreSQL database');
   }
-  client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+  const schema = `erasure_${crypto.randomUUID().replaceAll('-', '')}`;
+  client = createDrizzleClient({
+    connectionString,
+    poolConfig: { max: 3, options: `-c search_path=${schema}` },
+    ssl: false,
+  });
+  await client.db.execute(sql`CREATE SCHEMA ${sql.identifier(schema)}`);
+  testSchema = schema;
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
   await client.db.execute(sql`
-    CREATE TEMP TABLE cloud_agent_worktrees (
+    CREATE TABLE user_deletion_requests (
+      id uuid PRIMARY KEY,
+      user_id text,
+      status text NOT NULL,
+      cloud_subject_resolution text NOT NULL
+    );
+    CREATE TABLE user_deletion_steps (
+      request_id uuid NOT NULL,
+      step_key text NOT NULL,
+      status text NOT NULL,
+      claim_token uuid,
+      claimed_until timestamptz
+    );
+    CREATE TABLE cloud_agent_worktrees (
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
       organization_id uuid,
@@ -72,7 +101,7 @@ beforeAll(async () => {
       deletion_sole_root_session_id text,
       deleted_session_ids text[] NOT NULL DEFAULT '{}'::text[]
     );
-    CREATE TEMP TABLE cli_sessions_v2 (
+    CREATE TABLE cli_sessions_v2 (
       session_id text NOT NULL,
       kilo_user_id text NOT NULL,
       version integer NOT NULL DEFAULT 0,
@@ -101,6 +130,10 @@ beforeAll(async () => {
       live_summary jsonb,
       briefing_excerpt jsonb,
       briefing_excerpt_scope_changed_at timestamptz,
+      live_roster_fence uuid DEFAULT pg_catalog.gen_random_uuid(),
+      live_roster_claim_incarnation text,
+      live_roster_claim_fence uuid,
+      live_roster_lease_expires_at timestamptz,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (session_id, kilo_user_id)
@@ -109,6 +142,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (testSchema) await client.db.execute(sql`DROP SCHEMA ${sql.identifier(testSchema)} CASCADE`);
   if (client) await client.pool.end();
 });
 
@@ -118,14 +152,14 @@ clearCounters(() => {
 
 beforeEach(async () => {
   await client.db.execute(sql`
-    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees
+    TRUNCATE cli_sessions_v2, cloud_agent_worktrees, user_deletion_requests, user_deletion_steps
   `);
   await client.db.execute(sql`
-    INSERT INTO pg_temp.cloud_agent_worktrees (worktree_id, kilo_user_id)
+    INSERT INTO cloud_agent_worktrees (worktree_id, kilo_user_id)
     VALUES (${worktreeId}, ${owner}), (${secondWorktreeId}, ${owner})
   `);
   await client.db.execute(sql`
-    INSERT INTO pg_temp.cli_sessions_v2 (
+    INSERT INTO cli_sessions_v2 (
       session_id, kilo_user_id, cloud_agent_session_id, cloud_agent_session_scope_id,
       cloud_agent_worktree_id, parent_session_id
     ) VALUES
@@ -157,21 +191,21 @@ function boundEnv(): Env {
 
 async function sessionIds(): Promise<string[]> {
   const result = await client.db.execute<{ session_id: string }>(sql`
-    SELECT session_id FROM pg_temp.cli_sessions_v2
+    SELECT session_id FROM cli_sessions_v2
   `);
   return result.rows.map(row => row.session_id);
 }
 
 async function sessionCount(): Promise<number> {
   const result = await client.db.execute<{ n: string }>(sql`
-    SELECT count(*)::text AS n FROM pg_temp.cli_sessions_v2
+    SELECT count(*)::text AS n FROM cli_sessions_v2
   `);
   return Number(result.rows[0]?.n ?? 0);
 }
 
 async function startWorktreeDeletion(sessionIds: string[]): Promise<void> {
   await client.db.execute(sql`
-    UPDATE pg_temp.cloud_agent_worktrees
+    UPDATE cloud_agent_worktrees
     SET deletion_started_at = now(),
         deletion_manifest = ${JSON.stringify({
           version: 1,
@@ -189,11 +223,11 @@ async function finishWorktreeDeletion(sessionIds: string[]): Promise<void> {
     sql`, `
   );
   await client.db.execute(sql`
-    DELETE FROM pg_temp.cli_sessions_v2
+    DELETE FROM cli_sessions_v2
     WHERE kilo_user_id = ${owner} AND session_id IN (${inList})
   `);
   await client.db.execute(sql`
-    UPDATE pg_temp.cloud_agent_worktrees
+    UPDATE cloud_agent_worktrees
     SET deletion_completed_at = now(),
         deletion_manifest = NULL,
         deleted_session_ids = ARRAY[${inList}]::text[]
@@ -276,7 +310,7 @@ describe('DELETE /session/:sessionId with a user-deletion audience', () => {
 
   it('still clears local state when the owned row is already gone', async () => {
     await client.db.execute(sql`
-      DELETE FROM pg_temp.cli_sessions_v2 WHERE session_id = ${rootLeafSessionId}
+      DELETE FROM cli_sessions_v2 WHERE session_id = ${rootLeafSessionId}
     `);
     const app = makeApp();
 
@@ -294,4 +328,171 @@ describe('DELETE /session/:sessionId with a user-deletion audience', () => {
     });
     expect(clearSessionLocalState).toHaveBeenCalledTimes(1);
   });
+});
+
+it('authorizes only the claimed erasure subject and cleans up an absent owned leaf idempotently', async () => {
+  const requestId = crypto.randomUUID();
+  const claimToken = crypto.randomUUID();
+  const foreignLeaf = 'ses_foreignleaf000000000000000';
+  const otherOwner = 'oauth/other-erasure-owner';
+  await client.db.execute(sql`
+    INSERT INTO user_deletion_requests VALUES (${requestId}, ${owner}, 'in_progress', 'current_user');
+  `);
+  await client.db.execute(sql`
+    INSERT INTO user_deletion_steps
+    VALUES (${requestId}, 'cli_v2_sessions', 'running', ${claimToken}, now() + interval '1 minute')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO cli_sessions_v2 (session_id, kilo_user_id) VALUES (${foreignLeaf}, ${otherOwner})
+  `);
+
+  const signer = await testSigner();
+  const issuer = STS_ISSUERS.production;
+  const mint = async (scope: string, workload = 'web') =>
+    signToken(
+      signer,
+      serviceClaims({
+        issuer,
+        workload,
+        audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
+        scope,
+      })
+    );
+  vi.stubGlobal('fetch', async (url: URL | string) => {
+    expect(String(url)).toBe(`${issuer}/.well-known/jwks.json`);
+    return Response.json(signer.jwks);
+  });
+  try {
+    const token = await mint(STS_SESSION_INGEST_ACCOUNT_ERASURE.scope);
+    const call = ({
+      enabled = true,
+      sessionId = rootLeafSessionId,
+      claim = claimToken,
+      bearer = token,
+      extra = {},
+    } = {}) =>
+      app.request(
+        '/internal/account-erasure/delete-leaf',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId, sessionId, claimToken: claim, ...extra }),
+        },
+        {
+          ...boundEnv(),
+          STS_ENVIRONMENT: 'production',
+          SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: enabled ? 'sts-only' : undefined,
+        }
+      );
+    expect((await call({ enabled: false })).status).toBe(404);
+    expect(
+      (await call({ bearer: await mint(STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope) }))
+        .status
+    ).toBe(403);
+    expect(
+      (await call({ bearer: await mint(STS_SESSION_INGEST_ACCOUNT_ERASURE.scope, 'session-sync') }))
+        .status
+    ).toBe(403);
+    expect((await call({ claim: crypto.randomUUID() })).status).toBe(403);
+    expect((await call({ extra: { userId: otherOwner } })).status).toBe(400);
+    expect((await call({ extra: { padding: 'x'.repeat(512) } })).status).toBe(413);
+    expect((await call({ sessionId: foreignLeaf })).status).toBe(403);
+    expect((await call({ sessionId: rootSessionId })).status).toBe(409);
+
+    await client.db.execute(
+      sql`UPDATE user_deletion_steps SET claimed_until = clock_timestamp() - interval '1 second'`
+    );
+    expect((await call()).status).toBe(403);
+    expect((await call({ sessionId: 'ses_absent'.padEnd(30, '0') })).status).toBe(403);
+    await client.db.execute(
+      sql`UPDATE user_deletion_steps SET claimed_until = clock_timestamp() + interval '1 minute', status = 'retry_wait'`
+    );
+    expect((await call()).status).toBe(403);
+    await client.db.execute(sql`UPDATE user_deletion_steps SET status = 'running'`);
+
+    const lockHeld = Promise.withResolvers<number>();
+    const replaceClaim = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      const {
+        rows: [lock],
+      } = await tx.execute<{ pid: number }>(sql`
+        SELECT pg_backend_pid() AS pid FROM cli_sessions_v2 WHERE session_id = ${rootLeafSessionId} FOR UPDATE
+      `);
+      if (!lock) throw new Error('expected a locked test leaf');
+      lockHeld.resolve(lock.pid);
+      await replaceClaim.promise;
+      await tx.execute(sql`UPDATE user_deletion_steps SET claim_token = ${crypto.randomUUID()}`);
+    });
+    const holderPid = await Promise.race([
+      lockHeld.promise,
+      holder.then(() => {
+        throw new Error('test holder ended without a lock');
+      }),
+    ]);
+    const waiting = call();
+    let blocked = false;
+    try {
+      for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+        const { rows } = await client.db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+    } finally {
+      replaceClaim.resolve();
+      await holder;
+    }
+    expect((await waiting).status).toBe(403);
+    expect(blocked).toBe(true);
+    await client.db.execute(sql`UPDATE user_deletion_steps SET claim_token = ${claimToken}`);
+
+    expect(clearSessionLocalState).not.toHaveBeenCalled();
+    expect(await sessionIds()).toEqual(expect.arrayContaining([rootLeafSessionId, foreignLeaf]));
+
+    await client.db.execute(
+      sql`ALTER TABLE user_deletion_steps RENAME COLUMN claim_token TO unavailable_claim_token`
+    );
+    const logs = (['error', 'warn', 'log', 'info', 'debug'] as const).map(level =>
+      vi.spyOn(console, level).mockImplementation(() => undefined)
+    );
+    try {
+      const unavailable = await call();
+      expect(unavailable.status).toBe(503);
+      const response = await unavailable.text();
+      expect(response).not.toContain(claimToken);
+      expect(JSON.parse(response)).toEqual({ error: 'session_erasure_unavailable' });
+      const calls = logs.flatMap(log => log.mock.calls);
+      expect(calls).toContainEqual(['session_erasure_unavailable']);
+      expect(inspect(calls, { depth: null })).not.toContain(claimToken);
+    } finally {
+      logs.forEach(log => log.mockRestore());
+      await client.db.execute(
+        sql`ALTER TABLE user_deletion_steps RENAME COLUMN unavailable_claim_token TO claim_token`
+      );
+    }
+    expect(clearSessionLocalState).not.toHaveBeenCalled();
+    expect(await sessionIds()).toContain(rootLeafSessionId);
+
+    expect((await call()).status).toBe(200);
+    const replay = await call();
+    expect(replay.status).toBe(404);
+    expect(await replay.json()).toMatchObject({ cleanup: 'done' });
+    expect(clearSessionLocalState).toHaveBeenCalledTimes(2);
+    expect(clearSessionLocalState).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      owner,
+      rootLeafSessionId
+    );
+    expect(clearSessionLocalState).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      owner,
+      rootLeafSessionId
+    );
+    expect(await sessionIds()).toEqual(expect.arrayContaining([rootSessionId, foreignLeaf]));
+    expect(await sessionIds()).not.toContain(rootLeafSessionId);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

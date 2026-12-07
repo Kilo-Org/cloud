@@ -26,6 +26,7 @@ import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
 import {
+  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalAuthEnv,
   type WebInternalCredential,
@@ -35,7 +36,7 @@ import {
   resolveNotificationRecipientUserIds,
   type SecurityNotificationOwner,
 } from './recipients';
-import { readStsInternalApiSecret, secretsSource, type SecuritySyncSecretsEnv } from '../secrets';
+import { secretsSource, type SecuritySyncSecretsEnv } from '../secrets';
 
 const STUCK_CLAIM_RECOVERY_MINUTES = 5;
 const MAX_SLA_MATERIALIZATION_PER_TICK = 1000;
@@ -885,6 +886,7 @@ export async function dispatchNotification(
   try {
     const response = await fetch(`${backendUrl}/api/internal/security-agent/notifications`, {
       method: 'POST',
+      redirect: 'manual',
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
@@ -1104,9 +1106,8 @@ async function dispatchPendingRows(
 /**
  * The legacy dispatch secret, read only while `WEB_INTERNAL_AUTH` is unset or `legacy`, or null
  * when it cannot be used; null skips dispatch for this tick and the rest of the sweep still runs.
- * The `secrets-store` source keeps its optional, fail-soft read. The `sts` source is fail-soft the
- * same way and never falls back to the Secrets Store; it logs only a fixed reason, so a cutover
- * can see a failed bundle read.
+ * The `secrets-store` source keeps its optional, fail-soft read. Production pins the STS token, so
+ * the shared secret is granted to no policy and an `sts` source reads nothing.
  */
 async function readInternalSecret(env: SecurityNotificationSweepEnv): Promise<string | null> {
   const source = secretsSource(env);
@@ -1114,16 +1115,7 @@ async function readInternalSecret(env: SecurityNotificationSweepEnv): Promise<st
     console.warn('[security-notifications] SECRETS_SOURCE is malformed; skipping dispatch read');
     return null;
   }
-  if (source === 'sts') {
-    const read = await readStsInternalApiSecret(env);
-    if (!read.ok) {
-      console.warn('[security-notifications] STS internal secret read failed', {
-        reason: read.reason,
-      });
-      return null;
-    }
-    return read.value || null;
-  }
+  if (source === 'sts') return null;
   if (!env.INTERNAL_API_SECRET) return null;
   try {
     const secret = await env.INTERNAL_API_SECRET.get();
@@ -1219,10 +1211,15 @@ export async function runSecurityNotificationSweep(
     // (MAX_DISPATCH_PER_TICK in batches, each within DISPATCH_TIMEOUT_MS); a token that expires in
     // a pathologically slow tick is refused by the app and retried like any unexpected answer.
     const credential = backendUrl
-      ? await webInternalCredential(env, STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH, {
-          header: 'X-Internal-Secret',
-          secret: () => readInternalSecret(env),
-        })
+      ? await webInternalCredential(
+          productionWebInternalAuth(env, env.ENVIRONMENT === 'production'),
+          STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
+          {
+            header: 'X-Internal-Secret',
+            secret: () => readInternalSecret(env),
+          },
+          `${backendUrl}/api/internal/security-agent/notifications`
+        )
       : undefined;
     if (!backendUrl || credential?.kind !== 'ready') {
       console.warn(

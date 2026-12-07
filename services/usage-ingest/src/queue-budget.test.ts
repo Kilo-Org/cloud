@@ -6,7 +6,7 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 with the hedge consumer and 525 with the tagged consumer', () => {
   const production = unstable_readConfig({ config });
-  // The only service binding is the STS canary's, which makes no writer call.
+  // The queue writer reuses the canary's STS binding; it still makes one writer call per delivery.
   expect(production.services).toEqual([
     {
       binding: 'STS',
@@ -61,7 +61,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
       dead_letter_queue: 'usage-ingest-enkrypt-dlq-eu',
     },
   ]);
-  const [main, hedge, enkrypt] = production.queues.consumers;
+  const [main, hedge, enkrypt] = production.queues.consumers ?? [];
   if (
     typeof main?.max_concurrency !== 'number' ||
     typeof hedge?.max_concurrency !== 'number' ||
@@ -124,7 +124,7 @@ it('keeps staging on one EU queue, the hedge queue and the tagged queue (cap 10)
   ]);
   expect(staging.queues.consumers).toHaveLength(3);
   let writerBudget = 0;
-  for (const consumer of staging.queues.consumers) {
+  for (const consumer of staging.queues.consumers ?? []) {
     // Keep the deployed queue policy explicit; the parallelism flag does not change batching.
     expect(consumer.max_batch_size).toBe(
       consumer.queue === 'usage-ingest-processing-staging-eu' ? 2 : 1

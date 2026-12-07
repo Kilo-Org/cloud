@@ -382,15 +382,20 @@ describe('workspace delegation', () => {
 });
 
 describe('scoped worker preparation', () => {
-  it('pins the production MCP URL unless a valid local override is configured', () => {
+  it('pins the production MCP URL and accepts only overrides the prepare frame accepts', () => {
     expect(resolveCloudAgentMcpUrl()).toBe('https://mcp.kiloapps.io/mcp');
-    expect(resolveCloudAgentMcpUrl('not a url')).toBe('https://mcp.kiloapps.io/mcp');
-    expect(resolveCloudAgentMcpUrl('ftp://localhost:8815/mcp')).toBe('https://mcp.kiloapps.io/mcp');
+    expect(resolveCloudAgentMcpUrl('not a url')).toBeNull();
+    expect(resolveCloudAgentMcpUrl('ftp://localhost:8815/mcp')).toBeNull();
+    expect(resolveCloudAgentMcpUrl('https://mcp.example.com/mcp')).toBeNull();
+    expect(resolveCloudAgentMcpUrl('http://localhost:8815/other')).toBeNull();
     expect(resolveCloudAgentMcpUrl('http://localhost:8815/mcp')).toBe(
       'http://host.docker.internal:8815/mcp'
     );
     expect(resolveCloudAgentMcpUrl('http://host.docker.internal:8815/mcp')).toBe(
       'http://host.docker.internal:8815/mcp'
+    );
+    expect(resolveCloudAgentMcpUrl('https://dev-mcp-1.trycloudflare.com/mcp')).toBe(
+      'https://dev-mcp-1.trycloudflare.com/mcp'
     );
   });
 

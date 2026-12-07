@@ -7,6 +7,7 @@ import {
   writeClassifierUsage,
   type ClassifierUsageIdentity,
 } from './classifier-usage';
+import { stsBinding } from './test-support/sts-bundle';
 
 const payload: MirrorPayload = {
   userId: 'user-1',
@@ -194,6 +195,60 @@ describe('classifier usage identity', () => {
       http_user_agent: 'client1',
     });
   });
+
+  it('copies the gateway product and the parent session onto the classifier row', async () => {
+    const parsed = MirrorPayloadSchema.parse({
+      ...payload,
+      feature: 'code-review',
+      parentSessionId: 'ses_parent',
+    });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata).toMatchObject({
+      feature: 'code-review',
+      parent_session_id: 'ses_parent',
+      session_id: payload.sessionId,
+    });
+    // A classifier row never carries the answer's routing fields.
+    expect(usage.metadata).toMatchObject({
+      task_type: null,
+      classification_source: null,
+      routing_outcome: null,
+      picked_model: null,
+    });
+  });
+
+  it('leaves product and parent unknown for an older gateway or a malformed value', async () => {
+    const legacy = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    expect(legacy.metadata).toMatchObject({ feature: null, parent_session_id: null });
+
+    const parsed = MirrorPayloadSchema.parse({ ...payload, feature: '  ', parentSessionId: 7 });
+    expect(parsed.feature).toBeNull();
+    expect(parsed.parentSessionId).toBeNull();
+    const malformed = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(malformed.metadata).toMatchObject({ feature: null, parent_session_id: null });
+    expect(malformed.core.cost).toBe(13);
+  });
+
+  it.each([
+    ['an oversized feature', { feature: 'a'.repeat(65) }],
+    ['a feature outside the product-name alphabet', { feature: 'Code Review' }],
+    ['an oversized parent session', { parentSessionId: 's'.repeat(501) }],
+    ['a parent session with a lone surrogate', { parentSessionId: 'ses_\ud800' }],
+    ['a parent session with a NUL byte', { parentSessionId: 'ses_\u0000x' }],
+  ])('keeps the decision and the bill but drops %s', async (_, attribution) => {
+    // Parsing succeeds: the malformed key never rejects the decide payload.
+    const parsed = MirrorPayloadSchema.parse({ ...payload, ...attribution });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata).toMatchObject({ feature: null, parent_session_id: null });
+    expect(usage.core.cost).toBe(13);
+  });
+
+  it('accepts a parent session at the gateway header bound', async () => {
+    const parentSessionId = 's'.repeat(500);
+    const parsed = MirrorPayloadSchema.parse({ ...payload, parentSessionId });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata.parent_session_id).toBe(parentSessionId);
+  });
 });
 
 describe('classifier usage delivery', () => {
@@ -270,6 +325,31 @@ describe('classifier usage delivery', () => {
     );
   });
 
+  it.each([
+    ['retryable', Object.assign(new Error('DO reset'), { retryable: true })],
+    [
+      'overloaded',
+      Object.assign(new Error('DO overloaded'), { retryable: true, overloaded: true }),
+    ],
+  ])('attempts the usage RPC once when it fails as %s', async (_, error) => {
+    const record = vi.fn(async () => {
+      throw error;
+    });
+    const get = vi.fn(() => ({ recordClassifierUsage: record }));
+    const env = {
+      AUTO_ROUTING_DECISION_CACHE: {
+        idFromName: (name: string) => name,
+        get,
+      },
+    } as unknown as Env;
+
+    await expect(recordClassifierUsage(env, payload, identity, costUsd, createdAt)).rejects.toBe(
+      error
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
   it('posts the usage contract with the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     fetchMock.mockResolvedValueOnce(
@@ -280,14 +360,14 @@ describe('classifier usage delivery', () => {
     );
     const outcome = await writeClassifierUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
-        INTERNAL_API_SECRET_PROD: { get: async () => 'test-internal-secret' } as SecretsStoreSecret,
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+        STS: stsBinding({ INTERNAL_API_SECRET: 'test-internal-secret' }),
       },
       usage
     );
     expect(outcome.kind).toBe('recorded');
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://web.example.test/api/internal/usage/record',
+      'https://app.kilo.ai/api/internal/usage/record',
       expect.objectContaining({
         method: 'POST',
         headers: {
@@ -304,12 +384,8 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
-          KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
-          INTERNAL_API_SECRET_PROD: {
-            get: async () => {
-              throw new Error('secrets unavailable');
-            },
-          } as SecretsStoreSecret,
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+          STS: stsBinding({}),
         },
         usage
       )
@@ -325,14 +401,14 @@ describe('classifier usage delivery', () => {
         result: { usageId: usage.core.id, createdAt, newMicrodollarsUsed: 13 },
       })
     );
-    const secret = vi.fn(async () => 'test-internal-secret');
+    const readBundle = vi.fn();
     const minted: unknown[] = [];
     const outcome = await writeClassifierUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         WEB_INTERNAL_AUTH: 'sts',
-        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: readBundle,
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -357,7 +433,53 @@ describe('classifier usage delivery', () => {
       'content-type': 'application/json',
       authorization: 'Bearer sts-classifier-token',
     });
-    expect(secret).not.toHaveBeenCalled();
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }] },
+    ]);
+  });
+
+  it('mints the classifier token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'recorded',
+        result: { usageId: usage.core.id, createdAt, newMicrodollarsUsed: 13 },
+      })
+    );
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+    const outcome = await writeClassifierUsage(
+      {
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+        STS_ENVIRONMENT: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-classifier-token',
+                jti: 'jti-classifier',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      },
+      usage
+    );
+    expect(outcome.kind).toBe('recorded');
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer sts-classifier-token',
+    });
+    expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       { tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }] },
     ]);
@@ -369,9 +491,8 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
-          KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
           WEB_INTERNAL_AUTH: 'sts',
-          INTERNAL_API_SECRET_PROD: { get: async () => 'unused' } as SecretsStoreSecret,
         },
         usage
       )

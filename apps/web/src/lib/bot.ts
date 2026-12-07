@@ -1,33 +1,20 @@
-import {
-  Chat,
-  Message,
-  ThreadImpl,
-  type Adapter,
-  type SerializedThread,
-  type StateAdapter,
-  type Thread,
-} from 'chat';
+import { Chat, Message, ThreadImpl, type Adapter, type SerializedThread, type Thread } from 'chat';
 import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { createChatState } from '@/lib/bot/state';
+import { getBotState } from '@/lib/bot/state';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
-
-let chatState: StateAdapter | undefined;
-
-export function getBotState(): StateAdapter {
-  return (chatState ??= createChatState());
-}
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({
@@ -76,6 +63,13 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     const user = await findUserById(kiloUserId);
 
     if (!user) {
+      if (identity.platform === 'slack' || identity.platform === 'github') {
+        await retireBotActorLink({
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
+      }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
         thread,
@@ -88,6 +82,13 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     }
 
     if (!(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id))) {
+      if (identity.platform === 'slack' || identity.platform === 'github') {
+        await retireBotActorLink({
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
+      }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
         thread,

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
@@ -17,10 +17,14 @@ import {
   passkey_credentials,
   passkey_management_authorizations,
   passkey_sign_in_tickets,
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 
 import {
   createPasskeyEnrollmentCode,
@@ -214,6 +218,52 @@ describe('passkey', () => {
   });
 
   describe('verifyRegistration', () => {
+    it('captures enrollment and exact removal without keeping an aborted removal', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      try {
+        const authenticator = createTestAuthenticator();
+        const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+        const enrolled = await verifyRegistration(
+          userId,
+          challengeId,
+          buildRegistrationResponse(authenticator, { challenge: options.challenge }),
+          SESSION_PEPPER,
+          await enrollmentCode()
+        );
+        const marker = () =>
+          db.query.uts_account_import_outbox.findFirst({
+            where: eq(uts_account_import_outbox.user_id, userId),
+          });
+        const original = await marker();
+        expect(original?.source_version).toBeGreaterThan(0);
+        await expect(
+          withWebAuthorityWriter(async tx => {
+            expect(await deletePasskey(userId, enrolled.credential_id, tx)).not.toBeNull();
+            throw new Error('abort removal');
+          })
+        ).rejects.toThrow('abort removal');
+        expect(await marker()).toMatchObject({ source_version: original?.source_version });
+        expect(await listPasskeysForUser(userId)).toHaveLength(1);
+
+        await deletePasskey(userId, enrolled.credential_id);
+        expect(await listPasskeysForUser(userId)).toHaveLength(0);
+        expect((await marker())?.source_version).toBeGreaterThan(original?.source_version ?? 0);
+        const queued = await db.query.uts_web_authority_outbox.findFirst({
+          where: eq(uts_web_authority_outbox.subject, userId),
+        });
+        expect(queued).toMatchObject({
+          kind: 'credential-removal',
+          body: { credential: { kind: 'passkey', credential_id: enrolled.credential_id } },
+        });
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([userId]);
+      }
+    });
+
     it('binds the credential to the authenticated user and stores the public key', async () => {
       const authenticator = createTestAuthenticator();
       const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
@@ -856,7 +906,7 @@ describe('passkey', () => {
     async function mintEnrollGrant(deviceSessionId: string, kiloUserId = userId) {
       return mintPasskeyManagementAuthorization({
         userId: kiloUserId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       });
     }
@@ -875,7 +925,7 @@ describe('passkey', () => {
         consumePasskeyManagementAuthorization({
           token: grant.token,
           userId,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
           operation: 'enroll',
           challengeId,
           fromDb: tx,
@@ -890,7 +940,7 @@ describe('passkey', () => {
       await bindPasskeyManagementChallenge({
         token: grant.token,
         userId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         challengeId,
       });
 
@@ -946,7 +996,7 @@ describe('passkey', () => {
       await bindPasskeyManagementChallenge({
         token: grant.token,
         userId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         challengeId: firstOptions.challengeId,
       });
       await verifyNativeRegistration(

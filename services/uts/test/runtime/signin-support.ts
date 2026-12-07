@@ -30,6 +30,7 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
   const calls: Call[] = [];
   const store: SignInStore = {
     readSession: recorded('readSession', calls, implementation.readSession),
+    cliOrgPreflight: recorded('cliOrgPreflight', calls, implementation.cliOrgPreflight),
     endSession: recorded('endSession', calls, implementation.endSession),
     createChallenge: recorded('createChallenge', calls, implementation.createChallenge),
     readAssertion: recorded('readAssertion', calls, implementation.readAssertion),
@@ -62,6 +63,7 @@ export function fakeTickets(implementation: Partial<TicketStore> = {}) {
   const calls: Call[] = [];
   const store: TicketStore = {
     issue: recorded('issue', calls, implementation.issue),
+    issueForScope: recorded('issueForScope', calls, implementation.issueForScope),
     redeem: recorded('redeem', calls, implementation.redeem),
   };
   const access: TicketAccess = work => work(store);

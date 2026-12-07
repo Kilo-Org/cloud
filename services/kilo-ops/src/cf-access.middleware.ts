@@ -1,7 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { KiloOpsEnv } from './worker';
-import { secretsComparison } from './secrets';
 
 /**
  * Cloudflare Access JWT validation middleware using the jose library.
@@ -66,16 +65,6 @@ export function withCloudflareAccess({
         `CF Access JWT validation failed: ${e instanceof Error ? e.message : 'unknown'}`
       );
       return c.json({ error: 'Unauthorized' }, 401);
-    }
-
-    if (secretsComparison.shouldCompare(c.env)) {
-      let ctx: ExecutionContext | undefined;
-      try {
-        ctx = c.executionCtx;
-      } catch {
-        // Hono can be invoked without a Worker execution context.
-      }
-      secretsComparison.admitted(c.env, ctx, 'grafana');
     }
     await next();
   };

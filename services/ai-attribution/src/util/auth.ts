@@ -4,14 +4,22 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import { ProtectedResourceMetadataSchema } from '@kilocode/uts-contracts';
+import {
+  createUtsUserGate,
+  type UtsFeedBinding,
+  type UserBearerEnv,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
 import { logger } from './logger';
 import type { HonoContext } from '../ai-attribution.worker';
 import { OrganizationJWTPayload } from '../schemas';
-import { readAiAttributionSecret, requestContext } from '../secrets';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { readAiAttributionSecret } from '../secrets';
 import {
-  findAttributionIdentityRefusal,
+  findAttributionIdentityVerdict,
   type AttributionIdentityClaims,
-  type AttributionIdentityRefusal,
+  type AttributionIdentityVerdict,
 } from './attribution-identity';
 
 // Attribution writes from a token whose account or organization access stopped are best
@@ -22,7 +30,7 @@ const ACCOUNT_CHECK_TIMEOUT_MS = 2_000;
 export type AttributionIdentityCheck = (
   env: HonoContext['Bindings'],
   claims: AttributionIdentityClaims
-) => Promise<AttributionIdentityRefusal | null>;
+) => Promise<AttributionIdentityVerdict>;
 
 const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) => {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, {
@@ -31,8 +39,77 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
     connectionTimeoutMillis: ACCOUNT_CHECK_TIMEOUT_MS,
     statement_timeout: ACCOUNT_CHECK_TIMEOUT_MS,
   });
-  return findAttributionIdentityRefusal(db, claims);
+  return findAttributionIdentityVerdict(db, claims);
 };
+
+/**
+ * The UTS contract of the two `/attributions` routes. Both act in the token's organization, so a
+ * token without one is refused, and each route names the one scope it needs; the scope registry
+ * decides which clients may hold it and caps its lifetime.
+ */
+export const ATTRIBUTION_UTS_ROUTES = {
+  identityRead: { scope: 'ai-attribution:identity.read', requiresSession: true, org: 'required' },
+  attributionsWrite: {
+    scope: 'ai-attribution:attributions.write',
+    requiresSession: true,
+    org: 'required',
+  },
+} as const;
+
+export type AttributionUserRoute = keyof typeof ATTRIBUTION_UTS_ROUTES;
+
+/** One user gate per isolate: it holds the verifier whose key set and feed copy it reuses. */
+export const attributionUserGate = createUtsUserGate({
+  audience: AI_ATTRIBUTION_AUDIENCE,
+  routes: ATTRIBUTION_UTS_ROUTES,
+});
+
+/**
+ * The UTS settings of the user routes. A deployment without the feed binding answers 500 rather
+ * than admitting a token it cannot verify (the gate fails closed).
+ */
+export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & { UTS_FEED?: UtsFeedBinding };
+
+function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+}
+
+const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
+
+/**
+ * `GET /.well-known/oauth-protected-resource` for both credential families. The admin STS receiver
+ * serves its own document at this one path and every UTS challenge names it too, so a deployment
+ * admitting both must publish one document naming both issuers and both scope sets. With UTS off,
+ * or with UTS configured for another resource, the STS answer passes through untouched.
+ */
+export async function attributionProtectedResourceMetadata(
+  env: AttributionUserBearerEnv,
+  sts: Response | null
+): Promise<Response | null> {
+  const uts = attributionUserGate.metadata(userBearerEnv(env));
+  if (!uts.ok) return sts;
+  if (sts === null) return uts;
+
+  const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
+  const user = ProtectedResourceMetadata.safeParse(await uts.json());
+  // One resource cannot carry two documents. Both derive `resource` from this Worker's origin, so
+  // a difference is a configuration error: keep the STS answer.
+  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
+    return sts;
+  }
+  return Response.json(
+    {
+      ...internal.data,
+      authorization_servers: [
+        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
+      ],
+      scopes_supported: [
+        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
+      ],
+    },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
+}
 
 /**
  * Validates a Kilo API JWT token, asserting it carries organization claims.
@@ -73,35 +150,99 @@ export async function validateKiloToken(
 }
 
 /**
- * Hono middleware for authenticating requests with Kilo API tokens. It sets the claimed
- * identity on the context; the separate identity middleware decides whether that claim may
- * act, so a route can charge its budgets before that lookup.
+ * Names the UTS contract of the route it is mounted on, so the bearer middleware verifies the exact
+ * scope that route needs. Registered before the bearer middleware; a route without one stays
+ * legacy-only.
  */
-export const authMiddleware = createMiddleware<HonoContext>(async (c, next) => {
-  const result = await validateKiloToken(
-    c.req.header('Authorization') ?? null,
-    await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c))
-  );
-
-  if (!result.success) {
-    logger.warn('Authentication failed', { error: result.error });
-    return c.json({ success: false, error: result.error }, 401);
-  }
-
-  c.set('user_id', result.kiloUserId);
-  c.set('token', result.token);
-  c.set('organization_id', result.organizationId);
-  c.set('organization_role', result.organizationRole);
-  c.set('token_pepper', result.apiTokenPepper);
-
-  logger.info('Request authenticated', {
-    userId: result.kiloUserId,
-    organizationId: result.organizationId,
-    organizationRole: result.organizationRole,
+export function selectUtsUserRoute(route: AttributionUserRoute): MiddlewareHandler<HonoContext> {
+  return createMiddleware<HonoContext>((c, next) => {
+    c.set('uts_route', route);
+    return next();
   });
+}
 
-  return next();
-});
+/**
+ * Hono middleware for authenticating requests with Kilo API tokens, or, on a route with a UTS
+ * contract and a deployment that accepts UTS, with a verified UTS access token. It sets the claimed
+ * identity on the context; the separate identity middleware decides whether that claim may act, so
+ * a route can charge its budgets before that lookup. `gate` is the module's own; tests pass one
+ * built on their own fixture keys.
+ */
+export function createAuthMiddleware(
+  gate: UtsUserGate<AttributionUserRoute> = attributionUserGate
+): MiddlewareHandler<HonoContext> {
+  return createMiddleware<HonoContext>(async (c, next) => {
+    const authHeader = c.req.header('Authorization') ?? null;
+    const presented = extractBearerToken(authHeader);
+    const utsRoute = c.get('uts_route');
+    if (utsRoute !== undefined) {
+      const ctx = honoExecutionCtx(c);
+      const decision = await gate.decide(presented, userBearerEnv(c.env), utsRoute, promise =>
+        ctx?.waitUntil(promise)
+      );
+
+      if (decision.kind === 'refused') {
+        logger.warn('Authentication refused', {
+          route: utsRoute,
+          status: decision.response.status,
+          reason: decision.reason,
+        });
+        return decision.response;
+      }
+
+      if (decision.kind === 'uts') {
+        const organizationId = decision.caller.org;
+        // The route contract requires an organization, so the gate refuses a token without one;
+        // this keeps the context's organization a string.
+        if (organizationId === null) {
+          return c.json({ success: false, error: 'Access denied' }, 403);
+        }
+
+        c.set('credential_kind', 'uts');
+        c.set('user_id', decision.caller.userId);
+        c.set('organization_id', organizationId);
+        c.set('token_pepper', undefined);
+        if (presented !== null) c.set('token', presented);
+
+        logger.info('Request authenticated', {
+          userId: decision.caller.userId,
+          organizationId,
+          clientId: decision.caller.clientId,
+          route: utsRoute,
+        });
+
+        return next();
+      }
+    }
+
+    const result = await validateKiloToken(
+      authHeader,
+      await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', honoExecutionCtx(c))
+    );
+
+    if (!result.success) {
+      logger.warn('Authentication failed', { error: result.error });
+      return c.json({ success: false, error: result.error }, 401);
+    }
+
+    c.set('credential_kind', 'legacy');
+    c.set('user_id', result.kiloUserId);
+    c.set('token', result.token);
+    c.set('organization_id', result.organizationId);
+    c.set('organization_role', result.organizationRole);
+    c.set('token_pepper', result.apiTokenPepper);
+
+    logger.info('Request authenticated', {
+      userId: result.kiloUserId,
+      organizationId: result.organizationId,
+      organizationRole: result.organizationRole,
+    });
+
+    return next();
+  });
+}
+
+export const authMiddleware = createAuthMiddleware();
 
 /**
  * Hono middleware that admits a verified claim only while the identity it names still acts
@@ -111,20 +252,24 @@ export function createIdentityMiddleware(
   checkIdentity: AttributionIdentityCheck = checkIdentityInDatabase
 ): MiddlewareHandler<HonoContext> {
   return createMiddleware<HonoContext>(async (c, next) => {
-    const claims: AttributionIdentityClaims = {
-      kiloUserId: c.get('user_id'),
-      organizationId: c.get('organization_id'),
-      apiTokenPepper: c.get('token_pepper'),
-    };
+    const credential = c.get('credential_kind');
+    const kiloUserId = c.get('user_id');
+    const organizationId = c.get('organization_id');
+    const claims: AttributionIdentityClaims =
+      credential === 'uts'
+        ? { credential, kiloUserId, organizationId }
+        : {
+            credential,
+            kiloUserId,
+            organizationId,
+            apiTokenPepper: c.get('token_pepper'),
+          };
     // The pepper is a stored secret, so it stays out of every log line.
-    const loggedClaims = {
-      kiloUserId: claims.kiloUserId,
-      organizationId: claims.organizationId,
-    };
+    const loggedClaims = { kiloUserId, organizationId };
 
-    let refusal: AttributionIdentityRefusal | null;
+    let verdict: AttributionIdentityVerdict;
     try {
-      refusal = await checkIdentity(c.env, claims);
+      verdict = await checkIdentity(c.env, claims);
     } catch (error) {
       logger.error('Account check failed', {
         ...loggedClaims,
@@ -135,13 +280,17 @@ export function createIdentityMiddleware(
       });
     }
 
-    if (refusal !== null) {
-      logger.warn('Attribution identity refused', { ...loggedClaims, reason: refusal });
-      if (refusal === 'credential_stale') {
+    if (!verdict.admitted) {
+      logger.warn('Attribution identity refused', { ...loggedClaims, reason: verdict.refusal });
+      if (verdict.refusal === 'credential_stale') {
         return c.json({ success: false, error: 'Invalid or expired token' }, 401);
       }
       return c.json({ success: false, error: 'Access denied' }, 403);
     }
+
+    // A legacy token names the role it was minted with; a UTS token names none, so the live
+    // membership role is the one the route reports.
+    if (credential === 'uts') c.set('organization_role', verdict.organizationRole);
 
     return next();
   });

@@ -2,6 +2,10 @@ import { beforeAll, describe, expect, test } from '@jest/globals';
 import type { ErrorEvent, EventHint } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
+import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -173,6 +177,112 @@ describe('server Sentry beforeSend', () => {
     const error = Object.assign(new Error('not allowed'), { code: 'UNAUTHORIZED' });
 
     expect(beforeSend(leakyServerEvent(), { originalException: error })).toBeNull();
+  });
+
+  test('drops a retryable answer-budget expiry and keeps other service errors', () => {
+    const budget = new Error('live cloud-agent candidates exceeded the active-sessions budget');
+    budget.name = ANSWER_BUDGET_ERROR_NAME;
+    const expired = Object.assign(new Error('Active sessions took too long to resolve'), {
+      code: 'SERVICE_UNAVAILABLE',
+      cause: budget,
+    });
+
+    expect(beforeSend(leakyServerEvent(), { originalException: expired })).toBeNull();
+
+    // Same code, no answer-budget cause: this is an outage the caller cannot
+    // fix by retrying, so it must stay visible.
+    const outage = Object.assign(new Error('Session ingest is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+
+    expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
+  });
+
+  test.each(['cloudAgentNext.sendMessage', 'organizations.cloudAgentNext.sendMessage'])(
+    'drops a retryable credential failure on %s and keeps every other report',
+    procedure => {
+      const credential = new ServiceSenderCredentialError({
+        kind: 'unavailable',
+        reason: 'unavailable',
+      });
+      const wrapped = new Error('Service credential unavailable: unavailable', {
+        cause: new Error('tRPC client error', { cause: credential }),
+      });
+
+      expect(
+        beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+          originalException: wrapped,
+        })
+      ).toBeNull();
+
+      // Another procedure that wraps the same failure is a different flow's
+      // report and stays visible.
+      expect(
+        beforeSend(
+          errorEvent({ contexts: { trpc: { procedure_path: 'cloudAgentNext.prepareSession' } } }),
+          {
+            originalException: wrapped,
+          }
+        )
+      ).not.toBeNull();
+
+      // A refused sender configuration cannot be fixed by a retry, so it stays
+      // a defect even on the send path.
+      const refused = new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
+      expect(
+        beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+          originalException: new Error('Service credential refused: invalid_auth', {
+            cause: refused,
+          }),
+        })
+      ).not.toBeNull();
+    }
+  );
+
+  test('drops only the typed read-budget expiry and keeps every other 5xx', () => {
+    const expiry = new ControlPlaneReadBudgetExceededError(
+      'Session details took too long to load. Try again.'
+    );
+
+    expect(beforeSend(leakyServerEvent(), { originalException: expiry })).toBeNull();
+
+    const otherServiceUnavailable = Object.assign(new Error('upstream unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(
+      beforeSend(leakyServerEvent(), { originalException: otherServiceUnavailable })
+    ).not.toBeNull();
+
+    // The same retryable copy behind another error type is a defect, not the
+    // budget expiry, so the filter must not match on the message.
+    const sameMessage = Object.assign(
+      new Error('Session details took too long to load. Try again.'),
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: sameMessage })).not.toBeNull();
+  });
+
+  test('drops only the confirmed rate-limited credential and keeps ambiguous answers', () => {
+    const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+
+    expect(beforeSend(leakyServerEvent(), { originalException: rateLimited })).toBeNull();
+
+    // The issuer answers 503 both for an outage and for a deployment whose `kilo-web`
+    // client is missing or invalid. The client cannot tell them apart, so this answer
+    // keeps its retry hint but must report.
+    const issuerUnavailable = new SessionIngestCredentialUnavailableError(
+      'mint',
+      'unavailable',
+      60
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: issuerUnavailable })).not.toBeNull();
+
+    // A misconfiguration, an unexpected issuer answer or a rejected assertion carries
+    // the same code and copy, but the plain error still reports.
+    const misconfigured = Object.assign(new Error('Session Ingest authorization is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(beforeSend(leakyServerEvent(), { originalException: misconfigured })).not.toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

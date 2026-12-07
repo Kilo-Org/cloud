@@ -1,6 +1,7 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { signStreamTicket, type StreamTicketPayload } from '@/lib/cloud-agent/stream-ticket';
+import { discordStreamReference } from '@kilocode/uts-contracts';
+import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
 import { createEventProcessor, type ProcessedMessage } from './processor';
 import type { CloudAgentEvent, StreamError } from './event-types';
@@ -21,6 +22,8 @@ const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
 
 const DEFAULT_STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 const COMPLETE_GRACE_MS = 1000; // Wait 1s after 'complete' for final events
+const TICKET_ISSUE_ATTEMPTS = 3;
+const TICKET_ISSUE_RETRY_MS = 200;
 // The chat surface posts at most 2000 characters of a reply, so the detail
 // lines are sized to whatever that leaves after the header, the error text and
 // the omitted-line note.
@@ -57,6 +60,25 @@ export function resolveStreamUrl(streamUrl: string): string {
   else if (url.protocol === 'https:') url.protocol = 'wss:';
 
   return url.toString();
+}
+
+/** Retries ticket issuance for transient failures; rethrows the last failure. */
+async function issueTicketWithRetry(issue: () => Promise<string>): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await issue();
+    } catch (error) {
+      if (
+        attempt >= TICKET_ISSUE_ATTEMPTS ||
+        !(error instanceof DiscordRunStreamError && error.retryable)
+      ) {
+        throw error;
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, attempt * TICKET_ISSUE_RETRY_MS);
+      await promise;
+    }
+  }
 }
 
 type MessagePart = ProcessedMessage['parts'][number];
@@ -107,8 +129,6 @@ export type RunSessionInput = {
   client: CloudAgentNextClient;
   /** Fields forwarded to prepareSession. */
   prepareInput: PrepareSessionInput;
-  /** Payload fields for signing the WebSocket stream ticket. */
-  ticketPayload: Pick<StreamTicketPayload, 'userId' | 'organizationId'>;
   /** Stream timeout in ms (default: 15 minutes). */
   streamTimeoutMs?: number;
   /** Optional log prefix for console messages (e.g. '[SlackBot]'). */
@@ -139,13 +159,7 @@ export type RunSessionResult = {
  * Run a cloud-agent-next session to completion, returning the final text result.
  */
 export async function runSessionToCompletion(input: RunSessionInput): Promise<RunSessionResult> {
-  const {
-    client,
-    prepareInput,
-    ticketPayload,
-    logPrefix = '[CloudAgentNext]',
-    onSessionReady,
-  } = input;
+  const { client, prepareInput, logPrefix = '[CloudAgentNext]', onSessionReady } = input;
   const streamTimeoutMs = input.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
 
   const log = createBoundedStatusLog();
@@ -186,11 +200,18 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   }
 
   let streamUrl: string;
+  let streamReference: string;
   try {
     const initiated = await client.initiateFromPreparedSession({
       cloudAgentSessionId: sessionId,
+      discordRunStream: true,
     });
     streamUrl = initiated.streamUrl;
+    const parsed = discordStreamReference.safeParse({
+      reference: initiated.discordRunStreamReference,
+    });
+    if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
+    streamReference = parsed.data.reference;
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {
       console.error(`${logPrefix} Insufficient credits: session not started`);
@@ -236,13 +257,19 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     };
   }
 
-  const ticketFields: StreamTicketPayload = {
-    userId: ticketPayload.userId,
-    kiloSessionId,
-    cloudAgentSessionId: sessionId,
-    organizationId: ticketPayload.organizationId,
-  };
-  const { ticket } = await signStreamTicket(ticketFields);
+  const issueTicket = async () => issueDiscordRunStreamTicket(streamReference);
+  let ticket: string;
+  try {
+    ticket = await issueTicketWithRetry(issueTicket);
+  } catch (error) {
+    console.error(`${logPrefix} Discord stream ticket issuance failed:`, error);
+    return {
+      response: `Live updates are unavailable for this run. Cloud Agent session ${sessionId} continues without them.`,
+      sessionId,
+      hasError: true,
+      statusMessages: [...log.entries()],
+    };
+  }
 
   let resolveStream: (() => void) | undefined;
   let completeGraceTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -298,6 +325,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   const wsManager = createWebSocketManager({
     url: wsUrl,
     ticket,
+    ...(streamReference !== undefined && { singleUseTicket: true }),
     onEvent: (event: CloudAgentEvent) => {
       processor.processEvent(event);
 
@@ -367,10 +395,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       errorMessage = `${error.code}: ${error.message}`;
       resolveOnce();
     },
-    onRefreshTicket: async () => {
-      const refreshed = await signStreamTicket(ticketFields);
-      return refreshed.ticket;
-    },
+    onRefreshTicket: issueTicket,
   });
 
   console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);

@@ -1,11 +1,12 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import {
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
@@ -40,6 +41,7 @@ type AccessibleKiloSessionQuery = {
   kiloUserId: string;
   kiloSessionId: string;
   expectedCloudAgentSessionScopeId?: string;
+  expectedOrganizationId?: string | null;
 };
 
 type AccessibleSessionQuery = AccessibleCloudAgentSessionQuery | AccessibleKiloSessionQuery;
@@ -53,8 +55,7 @@ async function queryAccessibleSession(
     organizationIdColumn: cli_sessions_v2.organization_id,
   });
   const organizationJoin = activeOrganizationJoinCondition(cli_sessions_v2.organization_id);
-  const expectedOrganizationId =
-    'expectedOrganizationId' in query ? query.expectedOrganizationId : undefined;
+  const { expectedOrganizationId } = query;
   const scopeCondition =
     expectedOrganizationId === null
       ? isNull(cli_sessions_v2.organization_id)
@@ -107,6 +108,84 @@ export async function queryAccessibleCloudAgentSession(
   return session
     ? { kiloSessionId: session.kiloSessionId, organizationId: session.organizationId }
     : null;
+}
+
+export async function queryPersonalRuntimeControlTarget(
+  db: SessionAccessDb,
+  kiloUserId: string,
+  cloudAgentSessionId: string
+): Promise<{ kiloSessionId: string; worktreeId: string | null } | null> {
+  if (!cloudAgentSessionIdSchema.safeParse(cloudAgentSessionId).success) return null;
+  const [target] = await db
+    .select({
+      kiloSessionId: cli_sessions_v2.session_id,
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+    })
+    .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id)
+    )
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+        isNull(cli_sessions_v2.organization_id),
+        isNull(cli_sessions_v2.parent_session_id),
+        or(
+          isNull(cli_sessions_v2.cloud_agent_session_scope_id),
+          eq(cli_sessions_v2.cloud_agent_session_scope_id, cloudAgentSessionId)
+        ),
+        or(
+          isNull(cli_sessions_v2.cloud_agent_worktree_id),
+          and(
+            eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+            isNull(cloud_agent_worktrees.organization_id),
+            isNull(cloud_agent_worktrees.deletion_started_at)
+          )
+        )
+      )
+    )
+    .limit(1);
+  return target ?? null;
+}
+
+export async function queryOrgPendingInteractionsTarget(
+  db: SessionAccessDb,
+  target: { kiloUserId: string; organizationId: string; cloudAgentSessionId: string }
+): Promise<{ kiloSessionId: string; worktreeId: string } | null> {
+  const [session, other] = await db
+    .select({
+      kiloSessionId: cli_sessions_v2.session_id,
+      worktreeId: cloud_agent_worktrees.worktree_id,
+    })
+    .from(cli_sessions_v2)
+    .innerJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
+    .innerJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: target.kiloUserId,
+        organizationIdColumn: cli_sessions_v2.organization_id,
+      })
+    )
+    .innerJoin(
+      cloud_agent_worktrees,
+      and(
+        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+        eq(cloud_agent_worktrees.kilo_user_id, cli_sessions_v2.kilo_user_id),
+        eq(cloud_agent_worktrees.organization_id, cli_sessions_v2.organization_id),
+        isNull(cloud_agent_worktrees.deletion_started_at)
+      )
+    )
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, target.kiloUserId),
+        eq(cli_sessions_v2.organization_id, target.organizationId),
+        eq(cli_sessions_v2.cloud_agent_session_id, target.cloudAgentSessionId)
+      )
+    )
+    .limit(2);
+  return session && !other ? session : null;
 }
 
 export const workspaceChatTargetErrors = {

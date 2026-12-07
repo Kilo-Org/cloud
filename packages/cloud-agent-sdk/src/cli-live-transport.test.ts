@@ -1,3 +1,5 @@
+import { createChatProcessor } from './chat-processor';
+import { createMemoryStorage } from './storage/memory';
 import type { ChatEvent, ServiceEvent } from './normalizer';
 import {
   createCliLiveTransport,
@@ -27,7 +29,7 @@ import {
   SNAPSHOT_READ_BASE_DELAY_MS,
   SNAPSHOT_READ_MAX_RETRIES,
 } from './limits';
-import { kiloId, makeSnapshot, stubTextPart, stubUserMessage } from './test-helpers';
+import { deferred, kiloId, makeSnapshot, stubTextPart, stubUserMessage } from './test-helpers';
 import type { RemoteAttachmentPart } from './transport';
 
 const KILO_SESSION_ID = kiloId('kilo-ses-1');
@@ -4344,6 +4346,265 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     expect(fetchSnapshot).not.toHaveBeenCalled();
     expect(onInitialPageLoaded).toHaveBeenCalledWith(page);
     transport.destroy();
+  });
+
+  it.each(['live first', 'page first', 'reconnect'] as const)(
+    'keeps live child events authoritative during history recovery: %s',
+    async order => {
+      jest.useFakeTimers();
+      try {
+        const child = kiloId(`ses_${'2'.repeat(26)}`);
+        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+        const row = (id: string) => ({
+          info: stubUserMessage({ id, sessionID: child }),
+          parts: [stubTextPart({ id: `part-${id}`, messageID: id, sessionID: child, text: 'A' })],
+        });
+        const visible = row('visible');
+        const removedPart = stubTextPart({
+          id: 'part-removed',
+          messageID: visible.info.id,
+          sessionID: child,
+        });
+        visible.parts.push(removedPart);
+        const removed = row('removed');
+        const newMessage = row('new');
+        const history = { ...makeLivePage({ id: child }), messages: [visible, removed] };
+        const childRead = deferred<SessionSnapshotPageOutcome>();
+        const reconnectRead = deferred<SessionSnapshotPageOutcome>();
+        const fetchPage = jest
+          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .mockResolvedValueOnce(makeLivePage())
+          .mockReturnValueOnce(childRead.promise);
+        if (order === 'reconnect') {
+          fetchPage.mockReturnValueOnce(reconnectRead.promise).mockResolvedValueOnce(history);
+        }
+        const { transport, userWebConnection, chatEvents } = createPageTransport({
+          fetchSnapshotPage: fetchPage,
+        });
+        transport.connect();
+        await Promise.resolve();
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'message.updated',
+          data: { info: removed.info },
+        });
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'message.updated',
+          data: { info: visible.info },
+        });
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(fetchPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
+        emitMessageUpdated(userWebConnection);
+        expect(chatEvents.at(-1)?.type).toBe('message.updated');
+
+        if (order === 'page first') {
+          childRead.resolve(history);
+          await jest.advanceTimersByTimeAsync(0);
+        } else if (order === 'reconnect') {
+          userWebConnection.emitReconnect();
+        }
+        const emit = (event: string, data: unknown) =>
+          userWebConnection.emitCli({ ...childFrame, event, data });
+        emit('message.removed', { sessionID: child, messageID: removed.info.id });
+        expect(chatEvents.at(-1)).toMatchObject({
+          type: 'message.removed',
+          messageId: removed.info.id,
+        });
+        emit('message.part.removed', {
+          sessionID: child,
+          messageID: visible.info.id,
+          partID: removedPart.id,
+        });
+        expect(chatEvents.at(-1)).toMatchObject({
+          type: 'message.part.removed',
+          partId: removedPart.id,
+        });
+        emit('message.updated', { info: newMessage.info });
+        expect(chatEvents.at(-1)).toMatchObject({
+          type: 'message.updated',
+          info: { id: newMessage.info.id },
+        });
+        emit('message.part.updated', { part: { ...visible.parts[0], text: 'AB' } });
+        expect(chatEvents.at(-1)).toMatchObject({
+          type: 'message.part.updated',
+          part: { text: 'AB' },
+        });
+
+        const beforeReplay = chatEvents.length;
+        if (order === 'reconnect') {
+          reconnectRead.resolve(makeLivePage());
+          await jest.advanceTimersByTimeAsync(5000);
+          expect(fetchPage.mock.calls.map(([id]) => id)).toEqual([
+            KILO_SESSION_ID,
+            child,
+            KILO_SESSION_ID,
+            child,
+          ]);
+        } else {
+          childRead.resolve(history);
+          await jest.advanceTimersByTimeAsync(0);
+        }
+        expect(chatEvents.slice(beforeReplay)).toEqual(
+          order === 'page first'
+            ? []
+            : [expect.objectContaining({ type: 'message.updated', info: visible.info })]
+        );
+        transport.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it.each([
+    ['existing baseline', true, true, 'AB', false],
+    ['absent baseline with stored part', false, true, 'A', false],
+    ['absent baseline without stored part', false, false, 'B', false],
+    [
+      'overflow without stored part',
+      false,
+      false,
+      `${'x'.repeat(CLI_SNAPSHOT_BUFFER_MAX_EVENTS)}BC`,
+      true,
+    ],
+    [
+      'overflow with stale stored part',
+      false,
+      true,
+      `${'x'.repeat(CLI_SNAPSHOT_BUFFER_MAX_EVENTS)}BC`,
+      true,
+    ],
+  ] as const)(
+    'recovers child deltas with %s',
+    async (_scenario, hasBaseline, pageHasPart, expected, overflow) => {
+      jest.useFakeTimers();
+      try {
+        const child = kiloId(`ses_${'2'.repeat(26)}`);
+        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+        const info = stubUserMessage({ id: 'message', sessionID: child });
+        const part = stubTextPart({ id: 'part', messageID: info.id, sessionID: child, text: 'A' });
+        const storage = createMemoryStorage();
+        const processor = createChatProcessor(storage);
+        processor.process({ type: 'message.updated', info });
+        if (hasBaseline) processor.process({ type: 'message.part.updated', part });
+        const held = deferred<SessionSnapshotPageOutcome>();
+        const userWebConnection = createConnection();
+        const transport = createCliLiveTransport({
+          kiloSessionId: KILO_SESSION_ID,
+          userWebConnection,
+          hasPartBaseline: (messageId, partId) => storage.getPart(messageId, partId) !== undefined,
+          fetchSnapshotPage: async id => (id === child ? held.promise : makeLivePage()),
+        })({ onChatEvent: event => processor.process(event), onServiceEvent: jest.fn() });
+        transport.connect();
+        await Promise.resolve();
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        const emitDelta = (delta: string) =>
+          userWebConnection.emitCli({
+            ...childFrame,
+            event: 'message.part.delta',
+            data: { sessionID: child, messageID: info.id, partID: part.id, field: 'text', delta },
+          });
+        if (overflow) {
+          for (let i = 0; i < CLI_SNAPSHOT_BUFFER_MAX_EVENTS; i++) emitDelta('x');
+          expect(storage.getPart(info.id, part.id)).toBeUndefined();
+        }
+        emitDelta('B');
+        if (overflow) {
+          expect(storage.getPart(info.id, part.id)).toMatchObject({
+            text: `${'x'.repeat(CLI_SNAPSHOT_BUFFER_MAX_EVENTS)}B`,
+          });
+          emitDelta('C');
+        }
+        if (hasBaseline) expect(storage.getPart(info.id, part.id)).toMatchObject({ text: 'AB' });
+        else if (overflow)
+          expect(storage.getPart(info.id, part.id)).toMatchObject({ text: expected });
+        else expect(storage.getPart(info.id, part.id)).toBeUndefined();
+        held.resolve({
+          ...makeLivePage({ id: child }),
+          messages: [{ info, parts: pageHasPart ? [part] : [] }],
+        });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(storage.getPart(info.id, part.id)).toMatchObject({ text: expected });
+        transport.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it('waits for the latest invalidation and never supersedes a slow snapshot refresh', async () => {
+    jest.useFakeTimers();
+    try {
+      const initial = makeLivePage();
+      const part = stubTextPart({
+        id: 'part-omitted',
+        sessionID: KILO_SESSION_ID,
+        messageID: 'msg-omitted',
+        text: 'recovered from history',
+      });
+      const refreshed = {
+        ...initial,
+        messages: [
+          {
+            info: stubUserMessage({ id: part.messageID, sessionID: KILO_SESSION_ID }),
+            parts: [part],
+          },
+        ],
+      };
+      const slowRead = deferred<SessionSnapshotPageOutcome>();
+      const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
+        fetchSnapshotPage: jest
+          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .mockResolvedValueOnce(initial)
+          .mockReturnValueOnce(slowRead.promise)
+          .mockResolvedValue(refreshed),
+      });
+      transport.connect();
+      await Promise.resolve();
+      const invalidate = () =>
+        userWebConnection.emitCli({
+          sessionId: KILO_SESSION_ID,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+      invalidate();
+      await jest.advanceTimersByTimeAsync(4000);
+      invalidate();
+      await jest.advanceTimersByTimeAsync(4999);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      const slowSignal = fetchSnapshotPage.mock.calls[1]?.[1].signal;
+      invalidate();
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(slowSignal?.aborted).toBe(false);
+      slowRead.resolve(initial);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(3);
+      expect(chatEvents).toContainEqual(
+        expect.objectContaining({
+          type: 'message.part.updated',
+          part: expect.objectContaining({ id: part.id }),
+        })
+      );
+      emitMessageUpdated(userWebConnection);
+      expect(chatEvents.at(-1)?.type).toBe('message.updated');
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('drains buffered live events only after a successful reconnect page', async () => {

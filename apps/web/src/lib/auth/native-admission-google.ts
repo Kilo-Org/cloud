@@ -4,10 +4,11 @@ import { captureMessage } from '@sentry/nextjs';
 import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
+  isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { z } from 'zod';
+import { invalidateVercelWifAccessToken, mintVercelWifAccessToken } from '../gcp/vercel-wif-auth';
 import { countAdmissionCondition } from './native-admission-counters';
 
 /**
@@ -19,7 +20,15 @@ import { countAdmissionCondition } from './native-admission-counters';
  */
 
 const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
-const PLAY_INTEGRITY_SECRET_NAME = 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+/** The service account production impersonates through Vercel OIDC. */
+const PLAY_INTEGRITY_SERVICE_ACCOUNT =
+  'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com';
+const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
+const PLAY_INTEGRITY_WIF = {
+  serviceAccountEmail: PLAY_INTEGRITY_SERVICE_ACCOUNT,
+  scopes: [PLAY_INTEGRITY_SCOPE],
+};
 
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
@@ -161,7 +170,7 @@ async function requestAccessToken(
   const claimSet = Buffer.from(
     JSON.stringify({
       iss: clientEmail,
-      scope: 'https://www.googleapis.com/auth/playintegrity',
+      scope: PLAY_INTEGRITY_SCOPE,
       aud: tokenUri,
       exp: now + 3600,
       iat: now,
@@ -246,10 +255,21 @@ function dropRejectedAccessToken(clientEmail: string, rejectedToken: string): vo
   }
 }
 
-async function getPlayIntegrityConfig() {
-  const fromSts = serverSecretFromSts(PLAY_INTEGRITY_SECRET_NAME);
-  const legacyKey = fromSts ? '' : getEnvVariable('GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
-  if ((!fromSts && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
+type PlayIntegrityConfig =
+  | { auth: 'vercel-wif'; expectedPackageName: string; expectedCertDigests: string[] }
+  | {
+      auth: 'service-account';
+      expectedPackageName: string;
+      expectedCertDigests: string[];
+      serviceAccountKey: string;
+    };
+
+function getPlayIntegrityConfig(): PlayIntegrityConfig {
+  const production = isConfirmedProductionRuntime();
+  // A production deployment authenticates through Vercel OIDC and reads no
+  // static key; every other target keeps the environment key.
+  const legacyKey = production ? '' : getEnvVariable(PLAY_INTEGRITY_ENV_NAME);
+  if ((!production && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
     captureMessage('google_play_integrity_missing_credentials');
     throw new Error('Google Play Integrity credentials not configured');
   }
@@ -260,10 +280,18 @@ async function getPlayIntegrityConfig() {
     throw new Error('Google Play Integrity certificate allowlist not configured');
   }
 
+  if (production) {
+    return {
+      auth: 'vercel-wif',
+      expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
+      expectedCertDigests,
+    };
+  }
   return {
-    serviceAccountKey: await readServerSecret(PLAY_INTEGRITY_SECRET_NAME, legacyKey),
+    auth: 'service-account',
     expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
     expectedCertDigests,
+    serviceAccountKey: legacyKey,
   };
 }
 
@@ -304,19 +332,24 @@ export async function verifyPlayIntegrity(
   integrityToken: string,
   challenge: string
 ): Promise<PlayIntegrityResult> {
-  const config = await getPlayIntegrityConfig();
+  const config = getPlayIntegrityConfig();
 
   // Decode and verify the integrity token
   let accessToken: string;
-  let clientEmail: string;
+  let clientEmail: string | null = null;
   try {
-    const saKey = parseServiceAccountKey(config.serviceAccountKey);
-    clientEmail = saKey.client_email;
-    accessToken = await getAccessToken(
-      clientEmail,
-      saKey.private_key,
-      saKey.token_uri || 'https://oauth2.googleapis.com/token'
-    );
+    if (config.auth === 'vercel-wif') {
+      const minted = await mintVercelWifAccessToken(PLAY_INTEGRITY_WIF);
+      accessToken = minted.accessToken;
+    } else {
+      const saKey = parseServiceAccountKey(config.serviceAccountKey);
+      clientEmail = saKey.client_email;
+      accessToken = await getAccessToken(
+        clientEmail,
+        saKey.private_key,
+        saKey.token_uri || 'https://oauth2.googleapis.com/token'
+      );
+    }
   } catch (err) {
     captureMessage('google_play_integrity_auth_failure');
     throw new Error('Failed to obtain Play Integrity access token', { cause: err });
@@ -343,7 +376,11 @@ export async function verifyPlayIntegrity(
     // rest of its lifetime. Every other status is a verdict or provider
     // condition, so its token stays cached.
     if (response.status === 401 || response.status === 403) {
-      dropRejectedAccessToken(clientEmail, accessToken);
+      if (config.auth === 'vercel-wif') {
+        invalidateVercelWifAccessToken(PLAY_INTEGRITY_WIF, accessToken);
+      } else if (clientEmail) {
+        dropRejectedAccessToken(clientEmail, accessToken);
+      }
     }
     captureMessage(`play_integrity_api_status: ${response.status}`);
     throw new Error(`Play Integrity API returned ${response.status}`);

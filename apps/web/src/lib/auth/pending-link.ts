@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   passkey_credentials,
   pending_auth_links,
@@ -169,15 +169,6 @@ export async function createPendingLinkForDifferentOAuth(
   });
 }
 
-async function findByHash(secretHash: string): Promise<PendingAuthLink | null> {
-  const [row] = await db
-    .select()
-    .from(pending_auth_links)
-    .where(eq(pending_auth_links.secret_hash, secretHash))
-    .limit(1);
-  return row ?? null;
-}
-
 function isLive(row: PendingAuthLink): boolean {
   return row.consumed_at === null && new Date(row.expires_at).getTime() > Date.now();
 }
@@ -189,9 +180,14 @@ export async function getPendingLinkBySecret(secret: unknown): Promise<PendingAu
 }
 
 export async function getLivePendingLinkByHash(
-  secretHash: string
+  secretHash: string,
+  database: Pick<DrizzleTransaction, 'select'> = db
 ): Promise<PendingAuthLink | null> {
-  const row = await findByHash(secretHash);
+  const [row] = await database
+    .select()
+    .from(pending_auth_links)
+    .where(eq(pending_auth_links.secret_hash, secretHash))
+    .limit(1);
   return row && isLive(row) ? row : null;
 }
 

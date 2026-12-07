@@ -1,5 +1,6 @@
 import { shellQuote } from '../kilo/utils.js';
 import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js';
+import { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV } from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
   CONTROL_PLANE_SUPERVISOR,
@@ -7,6 +8,7 @@ import {
   RUNTIME_DISTRIBUTION,
   RUNTIME_PROCESS_PATH,
   RUNTIME_RESERVED_ROOT,
+  SANDBOX_LOG_DIRECTORY,
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
@@ -24,6 +26,7 @@ import {
   runtimeReleaseHarness,
 } from './runtime-release.js';
 import { STARTUP_FAILURES } from './startup-failure.js';
+import { SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV } from '../shared/control-plane-protocol.js';
 
 const exitCodes = Object.fromEntries(
   Object.entries(STARTUP_FAILURES).map(([code, value]) => [code, value.exitCode])
@@ -39,6 +42,7 @@ const aliases = [
 const inheritedEnv = [
   'SANDBOX_CONTROL_URL',
   'SANDBOX_CONTROL_CREDENTIAL',
+  SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
   'CONTROL_PLANE_ALLOCATION_ID',
   'PROVIDER_INSTANCE_ID',
   'WRAPPER_LOG_PATH',
@@ -52,6 +56,7 @@ const inheritedEnv = [
   'CONTROL_WORKLOAD_CGROUP',
   'CONTROL_WORKLOAD_LIMIT_MB',
   CONTROL_PLANE_NATIVE_LOGS_ENV,
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   'SANDBOX_INTERCEPT_HTTPS',
   CONTROL_SANDBOX_PROVIDER_ENV,
   'KILO_PLATFORM',
@@ -121,6 +126,7 @@ function atomicLink(target, link) {
 function prepare() {
   deadline();
   realDirectory(C.root);
+  realDirectory(C.logDirectory);
   for (const directory of ['archives', 'cli', 'control', 'releases']) realDirectory(path.join(C.root, directory));
   const lock = stat(path.join(C.root, '.setup.lock'));
   if (lock && (!lock.isFile() || lock.isSymbolicLink())) fail('artifact_invalid');
@@ -386,6 +392,7 @@ export function renderRuntimeBootstrap(input: {
     ...input,
     descriptor,
     root: RUNTIME_RESERVED_ROOT,
+    logDirectory: SANDBOX_LOG_DIRECTORY,
     aliases,
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
@@ -434,5 +441,5 @@ export function renderRuntimeBootstrap(input: {
     'trap - 0',
     `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,
   ].join('\n');
-  return { argv: ['/bin/sh', '-c', script] };
+  return { argv: ['/bin/sh', '-c', script], deadlineAt: input.deadlineAt };
 }

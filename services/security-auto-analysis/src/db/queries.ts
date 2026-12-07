@@ -8,6 +8,8 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
+import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
@@ -364,6 +366,24 @@ export async function updateQueueFromPending(
   };
 }
 
+export async function markScheduledAnalysisRegistrationUnconfirmed(
+  db: WorkerDb,
+  claim: { queueRowId: string; claimToken: string }
+): Promise<boolean> {
+  const result = await db.execute<{ id: string }>(sql`
+    UPDATE security_analysis_queue
+    SET
+      failure_code = 'START_CALL_AMBIGUOUS',
+      last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
+      updated_at = now()
+    WHERE id = ${claim.queueRowId}::uuid
+      AND queue_status = 'pending'
+      AND claim_token = ${claim.claimToken}
+    RETURNING id
+  `);
+  return result.rows.length > 0;
+}
+
 export async function ensureManualAnalysisQueueRow(
   db: WorkerDb,
   params: { finding: SecurityFindingRecord; claimToken: string; jobId: string }
@@ -434,10 +454,8 @@ export async function prepareActiveAnalysisRestart(
   db: WorkerDb,
   params: { findingId: string; owner: QueueOwner; commandId: string }
 ): Promise<ActiveAnalysisRestartPreparation> {
-  // This release still writes the command-derived token. A redelivery recognises its own claim by
-  // that token or by its job id, and keeps whatever token the claim stored, so a later release may
-  // store a random token and still be rolled back to this one without losing redelivery.
-  const derivedClaimToken = `manual-restart:${params.commandId}`;
+  // The job ID identifies a redelivery. The claim is private and remains stable on replay,
+  // including for older rows whose stored claim was derived from the command ID.
   const jobId = `manual-restart:${params.commandId}`;
 
   return db.transaction(async tx => {
@@ -456,7 +474,6 @@ export async function prepareActiveAnalysisRestart(
       .limit(1);
     const queue = queueRows[0];
     if (!queue) return { status: 'no-op' };
-
     const findingRows = await tx
       .select({
         id: security_findings.id,
@@ -484,8 +501,10 @@ export async function prepareActiveAnalysisRestart(
 
     const storedToken = queue.claimToken;
     const ownClaim =
-      storedToken !== null && (storedToken === derivedClaimToken || queue.claimedByJobId === jobId);
-    const claimToken = ownClaim ? storedToken : derivedClaimToken;
+      storedToken !== null && (storedToken === jobId || queue.claimedByJobId === jobId);
+    // Older rows kept the deterministic command-derived claim. Upgrade it to a random attempt
+    // proof so its callback target uses the binding path and the deterministic value never travels.
+    const claimToken = ownClaim && storedToken !== jobId ? storedToken : crypto.randomUUID();
     if (ownClaim) {
       if (queue.status === 'running' || finding.analysisStatus === 'running') {
         return { status: 'launch-started' };
@@ -707,6 +726,7 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
       id: security_findings.id,
       platform_integration_id: security_findings.platform_integration_id,
       repo_full_name: security_findings.repo_full_name,
+      provider_repository_id: security_findings.provider_repository_id,
       source: security_findings.source,
       source_id: security_findings.source_id,
       created_at: security_findings.created_at,
@@ -797,29 +817,79 @@ export async function tryAcquireAnalysisStartLease(
 
 export async function setFindingPending(
   db: WorkerDb,
-  findingId: string,
-  analysis: SecurityFindingAnalysis | null
-): Promise<void> {
-  await db
-    .update(security_findings)
-    .set({
-      analysis_status: 'pending',
-      analysis_error: null,
-      analysis: analysis ? sql`${JSON.stringify(analysis)}::jsonb` : null,
-      analysis_completed_at: null,
-      session_id: null,
-      cli_session_id: null,
-      updated_at: sql`now()`.mapWith(String),
-    })
-    .where(
-      and(
-        eq(security_findings.id, findingId),
-        or(
-          isNull(security_findings.ignored_reason),
-          not(like(security_findings.ignored_reason, 'superseded:%'))
+  claim: { findingId: string; claimToken: string },
+  analysis: SecurityFindingAnalysis | null,
+  options: { phase: 'reserve' | 'prepare'; selector?: string }
+): Promise<'written' | 'stale' | 'invalid-selector'> {
+  // The private claim must never be stored on the public finding.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(claim.claimToken));
+  const attempt = Array.from(new Uint8Array(digest), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  return db.transaction(async tx => {
+    const [queue] = await tx
+      .select({ id: security_analysis_queue.id })
+      .from(security_analysis_queue)
+      .where(
+        and(
+          eq(security_analysis_queue.finding_id, claim.findingId),
+          eq(security_analysis_queue.claim_token, claim.claimToken),
+          eq(security_analysis_queue.queue_status, 'pending')
         )
       )
+      .for('update');
+    if (!queue) return 'stale';
+    const guard = and(
+      eq(security_findings.id, claim.findingId),
+      or(
+        isNull(security_findings.analysis_status),
+        eq(security_findings.analysis_status, 'pending')
+      ),
+      or(
+        isNull(security_findings.ignored_reason),
+        not(like(security_findings.ignored_reason, 'superseded:%'))
+      )
     );
+    const [finding] = await tx
+      .select({
+        attempt: sql<string | null>`${security_findings.analysis}->>'resultReadAttempt'`,
+        mode: sql<string | null>`${security_findings.analysis}->>'resultReadAuth'`,
+      })
+      .from(security_findings)
+      .where(guard)
+      .for('update');
+    if (!finding) return 'stale';
+    const pinned = finding.attempt === attempt;
+    if (pinned && finding.mode === 'invalid') return 'invalid-selector';
+    if (pinned && options.phase === 'reserve') return 'written';
+    if (!pinned && options.phase === 'prepare') return 'stale';
+    const selector = options.selector;
+    let mode = finding.mode;
+    if (!pinned) {
+      if (selector === 'sts') {
+        mode = z.uuidv4().safeParse(claim.claimToken).success ? 'sts' : null;
+      } else {
+        // Commit an invalid decision under the same locks as a valid pin. No
+        // replay may launch this claim while its failure is being settled.
+        mode =
+          selector === undefined || selector === '' || selector === 'legacy' ? null : 'invalid';
+      }
+    }
+    const pin = { resultReadAttempt: attempt, resultReadAuth: mode ?? undefined };
+    await tx
+      .update(security_findings)
+      .set({
+        analysis_status: 'pending',
+        analysis_error: null,
+        analysis: sql`${JSON.stringify({ ...analysis, ...pin })}::jsonb`,
+        analysis_completed_at: null,
+        session_id: null,
+        cli_session_id: null,
+        updated_at: sql`now()`.mapWith(String),
+      })
+      .where(guard);
+    return mode === 'invalid' ? 'invalid-selector' : 'written';
+  });
 }
 
 /**
@@ -845,6 +915,7 @@ export async function clearSupersededAnalysisStatus(
     .where(
       and(
         eq(security_findings.id, params.findingId),
+        like(security_findings.ignored_reason, 'superseded:%'),
         inArray(security_findings.analysis_status, ['pending', 'running']),
         sql`EXISTS (
           SELECT 1
@@ -911,6 +982,31 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
       AND security_findings.analysis_status IN ('completed', 'failed', 'running')
   `);
 
+  // A pending claim that reached prepare must be settled, not sent again.
+  await db.execute(sql`
+    WITH unconfirmed_rows AS (
+      UPDATE security_analysis_queue
+      SET
+        queue_status = 'failed',
+        attempt_count = attempt_count + 1,
+        next_retry_at = NULL,
+        updated_at = now()
+      WHERE queue_status = 'pending'
+        AND claimed_at <= now() - interval '15 minutes'
+        AND failure_code = 'START_CALL_AMBIGUOUS'
+        AND last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+      RETURNING finding_id
+    )
+    UPDATE security_findings
+    SET
+      analysis_status = 'failed',
+      analysis_error = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
+      analysis_completed_at = now(),
+      updated_at = now()
+    WHERE id IN (SELECT finding_id FROM unconfirmed_rows)
+      AND analysis_status = 'pending'
+  `);
+
   const requeuedPending = await db.execute<{ id: string }>(sql`
     WITH requeued_rows AS (
       UPDATE security_analysis_queue
@@ -925,6 +1021,10 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
         updated_at = now()
       WHERE queue_status = 'pending'
         AND claimed_at <= now() - interval '15 minutes'
+        AND (
+          failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+          OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+        )
       RETURNING finding_id
     )
     UPDATE security_findings

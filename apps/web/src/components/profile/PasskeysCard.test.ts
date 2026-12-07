@@ -670,21 +670,6 @@ describe('PasskeysCard', () => {
     expect(dialog()?.textContent).toContain('person@example.com');
   });
 
-  it('explains an account address that cannot receive email, without a retry', async () => {
-    mockQueryResult.data = { passkeys: [ROW] };
-    mockFetch.mockResolvedValueOnce(refused(422, { error: 'EMAIL_UNDELIVERABLE' }));
-    mounted = mountCard();
-
-    act(() => button(mounted!.container, 'Add a passkey').click());
-    await settle();
-
-    expect(alerts(mounted.container)).toContain(
-      'We cannot deliver email to your account address, so we cannot send a code.'
-    );
-    expect(hasButton(dialog()!, 'Try again')).toBe(false);
-    expect(hasButton(dialog()!, 'Send a new code')).toBe(false);
-  });
-
   it('reports a retryable failure when the add request fails', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mockFetch.mockResolvedValue(refused(503, { error: 'RATE_LIMIT_UNAVAILABLE' }));

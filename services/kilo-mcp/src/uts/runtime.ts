@@ -1,12 +1,13 @@
 import {
-  createWorkerServiceTokens,
   ServiceTokenError,
+  workerServiceTokensFor,
   type MintBinding,
-  type ServiceTokens,
 } from '@kilocode/service-token-client';
 import {
   KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ENDPOINTS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsEnvironmentSchema,
@@ -15,6 +16,7 @@ import {
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
 import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
 import { createUtsTokenExchange } from './exchange';
@@ -23,14 +25,21 @@ import type { DelegationRefusal } from './delegation';
 
 export type McpUtsEnv = {
   WEB_BASE_URL: string;
-  KILO_MCP_AUTHORIZATION_SERVER?: string;
+  KILO_MCP_ORG_PENDING_INTERACTIONS?: string;
   WORKER_ENV?: string;
   UTS_FEED?: FeedReaderBinding;
   STS?: MintBinding;
 };
 
-export function usesUts(env: McpUtsEnv): boolean {
-  return env.KILO_MCP_AUTHORIZATION_SERVER === 'uts';
+export function usesOrgPendingInteractions(
+  env: Pick<McpUtsEnv, 'KILO_MCP_ORG_PENDING_INTERACTIONS' | 'WEB_BASE_URL'>
+): boolean {
+  return env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
+}
+
+/** Whether this deployment can verify a UTS credential: environment, feed and STS are bound. */
+export function utsConfigured(env: McpUtsEnv): boolean {
+  return configuration(env) !== null;
 }
 
 function configuration(env: McpUtsEnv) {
@@ -50,7 +59,6 @@ function configuration(env: McpUtsEnv) {
   };
 }
 
-const serviceTokens = new WeakMap<MintBinding, ServiceTokens>();
 const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
   const config = configuration(env);
   if (config === null) return null;
@@ -59,19 +67,16 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
     environment: config.environment,
     issuer: config.issuer,
     scopeRegistry: utsScopeEntry,
+    orgPendingInteractionsEnabled: usesOrgPendingInteractions(env),
     sources: { jwks: sources.jwks, revocation: sources.feed, bootstrap: sources.bootstrap },
     delegation: createUtsTokenExchange({
       environment: config.environment,
       async callerToken(signal) {
-        let tokens = serviceTokens.get(config.sts);
-        if (tokens === undefined) {
-          tokens = createWorkerServiceTokens(config.sts);
-          serviceTokens.set(config.sts, tokens);
-        }
         try {
-          const token = await tokens.get(
+          const token = await workerServiceTokensFor(config.sts).get(
             { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
-            waitUntil ? { waitUntil } : undefined
+            waitUntil ? { waitUntil } : undefined,
+            { signal }
           );
           signal.throwIfAborted();
           return { status: 'ok', token };
@@ -100,7 +105,11 @@ export function utsMetadata(request: Request, env: McpUtsEnv): Response {
     {
       resource: config.resource,
       authorization_servers: [config.issuer],
-      scopes_supported: [KILO_MCP_CATALOG_READ_SCOPE],
+      scopes_supported: [
+        KILO_MCP_CATALOG_READ_SCOPE,
+        KILO_MCP_CATALOG_INVOKE_SCOPE,
+        ...(usesOrgPendingInteractions(env) ? [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE] : []),
+      ],
       bearer_methods_supported: ['header'],
     },
     { headers: { 'cache-control': 'no-store' } }
@@ -114,7 +123,6 @@ export async function readUtsRequest(
 ): Promise<UtsForwardedAuth | Response | null> {
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!bearer || !isUtsBearer(bearer)) return null;
-  if (!usesUts(env)) return new Response(null, { status: 401 });
   const result = await reader.read(bearer, request, env, promise => ctx.waitUntil(promise));
   if (result.kind === 'refused') return result.response;
   return (
@@ -140,7 +148,11 @@ export function utsChallenge(request: Request, env: McpUtsEnv, response: Respons
   return new Response(response.body, { status: response.status, headers });
 }
 
-export function delegationRefusalResponse(request: Request, refusal: DelegationRefusal): Response {
+export function delegationRefusalResponse(
+  request: Request,
+  refusal: DelegationRefusal,
+  presentedScope: string = KILO_MCP_CATALOG_READ_SCOPE
+): Response {
   const headers = new Headers({ 'cache-control': 'no-store' });
   if (refusal.reason === 'unavailable') {
     headers.set('retry-after', String(refusal.retryAfterSeconds));
@@ -148,7 +160,7 @@ export function delegationRefusalResponse(request: Request, refusal: DelegationR
   }
   const refresh = refusal.reason === 'invalid_grant';
   const error = refresh ? 'invalid_token' : 'insufficient_scope';
-  const scope = refresh ? '' : `, scope="${KILO_MCP_CATALOG_READ_SCOPE}"`;
+  const scope = refresh ? '' : `, scope="${presentedScope}"`;
   headers.set(
     'www-authenticate',
     `Bearer error="${error}"${scope}, resource_metadata="${resourceMetadataUrlOf(request.url)}"`
@@ -157,16 +169,19 @@ export function delegationRefusalResponse(request: Request, refusal: DelegationR
 }
 
 export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
-  const mode = env.KILO_MCP_AUTHORIZATION_SERVER;
-  if (mode === undefined || mode === 'legacy') return null;
-  if (mode !== 'uts') return Response.json({ error: 'server_error' }, { status: 503 });
   const { pathname } = new URL(request.url);
   if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
     return utsMetadata(request, env);
   }
+  // UTS owns authorization: every legacy consent UI route, including the
+  // pairing status poll and the org picker that would otherwise reach apps/web
+  // device pairing, answers 404 rather than falling through to the legacy
+  // consent handler. `/token` stays with the provider.
   if (
+    pathname === AUTH_PATHS.authorize ||
+    pathname === AUTH_PATHS.pairingStatus ||
+    pathname === AUTH_PATHS.orgPicker ||
     pathname === '/register' ||
-    pathname === '/authorize' ||
     pathname === '/.well-known/oauth-protected-resource'
   ) {
     return new Response(null, { status: 404 });

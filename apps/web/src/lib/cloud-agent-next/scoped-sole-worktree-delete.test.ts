@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import type { User } from '@kilocode/db/schema';
 import { deleteScopedSoleWorktree } from './scoped-sole-worktree-delete';
+import { z } from 'zod';
+import { controlPersonalRuntime } from './personal-runtime-control';
 
 const mockMint = jest.fn();
 const mockSetup = jest.fn();
@@ -114,4 +116,149 @@ it('refuses a stale browser binding before minting', async () => {
     code: 'UNAUTHORIZED',
   });
   expect(mockMint).not.toHaveBeenCalled();
+});
+
+describe('personal runtime control transport', () => {
+  const operation = 'cancelQueuedMessage';
+  const target = {
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    messageId: 'msg_000000000001AbCdEfGhIjKlMn',
+  };
+  const controlScope = 'cloud-agent-next:queue.cancel';
+  const output = z.object({ dropped: z.boolean() });
+  const legacy = jest.fn(async () => ({ dropped: false }));
+  const browser = { ...ctx, scopedUtsBrowserSession: true as const };
+  let original: string | undefined;
+
+  beforeEach(() => {
+    original = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
+    legacy.mockResolvedValue({ dropped: false });
+  });
+
+  afterEach(() => {
+    if (original === undefined)
+      delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+    else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = original;
+  });
+
+  it.each([
+    ['a legacy browser session', ctx],
+    ['a device bearer', { ...ctx, credential: 'human_bearer' as const, deviceSessionId: 'device' }],
+    [
+      'a bearer without a device session',
+      {
+        ...ctx,
+        credential: 'human_bearer' as const,
+        headersList: new Headers({ authorization: 'Bearer synthetic' }),
+      },
+    ],
+  ])('keeps the previous issuer for %s while selected', async (_, caller) => {
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    await expect(
+      controlPersonalRuntime(caller, operation, target, output, legacy)
+    ).resolves.toEqual({ dropped: false });
+    expect(legacy).toHaveBeenCalledTimes(1);
+    expect(mockReadAuthority).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a selected browser whose authority is no longer current without falling back', async () => {
+    mockReadAuthority.mockResolvedValue({
+      kind: 'current',
+      authority: { family: 'nextauth', user_id: user.id },
+      credential: `${handle}.none`,
+    });
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('sends only the exact signed browser credential and target to the Worker', async () => {
+    const token = await tokenWith({
+      scope: controlScope,
+      cloud_session: target.sessionId,
+      amr: ['passkey'],
+    });
+    mockMint.mockResolvedValue({ kind: 'ok', value: token });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(String(url)).toBe('http://localhost:8794/trpc/cancelQueuedMessage');
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error', cache: 'no-store' });
+      expect(JSON.parse(String(init?.body))).toEqual(target);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization') === `Bearer ${token}`).toBe(true);
+      expect(headers.has('cookie')).toBe(false);
+      return Response.json({ result: { data: { dropped: true } } });
+    });
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).resolves.toEqual({
+      dropped: true,
+    });
+    expect(mockMint).toHaveBeenCalledWith(handle, {
+      scope: controlScope,
+      cloudSession: target.sessionId,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('does not send an issuer token derived from a legacy SSO bridge', async () => {
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: await tokenWith({
+        scope: controlScope,
+        cloud_session: target.sessionId,
+        amr: ['legacy_session', 'sso'],
+      }),
+    });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected network'));
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('preserves the scoped Worker reauthorization refusal without trying the previous issuer', async () => {
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: await tokenWith({
+        scope: 'cloud-agent-next:questions.answer',
+        cloud_session: target.sessionId,
+        amr: ['passkey'],
+      }),
+    });
+    const message = 'Runtime access expired. Your reply was not sent.';
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        {
+          error: { message, code: -32001, data: { code: 'UNAUTHORIZED', httpStatus: 401 } },
+        },
+        { status: 401 }
+      )
+    );
+    await expect(
+      controlPersonalRuntime(browser, 'answerQuestion', target, output, legacy)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('does not downgrade when the issuer is unavailable', async () => {
+    mockMint.mockResolvedValue({ kind: 'unavailable' });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected network'));
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
 });

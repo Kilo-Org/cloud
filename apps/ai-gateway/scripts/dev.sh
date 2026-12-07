@@ -69,5 +69,12 @@ export APP_URL_OVERRIDE="${APP_URL_OVERRIDE:-http://localhost:$WEB_PORT}"
 NEXTAUTH_URL="${NEXTAUTH_URL:-$(read_env_value NEXTAUTH_URL)}"
 export NEXTAUTH_URL="${NEXTAUTH_URL:-$APP_URL_OVERRIDE}"
 
+if [ "${STS_LOCAL_WORKLOAD:-}" = ai-gateway ]; then
+  decision_key_file="$(cd "$REPO_ROOT" && node --import tsx --input-type=module -e \
+    'import { localRoutingDecisionSecretFile } from "./dev/local/auth/state.ts"; process.stdout.write(localRoutingDecisionSecretFile());')"
+  export AUTO_ROUTING_DECISION_SECRET
+  AUTO_ROUTING_DECISION_SECRET="$(< "$decision_key_file")"
+fi
+
 echo "ai-gateway dev server starting on port $AI_GATEWAY_PORT"
 exec next dev -H "${NEXT_DEV_HOSTNAME:-0.0.0.0}" -p "$AI_GATEWAY_PORT" "$@"

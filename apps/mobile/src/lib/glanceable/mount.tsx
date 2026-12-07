@@ -23,11 +23,8 @@ import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import {
-  clearHomeWidgetRefresh,
-  restoreNativeHomeWidgetData,
-  syncHomeWidgetRefresh,
-} from './home-widget-refresh';
+import { restoreNativeHomeWidgetData } from './home-widget-native-response';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';
@@ -47,7 +44,7 @@ export function GlanceablePublisherMount(): null {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading: authLoading, restoreFailed } = useAuth();
+  const { hasSession, isLoading: authLoading, restoreFailed } = useAuth();
   const { userId } = useCurrentUserId();
 
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
@@ -62,7 +59,7 @@ export function GlanceablePublisherMount(): null {
   const attentionRevision = useSessionAttentionRevision();
   const attentionHydration = useSessionAttentionHydration();
 
-  const signedIn = token != null;
+  const signedIn = hasSession;
 
   // Dev-only: a released fixture hold rebuilds the publisher below, seeded from
   // the persisted fixture snapshot, so its first live write supersedes the
@@ -231,7 +228,6 @@ export function GlanceablePublisherMount(): null {
     authLoading,
     restoreFailed,
     signedIn,
-    token,
     userId,
     organizationId,
     fixtureReleases,

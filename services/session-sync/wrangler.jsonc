@@ -36,19 +36,12 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://session-sync.kiloapps.io",
     "USER_TENANT_SESSIONS": "10000",
     "USER_TENANT_BYTES": "107374182400",
     "ORGANIZATION_TENANT_SESSIONS": "200000",
     "ORGANIZATION_TENANT_BYTES": "2199023255552",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the legacy binding.
-    "SECRETS_SOURCE": "sts",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "services": [
     {
@@ -58,8 +51,9 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-sync.yaml grants NEXTAUTH_SECRET, SESSION_SYNC_SECRET and INTERNAL_API_SECRET.
-    // The Secrets Store bindings remain available for rollback.
+    // session-sync.yaml grants NEXTAUTH_SECRET and SESSION_SYNC_SECRET. The erasure route stopped
+    // reading INTERNAL_API_SECRET (#13653); its Secrets Store binding stays as a retired
+    // production binding until Layer-3 cleanup.
     {
       "binding": "STS",
       "service": "sts",
@@ -70,6 +64,14 @@
       "binding": "UTS_FEED",
       "service": "uts-feed",
       "entrypoint": "FeedReader",
+      "props": { "caller": "session-sync" },
+    },
+    // UTS consumes the one-use live tickets this Worker redeems (contract C3). The binding's
+    // caller is this Worker's deployed name; UTS lists it for the `session-sync-live` audience.
+    {
+      "binding": "UTS_TICKETS",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
       "props": { "caller": "session-sync" },
     },
   ],
@@ -109,23 +111,6 @@
     {
       "binding": "HYPERDRIVE",
       "id": "2dd5d842a72e432c96b83f8757585ddc",
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "SESSION_SYNC_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "SESSION_SYNC_SECRET_PROD",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "durable_objects": {
@@ -175,8 +160,15 @@
           "entrypoint": "FeedReader",
           "props": { "caller": "session-sync-local" },
         },
+        {
+          "binding": "UTS_TICKETS",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "session-sync-local" },
+        },
       ],
       "vars": {
+        "SESSION_SYNC_LOCAL_SECRET_BINDINGS": "true",
         "ENVIRONMENT": "development",
         "USER_TENANT_SESSIONS": "10000",
         "USER_TENANT_BYTES": "107374182400",

@@ -88,18 +88,17 @@ export function readReplicaInventory(getEnv = getEnvVariable): ReadReplicaInvent
 }
 
 /**
- * One replica's URL through the selected secret read. An unenrolled name uses the environment,
+ * One replica's URL through the runtime secret read. An unenrolled name uses the environment,
  * where an unset value means the replica is not configured. Every STS failure rejects.
  */
 export async function readReplicaUrlFromSecrets(slot: ReadReplicaSlot): Promise<string> {
-  // With STS selected but no read installed, the default seam would silently answer from the
-  // environment. Inside a request the instrumentation has installed the read, so this only
-  // fires on an ordering bug; failing closed keeps an enrolled replica URL from being taken
-  // from the environment by accident. Build-time collection installs nothing by design and
-  // has no request identity, so it keeps env.
+  // A deployed runtime installs the read before any request; the build phase installs nothing
+  // by design and has no request identity, so it keeps env. An uninstalled deployed reader
+  // would silently answer from the environment through the default seam, which only fires on
+  // an ordering bug; failing closed keeps an enrolled replica URL from being taken from the
+  // environment by accident.
   if (
-    process.env.SECRETS_SOURCE !== undefined &&
-    process.env.SECRETS_SOURCE !== 'env' &&
+    process.env.VERCEL === '1' &&
     process.env.NEXT_PHASE !== 'phase-production-build' &&
     !serverSecretReadInstalled()
   ) {

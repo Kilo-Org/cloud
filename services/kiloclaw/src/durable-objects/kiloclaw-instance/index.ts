@@ -9,6 +9,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import type { KiloClawEnv } from '../../types';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
@@ -239,6 +240,20 @@ function formatJsonLogString(value: string): string {
 }
 
 export class KiloClawInstance extends DurableObject<KiloClawEnv> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads only: loadState() hydrates in-memory fields from storage and
+    // these three return that state (plus the provider adapter's static
+    // capabilities) without writing storage or calling a provider.
+    // getStatus/getDebugState stay unmarked: they dispatch a live Fly check.
+    retryable(
+      this.prototype.getProviderMetadata,
+      this.prototype.getGmailOidcEmail,
+      this.prototype.getConfig
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
 
@@ -1314,7 +1329,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     if (this.s.channelsApplyPending) {
       try {
-        const patch = buildChannelConfigPatch(this.env, this.s.channels);
+        const patch = await buildChannelConfigPatch(this.env, this.s.channels);
         if (patch) {
           await gateway.patchOpenclawConfig(this.s, this.env, patch);
         }
@@ -1513,7 +1528,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     if (Object.keys(secretsPatch).length > 0) {
       if (includesAddition && this.s.status === 'running' && getRuntimeId(this.s)) {
         try {
-          const configPatch = buildChannelConfigPatch(this.env, this.s.channels);
+          const configPatch = await buildChannelConfigPatch(this.env, this.s.channels);
           if (configPatch) {
             await gateway.patchOpenclawConfig(this.s, this.env, configPatch);
           }
@@ -2087,7 +2102,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     const isFlyProvider = this.s.provider === 'fly';
     if (isFlyProvider) {
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
 
       // If the DO has identity but lost its machine ID, try to recover it
       // from Fly metadata before creating a duplicate machine.
@@ -2756,7 +2771,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     const destroyRctx = createReconcileContext(this.s, this.env, 'destroy');
     if (this.s.provider === 'fly') {
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
       await tryDeleteMachine(flyConfig, this.ctx, this.s, destroyRctx);
       await tryDeleteVolume(flyConfig, this.ctx, this.s, destroyRctx);
     } else {
@@ -3127,7 +3142,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   async listVolumeSnapshots(): Promise<FlyVolumeSnapshot[]> {
     await this.loadState();
     if (!this.s.flyVolumeId) return [];
-    const flyConfig = getFlyConfig(this.env, this.s);
+    const flyConfig = await getFlyConfig(this.env, this.s);
     return fly.listVolumeSnapshots(flyConfig, this.s.flyVolumeId);
   }
 
@@ -3144,7 +3159,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     volumes: (FlyVolume & { isCurrent: boolean })[];
   }> {
     await this.loadState();
-    const flyConfig = getFlyConfig(this.env, this.s);
+    const flyConfig = await getFlyConfig(this.env, this.s);
     const allVolumes = await fly.listVolumes(flyConfig);
     // Filter out destroyed/destroying volumes
     const usable = allVolumes.filter(v => v.state !== 'destroyed' && v.state !== 'destroying');
@@ -3186,7 +3201,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     }
 
     // Validate that the volume exists in this app
-    const flyConfig = getFlyConfig(this.env, this.s);
+    const flyConfig = await getFlyConfig(this.env, this.s);
     let volume: FlyVolume;
     try {
       volume = await fly.getVolume(flyConfig, newVolumeId);
@@ -3294,7 +3309,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         throw new Error('Cannot resize: no Fly volume is associated with this instance');
       }
       await fly.extendVolume(
-        getFlyConfig(this.env, this.s),
+        await getFlyConfig(this.env, this.s),
         this.s.flyVolumeId,
         targetTier.volumeSizeGb
       );
@@ -3729,7 +3744,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       throw new Error('Cannot destroy machine: instance is not in restoring state');
     }
     if (this.s.flyMachineId) {
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
       try {
         await fly.destroyMachine(flyConfig, this.s.flyMachineId, true);
         console.log(`[DO] Machine destroyed for restore: ${this.s.flyMachineId}`);
@@ -4347,7 +4362,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         this.s.adminMachineSizeOverride === null &&
         this.s.flyMachineId
       ) {
-        const flyConfig = getFlyConfig(this.env, this.s);
+        const flyConfig = await getFlyConfig(this.env, this.s);
         const machine = await fly.getMachine(flyConfig, this.s.flyMachineId);
         if (machine.config?.guest) {
           const parsedSize = parseMachineSizeFromFlyGuest(machine.config.guest);
@@ -4710,7 +4725,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         return;
       }
 
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
       const reconcileResult = await reconcileWithFly(
         flyConfig,
         this.ctx,

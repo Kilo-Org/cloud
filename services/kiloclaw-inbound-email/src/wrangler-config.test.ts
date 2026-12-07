@@ -46,13 +46,7 @@ describe('kiloclaw-inbound-email wrangler.jsonc', () => {
         props: { caller: 'kiloclaw-inbound-email' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
     expect(production.logpush).toBe(true);
   });
 });

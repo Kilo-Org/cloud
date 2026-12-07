@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
 import { resolveApiMetricsSender } from './api-metrics-sender';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import {
-  createSelectedSecretRead,
-  installSelectedSecretRead,
-} from '@kilocode/web-shared/lib/sts-secret-reader';
 import type { ApiMetricsParams } from './api-metrics.server';
 
 // The sender end to end in one process: the real switch, the real lazy STS module and the shared
@@ -42,7 +37,7 @@ const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const LOCAL = {};
 const PRODUCTION_URL = 'https://o11y.kiloapps.io';
-const LOCAL_URL = 'http://localhost:8801';
+const LOCAL_URL = 'http://localhost:8829';
 const SECRET = 'legacy-o11y-secret';
 const TOKEN = 'sts-service-token';
 
@@ -64,7 +59,6 @@ const params: ApiMetricsParams = {
 const runtimeNames = [
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
-  'SECRETS_SOURCE',
   'O11Y_KILO_GATEWAY_CLIENT_SECRET',
 ] as const;
 type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
@@ -152,10 +146,30 @@ afterEach(() => {
 describe('O11Y_API_METRICS_SENDER_AUTH', () => {
   const url = new URL(`${PRODUCTION_URL}/ingest/api-metrics`);
 
-  test.each([undefined, '', 'legacy'])('%j selects the shared secret', auth => {
+  test.each([undefined, ''])(
+    'with no endpoint and no switch (%j), is quietly unconfigured',
+    auth => {
+      expect(resolveApiMetricsSender({ auth, url: null, runtime: PRODUCTION })).toEqual({
+        kind: 'off',
+        reason: 'unconfigured',
+      });
+    }
+  );
+
+  test.each(['legacy', 'dual'])(
+    'with no endpoint but an explicit switch %j, still reports invalid_auth',
+    auth => {
+      expect(resolveApiMetricsSender({ auth, url: null, runtime: PRODUCTION })).toEqual({
+        kind: 'misconfigured',
+        reason: 'invalid_auth',
+      });
+    }
+  );
+
+  test.each([undefined, '', 'legacy'])('%j is the retired shared-secret switch', auth => {
     expect(resolveApiMetricsSender({ auth, url, runtime: PRODUCTION })).toEqual({
-      kind: 'legacy',
-      url,
+      kind: 'misconfigured',
+      reason: 'invalid_auth',
     });
   });
 
@@ -214,89 +228,6 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
       reason: 'origin_mismatch',
     });
   });
-});
-
-describe('api metrics sender, legacy', () => {
-  test.each([undefined, '', 'legacy'])(
-    'O11Y_API_METRICS_SENDER_AUTH=%j sends the shared secret in X-O11Y-ADMIN-TOKEN, exactly as before',
-    async auth => {
-      const { sender } = await loadSender({ auth });
-      sender.emitGatewayApiMetrics(params);
-      expect(await runDeferred()).toBe(1);
-
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      const init = mockFetch.mock.calls[0]?.[1];
-      expect(sentTarget()).toBe(`${PRODUCTION_URL}/ingest/api-metrics`);
-      expect(init).toEqual({
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'X-O11Y-ADMIN-TOKEN': SECRET },
-        body: JSON.stringify(params),
-        redirect: 'error',
-      });
-      expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
-      expect(mockTokenGet).not.toHaveBeenCalled();
-    }
-  );
-
-  test.each([undefined, 'env'])(
-    'stays off with an empty environment key and source %j',
-    async source => {
-      const { sender } = await loadSender({
-        secret: '',
-        runtime: { ...PRODUCTION, SECRETS_SOURCE: source },
-      });
-      installSelectedSecretRead(['O11Y_KILO_GATEWAY_CLIENT_SECRET']);
-      sender.emitGatewayApiMetrics(params);
-      sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
-      expect(mockAfter).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
-
-  test('stays off in STS mode when this project has not enrolled the metrics key', async () => {
-    const { sender } = await loadSender({
-      secret: '',
-      runtime: { ...PRODUCTION, SECRETS_SOURCE: 'sts' },
-    });
-    installSelectedSecretRead();
-    sender.emitGatewayApiMetrics(params);
-    sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
-    expect(mockAfter).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  test('sends the installed runtime key when the environment key is absent', async () => {
-    const { sender } = await loadSender({ secret: '' });
-    const read = jest.fn<Promise<string>, [string]>().mockResolvedValue(TOKEN);
-    installServerSecretRead(
-      createSelectedSecretRead({
-        source: () => 'sts',
-        names: new Set(['O11Y_KILO_GATEWAY_CLIENT_SECRET']),
-        readSts: read,
-      })
-    );
-    sender.emitGatewayApiMetrics(params);
-    await runDeferred();
-    expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET');
-    expect(sentHeaders().get('x-o11y-admin-token')).toBe(TOKEN);
-    expect(mockTokenGet).not.toHaveBeenCalled();
-  });
-
-  test.each(['blank', 'denied'])(
-    'never sends the environment key when the selection is %s',
-    async failure => {
-      const { sender } = await loadSender({});
-      const read = jest.fn(async (_name: string, _fallback: string) => {
-        if (failure === 'denied') throw new Error('private reader detail');
-        return '  ';
-      });
-      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
-      sender.emitGatewayApiMetrics(params);
-      await runDeferred();
-      expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET', '');
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
 });
 
 describe('api metrics sender, sts', () => {

@@ -8,10 +8,23 @@ import {
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
   audienceOfResource,
+  resourceOriginOf,
+  ticketMappingOfAudience,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_LIVE_PURPOSE,
+  sessionSyncLiveResourceSchema,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { UtsConfig } from '../env';
 import { requestFirstPartyClient } from '../oauth/clients';
-import { classifyFailure, failureResponse, oauthError } from '../oauth/errors';
+import {
+  classifyFailure,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import { readForm } from '../oauth/params';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import { grantError, required } from '../oauth/token-endpoint';
@@ -74,6 +87,36 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   if (ticketResource !== null && !ticketResource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
   }
+  if (
+    audience === SESSION_SYNC_LIVE_AUDIENCE &&
+    (purpose.data !== SESSION_SYNC_LIVE_PURPOSE ||
+      !sessionSyncLiveResourceSchema.safeParse(ticketResource?.data).success)
+  ) {
+    return oauthError('invalid_request', 400, 'A role-bound live socket resource is required');
+  }
+  // An audience the ticket mapping names (a Cloud Agent stream, say) is no scope audience. Only a
+  // client its `grant` entry lists mints one, the purpose must be the mapping's, the mapping's
+  // service must run in this environment, the grant must hold the entry's registered scope, and
+  // `org` names the organization the ticket opens. Any other audience takes no `org`.
+  const mapping = ticketMappingOfAudience(audience);
+  if (mapping !== null && !mapping.grant?.clients.includes(client.clientId)) {
+    return grantError('invalid_target');
+  }
+  const grantScope = mapping?.grant?.scope ?? null;
+  if (mapping !== null && mapping.purpose !== purpose.data) {
+    return oauthError('invalid_request', 400, 'purpose is not the audience ticket purpose');
+  }
+  // A missing service is this environment's state, not the grant's: the answer is not one a client
+  // reads as an ended grant (`invalid_grant`, `invalid_target`).
+  if (mapping !== null && resourceOriginOf(deps.config.environment, mapping.service) === null) {
+    return oauthError('invalid_request', 400, "the ticket's service is not in this environment");
+  }
+  const orgParam = params.one('org');
+  if (orgParam.status === 'repeated') return oauthError('invalid_request', 400, 'org repeats');
+  const org = orgParam.status === 'present' ? z.uuid().safeParse(orgParam.value) : null;
+  if (org !== null && (!org.success || grantScope === null)) {
+    return oauthError('invalid_request', 400, 'org is malformed or not accepted');
+  }
   const grantId = grantIdOfFirstPartyRefreshToken(token);
   if (grantId === null) return grantError('invalid_grant');
   const proof = await firstPartyProof(request, ticketsUrl(deps.config));
@@ -81,24 +124,37 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
 
   const ticket = randomCredential();
   try {
+    const input = {
+      environment: deps.config.environment,
+      tokenHash: await sha256(token),
+      grantId,
+      clientId: client.clientId,
+      proof,
+      ticketHash: await sha256(ticket),
+      purpose: purpose.data,
+      audience,
+      resource: ticketResource?.data ?? null,
+    };
     const result = await deps.tickets(async store =>
-      store.issue({
-        environment: deps.config.environment,
-        tokenHash: await sha256(token),
-        grantId,
-        clientId: client.clientId,
-        proof,
-        ticketHash: await sha256(ticket),
-        purpose: purpose.data,
-        audience,
-        resource: ticketResource?.data ?? null,
-      })
+      grantScope === null
+        ? store.issue(input)
+        : store.issueForScope({ ...input, scope: grantScope, orgId: org?.data ?? null })
     );
     if (result.outcome === 'dpop_replay') return replayedDpopProof();
+    if (result.outcome === 'org_denied') {
+      return oauthError('access_denied', 403, 'the organization does not allow this ticket');
+    }
     if (result.outcome !== 'issued') return grantError(result.outcome);
+    // A mapped ticket may expire before 60 seconds when its grant ends sooner. No full second
+    // remaining: the stored ticket is unusable, and a retry mints a fresh one.
+    const expiresIn =
+      grantScope === null
+        ? UTS_TICKET_LIFETIME_SECONDS
+        : Math.floor((result.expiresAt.getTime() - Date.now()) / 1000);
+    if (expiresIn < 1) return temporarilyUnavailable();
     const body: TicketResponse = {
       ticket,
-      expires_in: UTS_TICKET_LIFETIME_SECONDS,
+      expires_in: Math.min(UTS_TICKET_LIFETIME_SECONDS, expiresIn),
       purpose: purpose.data,
       audience,
     };
@@ -111,16 +167,27 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as
  * `props.caller`, with the audiences each may redeem for. A ticket opens one service, so a caller
- * redeems only tickets minted for its own audiences. Production and staging list no caller yet:
- * every redemption there is refused until a surface that takes tickets moves to UTS (phase 4) and
- * adds itself here; `test/repo` keeps every other config from binding the redeemer.
+ * redeems only tickets minted for its own audiences. Cloud Agent Next redeems its own three
+ * audiences in production and staging, and Session Sync redeems its live sockets' one-use tickets
+ * in production (staging lists no Session Sync caller); `test/repo` keeps every other config from
+ * binding the redeemer. A listed caller still redeems nothing until a producer mints one of its
+ * audiences a ticket, so listing it here changes no live behaviour.
  */
 export const TICKET_REDEEMERS: Readonly<
   Record<UtsEnvironment, Readonly<Record<string, readonly string[]>>>
 > = {
-  production: {},
-  staging: {},
-  development: { 'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'] },
+  production: {
+    'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+    'session-sync': [SESSION_SYNC_LIVE_AUDIENCE],
+  },
+  staging: {
+    'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+  },
+  development: {
+    'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'],
+    'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+    'session-sync-local': [SESSION_SYNC_LIVE_AUDIENCE],
+  },
 };
 
 /**
@@ -157,7 +224,10 @@ export async function redeemTicket(
     !parsedAudience.success ||
     !allowed.includes(parsedAudience.data) ||
     !parsedPurpose.success ||
-    !parsedResource.success
+    !parsedResource.success ||
+    (parsedAudience.data === SESSION_SYNC_LIVE_AUDIENCE &&
+      (parsedPurpose.data !== SESSION_SYNC_LIVE_PURPOSE ||
+        !sessionSyncLiveResourceSchema.safeParse(parsedResource.data).success))
   ) {
     console.error(JSON.stringify({ event: 'uts.tickets.redeem_refused', caller }));
     return { status: 'refused' };

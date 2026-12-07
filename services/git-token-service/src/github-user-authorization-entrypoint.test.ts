@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import {
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -12,6 +13,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
 import type * as InstallationLookupModule from './installation-lookup-service.js';
@@ -83,7 +85,7 @@ function createService(): GitTokenRPCEntrypoint {
     {} as ExecutionContext,
     {
       GITHUB_APP_CLIENT_ID: 'synthetic-client',
-      GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
+      STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
       GITHUB_APP_SLUG: 'kiloconnect',
       GITHUB_APP_BOT_USER_ID: '240665456',
     } as CloudflareEnv
@@ -143,7 +145,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: true,
-      githubToken: 'installation-token',
+      githubToken: 'repository-only-token',
       source: 'installation',
       gitAuthor: {
         name: 'kiloconnect[bot]',
@@ -159,7 +161,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       {
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key,
+        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
       } as unknown as CloudflareEnv
     );
     const issued = await service.issueGitHubSessionCapability({
@@ -178,7 +180,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     serviceMocks.getRepositoryOnlyToken.mockClear();
     for (const requestUrl of [
       'https://api.github.com/graphql',
-      'https://api.github.com/repos/acme/repo/issues/1',
+      'https://api.github.com/repos/acme/repo/issues',
       'https://uploads.github.com/user-attachments/assets?repository_id=101',
     ]) {
       expect(
@@ -187,6 +189,16 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
           outboundContainerId: 'allocation-1',
           requestMethod: 'POST',
           requestUrl,
+          ...(requestUrl.endsWith('/graphql')
+            ? {
+                requestContentType: 'application/json',
+                requestBody: new TextEncoder().encode(
+                  JSON.stringify({
+                    query: 'query { repository(owner: "acme", name: "repo") { id } }',
+                  })
+                ),
+              }
+            : {}),
         })
       ).toMatchObject(
         requestUrl.includes('uploads.github.com')
@@ -205,7 +217,9 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       {
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        STS: testSts({
+          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        }),
       } as unknown as CloudflareEnv
     );
     const params = {
@@ -244,7 +258,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: true,
-      githubToken: 'installation-token',
+      githubToken: 'repository-only-token',
       source: 'installation',
     });
   });
@@ -351,10 +365,14 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       expect(result).toMatchObject({
         success: true,
         source: 'installation',
-        githubToken: 'installation-token',
+        githubToken: 'repository-only-token',
         fallbackReason: reason,
       });
-      expect(serviceMocks.getTokenForRepo).toHaveBeenCalledWith('123', 'repo', 'standard');
+      expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledWith('123', 'repo', 'standard', {
+        contents: 'write',
+        pull_requests: 'write',
+      });
+      expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();
     }
   );
@@ -405,6 +423,49 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
   });
 });
 
+describe('Git broker HTTP route boundaries', () => {
+  const origin = 'https://git-token-service.example.test';
+  const secret = 'fixture-git-token-route-signing';
+  const env = { STS: testSts({ NEXTAUTH_SECRET: secret }) } as CloudflareEnv;
+
+  it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))('%s refuses non-POST requests', async path => {
+    const response = await handler.fetch(new Request(`${origin}${path}`), env);
+    expect(response.status).toBe(405);
+  });
+
+  it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))(
+    '%s refuses the broad service audience as user authority',
+    async path => {
+      const { token } = await signKiloToken({
+        userId: 'fixture-user',
+        secret,
+        audience: 'git-token-service',
+        expiresInSeconds: 300,
+      });
+      const response = await handler.fetch(
+        new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: 'other-user', organizationId: 'other-org' }),
+        }),
+        env
+      );
+      expect(response.status).toBe(401);
+    }
+  );
+
+  it.each(['/internal/gitlab/credentials/extra', '/internal/bitbucket', '/constructor'])(
+    '%s is not an HTTP broker route',
+    async path => {
+      const response = await handler.fetch(
+        new Request(`${origin}${path}`, { method: 'POST' }),
+        env
+      );
+      expect(response.status).toBe(404);
+    }
+  );
+});
+
 describe('Cloud Agent create authorization after an installation lookup miss', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -429,7 +490,9 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
       let now = 0;
       const env = {
         GITHUB_APP_ID: '1',
-        GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        STS: testSts({
+          GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        }),
         TOKEN_CACHE: {
           get: async (key: string) => {
             const entry = cache.get(key);
@@ -501,7 +564,9 @@ describe('Cloud Agent create authorization parity with capability issuance', () 
       {
         GITHUB_APP_SLUG: 'example-app',
         GITHUB_APP_BOT_USER_ID: '123',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        STS: testSts({
+          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        }),
       } as unknown as CloudflareEnv
     );
   // Session create sends these fields for an unpinned repository; the grant adds the
@@ -576,7 +641,7 @@ describe('Cloud Agent create authorization parity with capability issuance', () 
 describe('fetch disconnect endpoint', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const env = {
-    NEXTAUTH_SECRET: { get: async () => jwtSecret } as SecretsStoreSecret,
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
   const authorizationHeader = async (userId: string, audience?: string): Promise<string> => {
     const { token } = await signKiloToken({
@@ -856,7 +921,7 @@ describe('fetch disconnect endpoint', () => {
 
   it('returns a sanitized availability error when JWT secret resolution fails', async () => {
     const unavailableEnv = {
-      NEXTAUTH_SECRET: { get: async () => Promise.reject(new Error('secret store unavailable')) },
+      STS: testSts({}),
     } as unknown as CloudflareEnv;
     const response = await handler.fetch(
       new Request(
@@ -914,30 +979,6 @@ describe('fetch disconnect endpoint', () => {
       env
     );
     expect(unrelated.status).toBe(404);
-  });
-
-  it('accepts a local string JWT secret value', async () => {
-    const localEnv = { NEXTAUTH_SECRET: jwtSecret } as unknown as CloudflareEnv;
-    const response = await handler.fetch(
-      new Request(
-        'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
-        {
-          method: 'POST',
-          body: JSON.stringify(disconnectExpected),
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: await authorizationHeader('user_1'),
-          },
-        }
-      ),
-      localEnv
-    );
-
-    expect(response.status).toBe(200);
-    expect(serviceMocks.disconnectUserAuthorization).toHaveBeenCalledWith(
-      'user_1',
-      disconnectExpected
-    );
   });
 
   it('rejects a request body that attempts to select another disconnect owner', async () => {
@@ -1008,7 +1049,7 @@ describe('fetch disconnect endpoint', () => {
 describe('fetch user-access-token endpoint', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const env = {
-    NEXTAUTH_SECRET: { get: async () => jwtSecret } as SecretsStoreSecret,
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
   const tokenFor = async (userId: string, audience?: string): Promise<string> => {
     const { token } = await signKiloToken({

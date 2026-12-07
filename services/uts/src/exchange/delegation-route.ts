@@ -19,6 +19,7 @@ import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { ExchangeService } from './endpoint';
 import { type ExchangeWindows, windowRetryAfter } from './limits';
+import { renewBotRuntime, type BotRuntime } from './bot-runtime';
 
 function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
   return jsonResponse({ error: 'slow_down', limit }, 429, {
@@ -31,6 +32,8 @@ type RuntimeDelegationDeps = {
   config: UtsConfig;
   callers: ServiceTokenVerifier | undefined;
   runtime: ExchangeService['runtime'];
+  botRuntime?: BotRuntime;
+  botRenewalEnabled: boolean;
   sign: SignerAccess;
   now: () => number;
   windows: ExchangeWindows;
@@ -41,6 +44,11 @@ export async function handleRuntimeDelegation(
   operation: 'renew' | 'revoke',
   deps: RuntimeDelegationDeps
 ): Promise<Response> {
+  // Revocation can use the workspace store even when both workspace issuers are off.
+  const runtime = deps.runtime;
+  if (runtime === undefined && deps.botRuntime === undefined) {
+    return jsonResponse({ error: 'not_found' }, 404);
+  }
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -75,7 +83,6 @@ export async function handleRuntimeDelegation(
     }
     const parsed = RuntimeDelegationRequestSchema.safeParse(body);
     if (!parsed.success) return oauthError('invalid_request', 400);
-    if (deps.runtime === undefined) return temporarilyUnavailable();
     const id = parsed.data.delegation_id.toLowerCase();
     const delegationWait = windowRetryAfter(
       deps.windows.subject,
@@ -86,19 +93,36 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      await deps.runtime.store.revoke(input);
+      if (runtime !== undefined) await runtime.store.revoke(input);
+      if (deps.botRuntime !== undefined) {
+        const revoked = await deps.botRuntime.store.revoke(input);
+        if (
+          revoked === null ||
+          (revoked.entries.length !== 0 &&
+            (await deps.botRuntime.publish(revoked.entries)) !== 'published')
+        ) {
+          return temporarilyUnavailable();
+        }
+      }
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
-    const pepper = await deps.runtime.pepper(id);
+    // A lease renews under the Cloud Agent delegation pepper, so renewal needs that runtime.
+    if (runtime === undefined) return oauthError('invalid_grant', 400);
+    const pepper = await runtime.pepper(id);
     if (pepper === null) return temporarilyUnavailable();
     const now = Math.floor(deps.now() / 1000);
-    const authorized = await deps.runtime.store.renew({
+    const authorized = await runtime.store.renew({
       ...input,
       pepper,
       issuedAt: new Date(now * 1000),
       maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     });
-    if (authorized === null) return oauthError('invalid_grant', 400);
+    if (authorized === null) {
+      return !deps.botRenewalEnabled || deps.botRuntime === undefined
+        ? oauthError('invalid_grant', 400)
+        : await renewBotRuntime(deps.botRuntime, id, pepper, now);
+    }
+    if (authorized.outcome === 'pepper_unavailable') return temporarilyUnavailable();
     const claims = UtsAccessTokenClaimsSchema.parse({
       iss: deps.config.endpoints.issuer,
       aud: KILO_GATEWAY_AUDIENCE,

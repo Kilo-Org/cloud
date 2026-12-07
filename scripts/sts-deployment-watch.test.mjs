@@ -31,6 +31,7 @@ import {
   isStale,
   ledgerEntries,
   runsToCheck,
+  scheduledWatermark,
   slackPayload,
   unexpectedDeployments,
   watch,
@@ -54,6 +55,8 @@ const HEALTH_LOG_URL =
 const scheduleRow = (over = {}) => ({
   id: 41,
   run_attempt: 1,
+  event: 'schedule',
+  head_branch: 'main',
   status: 'completed',
   conclusion: 'success',
   run_started_at: '2026-11-27T11:45:00Z',
@@ -62,6 +65,9 @@ const scheduleRow = (over = {}) => ({
 const healthRow = (over = {}) => ({
   id: 51,
   run_attempt: 1,
+  event: 'schedule',
+  head_branch: 'main',
+  status: 'completed',
   conclusion: 'success',
   run_started_at: '2026-11-27T11:40:00Z',
   ...over,
@@ -139,30 +145,16 @@ test('both workflows run on main of the canonical repository with read-only perm
   const primary = healthSteps.find(step => step.name === HEALTH_NOTIFY_STEP);
   assert.equal(primary.if, "(success() || failure()) && steps.health.outputs.notify == 'true'");
   assert.equal(primary.with.payload, '${{ steps.health.outputs.payload }}');
-  const receipt = healthSteps.find(step => step.id === 'receipt');
-  assert.equal(
-    receipt.if,
-    "failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''"
+  // The script writes its own receipt on failure too, so no inline fallback may read or write one.
+  assert.deepEqual(
+    healthSteps.map(step => step.name),
+    [
+      'Checkout code',
+      'Check the last successful watch run',
+      HEALTH_NOTIFY_STEP,
+      'Notify Slack of a check that could not start',
+    ]
   );
-  assert.equal(receipt.uses, 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd');
-  assert.equal(receipt.with['github-token'], '${{ github.token }}');
-  const marker = healthSteps.find(step => step.name === HEALTH_MARKER_STEP);
-  assert.equal(
-    marker.if,
-    "(success() || failure()) && (steps.health.outputs.alreadyPaged == 'true' || steps.receipt.outputs.alreadyPaged == 'true')"
-  );
-  const fallback = healthSteps.find(step => step.name === HEALTH_FALLBACK_STEP);
-  assert.equal(fallback.if, "failure() && steps.receipt.outputs.notify == 'true'");
-  assert.equal(fallback.with.payload, '${{ steps.receipt.outputs.payload }}');
-  const undecided = healthSteps.find(step => step.name === 'Notify Slack of an undecided check');
-  assert.equal(
-    undecided.if,
-    "failure() && steps.receipt.outcome != 'skipped' && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == '' && steps.receipt.outputs.notify == '' && steps.receipt.outputs.alreadyPaged == ''"
-  );
-  assert.match(undecided.with.payload, /bot: STS deployment watch health check failed/);
-  assert.match(receipt.with.script, /sts-health-receipt/);
-  assert.match(receipt.with.script, /listJobsForWorkflowRunAttempt/);
-  assert.match(receipt.with.script, /attempt_number: 1/);
 });
 
 test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
@@ -188,7 +180,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
   }
   assert.match(
     DEPLOY_OWNER,
-    /ci-deploy-cloud`\) or `deploy-staging\.yml` \(policy `ci-deploy-cloud-staging/
+    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a production `deploy-workers\.yml` dispatch/
   );
   assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
@@ -267,21 +259,11 @@ test('a wrangler deployment inside an STS deploy job of its environment is expec
       run('.github/workflows/deploy-production.yml', [
         job('deploy-workers / Deploy services/sts', '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z'),
       ]),
-      run('.github/workflows/deploy-staging.yml', [
-        job('deploy-workers / Deploy services/sts', '2026-11-27T11:40:00Z', null),
-      ]),
     ],
     NOW
   );
   assert.deepEqual(
-    unexpectedDeployments(
-      [
-        deployment('production', '2026-11-27T11:51:00Z'),
-        deployment('staging', '2026-11-27T11:59:00Z'),
-      ],
-      spans,
-      SINCE
-    ),
+    unexpectedDeployments([deployment('production', '2026-11-27T11:51:00Z')], spans, SINCE),
     []
   );
 });
@@ -413,7 +395,7 @@ test('a deployment no STS deploy job covers, or not made by wrangler deploy, is 
   );
 });
 
-test('a manual Worker deploy of STS covers either environment', () => {
+test('a manual Worker deploy of STS covers production only', () => {
   const spans = deployJobSpans(
     [
       run('.github/workflows/deploy-workers.yml', [
@@ -423,8 +405,16 @@ test('a manual Worker deploy of STS covers either environment', () => {
     NOW
   );
   assert.deepEqual(
-    unexpectedDeployments([deployment('staging', '2026-11-27T11:51:00Z')], spans, SINCE),
+    unexpectedDeployments([deployment('production', '2026-11-27T11:51:00Z')], spans, SINCE),
     []
+  );
+  assert.deepEqual(
+    unexpectedDeployments(
+      [deployment('staging', '2026-11-27T11:51:00Z', 'staging-in-manual-span')],
+      spans,
+      SINCE
+    ).map(item => item.deployment.id),
+    ['staging-in-manual-span']
   );
 });
 
@@ -571,11 +561,15 @@ const ENV = {
   GITHUB_RUN_ID: '9',
 };
 
+const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
+
 const ledgerLine = ({ key, outcome }) =>
   `2026-11-27T11:45:00.0000000Z ${LEDGER_PREFIX}${JSON.stringify({ key, outcome })}`;
 
 function stubFetch({
   scheduleRows = [scheduleRow()],
+  schedulePages = null,
+  staleScheduleRows = [],
   attempt1 = {},
   attempts = {},
   lastRun = scheduleRow(),
@@ -590,6 +584,8 @@ function stubFetch({
   logBytes = null,
   logChunks = null,
   healthRows = [healthRow()],
+  healthPages = null,
+  staleHealthRows = [],
   healthNotify = 'skipped',
   healthFallback = 'skipped',
   healthMarker = 'skipped',
@@ -621,6 +617,9 @@ function stubFetch({
     return receipt ? `2026-11-27T11:40:10.0000000Z ${healthReceiptLine(receipt)}` : '';
   };
   const headers = entries => ({ get: name => entries[name.toLowerCase()] ?? null });
+  const filteredRuns = url => /[?&](branch|event|status)=/.test(url);
+  const pageOf = url => Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1);
+  const rowsOfPage = (pages, rows, url) => (pages ? (pages[pageOf(url) - 1] ?? []) : rows);
   const fetchImpl = async (url, init) => {
     calls.push(url);
     requests.push({ url, init });
@@ -711,13 +710,20 @@ function stubFetch({
     if (/\/actions\/runs\/\d+$/.test(url))
       return respond(200, { id: Number(url.split('/').at(-1)), run_attempt: currentAttempt });
     if (url.includes('sts-deployment-watch-health.yml/runs'))
-      return respond(200, { workflow_runs: healthRows });
-    if (url.includes('sts-deployment-watch.yml/runs') && url.includes('event=schedule'))
-      return respond(200, { workflow_runs: scheduleRows });
-    if (url.includes('sts-deployment-watch.yml/runs'))
       return respond(200, {
-        workflow_runs: successRows ?? (lastRun ? [lastRun] : []),
+        workflow_runs: filteredRuns(url)
+          ? staleHealthRows
+          : rowsOfPage(healthPages, healthRows, url),
       });
+    if (url.includes('sts-deployment-watch.yml/runs')) {
+      if (filteredRuns(url)) {
+        // The watch's own receipt read still uses the filtered listing.
+        if (/[?&]event=schedule/.test(url))
+          return respond(200, { workflow_runs: staleScheduleRows });
+        return respond(200, { workflow_runs: successRows ?? (lastRun ? [lastRun] : []) });
+      }
+      return respond(200, { workflow_runs: rowsOfPage(schedulePages, scheduleRows, url) });
+    }
     if (url.endsWith('/workflows/sts-deployment-watch.yml'))
       return respond(200, { created_at: workflowCreatedAt });
     if (url.includes('/runs?created=')) return respond(200, { workflow_runs: deployRuns });
@@ -725,6 +731,109 @@ function stubFetch({
   };
   return { fetchImpl, calls, requests, state };
 }
+
+test('the scheduled watermark reads the unfiltered history, not a frozen filtered page', async () => {
+  const stale = scheduleRow({ id: 44, run_started_at: '2026-12-02T16:21:19Z' });
+  const fresh = scheduleRow({ id: 48, run_started_at: '2026-12-02T16:45:36Z' });
+  const stub = stubFetch({
+    staleScheduleRows: [stale],
+    scheduleRows: [
+      scheduleRow({ id: 90, event: 'workflow_dispatch' }),
+      scheduleRow({ id: 91, head_branch: 'release' }),
+      fresh,
+      stale,
+    ],
+  });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-12-02T16:45:36Z',
+    rows: 1,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('sts-deployment-watch.yml/runs?per_page=100')),
+    'the unfiltered listing was not read'
+  );
+  assert.ok(
+    stub.calls.every(url => !url.includes('event=schedule') && !url.includes('branch=main')),
+    'the frozen filtered listing was read'
+  );
+});
+
+test('a full first page of unrelated runs is paged to the scheduled success', async () => {
+  const dispatch = Array.from({ length: 100 }, (_, index) =>
+    scheduleRow({
+      id: 1000 + index,
+      event: 'workflow_dispatch',
+      run_started_at: '2026-11-27T11:50:00Z',
+    })
+  );
+  const success = scheduleRow({ id: 48, run_started_at: '2026-11-27T11:45:00Z' });
+  const stub = stubFetch({
+    schedulePages: [dispatch, [success]],
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:41:00Z', 'after-baseline').deployment,
+      deployment('production', '2026-11-27T11:30:00Z', 'before-baseline').deployment,
+    ]),
+  });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-11-27T11:45:00Z',
+    rows: 1,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('page=2')),
+    'the second page was not read'
+  );
+  // The baseline from page 2 opens the window; the older deployment stays outside it.
+  const result = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(result.found, '1');
+  assert.match(result.payload, /after-baseline/);
+  assert.doesNotMatch(result.payload, /before-baseline/);
+});
+
+test('a queued run that started after a newer-created page still supplies the baseline', async () => {
+  // The listing is ordered by creation: the first page's rows were created later but started
+  // before the old floor, while the success on page 2 was created earlier and started after it.
+  const queued = Array.from({ length: 100 }, (_, index) =>
+    scheduleRow({
+      id: 3000 + index,
+      event: 'workflow_dispatch',
+      created_at: '2026-11-19T00:00:00Z',
+      run_started_at: '2026-11-19T01:00:00Z',
+    })
+  );
+  const success = scheduleRow({
+    id: 48,
+    created_at: '2026-11-18T00:00:00Z',
+    run_started_at: '2026-11-27T11:45:00Z',
+  });
+  const stub = stubFetch({ schedulePages: [queued, [success]] });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-11-27T11:45:00Z',
+    rows: 1,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('page=2')),
+    'the second page was not read'
+  );
+});
+
+test('the page bound reports unknown while a short history reports none', async () => {
+  const rows = Array.from({ length: 100 }, (_, index) =>
+    scheduleRow({ id: 2000 + index, event: 'workflow_dispatch' })
+  );
+  const truncated = stubFetch({ schedulePages: Array.from({ length: 30 }, () => rows) });
+  assert.deepEqual(await scheduledWatermark(truncated.fetchImpl, GH), {
+    exhausted: true,
+    rows: 0,
+  });
+  const result = await watch({ env: ENV, fetch: truncated.fetchImpl, now: NOW });
+  assert.equal(result.clamped, 'true');
+  // A short page of non-scheduled runs is the whole history, so it is genuinely empty.
+  const absent = stubFetch({ scheduleRows: [scheduleRow({ event: 'workflow_dispatch' })] });
+  assert.deepEqual(await scheduledWatermark(absent.fetchImpl, GH), { none: true });
+});
 
 const deploymentsOf =
   (production, staging = []) =>
@@ -1067,6 +1176,67 @@ test('watch fails, so the next run repeats its window, when it cannot check', as
   );
 });
 
+test('the health receipt chain reads the unfiltered listing, not a frozen filtered page', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    staleHealthRows: [],
+    healthRows: [healthRow({ id: 59, run_started_at: '2026-11-27T11:55:00Z' })],
+    healthRunReceipts: { 59: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+  assert.ok(
+    stub.calls.some(url => url.includes('sts-deployment-watch-health.yml/runs?per_page=100')),
+    'the unfiltered listing was not read'
+  );
+  assert.ok(
+    stub.calls.every(
+      url =>
+        !url.includes('sts-deployment-watch-health.yml/runs?status=') &&
+        !url.includes('sts-deployment-watch-health.yml/runs?branch=')
+    ),
+    'the frozen filtered listing was read'
+  );
+});
+
+test('a delivered rerun sixth by creation is read before the receipt cutoff', async () => {
+  const rows = [
+    healthRow({ id: 51, run_started_at: '2026-11-27T11:40:00Z' }),
+    healthRow({ id: 52, run_started_at: '2026-11-27T11:41:00Z' }),
+    healthRow({ id: 53, run_started_at: '2026-11-27T11:42:00Z' }),
+    healthRow({ id: 54, run_started_at: '2026-11-27T11:43:00Z' }),
+    healthRow({ id: 55, run_started_at: '2026-11-27T11:44:00Z' }),
+    healthRow({ id: 56, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }),
+  ];
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ id: 41, run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: rows,
+    healthRunReceipts: { 56: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/56/attempts/2/jobs?')));
+});
+
+test('a manual health run on main supplies its delivered receipt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: [
+      healthRow({
+        id: 60,
+        event: 'workflow_dispatch',
+        run_started_at: '2026-11-27T11:55:00Z',
+      }),
+    ],
+    healthRunReceipts: { 60: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+});
+
 test('health is quiet only with a proved page or a verified quiet receipt', async () => {
   const cases = [
     [
@@ -1293,200 +1463,19 @@ test('a newly observed scheduled success resets a failed health receipt', async 
   assert.equal((await healthFailure({ env: ENV, fetch: stub.fetchImpl })).notify, 'true');
 });
 
-test('the inline fallback script decides from stubs with the schedule lane and a bounded fetch', async () => {
-  const script = healthWorkflow.jobs.health.steps.find(step => step.id === 'receipt').with.script;
-  const rerun = scheduleRow({ id: 41, run_attempt: 2, status: 'in_progress', conclusion: null });
-  const older = scheduleRow({ id: 40, run_started_at: '2026-11-27T10:00:00Z' });
-  const receipt = { watermark: '41', outcome: 'paged', verified: true };
-  const line = `2026-11-27T11:41:00.0000000Z ${healthReceiptLine(receipt)}`;
-  const blob = bytes => ({
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    body: {
-      getReader: () => {
-        let done = false;
-        return {
-          read: async () => {
-            if (done) return { done: true };
-            done = true;
-            return { done: false, value: Buffer.from(bytes) };
-          },
-          cancel: async () => {},
-        };
-      },
-    },
-  });
-  const execute = async ({
-    attempt1Fails = false,
-    location = LOG_URL,
-    blobResponse = null,
-    healthRowsOverride = [healthRow()],
-    healthRunReceipts = {},
-    runAttempt = '1',
-  } = {}) => {
-    const outputs = {};
-    const calls = [];
-    const fetches = [];
-    let currentJob = null;
-    const github = {
-      rest: {
-        actions: {
-          listWorkflowRuns: async args => {
-            calls.push(['list', args]);
-            return {
-              data: {
-                workflow_runs:
-                  args.workflow_id === 'sts-deployment-watch.yml'
-                    ? [rerun, older]
-                    : healthRowsOverride,
-              },
-            };
-          },
-          getWorkflowRunAttempt: async args => {
-            calls.push(['attempt', args]);
-            if (attempt1Fails) throw new Error('unreadable');
-            return {
-              data: {
-                conclusion: 'success',
-                run_started_at: '2026-11-27T11:45:00Z',
-                run_attempt: args.attempt_number,
-              },
-            };
-          },
-          listJobsForWorkflowRunAttempt: async args => ({
-            data: {
-              jobs: [
-                {
-                  id: args.run_id,
-                  name: 'health',
-                  steps: [
-                    {
-                      name:
-                        args.run_id === 9 ? 'Notify Slack of a failed check' : HEALTH_NOTIFY_STEP,
-                      conclusion: 'success',
-                    },
-                  ],
-                },
-              ],
-            },
-          }),
-        },
-      },
-      request: async (route, args) => {
-        calls.push(['request', args]);
-        currentJob = args.job_id;
-        return { headers: { location } };
-      },
-    };
-    const core = { setOutput: (key, value) => (outputs[key] = value), warning: () => {} };
-    const context = {
-      repo: { owner: 'Kilo-Org', repo: 'cloud' },
-      serverUrl: 'https://github.com',
-      runId: 9,
-    };
-    const runner = new Function(
-      'github',
-      'context',
-      'core',
-      'fetch',
-      'Buffer',
-      'AbortSignal',
-      'URL',
-      'console',
-      'process',
-      `return (async () => { ${script} })();`
-    );
-    await runner(
-      github,
-      context,
-      core,
-      async (url, init) => {
-        fetches.push({ url, init });
-        const routed = healthRunReceipts[currentJob];
-        return (
-          blobResponse ??
-          blob(routed ? `2026-11-27T11:41:00.0000000Z ${healthReceiptLine(routed)}` : line)
-        );
-      },
-      Buffer,
-      AbortSignal,
-      URL,
-      { log: () => {} },
-      { env: { GITHUB_RUN_ATTEMPT: runAttempt } }
-    );
-    return { outputs, calls, fetches };
-  };
-  const ok = await execute();
-  assert.equal(ok.outputs.alreadyPaged, 'true');
-  assert.ok(ok.calls.some(([kind, args]) => kind === 'list' && args.event === 'schedule'));
-  const requestArgs = ok.calls.find(([kind]) => kind === 'request')[1];
-  assert.equal(requestArgs.request.redirect, 'manual');
-  assert.ok(requestArgs.request.signal instanceof AbortSignal);
-  assert.equal(ok.fetches[0].init.redirect, 'error');
-  assert.equal(ok.fetches[0].init.signal, requestArgs.request.signal);
-  assert.equal(ok.fetches[0].init.headers, undefined);
-  const rerunOnly = await execute({ healthRowsOverride: [], runAttempt: '2' });
-  assert.ok(
-    rerunOnly.calls.some(
-      ([kind, args]) => kind === 'attempt' && args.run_id === 9 && args.attempt_number === 1
-    )
+test('a check that cannot start pages from a static message, with no inline lookup', () => {
+  const steps = healthWorkflow.jobs.health.steps;
+  assert.ok(!steps.some(step => step.id === 'receipt'), 'the inline receipt step is back');
+  assert.ok(!steps.some(step => step.uses?.startsWith('actions/github-script')));
+  assert.doesNotMatch(JSON.stringify(steps), /steps\.receipt\b/);
+  const startup = steps.find(step => step.name === 'Notify Slack of a check that could not start');
+  assert.equal(
+    startup.if,
+    "failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''"
   );
-  assert.equal(rerunOnly.calls.find(([kind]) => kind === 'request')?.[1].job_id, 9);
-  assert.equal(rerunOnly.outputs.alreadyPaged, 'true');
-  assert.equal(rerunOnly.outputs.notify, undefined);
-  // A headerless body over the cap is cancelled and makes no decision.
-  let cancelled = false;
-  const oversized = {
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    body: {
-      getReader: () => {
-        let left = 2;
-        return {
-          read: async () => {
-            if (left === 0) return { done: true };
-            left -= 1;
-            return { done: false, value: Buffer.alloc(3 * 1024 * 1024, 0x20) };
-          },
-          cancel: async () => {
-            cancelled = true;
-          },
-        };
-      },
-    },
-  };
-  const over = await execute({ blobResponse: oversized });
-  assert.equal(cancelled, true);
-  assert.equal(over.outputs.notify, 'true');
-  // The fourth-by-creation row has the latest attempt time and an armed receipt.
-  const armedRows = [
-    healthRow({ id: 51, run_started_at: '2026-11-27T11:40:00Z' }),
-    healthRow({ id: 52, run_started_at: '2026-11-27T11:41:00Z' }),
-    healthRow({ id: 53, run_started_at: '2026-11-27T11:42:00Z' }),
-    healthRow({ id: 54, run_started_at: '2026-11-27T11:59:00Z' }),
-    healthRow({ id: 55, run_started_at: '2026-11-27T11:43:00Z' }),
-  ];
-  const quietReceipt = { watermark: '41', outcome: 'quiet', verified: true };
-  const armed = await execute({
-    healthRowsOverride: armedRows,
-    healthRunReceipts: {
-      51: quietReceipt,
-      52: quietReceipt,
-      53: quietReceipt,
-      54: { watermark: '41', outcome: 'armed', verified: false },
-      55: quietReceipt,
-    },
-  });
-  assert.equal(armed.outputs.notify, 'true');
-  // An unreadable attempt 1 is an unknown watermark: the older row is never read or used.
-  const failed = await execute({ attempt1Fails: true });
-  assert.ok(!failed.calls.some(([kind, args]) => kind === 'attempt' && args.run_id === 40));
-  assert.equal(failed.outputs.alreadyPaged, 'true');
-  const evil = await execute({ location: 'https://evil.example.com/log.txt' });
-  assert.equal(evil.fetches.length, 0);
-  assert.equal(evil.outputs.notify, 'true');
+  assert.match(startup.with.payload, /\$\{\{ github\.run_id \}\}/);
+  assert.match(startup.with.payload, /sts-deployment-watch-stale-runbook/);
+  assert.doesNotMatch(startup.with.payload, /github\.rest|listWorkflowRuns|api\.github/);
 });
 
 test('a late armed fourth-by-creation row is chosen before the quiet receipt', async () => {
@@ -1542,7 +1531,7 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
     healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true },
   });
   const broken = async (url, init) => {
-    if (url.includes('event=schedule')) throw new Error('scheduled read down');
+    if (url.includes('sts-deployment-watch.yml/runs')) throw new Error('scheduled read down');
     return stub.fetchImpl(url, init);
   };
   const failure = await healthFailure({ env: ENV, fetch: broken });

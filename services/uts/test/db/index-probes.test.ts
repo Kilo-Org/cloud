@@ -145,38 +145,6 @@ const CASES: [string, () => Promise<string>, Record<string, string>][] = [
     { org_bot_keys: 'org_bot_keys_token_hash_key' },
   ],
   [
-    'a mint or first-party refresh',
-    () => functionBody('uts.read_refresh_grant(bytea)'),
-    {
-      refresh_grants: 'refresh_grants_token_hash_key',
-      device_sessions: 'device_sessions_pkey',
-      accounts: 'accounts_pkey',
-      org_memberships: 'org_memberships_pkey',
-      org_sso_policies: 'org_sso_policies_pkey',
-    },
-  ],
-  [
-    'a third-party refresh',
-    () => functionBody('uts.read_third_party_refresh_token(bytea)'),
-    {
-      third_party_refresh_tokens: 'third_party_refresh_tokens_token_hash_key',
-      third_party_grant_families: 'third_party_grant_families_pkey',
-      third_party_consents: 'third_party_consents_pkey',
-      accounts: 'accounts_pkey',
-      third_party_clients: 'third_party_clients_pkey',
-      org_memberships: 'org_memberships_pkey',
-      org_sso_policies: 'org_sso_policies_pkey',
-    },
-  ],
-  [
-    'a replaced third-party token',
-    () => functionBody('uts.read_rotated_third_party_token(bytea)'),
-    {
-      third_party_rotated_tokens: 'third_party_rotated_tokens_pkey',
-      third_party_grant_families: 'third_party_grant_families_pkey',
-    },
-  ],
-  [
     'a web session check',
     async () => BROWSER_SESSION_READ,
     { browser_sessions: 'browser_sessions_token_hash_key' },

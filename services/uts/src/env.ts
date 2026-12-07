@@ -5,6 +5,7 @@ import {
   UtsEnvironmentSchema,
   type UtsEndpoints,
   type UtsEnvironment,
+  type WebhookRuntimeAdmissionBinding,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestEnv } from './attest/config';
@@ -47,8 +48,18 @@ const EnvVarsSchema = z
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
-    /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
-    UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
+    /**
+     * Serves the native email sign-in (code send and code settlement). Off unless `on`: the start
+     * has no abuse-control proof yet, so a deployment stays closed until one ships.
+     */
+    UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
+    /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
+    UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
+    UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
+    UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
+    /** The one app user id production's account import and read admit; the same one Web pins. */
+    UTS_ACCOUNT_IMPORT_CANARY_ID: z.string().min(1).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -60,6 +71,17 @@ const EnvVarsSchema = z
       .string()
       .transform(value => value.split(','))
       .pipe(z.array(OriginSchema).min(1).max(4)),
+    /** The Android signing-certificate origins only the native passkey sign-in accepts. */
+    WEBAUTHN_ANDROID_ORIGINS: z
+      .string()
+      .transform(value => value.split(','))
+      .pipe(
+        z
+          .array(z.string().regex(/^android:apk-key-hash:[A-Za-z0-9_-]{43}$/))
+          .min(1)
+          .max(8)
+      )
+      .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
@@ -77,10 +99,6 @@ const EnvVarsSchema = z
     vars =>
       vars.UTS_ENVIRONMENT === 'development' || vars.UTS_EXTENSION_REDIRECT_URIS === undefined,
     'only development may enroll browser extension redirects'
-  )
-  .refine(
-    vars => vars.UTS_EXTENSION_RELEASE_CLIENT !== 'on' || vars.UTS_ENVIRONMENT === 'production',
-    'only production registers the released browser extension client; staging has no separate identity and development keeps its own'
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
@@ -118,7 +136,16 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
  * the pages that run the ceremonies, the issuer origin in a deployed environment, which the
  * production app host lists as a WebAuthn related origin.
  */
-export type RelyingParty = { rpId: string; origins: readonly string[] };
+export type RelyingParty = {
+  rpId: string;
+  origins: readonly string[];
+  /**
+   * The registered Android signing-certificate origins (`android:apk-key-hash:<hash>`). Only the
+   * native passkey sign-in accepts them; browser and step-up ceremonies never do. Absent when a
+   * deployment registers none.
+   */
+  androidOrigins?: readonly string[];
+};
 
 export type UtsConfig = {
   environment: UtsEnvironment;
@@ -126,10 +153,18 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
-  extensionReleaseClient: boolean;
-  /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
-  guidedMigration?: { webOrigin: string | null };
+  /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
+  nativeEmailSignin?: true;
+  /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
+  mcpOrgPendingInteractions?: true;
+  /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
+  mobileOrgPendingInteractions?: true;
+  /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
+  accountImportBulkReceiver?: true;
+  /** Enforces the synced SSO domain policy at the account import boundary. */
+  accountImportSsoPolicy?: true;
+  /** Production's one admitted app user id; absent refuses every id there. */
+  accountImportCanaryId?: string;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -149,8 +184,6 @@ export type Env = {
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
-  /** `on` registers the released extension builds' callbacks; absent is off. */
-  UTS_EXTENSION_RELEASE_CLIENT?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -172,16 +205,11 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /** `on` admits account import and authority sync; every other value leaves them paused. */
-  UTS_AUTHORITY_SYNC_MODE?: string;
-  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
-  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
-  /** `on` lets Web prepare and resolve a durable subject authority hold. */
-  UTS_AUTHORITY_HOLD_MODE?: string;
-  UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
-  /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
-  UTS_WEB_AUTHORITY_CALLERS?: string;
-  UTS_WORK_SOURCES?: string;
+  /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
@@ -196,8 +224,6 @@ export type Env = {
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
-  UTS_GUIDED_ACCOUNT_MIGRATION?: string;
-  UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -207,6 +233,8 @@ export type Env = {
    * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the only reader.
    */
   IDENTITY_STORE?: Hyperdrive;
+  /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
+  IDENTITY_STORE_IMPORT?: Hyperdrive;
   /**
    * The identity store's PAT lookup Hyperdrive config (login `uts_pat`), bound once the
    * environment's identity store is provisioned; it serves PAT lookups only (design 5.2).
@@ -228,24 +256,6 @@ export type Env = {
    * JWKs as JSON. `kilo-web` is served only where it is set (src/bff/client-auth.ts).
    */
   KILO_WEB_CLIENT_JWKS?: string;
-  /**
-   * The public keys of the legacy bridge's subject tokens (`KiloBridgeJwksSchema`): one or two
-   * Ed25519 JWKs as JSON, never a `KILO_WEB_CLIENT_JWKS` key. The bridge serves only where both
-   * this and `LEGACY_BRIDGE_ENABLED` are set (src/bff/client-auth.ts).
-   */
-  KILO_WEB_BRIDGE_JWKS?: string;
-  /** `true` turns on the `kilo-web` legacy bridge (src/bff/token.ts); anything else keeps it off. */
-  LEGACY_BRIDGE_ENABLED?: string;
-  /**
-   * `true` offers the home-widget exchange at the token endpoint (src/home-widget/exchange.ts);
-   * absent keeps it off, and any other value keeps it off and is logged.
-   */
-  HOME_WIDGET_GRANT_ENABLED?: string;
-  /**
-   * The CI token exchange's trust policies (src/ci/policy.ts): a JSON array per environment. Absent
-   * or empty keeps the exchange off; a value that breaks a rule keeps it off and is logged.
-   */
-  CI_TOKEN_POLICIES?: string;
   /**
    * The bot-token mint's policies (src/bot-token/policy.ts): a JSON array per environment. Absent
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
@@ -271,34 +281,37 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
-function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment): string | null {
-  if (value === undefined || !OriginSchema.safeParse(value).success) return null;
-  const url = new URL(value);
-  return url.protocol === 'https:' ||
-    (environment === 'development' && url.protocol === 'http:' && url.hostname === 'localhost')
-    ? value
-    : null;
-}
-
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
-      ? {
-          guidedMigration: {
-            webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
-          },
-        }
-      : {}),
     jurisdiction: vars.DO_JURISDICTION,
-    relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
+    relyingParty: {
+      rpId: vars.WEBAUTHN_RP_ID,
+      origins: vars.WEBAUTHN_ORIGINS,
+      androidOrigins: vars.WEBAUTHN_ANDROID_ORIGINS ?? [],
+    },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
-    extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
+    ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
+    ...(vars.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on'
+      ? { mcpOrgPendingInteractions: true as const }
+      : {}),
+    ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
+      ? { mobileOrgPendingInteractions: true as const }
+      : {}),
+    ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
+      ? { accountImportBulkReceiver: true as const }
+      : {}),
+    ...(vars.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on'
+      ? { accountImportSsoPolicy: true as const }
+      : {}),
+    ...(vars.UTS_ACCOUNT_IMPORT_CANARY_ID === undefined
+      ? {}
+      : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

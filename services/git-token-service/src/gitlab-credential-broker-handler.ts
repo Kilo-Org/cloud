@@ -42,7 +42,8 @@ export function createGitLabCredentialBroker(
 ): GitLabCredentialBroker {
   const credentialService = createGitLabCredentialService(env, ctx);
   return new GitLabCredentialBroker({
-    getEncryptedCredential: (actor, selector) => credentialService.getCredential(actor, selector),
+    getEncryptedCredential: (actor, selector, workflowGrantId) =>
+      credentialService.getCredential(actor, selector, workflowGrantId),
     hasProjectCredentialCandidates: (actor, integrationId) =>
       credentialService.hasProjectCredentialCandidates(actor, integrationId),
   });
@@ -52,14 +53,26 @@ export async function handleGitLabCredentialBrokerRequest(
   env: CloudflareEnv,
   actor: GitLabCredentialActor,
   selector: GitLabCredentialBrokerRequest,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  workflowGrantId?: string,
+  options: { includeIdentity?: boolean } = {}
 ) {
-  const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(actor, selector);
+  const { includeIdentity = false } = options;
+  const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
+    actor,
+    selector,
+    workflowGrantId
+  );
   if (result.status !== 'available') return result;
   return {
     status: 'available',
     token: result.token,
     instanceUrl: result.instanceUrl,
     glabIsOAuth2: result.glabIsOAuth2,
+    // A rolling deploy: an older Web validates this body with a strict schema that has no
+    // identity fields, so they are only sent when the caller negotiates them.
+    ...(result.source.type === 'project' && includeIdentity
+      ? { credentialId: result.credentialId, credentialVersion: result.credentialVersion }
+      : {}),
   } as const;
 }

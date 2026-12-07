@@ -48,7 +48,7 @@ test('untagged email/NextAuth revocation and the existing unavailable result are
   jest.mocked(getUserFromAuth).mockResolvedValueOnce({ user, authFailedResponse: null });
   const legacy = 'next-auth.session-token=fixture';
   expect((await revoke(legacy)).status).toBe(200);
-  expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
+  expect(revokeWebSessions).toHaveBeenCalledWith(user.id, undefined, true);
   jest.mocked(getUserFromAuth).mockResolvedValueOnce({
     user: null,
     authFailedResponse: NextResponse.json(

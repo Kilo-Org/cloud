@@ -1,0 +1,1183 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Kilo sandboxes on private EC2 VMs. All egress leaves through one stack proxy from a static IP.",
+  "Metadata": {
+    "KiloProvider": "aws-ec2",
+    "KiloTemplateVersion": 1
+  },
+  "Parameters": {
+    "KiloRoleArn": {
+      "Type": "String",
+      "AllowedPattern": "arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+"
+    },
+    "ExternalId": {
+      "Type": "String",
+      "NoEcho": true,
+      "AllowedPattern": "[A-Za-z0-9_-]{32,128}"
+    },
+    "InstallationId": {
+      "Type": "String",
+      "AllowedPattern": "[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
+    },
+    "HostAmiId": {
+      "Type": "AWS::EC2::Image::Id",
+      "Description": "Approved x86-64 Kilo image with the stack proxy and the sandbox launcher."
+    },
+    "KiloOrigin": {
+      "Type": "String",
+      "Description": "Kilo origin that the stack proxy connects to.",
+      "AllowedPattern": "https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?"
+    },
+    "EgressAllocationId": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional Elastic IP allocation for egress. Leave empty to create a new address.",
+      "AllowedPattern": "(eipalloc-[a-f0-9]{8,17})?"
+    }
+  },
+  "Resources": {
+    "Vpc": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.84.0.0/16",
+        "EnableDnsSupport": false,
+        "EnableDnsHostnames": false
+      }
+    },
+    "DhcpOptions": {
+      "Type": "AWS::EC2::DHCPOptions",
+      "Properties": {
+        "DomainNameServers": ["10.84.0.10"],
+        "NtpServers": ["169.254.169.123"]
+      }
+    },
+    "DhcpOptionsAssociation": {
+      "Type": "AWS::EC2::VPCDHCPOptionsAssociation",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "DhcpOptionsId": {
+          "Ref": "DhcpOptions"
+        }
+      }
+    },
+    "InternetGateway": {
+      "Type": "AWS::EC2::InternetGateway"
+    },
+    "GatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "InternetGatewayId": {
+          "Ref": "InternetGateway"
+        }
+      }
+    },
+    "PublicSubnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "CidrBlock": "10.84.0.0/24",
+        "AvailabilityZone": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::GetAZs": ""
+            }
+          ]
+        },
+        "MapPublicIpOnLaunch": false
+      }
+    },
+    "PrivateSubnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "CidrBlock": "10.84.16.0/20",
+        "AvailabilityZone": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::GetAZs": ""
+            }
+          ]
+        },
+        "MapPublicIpOnLaunch": false
+      }
+    },
+    "PublicRoutes": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        }
+      }
+    },
+    "PrivateRoutes": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        }
+      }
+    },
+    "PublicRoutesAssociation": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "PublicSubnet"
+        },
+        "RouteTableId": {
+          "Ref": "PublicRoutes"
+        }
+      }
+    },
+    "PrivateRoutesAssociation": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "PrivateSubnet"
+        },
+        "RouteTableId": {
+          "Ref": "PrivateRoutes"
+        }
+      }
+    },
+    "InternetRoute": {
+      "Type": "AWS::EC2::Route",
+      "DependsOn": "GatewayAttachment",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "PublicRoutes"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "InternetGateway"
+        }
+      }
+    },
+    "HostSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Kilo sandbox VMs. They reach only the stack proxy. No inbound traffic.",
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "udp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "DestinationSecurityGroupId": {
+              "Ref": "ProxySecurityGroup"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "DestinationSecurityGroupId": {
+              "Ref": "ProxySecurityGroup"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "DestinationSecurityGroupId": {
+              "Ref": "ProxySecurityGroup"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "DestinationSecurityGroupId": {
+              "Ref": "ProxySecurityGroup"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 3129,
+            "ToPort": 3129,
+            "DestinationSecurityGroupId": {
+              "Ref": "ProxySecurityGroup"
+            }
+          }
+        ]
+      }
+    },
+    "ProxySecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Kilo stack proxy. Inbound only from sandboxes. Outbound HTTP, HTTPS and public DNS.",
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "IpProtocol": "udp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "CidrIp": "1.1.1.1/32"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "CidrIp": "1.1.1.1/32"
+          },
+          {
+            "IpProtocol": "udp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "CidrIp": "1.0.0.1/32"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 53,
+            "ToPort": 53,
+            "CidrIp": "1.0.0.1/32"
+          }
+        ]
+      }
+    },
+    "ProxyIngressUDP53": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "ProxySecurityGroup"
+        },
+        "IpProtocol": "udp",
+        "FromPort": 53,
+        "ToPort": 53,
+        "SourceSecurityGroupId": {
+          "Ref": "HostSecurityGroup"
+        }
+      }
+    },
+    "ProxyIngressTCP53": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "ProxySecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 53,
+        "ToPort": 53,
+        "SourceSecurityGroupId": {
+          "Ref": "HostSecurityGroup"
+        }
+      }
+    },
+    "ProxyIngressTCP80": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "ProxySecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 80,
+        "ToPort": 80,
+        "SourceSecurityGroupId": {
+          "Ref": "HostSecurityGroup"
+        }
+      }
+    },
+    "ProxyIngressTCP443": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "ProxySecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 443,
+        "ToPort": 443,
+        "SourceSecurityGroupId": {
+          "Ref": "HostSecurityGroup"
+        }
+      }
+    },
+    "ProxyIngressTCP3129": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "ProxySecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 3129,
+        "ToPort": 3129,
+        "SourceSecurityGroupId": {
+          "Ref": "HostSecurityGroup"
+        }
+      }
+    },
+    "ProxyInterface": {
+      "Type": "AWS::EC2::NetworkInterface",
+      "Properties": {
+        "Description": "Kilo stack proxy",
+        "SubnetId": {
+          "Ref": "PublicSubnet"
+        },
+        "PrivateIpAddress": "10.84.0.10",
+        "GroupSet": [
+          {
+            "Ref": "ProxySecurityGroup"
+          }
+        ],
+        "SourceDestCheck": true
+      }
+    },
+    "EgressAddress": {
+      "Type": "AWS::EC2::EIP",
+      "Condition": "CreateEgressAddress",
+      "DependsOn": "GatewayAttachment",
+      "Properties": {
+        "Domain": "vpc"
+      }
+    },
+    "EgressAssociation": {
+      "Type": "AWS::EC2::EIPAssociation",
+      "DependsOn": "GatewayAttachment",
+      "Properties": {
+        "AllocationId": {
+          "Fn::If": [
+            "CreateEgressAddress",
+            {
+              "Fn::GetAtt": ["EgressAddress", "AllocationId"]
+            },
+            {
+              "Ref": "EgressAllocationId"
+            }
+          ]
+        },
+        "NetworkInterfaceId": {
+          "Ref": "ProxyInterface"
+        }
+      }
+    },
+    "Artifacts": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Prefix": "kilo/launch/",
+              "Status": "Enabled",
+              "ExpirationInDays": 1
+            },
+            {
+              "Prefix": "kilo/stopped/",
+              "Status": "Enabled",
+              "ExpirationInDays": 1
+            }
+          ]
+        }
+      }
+    },
+    "ArtifactPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "Artifacts"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "RequireTls",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": ["Artifacts", "Arn"]
+                },
+                {
+                  "Fn::Sub": "${Artifacts.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "StackKey": {
+      "Type": "AWS::KMS::Key",
+      "Properties": {
+        "Description": "Kilo sandbox secrets and the stack proxy CA",
+        "EnableKeyRotation": true,
+        "KeyPolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AccountAdministersKeyThroughIam",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+                }
+              },
+              "Action": "kms:*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "StackKeyAlias": {
+      "Type": "AWS::KMS::Alias",
+      "Properties": {
+        "AliasName": {
+          "Fn::Sub": "alias/kilo-${InstallationId}"
+        },
+        "TargetKeyId": {
+          "Ref": "StackKey"
+        }
+      }
+    },
+    "ProxyRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "kilo-proxy-${InstallationId}"
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "StackProxy",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadLaunchDocuments",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": "${Artifacts.Arn}/kilo/launch/*"
+                  }
+                },
+                {
+                  "Sid": "RecordCleanStops",
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": {
+                    "Fn::Sub": "${Artifacts.Arn}/kilo/stopped/*"
+                  }
+                },
+                {
+                  "Sid": "KeepProxyAuthority",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetParameter", "ssm:PutParameter"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kilo/${InstallationId}/proxy-ca"
+                  }
+                },
+                {
+                  "Sid": "ReadSandboxSecrets",
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kilo/${InstallationId}/secrets/*"
+                  }
+                },
+                {
+                  "Sid": "UseStackKeyThroughSsm",
+                  "Effect": "Allow",
+                  "Action": ["kms:Decrypt", "kms:Encrypt"],
+                  "Resource": {
+                    "Fn::GetAtt": ["StackKey", "Arn"]
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ProxyProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "ProxyRole"
+          }
+        ]
+      }
+    },
+    "ProxyLaunchTemplate": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateData": {
+          "MetadataOptions": {
+            "HttpEndpoint": "enabled",
+            "HttpProtocolIpv6": "disabled",
+            "HttpPutResponseHopLimit": 1,
+            "HttpTokens": "required",
+            "InstanceMetadataTags": "disabled"
+          }
+        }
+      }
+    },
+    "ProxyInstance": {
+      "Type": "AWS::EC2::Instance",
+      "DependsOn": [
+        "EgressAssociation",
+        "InternetRoute",
+        "PublicRoutesAssociation",
+        "DhcpOptionsAssociation"
+      ],
+      "Properties": {
+        "ImageId": {
+          "Ref": "HostAmiId"
+        },
+        "InstanceType": "t3.small",
+        "LaunchTemplate": {
+          "LaunchTemplateId": {
+            "Ref": "ProxyLaunchTemplate"
+          },
+          "Version": {
+            "Fn::GetAtt": ["ProxyLaunchTemplate", "LatestVersionNumber"]
+          }
+        },
+        "IamInstanceProfile": {
+          "Ref": "ProxyProfile"
+        },
+        "NetworkInterfaces": [
+          {
+            "DeviceIndex": "0",
+            "NetworkInterfaceId": {
+              "Ref": "ProxyInterface"
+            }
+          }
+        ],
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "Encrypted": true,
+              "DeleteOnTermination": true,
+              "VolumeType": "gp3",
+              "VolumeSize": 16
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#kilo-proxy-env v1\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\n"
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "kilo-proxy-${InstallationId}"
+            }
+          }
+        ]
+      }
+    },
+    "HostLaunchTemplate": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "DependsOn": ["ArtifactPolicy", "ProxyInstance", "PrivateRoutesAssociation"],
+      "Properties": {
+        "LaunchTemplateData": {
+          "ImageId": {
+            "Ref": "HostAmiId"
+          },
+          "InstanceType": "m7i.large",
+          "MetadataOptions": {
+            "HttpEndpoint": "disabled",
+            "HttpProtocolIpv6": "disabled",
+            "HttpPutResponseHopLimit": 1,
+            "HttpTokens": "required",
+            "InstanceMetadataTags": "disabled"
+          },
+          "NetworkInterfaces": [
+            {
+              "DeviceIndex": 0,
+              "AssociatePublicIpAddress": false,
+              "DeleteOnTermination": true,
+              "SubnetId": {
+                "Ref": "PrivateSubnet"
+              },
+              "Groups": [
+                {
+                  "Ref": "HostSecurityGroup"
+                }
+              ]
+            }
+          ],
+          "BlockDeviceMappings": [
+            {
+              "DeviceName": "/dev/xvda",
+              "Ebs": {
+                "Encrypted": true,
+                "DeleteOnTermination": true,
+                "VolumeType": "gp3",
+                "VolumeSize": 32,
+                "VolumeInitializationRate": 300
+              }
+            }
+          ],
+          "InstanceInitiatedShutdownBehavior": "stop"
+        }
+      }
+    },
+    "ControllerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "kilo-controller-${InstallationId}"
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "KiloRoleArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:ExternalId": {
+                    "Ref": "ExternalId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ManageSandboxResources",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ObserveRegion",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeVolumes",
+                    "ec2:DescribeSnapshots",
+                    "ec2:DescribeImages",
+                    "ec2:DescribeAddresses",
+                    "ec2:DescribeLaunchTemplateVersions"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": {
+                        "Ref": "AWS::Region"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "ReadOwnStack",
+                  "Effect": "Allow",
+                  "Action": "cloudformation:DescribeStacks",
+                  "Resource": {
+                    "Ref": "AWS::StackId"
+                  }
+                },
+                {
+                  "Sid": "UseOwnLaunchTemplate",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${HostLaunchTemplate}"
+                  }
+                },
+                {
+                  "Sid": "UsePinnedLaunchResources",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${HostAmiId}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PrivateSubnet}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${HostSecurityGroup}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                    }
+                  ],
+                  "Condition": {
+                    "ArnEquals": {
+                      "ec2:LaunchTemplate": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${HostLaunchTemplate}"
+                      }
+                    },
+                    "Bool": {
+                      "ec2:IsLaunchTemplateResource": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "UseOwnEnvironmentImages",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  },
+                  "Condition": {
+                    "ArnEquals": {
+                      "ec2:LaunchTemplate": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${HostLaunchTemplate}"
+                      }
+                    },
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    },
+                    "Null": {
+                      "aws:ResourceTag/KiloSnapshotCapture": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "UseOwnEnvironmentSnapshots",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                  },
+                  "Condition": {
+                    "ArnEquals": {
+                      "ec2:LaunchTemplate": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${HostLaunchTemplate}"
+                      }
+                    },
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    },
+                    "Null": {
+                      "aws:ResourceTag/KiloSnapshotCapture": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateSandboxInstance",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "ArnEquals": {
+                      "ec2:LaunchTemplate": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${HostLaunchTemplate}"
+                      }
+                    },
+                    "StringEquals": {
+                      "aws:RequestTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      },
+                      "ec2:InstanceType": ["m7i.large", "c7i.large", "c7i.xlarge", "m7i.xlarge"],
+                      "ec2:MetadataHttpTokens": "required"
+                    },
+                    "Null": {
+                      "aws:RequestTag/KiloSandboxGeneration": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateSandboxVolumes",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                  },
+                  "Condition": {
+                    "ArnEquals": {
+                      "ec2:LaunchTemplate": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${HostLaunchTemplate}"
+                      }
+                    },
+                    "StringEquals": {
+                      "aws:RequestTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      },
+                      "ec2:VolumeType": "gp3"
+                    },
+                    "Bool": {
+                      "ec2:Encrypted": "true"
+                    },
+                    "Null": {
+                      "aws:RequestTag/KiloSandboxGeneration": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "TagInstancesAndVolumesOnCreate",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:CreateAction": "RunInstances",
+                      "aws:RequestTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    },
+                    "ForAllValues:StringEquals": {
+                      "aws:TagKeys": ["KiloInstallation", "KiloSandboxGeneration"]
+                    }
+                  }
+                },
+                {
+                  "Sid": "ManageOwnedInstances",
+                  "Effect": "Allow",
+                  "Action": ["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "DeleteOwnedDetachedVolumes",
+                  "Effect": "Allow",
+                  "Action": "ec2:DeleteVolume",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    },
+                    "Null": {
+                      "aws:ResourceTag/KiloSandboxGeneration": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CaptureOwnedInstances",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateImage",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateTaggedImages",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateImage",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    },
+                    "Null": {
+                      "aws:RequestTag/KiloSandboxGeneration": "false",
+                      "aws:RequestTag/KiloSnapshotCapture": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "TagImagesOnCreate",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:CreateAction": "CreateImage",
+                      "aws:RequestTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    },
+                    "ForAllValues:StringEquals": {
+                      "aws:TagKeys": [
+                        "KiloInstallation",
+                        "KiloSandboxGeneration",
+                        "KiloSnapshotCapture"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "DeregisterOwnedImages",
+                  "Effect": "Allow",
+                  "Action": "ec2:DeregisterImage",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "DeleteOwnedSnapshots",
+                  "Effect": "Allow",
+                  "Action": "ec2:DeleteSnapshot",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/KiloInstallation": {
+                        "Ref": "InstallationId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "CheckForMissingLaunchDocuments",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::GetAtt": ["Artifacts", "Arn"]
+                  }
+                },
+                {
+                  "Sid": "ManageLaunchDocuments",
+                  "Effect": "Allow",
+                  "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                  "Resource": {
+                    "Fn::Sub": "${Artifacts.Arn}/kilo/launch/*"
+                  }
+                },
+                {
+                  "Sid": "ReconcileCleanStops",
+                  "Effect": "Allow",
+                  "Action": ["s3:GetObject", "s3:DeleteObject"],
+                  "Resource": {
+                    "Fn::Sub": "${Artifacts.Arn}/kilo/stopped/*"
+                  }
+                },
+                {
+                  "Sid": "WriteSandboxSecrets",
+                  "Effect": "Allow",
+                  "Action": ["ssm:PutParameter", "ssm:DeleteParameter"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kilo/${InstallationId}/secrets/*"
+                  }
+                },
+                {
+                  "Sid": "EncryptSandboxSecrets",
+                  "Effect": "Allow",
+                  "Action": ["kms:Encrypt", "kms:GenerateDataKey"],
+                  "Resource": {
+                    "Fn::GetAtt": ["StackKey", "Arn"]
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "Provider": {
+      "Value": "aws-ec2"
+    },
+    "TemplateVersion": {
+      "Value": "1"
+    },
+    "SandboxTierSupport": {
+      "Description": "Sandbox instance size tiers this stack's launch permissions allow.",
+      "Value": "1"
+    },
+    "InstallationId": {
+      "Value": {
+        "Ref": "InstallationId"
+      }
+    },
+    "ControllerRoleArn": {
+      "Value": {
+        "Fn::GetAtt": ["ControllerRole", "Arn"]
+      }
+    },
+    "ArtifactBucket": {
+      "Value": {
+        "Ref": "Artifacts"
+      }
+    },
+    "PrivateSubnetId": {
+      "Value": {
+        "Ref": "PrivateSubnet"
+      }
+    },
+    "HostSecurityGroupId": {
+      "Value": {
+        "Ref": "HostSecurityGroup"
+      }
+    },
+    "HostAmiId": {
+      "Value": {
+        "Ref": "HostAmiId"
+      }
+    },
+    "LaunchTemplateId": {
+      "Value": {
+        "Ref": "HostLaunchTemplate"
+      }
+    },
+    "LaunchTemplateVersion": {
+      "Value": {
+        "Fn::GetAtt": ["HostLaunchTemplate", "LatestVersionNumber"]
+      }
+    },
+    "EgressAllocationId": {
+      "Value": {
+        "Fn::If": [
+          "CreateEgressAddress",
+          {
+            "Fn::GetAtt": ["EgressAddress", "AllocationId"]
+          },
+          {
+            "Ref": "EgressAllocationId"
+          }
+        ]
+      }
+    },
+    "ProxyAddress": {
+      "Value": "10.84.0.10"
+    },
+    "ProxyInstanceId": {
+      "Value": {
+        "Ref": "ProxyInstance"
+      }
+    },
+    "KmsKeyArn": {
+      "Value": {
+        "Fn::GetAtt": ["StackKey", "Arn"]
+      }
+    }
+  },
+  "Conditions": {
+    "CreateEgressAddress": {
+      "Fn::Equals": [
+        {
+          "Ref": "EgressAllocationId"
+        },
+        ""
+      ]
+    }
+  }
+}

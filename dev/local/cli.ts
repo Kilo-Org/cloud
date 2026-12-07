@@ -2,6 +2,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { localGitEnvelopeVars } from './auth/state';
 import {
   applyPortOffset,
   candidatePortOffsets,
@@ -20,8 +21,6 @@ import {
   writePersistedPortOffset,
   resolveSessionNextAuthUrl,
   resolveDeletionMockSessionEnv,
-  resolveFakeLlmSessionEnv,
-  resolveE2eInternalSecretSessionEnv,
   services,
 } from './services';
 import { acquireProcessLock, withProcessLockAsync } from './process-lock';
@@ -458,9 +457,8 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   }
 
   const envLocalPath = path.join(repoRoot, '.env.local');
-  const envLocalExists = fs.existsSync(envLocalPath);
-  if (!envLocalExists) {
-    console.warn('⚠ .env.local not found — worker secrets will use defaults.');
+  if (!fs.existsSync(envLocalPath)) {
+    throw new Error('.env.local not found. Run pnpm dev:setup-env.');
   }
 
   // Always start core (always-on) groups; additional targets are merged in
@@ -475,6 +473,22 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     }
     for (const [name, missing] of exclusion.dependents) {
       console.warn(`⚠ ${name} runs without ${missing.join(', ')}; calls to them will fail.`);
+    }
+  }
+
+  const skipStripe = process.env.SKIP_STRIPE_API ?? readEnvValue(envLocalPath, 'SKIP_STRIPE_API');
+  const stripeKey =
+    process.env.STRIPE_SECRET_KEY ?? readEnvValue(envLocalPath, 'STRIPE_SECRET_KEY');
+  if (skipStripe === 'true' || !stripeKey) {
+    serviceNames = serviceNames.filter(name => name !== 'stripe');
+  }
+  if (serviceNames.includes('stripe')) {
+    try {
+      execSync('stripe --version', { stdio: 'ignore' });
+    } catch {
+      console.warn('⚠ stripe CLI not found on PATH — skipping Stripe webhook forwarder.');
+      console.warn('  Install it with: brew install stripe/stripe-cli/stripe');
+      serviceNames = serviceNames.filter(name => name !== 'stripe');
     }
   }
 
@@ -648,16 +662,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     }
   }
 
-  if (serviceNames.includes('stripe')) {
-    try {
-      execSync('stripe --version', { stdio: 'ignore' });
-    } catch {
-      console.warn('⚠ stripe CLI not found on PATH — skipping Stripe webhook forwarder.');
-      console.warn('  Install it with: brew install stripe/stripe-cli/stripe');
-      serviceNames = serviceNames.filter(name => name !== 'stripe');
-    }
-  }
-
   // Grafana boots fine without the token; only dashboard queries fail. Treat
   // this as advisory so devs poking around the repo don't get blocked. Check
   // .env.local in addition to the shell so the warning doesn't fire when the
@@ -665,7 +669,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   // compose secrets env file built from .env.local).
   if (serviceNames.includes('grafana')) {
     const tokenFromShell = process.env.CF_AE_TOKEN;
-    const tokenFromFile = envLocalExists ? readEnvValue(envLocalPath, 'CF_AE_TOKEN') : undefined;
+    const tokenFromFile = readEnvValue(envLocalPath, 'CF_AE_TOKEN');
     if (!tokenFromShell && !tokenFromFile) {
       console.warn('⚠ CF_AE_TOKEN not set — Grafana will boot but AE queries will fail.');
       console.warn('  Create a CF user API token with "All accounts → Account Analytics: Read",');
@@ -702,6 +706,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     PATH: sessionPath,
     WRANGLER_REGISTRY_PATH: wranglerRegistryPath,
   };
+  if (serviceNames.includes('nextjs')) Object.assign(sessionEnv, localGitEnvelopeVars(true));
   for (const key of ['PNPM_HOME', 'COREPACK_HOME', 'npm_execpath']) {
     const value = process.env[key];
     if (value !== undefined && value !== '') {
@@ -744,10 +749,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     mockPort: getService('deletion-mock').port,
   });
   if (deletionMockEnv) Object.assign(sessionEnv, deletionMockEnv);
-  const fakeLlmEnv = resolveFakeLlmSessionEnv({ serviceNames });
-  if (fakeLlmEnv) Object.assign(sessionEnv, fakeLlmEnv);
-  const e2eInternalSecretEnv = resolveE2eInternalSecretSessionEnv({ serviceNames });
-  if (e2eInternalSecretEnv) Object.assign(sessionEnv, e2eInternalSecretEnv);
   createSession(sessionName, sessionEnv);
 
   const SIDEBAR_WIDTH = 40;
@@ -763,9 +764,18 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     'fake-llm-worker',
   ]);
   const captureServices = serviceNames.filter(n => captureServiceSet.has(n));
-  const otherServices = serviceNames.filter(n => !captureServiceSet.has(n));
+  const authServices = serviceNames.filter(name => getService(name).group === 'local-auth');
+  const otherServices = serviceNames.filter(
+    n => !captureServiceSet.has(n) && !authServices.includes(n)
+  );
   const startedServices: string[] = [];
   let kiloclawTunnelCaptured = true;
+
+  for (const name of authServices) {
+    startServiceInTmux(sessionName, name, sessionEnv, serviceNames);
+    startedServices.push(name);
+    await waitForPort(getService(name).port, name, CAPTURE_TIMEOUT_MS);
+  }
 
   if (captureServices.length > 0) {
     const oldValues = new Map<string, string | undefined>();

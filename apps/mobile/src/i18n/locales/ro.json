@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "Bine ai venit",
-    "retrySignIn": "Reîncearcă autentificarea",
     "logo": "Sigla Kilo",
-    "continuingSignIn": "Se continuă autentificarea.",
-    "signInCode": "Codul tău de autentificare:",
-    "signInCodeAccessibility": "Cod de autentificare: {{code}}",
     "openSignInPageInBrowser": "Deschide pagina de autentificare în browser",
-    "copySignInLink": "Copiază linkul de autentificare",
-    "cancelSignIn": "Anulează autentificarea",
-    "startingSignIn": "Se începe autentificarea…",
     "organizationUsesSso": "Organizația ta folosește autentificare unică.",
     "continueWithSso": "Continuă cu SSO",
     "useDifferentEmail": "Folosește o altă adresă de e-mail",
@@ -264,7 +257,6 @@
     "signInCodeExpired": "Codul tău de autentificare a expirat. Încearcă din nou.",
     "accessDenied": "Accesul a fost refuzat.",
     "codeSent": "Cod trimis",
-    "accountCreated": "Cont creat. Bine ai venit la Kilo.",
     "pleaseEnterEmail": "Introdu adresa ta de e-mail.",
     "signInCodeField": "Cod de autentificare",
     "or": "sau"
@@ -2060,7 +2052,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalează aplicația Kilo pentru GitHub ca să sincronizezi automat alertele Dependabot și să gestionezi constatările de securitate din depozitele tale.",
-      "connectOwnerOnly": "Roagă un proprietar sau un administrator al organizației să conecteze {{platform}}.",
       "connectTitle": "Conectează GitHub pentru a începe",
       "couldNotLoad": "Nu s-a putut încărca agentul de securitate.",
       "installApp": "Instalează aplicația GitHub",
@@ -3970,12 +3961,8 @@
     "admissionRequired": "Dispozitivul tău nu poate fi verificat. Folosește „$t(login.moreSignInOptions)” pentru a te autentifica pe alt dispozitiv sau în browser.",
     "default": "A apărut o eroare. Încearcă din nou.",
     "retryableAdmission": "Nu s-a putut verifica acest dispozitiv. Încearcă din nou.",
-    "startSignInFailed": "Nu s-a putut începe autentificarea. Încearcă din nou.",
     "couldNotOpenBrowser": "Nu s-a putut deschide browserul. Încearcă din nou.",
     "signInTimedOut": "Timpul alocat autentificării a expirat. Încearcă din nou.",
-    "networkError": "Eroare de rețea. Încearcă din nou.",
-    "accessDeniedByUser": "Utilizatorul a refuzat accesul.",
-    "codeExpired": "Codul a expirat.",
     "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou."
   },
   "models": {
@@ -5267,7 +5254,6 @@
     "inputDescription": "Scanează fiecare intrare cu Enkrypt AI, inclusiv rezultatele instrumentelor. Când Enkrypt nu este disponibil, cererile sunt trimise nescanate, în loc să fie respinse.",
     "outputTitle": "Bariere de protecție pentru ieșire",
     "outputDescription": "Scanează răspunsurile cu Enkrypt AI înainte ca membrii să le primească. Dezactivat dacă nu îl activați.",
-    "outputUnavailable": "Kilo nu a activat scanarea ieșirii pentru această organizație, așa că răspunsurile nu sunt verificate și nu este nimic de setat aici. Contactează {{supportEmail}} pentru a solicita acest lucru.",
     "detectorsHint": "Blochează respinge o cerere semnalată. Doar jurnalizarea o consemnează fără a întârzia cererea.",
     "detectorsHintOutput": "Blochează face ca un răspuns semnalat să eșueze. Doar jurnalizarea îl consemnează fără a întârzia răspunsul.",
     "choiceLog": "Doar jurnalizare",

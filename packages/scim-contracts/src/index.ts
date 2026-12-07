@@ -47,8 +47,8 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
   /**
    * `data.domains[].domain` — the domains the organization has captured in
    * WorkOS, which our administrators gate on intake. The first one that is not
-   * already claimed by another organization becomes the organization's
-   * `sso_domain`, which is what authorizes taking over an existing account on
+   * already claimed by another organization becomes one of the organization's
+   * SSO domains, which is what authorizes taking over an existing account on
    * that domain.
    *
    * Optional, and an empty list is normal: a directory can exist before a
@@ -150,6 +150,25 @@ export type DirectorySyncConflictCode =
    */
   | 'sub_organization_not_found'
   /**
+   * Group upsert or administrative bind: another live organization already
+   * holds the directory group binding. Terminal — the unique index allows one,
+   * so retrying the same event cannot succeed without an operator.
+   */
+  | 'directory_group_already_bound'
+  /**
+   * Directory activation: more than one unbound organization claims a
+   * DNS-verified domain of the WorkOS organization. Terminal — creating a root
+   * would duplicate one of them, and only an operator can decide which belongs
+   * to the directory.
+   */
+  | 'directory_organization_ambiguous'
+  /**
+   * Group upsert or administrative bind: the sub-organization is already bound
+   * to a different directory. Terminal — moving it would put one tenant's
+   * members under another tenant's root, so an operator must unbind first.
+   */
+  | 'sub_organization_bound_to_other_directory'
+  /**
    * Membership add: no Kilo account is bound to the directory user. Retryable
    * — the user's create event may still be behind the cursor.
    */
@@ -177,7 +196,10 @@ export type DirectorySyncConflictCode =
    * account already holds. Terminal — resolving it means changing one of the
    * two accounts, which directory sync will not do on its own.
    */
-  | 'address_held_by_another_account';
+  | 'address_held_by_another_account'
+  | 'held_organization_rebind_unsupported'
+  | 'held_membership_removal_limit_exceeded'
+  | 'held_mailbox_requires_captured_domain';
 
 /**
  * Codes no arrival order and no amount of waiting repairs: a structural
@@ -195,11 +217,17 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   directory_not_found: false,
   sub_organization_cannot_nest: true,
   sub_organization_not_found: false,
+  directory_group_already_bound: true,
+  directory_organization_ambiguous: true,
+  sub_organization_bound_to_other_directory: true,
   user_not_found: false,
   user_provisioning_failed: false,
   domain_not_captured: true,
   account_bound_to_other_directory_user: true,
   address_held_by_another_account: true,
+  held_organization_rebind_unsupported: true,
+  held_membership_removal_limit_exceeded: true,
+  held_mailbox_requires_captured_domain: true,
 };
 
 /**
@@ -326,7 +354,11 @@ export type DirectoryMembershipRevokeAllResult = z.infer<
 /** Soft delete: `deleted_at` is stamped, nothing is removed. */
 export const DirectorySyncDeleteResultSchema = z.object({
   id: z.string(),
-  /** False when no live row matched, which is the idempotent repeat case. */
+  /**
+   * False when no live row matched, which is the idempotent repeat case. True
+   * also when a customer-owned organization was matched and only its directory
+   * bindings were released.
+   */
   deleted: z.boolean(),
 });
 

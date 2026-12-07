@@ -190,7 +190,7 @@ describe('POST /api/fim/completions', () => {
     jest.replaceProperty(process, 'env', { ...process.env, MISTRAL_API_KEY: 'system-mistral-key' });
     globalThis.fetch = mockedFetch;
     mockedLogMicrodollarUsage.mockResolvedValue(null);
-    jest.mocked(isFreeModel).mockReturnValue(false);
+    jest.mocked(isFreeModel).mockResolvedValue(false);
     mockedDecide.mockResolvedValue(null);
     mockedReleaseDecideLease.mockResolvedValue(undefined);
     mockedResolveOrganizationMemberModelDecision.mockResolvedValue({
@@ -329,8 +329,8 @@ describe('POST /api/fim/completions', () => {
         }
         const response = await pending;
 
-        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(600_000);
-        expect(AbortSignal.timeout).toHaveBeenCalledWith(600_000);
+        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(1_600_000);
+        expect(AbortSignal.timeout).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(status);
         await expect(response.json()).resolves.toMatchObject({
           error_type: errorType,

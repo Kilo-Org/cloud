@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 
-const extensionPath = resolvePath(import.meta.dirname, '../.output/chrome-mv3');
+const extensionPath = resolvePath(import.meta.dirname, '../.output-e2e/chrome-mv3-e2e');
 
 const startFixtureServer = async (): Promise<{ close: () => Promise<void>; url: string }> => {
   const server = createServer((_request, response) => {

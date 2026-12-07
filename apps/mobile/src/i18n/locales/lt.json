@@ -228,15 +228,8 @@
   },
   "login": {
     "welcome": "Sveiki atvykę",
-    "retrySignIn": "Bandyti prisijungti dar kartą",
     "logo": "Kilo logotipas",
-    "continuingSignIn": "Tęsiamas prisijungimas.",
-    "signInCode": "Jūsų prisijungimo kodas:",
-    "signInCodeAccessibility": "Prisijungimo kodas: {{code}}",
     "openSignInPageInBrowser": "Atidaryti prisijungimo puslapį naršyklėje",
-    "copySignInLink": "Kopijuoti prisijungimo nuorodą",
-    "cancelSignIn": "Atšaukti prisijungimą",
-    "startingSignIn": "Pradedamas prisijungimas…",
     "organizationUsesSso": "Jūsų organizacija naudoja bendrąjį prisijungimą.",
     "continueWithSso": "Tęsti naudojant SSO",
     "useDifferentEmail": "Naudoti kitą el. pašto adresą",
@@ -265,7 +258,6 @@
     "signInCodeExpired": "Jūsų prisijungimo kodas nebegalioja. Bandykite dar kartą.",
     "accessDenied": "Prieiga uždrausta.",
     "codeSent": "Kodas išsiųstas",
-    "accountCreated": "Paskyra sukurta. Sveiki atvykę į Kilo.",
     "pleaseEnterEmail": "Įveskite savo el. pašto adresą.",
     "signInCodeField": "Prisijungimo kodas",
     "or": "arba"
@@ -2104,7 +2096,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Įdiek Kilo GitHub programėlę, kad automatiškai sinchronizuotum Dependabot įspėjimus ir tvarkytum saugos radinius visose savo saugyklose.",
-      "connectOwnerOnly": "Paprašyk organizacijos savininko ar administratoriaus prijungti {{platform}}.",
       "connectTitle": "Prijunk GitHub ir pradėk",
       "couldNotLoad": "Nepavyko įkelti saugos agento",
       "installApp": "Įdiegti GitHub programėlę",
@@ -4040,12 +4031,8 @@
     "admissionRequired": "Nepavyksta patikrinti tavo įrenginio. Pasirink „$t(login.moreSignInOptions)“, kad prisijungtum kitame įrenginyje arba svetainėje.",
     "default": "Įvyko klaida. Bandyk dar kartą.",
     "retryableAdmission": "Nepavyko patikrinti šio įrenginio. Bandyk dar kartą.",
-    "startSignInFailed": "Nepavyko pradėti prisijungimo. Bandyk dar kartą.",
     "couldNotOpenBrowser": "Nepavyko atidaryti naršyklės. Bandyk dar kartą.",
     "signInTimedOut": "Prisijungimui skirtas laikas baigėsi. Bandyk dar kartą.",
-    "networkError": "Tinklo klaida. Bandyk dar kartą.",
-    "accessDeniedByUser": "Naudotojas nesuteikė prieigos",
-    "codeExpired": "Kodo galiojimas baigėsi",
     "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą."
   },
   "models": {
@@ -5361,7 +5348,6 @@
     "inputDescription": "Kiekviena įvestis nuskaitoma naudojant Enkrypt AI, įskaitant įrankių rezultatus. Kai Enkrypt nepasiekiamas, užklausos siunčiamos nenuskaitytos, užuot buvusios atmestos.",
     "outputTitle": "Išvesties apsaugos priemonės",
     "outputDescription": "Atsakymai nuskaitomi naudojant Enkrypt AI, kol nariai jų negauna. Išjungta, nebent įjungsite.",
-    "outputUnavailable": "„Kilo“ šiai organizacijai neįjungė išvesties nuskaitymo, todėl atsakymai netikrinami ir čia nėra ko nustatyti. Kad to paprašytumėte, susisiekite su {{supportEmail}}.",
     "detectorsHint": "Parinktis „Blokuoti“ atmeta pažymėtą užklausą. Parinktis „Tik registruoti“ ją įrašo nevilkdama užklausos.",
     "detectorsHintOutput": "Parinktis „Blokuoti“ blokuoja pažymėtą atsakymą. Parinktis „Tik registruoti“ jį įrašo nevilkdama atsakymo.",
     "choiceLog": "Tik registruoti",

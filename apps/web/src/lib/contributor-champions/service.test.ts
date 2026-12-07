@@ -18,6 +18,8 @@ const mockedGrantCredit = jest.fn() as jest.MockedFunction<typeof grantCreditFor
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
+  STS_URL: '',
+  isConfirmedProductionRuntime: () => false,
 }));
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({

@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test-only config for @cloudflare/vitest-pool-workers. It has no STS service binding, so the
+  // Test-only config for @cloudflare/vitest-plugin. It has no STS service binding, so the
   // Worker reads its two secrets from AUDIT_RELAY_LOCAL_SECRETS, the same seam `wrangler dev
   // --env local` uses.
   "name": "audit-relay-test",

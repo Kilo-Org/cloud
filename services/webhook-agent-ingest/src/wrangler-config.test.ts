@@ -9,17 +9,16 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 const STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 
 describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
-  it('runs production as `production`, with STS and every binding but no source setting', () => {
+  it('runs production with STS and no Secrets Store bindings', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('cloudflare-webhook-agent-ingest');
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
-      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
       KILOCLAW_API_URL: 'https://claw.kilosessions.ai',
@@ -35,15 +34,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
         props: { caller: 'cloudflare-webhook-agent-ingest' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      { binding: 'INTERNAL_API_SECRET', store_id: STORE, secret_name: 'INTERNAL_API_SECRET_PROD' },
-      {
-        binding: 'CALLBACK_TOKEN_SECRET',
-        store_id: STORE,
-        secret_name: 'CALLBACK_TOKEN_SECRET_PROD',
-      },
-      { binding: 'NEXTAUTH_SECRET', store_id: STORE, secret_name: 'NEXTAUTH_SECRET_PROD' },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
   it('runs env.dev as `development`, without the STS binding', () => {

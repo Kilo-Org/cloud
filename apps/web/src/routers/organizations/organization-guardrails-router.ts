@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_OUTPUT_DETECTOR_IDS,
@@ -23,10 +24,6 @@ import {
   readStoredEnkryptDetectors,
   readStoredEnkryptOutputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
@@ -56,9 +53,8 @@ const OrganizationGuardrailsConfigSchema = z.object({
 });
 
 /**
- * Saves cap policies at fewer rules than saved settings may hold. Omitting `output` preserves
- * output guardrails when their configuration UI is unavailable, and omitting `group_id` preserves
- * the saved group for clients from before it could be chosen.
+ * Saves cap policies at fewer rules than saved settings may hold. Omitting `output` or `group_id`
+ * preserves the saved value, for clients from before output guardrails or groups could be chosen.
  */
 const OrganizationGuardrailsUpdateSchema = OrganizationGuardrailsConfigSchema.extend({
   group_id: z.uuid().nullable().optional(),
@@ -79,11 +75,13 @@ type GuardrailGroup = z.infer<typeof GuardrailGroupSchema>;
  * every scanned request while the guardrail is enabled. `detectors` then holds Kilo Default as a
  * starting point for the admin to review and save. `invalid_saved_output_detectors` is the same for
  * the output guardrail, which then withholds every response and starts from no detector. `groups`
- * are the organization groups the input guardrail can be limited to.
+ * are the organization groups the input guardrail can be limited to. `output_available` is always
+ * true and kept for mobile builds from before output guardrails were available to every
+ * organization with AI Guardrails.
  */
 const OrganizationGuardrailsResponseSchema = OrganizationGuardrailsConfigSchema.extend({
   groups: z.array(GuardrailGroupSchema),
-  output_available: z.boolean(),
+  output_available: z.literal(true),
   invalid_saved_detectors: z.boolean(),
   invalid_saved_output_detectors: z.boolean(),
 });
@@ -209,21 +207,14 @@ function savedOutputGuardrail(organizationId: string, settings: OrganizationSett
   };
 }
 
-async function isOutputGuardrailAvailable(organizationId: string): Promise<boolean> {
-  return isOrganizationFeatureEnabled(
-    await readOrganizationFeatures(db),
-    'enkrypt_output_guardrail',
-    organizationId
-  );
-}
-
 export const organizationGuardrailsRouter = createTRPCRouter({
   get: organizationAdminProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(OrganizationGuardrailsResponseSchema)
     .query(async ({ input }) => {
       const organization = await requireGuardrailsOrganization(input.organizationId);
       return {
-        output_available: await isOutputGuardrailAvailable(input.organizationId),
+        output_available: true as const,
         groups: await listGuardrailGroups(input.organizationId),
         ...savedInputGuardrail(input.organizationId, organization.settings),
         ...savedOutputGuardrail(input.organizationId, organization.settings),
@@ -231,6 +222,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
     }),
 
   update: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema.extend(OrganizationGuardrailsUpdateSchema.shape))
     .output(OrganizationGuardrailsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -248,13 +240,6 @@ export const organizationGuardrailsRouter = createTRPCRouter({
             ? requestedGroupId
             : savedInputGuardrail(organizationId, settings).group_id,
       };
-      const outputAvailable = await isOutputGuardrailAvailable(organizationId);
-      if (requestedOutput && !outputAvailable) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Enkrypt output guardrails are not available for this organization.',
-        });
-      }
       const { output, invalid_saved_output_detectors } = requestedOutput
         ? { output: requestedOutput, invalid_saved_output_detectors: false }
         : savedOutputGuardrail(organizationId, settings);
@@ -314,7 +299,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
       return {
         ...config,
         groups: await listGuardrailGroups(organizationId),
-        output_available: outputAvailable,
+        output_available: true as const,
         invalid_saved_detectors: false,
         invalid_saved_output_detectors,
       };

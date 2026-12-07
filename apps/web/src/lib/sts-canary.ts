@@ -3,6 +3,7 @@ import {
   STS_CANARY_HELD_STORE_TIMEOUT_MS,
   STS_CANARY_RUN_HEADER,
   STS_CANARY_VERIFY_CALL_TIMEOUT_MS,
+  STS_CANARY_VERIFY_PATH,
   STS_DENIED_PROBE,
   STS_DENIED_PROBE_REASON,
   StsCanaryRunIdSchema,
@@ -13,10 +14,87 @@ import {
   stsCanaryPassed,
   type StsCanaryCheck,
   type StsCanaryReport,
+  type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokens } from '@kilocode/service-token-client';
 import { failureResponse, type Verifier } from '@kilocode/verify';
+import {
+  stsPublishTarget,
+  type PublishEnvironment,
+} from '@kilocode/web-shared/lib/ai-gateway/usage-publish-credential';
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { z } from 'zod';
+import { resolveStsCanaryDiscovery } from './sts-canary-metadata';
+
+/**
+ * The usage-ingest verify endpoint this deployment's canary calls: the STS publish origin of its
+ * own environment (`stsPublishTarget`) plus the verify path. A `USAGE_INGEST_URL` that is not that
+ * environment's `/usage` URL character for character names another environment or host, and yields
+ * `null`, so the canary never mints for a destination production does not pin. Local development
+ * has no STS environment and answers `null` too.
+ *
+ * The resolved STS publish environment travels with the URL: the route must refuse a discovery
+ * whose environment disagrees (a production deployment configured with the staging `STS_URL`).
+ */
+export type StsCanaryVerifyTarget = {
+  url: string;
+  environment: PublishEnvironment;
+};
+
+export function stsCanaryVerifyTarget(
+  runtime: VercelRuntime,
+  usageIngestUrl: string | undefined
+): StsCanaryVerifyTarget | null {
+  const target = stsPublishTarget(runtime, usageIngestUrl);
+  return target === null
+    ? null
+    : { url: `${target.origin}${STS_CANARY_VERIFY_PATH}`, environment: target.environment };
+}
+
+/**
+ * The RFC 9728 §3.1 protected-resource document for the canary route, the shape
+ * `resolveStsCanaryDiscovery` builds. It is spelled out here so this module's configuration
+ * contract does not depend on the resolver's implementation type.
+ */
+type StsCanaryDocument = {
+  resource: string;
+  authorization_servers: [string];
+  scopes_supported: [string];
+  bearer_methods_supported: ['header'];
+};
+
+export type StsCanaryConfiguration = {
+  environment: StsEnvironment;
+  metadataUrl: string;
+  verifyUrl: string;
+  /** The RFC 9728 §3.1 document the metadata route serves for this deployment. */
+  document: StsCanaryDocument;
+};
+
+/**
+ * The canary's discovery document, metadata URL and verify destination together, or `null` when
+ * this deployment must not run it. Both sides must name the same STS environment: a production
+ * deployment configured with the staging `STS_URL` would otherwise verify staging tokens and probe
+ * production, and the reverse likewise.
+ */
+export function stsCanaryConfiguration(
+  runtime: VercelRuntime,
+  appUrl: string,
+  stsUrl: string,
+  usageIngestUrl: string | undefined
+): StsCanaryConfiguration | null {
+  const verify = stsCanaryVerifyTarget(runtime, usageIngestUrl);
+  const discovery = resolveStsCanaryDiscovery(appUrl, stsUrl);
+  if (verify === null || discovery === null || discovery.environment !== verify.environment) {
+    return null;
+  }
+  return {
+    environment: discovery.environment,
+    metadataUrl: discovery.metadataUrl,
+    verifyUrl: verify.url,
+    document: discovery.document,
+  };
+}
 
 /**
  * The web side of the STS canary (decision D6c). usage-ingest calls it every 5 minutes with a
@@ -97,8 +175,11 @@ function expOf(token: string): number | null {
 async function withinStoreTimeout<T>(operation: () => Promise<T>): Promise<{ value: T } | 'late'> {
   const late = Promise.withResolvers<'late'>();
   const handle = setTimeout(() => late.resolve('late'), STS_CANARY_HELD_STORE_TIMEOUT_MS);
+  const read = operation().then(value => ({ value }));
+  // A read that rejects after `late` won must not surface as an unhandled rejection.
+  void read.catch(() => undefined);
   try {
-    return await Promise.race([operation().then(value => ({ value })), late.promise]);
+    return await Promise.race([read, late.promise]);
   } finally {
     clearTimeout(handle);
   }
@@ -362,7 +443,10 @@ export function createStsCanaryHandler(
       'token' in minted ? check(await present(minted.token, run), 204) : minted.failure;
 
     const authorization = request.headers.get('authorization') ?? '';
-    const wrongAudience = check(await present(authorization.replace(/^Bearer /, ''), run), 403);
+    // RFC 6750's scheme is case-insensitive: a lowercase or mixed-case `Bearer` still presents
+    // the verified token, rather than the whole header string.
+    const scheme = /^Bearer\s+(.+)$/i.exec(authorization);
+    const wrongAudience = check(await present(scheme?.[1] ?? '', run), 403);
     const forged: StsCanaryCheck =
       own === null
         ? { result: 'failed', status: null, detail: 'no token to forge from' }

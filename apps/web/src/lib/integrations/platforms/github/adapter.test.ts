@@ -972,6 +972,48 @@ describe('fetchGitHubBranches', () => {
     });
   });
 
+  it('rejects a repository redirect from the egress with a clear moved-or-renamed error', async () => {
+    mockReposGet.mockRejectedValueOnce(
+      Object.assign(new Error('Moved Permanently'), { name: 'HttpError', status: 301 })
+    );
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a returned repository redirect status with the same clear error', async () => {
+    mockReposGet.mockResolvedValueOnce({ status: 301, data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('moved or was renamed');
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a repository response without a default branch', async () => {
+    mockReposGet.mockResolvedValueOnce({ data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
   it('rejects a listing whose full pages pass the page cap', async () => {
     mockReposListBranches.mockResolvedValue({ data: branchNames(100) });
 

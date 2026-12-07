@@ -108,7 +108,7 @@ const pricing: CustomPricingTiers = [
 ];
 const apiKeyCredentials = JSON.stringify({ type: 'api_key', api_key: 'partner-upstream-key' });
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 let user: User;
 
@@ -933,6 +933,14 @@ describe('getProvider skips the partner', () => {
         encrypted_data: testByokEnvelope(apiKeyCredentials, wrongDataKey).encrypted_data,
       }
     );
+
+    await expectKiloRouteOnly({}, 'invalid-credentials');
+  });
+
+  test('when the KMS service does not open the partner credentials', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await insertPartner();
+    kms.fail('/decrypt');
 
     await expectKiloRouteOnly({}, 'invalid-credentials');
   });

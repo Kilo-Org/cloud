@@ -50,6 +50,38 @@ describe('getSignInCallbackUrl', () => {
     });
   });
 
+  describe('app shell hand-off start callback', () => {
+    const START = '/app-shell/handoff/start';
+    const validCallback = `${START}?page=connected-accounts`;
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+
+    test('keeps the start route with a target the route parses', () => {
+      expect(getSignInCallbackUrl({ callbackPath: validCallback })).toBe(
+        `/users/after-sign-in?callbackPath=${encodeURIComponent(validCallback)}`
+      );
+      const withOrganization = `${START}?page=github-app&organizationId=${organizationId}`;
+      expect(isValidCallbackPath(withOrganization)).toBe(true);
+    });
+
+    test('drops a repeated key', () => {
+      expect(isValidCallbackPath(`${START}?page=connected-accounts&page=github-app`)).toBe(false);
+      expect(
+        getSignInCallbackUrl({ callbackPath: `${START}?page=connected-accounts&page=x` })
+      ).toBe('/users/after-sign-in');
+    });
+
+    test('drops an unknown page', () => {
+      expect(isValidCallbackPath(`${START}?page=admin`)).toBe(false);
+    });
+
+    test('drops every other shell path', () => {
+      expect(isValidCallbackPath('/app-shell/other')).toBe(false);
+      expect(isValidCallbackPath(START)).toBe(false);
+      expect(isValidCallbackPath('/app-shell/sign-in?callbackPath=%2Fprofile')).toBe(false);
+      expect(isValidCallbackPath(`${START}?page=connected-accounts#fragment`)).toBe(false);
+    });
+  });
+
   describe('isValidCallbackPath', () => {
     describe('valid paths', () => {
       test('accepts simple paths', () => {

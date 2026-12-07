@@ -1,4 +1,10 @@
 import {
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotAccountId,
+  isGatewayCiBotWorkload,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
@@ -48,7 +54,25 @@ function botTokenPolicyProblems(
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
+  const ciWorkloads = new Set<string>();
   for (const policy of policies) {
+    const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
+    const claimsCiSubject =
+      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith('bot-ci-');
+    if (isCiWorkload || claimsCiSubject) {
+      if (
+        !isCiWorkload ||
+        ciWorkloads.has(policy.workload) ||
+        policy.org.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
+        policy.account !== gatewayCiBotAccountId(policy.workload) ||
+        policy.scopes.length !== 1 ||
+        policy.scopes[0] !== KILO_GATEWAY_INFERENCE_SCOPE ||
+        policy.lifetimeSeconds > gatewayCiBotMaxLifetimeSeconds(policy.workload)
+      ) {
+        problems.push('invalid Gateway CI bot policy');
+      }
+      ciWorkloads.add(policy.workload);
+    }
     const at = `policy ${policy.workload} ${policy.account}`;
     if (new Set(policy.scopes).size !== policy.scopes.length) {
       problems.push(`${at}: scopes contains a duplicate`);

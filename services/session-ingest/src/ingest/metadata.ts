@@ -5,7 +5,7 @@ import {
   sessionLiveSummarySchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, normalizeGitUrl, withDORetry } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
 
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -15,7 +15,9 @@ import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { SessionStatusSchema } from '../types/user-connection-protocol';
 import { isDefaultSessionTitle } from './default-session-title';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
+import { lockScopedUploadAccess } from './scoped-upload';
 
 /** Stored status written when a CLI disconnects while the session is waiting on input. */
 export const CLI_DISCONNECT_ATTENTION_RESET_STATUS = 'retry' as const;
@@ -182,7 +184,8 @@ export async function applyMetadataChanges(
   mergedChanges: Map<string, string | null>,
   ctx?: { waitUntil(promise: Promise<unknown>): void },
   expectedCloudAgentSessionId?: string,
-  cloudAgentProjection?: Pick<PublishCloudAgentSessionStatusParams, 'rename' | 'liveSummary'>
+  cloudAgentProjection?: Pick<PublishCloudAgentSessionStatusParams, 'rename' | 'liveSummary'>,
+  expectedOrganizationId?: string | null
 ): Promise<void> {
   if (mergedChanges.size === 0) return;
 
@@ -217,6 +220,19 @@ export async function applyMetadataChanges(
   let workspaceCheckout: { worktreeId: string; gitUrl: string; gitBranch: string } | null = null;
 
   const notification = await db.transaction(async tx => {
+    if (
+      expectedOrganizationId !== undefined &&
+      !(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))
+    )
+      return null;
+    if (mergedChanges.has('orgId') || parentSessionId !== undefined) {
+      const retirement = await sessionRetirementForCreation(tx, {
+        kiloUserId,
+        sessionId,
+        parentSessionId,
+      });
+      if (retirement.kind === 'retired') return null;
+    }
     const selectCurrentRow = () =>
       tx
         .select({
@@ -459,7 +475,12 @@ export async function applyMetadataChanges(
     }
 
     const effectiveGitUrl = updates.git_url !== undefined ? updates.git_url : currentRow.gitUrl;
-    if (currentRow.worktreeId && effectiveGitUrl && updates.git_branch) {
+    if (
+      expectedOrganizationId === undefined &&
+      currentRow.worktreeId &&
+      effectiveGitUrl &&
+      updates.git_branch
+    ) {
       workspaceCheckout = {
         worktreeId: currentRow.worktreeId,
         gitUrl: effectiveGitUrl,
@@ -626,11 +647,7 @@ export async function applyMetadataChanges(
 
   if (organizationIdWriteApplied) {
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(env, { kiloUserId }),
-        sessionCache => sessionCache.remove(sessionId),
-        'SessionAccessCacheDO.remove'
-      );
+      await getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId);
     } catch (error) {
       console.error('Failed to invalidate session access after organization scope change', {
         kiloUserId,
@@ -709,13 +726,31 @@ export async function applyMetadataChanges(
 
 export async function flushPartialMetadataChanges(
   env: Env,
-  params: { r2Key: string; kiloUserId: string; sessionId: string },
+  params: {
+    r2Key: string;
+    kiloUserId: string;
+    sessionId: string;
+    expectedOrganizationId?: string | null;
+  },
   mergedChanges: Map<string, string | null>,
   ctx: { waitUntil(promise: Promise<unknown>): void }
 ): Promise<void> {
   if (mergedChanges.size === 0) return;
   try {
-    await applyMetadataChanges(env, params.kiloUserId, params.sessionId, mergedChanges, ctx);
+    if (params.expectedOrganizationId === undefined) {
+      await applyMetadataChanges(env, params.kiloUserId, params.sessionId, mergedChanges, ctx);
+    } else {
+      await applyMetadataChanges(
+        env,
+        params.kiloUserId,
+        params.sessionId,
+        mergedChanges,
+        ctx,
+        undefined,
+        undefined,
+        params.expectedOrganizationId
+      );
+    }
   } catch (err) {
     console.error('Failed to flush partial metadata changes after ingest error', {
       r2Key: params.r2Key,

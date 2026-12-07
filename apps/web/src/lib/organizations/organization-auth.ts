@@ -2,7 +2,13 @@ import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import type { Organization, User } from '@kilocode/db/schema';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { readOrganizationAuthorityBinding } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -59,12 +65,23 @@ type UserWithRole = User & {
   readonly role: OrganizationRole;
 };
 
+type MembershipSso =
+  | { status: 'not_required' | 'misconfigured' }
+  | { status: 'required'; workosOrganizationId: string };
+
 type AuthorizedOrgData = {
   user: UserWithRole;
   organization: Organization;
   access: OrganizationAccess;
+  membershipSource?: 'direct' | 'inherited';
+  membershipSso?: MembershipSso;
   /** Internal: a UTS bearer authorized this request. Callers then trust the row's canonical id. */
   userBearerFamily?: 'uts';
+  /** The account's scoped browser-session facts, when the request carried them. */
+  webSessionId?: string;
+  webSessionPepper?: string | null;
+  browserSessionFamily?: 'uts';
+  browserSessionSsoOrganization?: string;
 };
 const UUIDSchema = z.uuid();
 
@@ -85,6 +102,7 @@ type DataOrNextError<T> = CustomResult<
   {
     data?: never;
     nextResponse: NextResponse<{ error: string }>;
+    browserSessionSsoRequired?: true;
     denial?: OrgAccessDenial;
     /** Set when a staff admission asked for step-up; a page renders the gate from it. */
     stepUp?: StepUpRequirement;
@@ -98,6 +116,36 @@ function stepUpRequirementFrom(
   payload: StepUpRequirementPayload | undefined
 ): StepUpRequirement | undefined {
   return payload && { ...payload, binding: payload.binding ?? undefined };
+}
+
+/** The caller's scoped browser-session facts; non-issuers simply ignore the optional members. */
+function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
+  return {
+    ...(auth.webSessionId === undefined ? {} : { webSessionId: auth.webSessionId }),
+    ...(auth.webSessionPepper === undefined ? {} : { webSessionPepper: auth.webSessionPepper }),
+    ...(auth.browserSessionFamily === undefined
+      ? {}
+      : { browserSessionFamily: auth.browserSessionFamily }),
+    ...(auth.browserSessionSsoOrganization === undefined
+      ? {}
+      : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
+  };
+}
+
+async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organizationId: string) {
+  const memberRows = await loadEffectiveMembershipRowsWithOrganization(userId, organizationId, tx);
+  const [member] = memberRows;
+  if (member === undefined) return { memberRows, membershipSso: undefined };
+
+  const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
+  if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
+
+  const binding = await readOrganizationAuthorityBinding(policy.sourceOrganizationId, tx);
+  const workosOrganizationId = binding?.workosOrganizationId;
+  const membershipSso: MembershipSso = workosOrganizationId
+    ? { status: 'required', workosOrganizationId }
+    : { status: 'misconfigured' };
+  return { memberRows, membershipSso };
 }
 
 export async function getAuthorizedOrgContext(
@@ -134,11 +182,18 @@ export async function getAuthorizedOrgContext(
      * a role gets the ordinary 404. Credential issuers use it.
      */
     membershipOnly?: boolean;
+    includeMembershipSso?: boolean;
     /**
      * The UTS scope this REST route accepts for the organization in its path. A UTS caller carries
      * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
      */
     uts?: KiloApiUtsScope;
+    /**
+     * The earlier contract of a route that changed scope: a stored grant that still presents this
+     * scope is admitted under its own registry entry. The presented scope is read unverified only
+     * to select the policy; the verifier still checks signature, claims and this exact scope.
+     */
+    utsAlternate?: KiloApiUtsScope;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -149,14 +204,37 @@ export async function getAuthorizedOrgContext(
       ? getUserFromAuthOverride
       : getUserFromAuth;
 
+  let utsScope = options.uts;
+  let signedOrganizationId: string | undefined;
+  if (options.uts !== undefined) {
+    const headerList = options.requestHeaders ?? (await headers());
+    const authorization = headerList.get('authorization');
+    if (options.utsAlternate !== undefined) {
+      const presented = presentedUtsScope(extractBearerToken(authorization ?? '') ?? '');
+      if (presented === options.utsAlternate) utsScope = options.utsAlternate;
+    }
+    signedOrganizationId = await utsSignedOrganizationId(authorization);
+  }
   const auth = await getUserFromAuthFn({
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
-    ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
+    // A signed organization binds the token to the path organization, as on the
+    // tRPC receiver. A personal token carries no organization: it reaches the
+    // route without one and the membership check below decides, again as there.
+    ...(utsScope !== undefined && {
+      uts: {
+        scope: utsScope,
+        ...(signedOrganizationId !== undefined && { organizationId: id }),
+      },
+    }),
   });
   if (auth.authFailedResponse) {
-    return { success: false, nextResponse: auth.authFailedResponse };
+    return {
+      success: false,
+      nextResponse: auth.authFailedResponse,
+      ...(auth.browserSessionSsoRequired === true ? { browserSessionSsoRequired: true } : {}),
+    };
   }
   const { user } = auth;
   // Only the UTS branch carries this marker; every other result shape stays exactly as before.
@@ -172,17 +250,31 @@ export async function getAuthorizedOrgContext(
 
   // A qualifying membership authorizes on its own, staff included, and never
   // reaches the staff admission.
-  const memberRows = await loadEffectiveMembershipRowsWithOrganization(user.id, organizationId);
+  const { memberRows, membershipSso } = options.includeMembershipSso
+    ? await db.transaction(tx => membershipSnapshot(tx, user.id, organizationId), {
+        isolationLevel: 'repeatable read',
+        accessMode: 'read only',
+      })
+    : {
+        memberRows: await loadEffectiveMembershipRowsWithOrganization(user.id, organizationId),
+        membershipSso: undefined,
+      };
   const memberRole = effectiveMembershipRole(memberRows, roles);
   if (memberRole) {
-    const organization = memberRows.find(row => row.role === memberRole)?.organization;
-    if (organization) {
+    const direct = memberRows.find(
+      row => row.role === memberRole && row.membershipOrganizationId === row.organization.id
+    );
+    const membership = direct ?? memberRows.find(row => row.role === memberRole);
+    if (membership) {
       return successResult({
         data: {
           user: { ...user, role: memberRole },
-          organization,
+          organization: membership.organization,
           access: { kind: 'member', role: memberRole },
+          membershipSource: direct ? 'direct' : 'inherited',
+          ...(membershipSso === undefined ? {} : { membershipSso }),
           ...utsBearer,
+          ...browserSession(auth),
         },
       });
     }
@@ -272,6 +364,7 @@ export async function getAuthorizedOrgContext(
       organization,
       access,
       ...utsBearer,
+      ...browserSession(auth),
     },
   });
 }

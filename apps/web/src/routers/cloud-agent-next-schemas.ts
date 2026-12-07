@@ -566,7 +566,7 @@ export const personalPrepareSessionNextSchema = basePrepareSessionNextSchema
 export const organizationPrepareSessionNextSchema = basePrepareSessionNextSchema
   .and(
     z.object({
-      organizationId: z.uuid(),
+      organizationId: z.uuid().toLowerCase(),
       sandboxAllocation: selectableSandboxAllocationInputSchema.optional(),
     })
   )

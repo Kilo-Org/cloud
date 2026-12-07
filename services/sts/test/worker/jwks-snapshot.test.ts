@@ -1,7 +1,7 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { compactVerify, exportPKCS8, generateKeyPair } from 'jose';
+import { compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
@@ -26,7 +26,7 @@ function unusedKid(): string {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-let signing: { pkcs8: string; publicKey: CryptoKey };
+let signing: { pkcs8: string; publicKey: CryptoKey; x: string };
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -36,7 +36,11 @@ beforeEach(async () => {
   await resetTokenKeySetObject(keySet());
   // Synthetic ephemeral key: the fixtures carry no signing secret.
   const pair = await generateKeyPair('EdDSA', { extractable: true });
-  signing = { pkcs8: await exportPKCS8(pair.privateKey), publicKey: pair.publicKey };
+  signing = {
+    pkcs8: await exportPKCS8(pair.privateKey),
+    publicKey: pair.publicKey,
+    x: (await exportJWK(pair.publicKey)).x ?? '',
+  };
   await storeKey(KEY_VERSION, signing.pkcs8);
 });
 
@@ -51,7 +55,7 @@ async function storeKey(version: string, pkcs8: string): Promise<void> {
   );
 }
 
-/** Turn the route on without giving the HTTP Worker a signing key. */
+/** Turn the route on for this test's key version. */
 async function snapshot(overrides: Partial<Env> = {}): Promise<Response> {
   return await handleRequest(
     new Request(`${config.issuer}${JWKS_SNAPSHOT_PATH}`),
@@ -145,11 +149,72 @@ describe('signed key-set snapshot', () => {
     expect(payload.key_version).toBe('2026.11.v1');
   });
 
+  it('refuses a non-string RPC version even when its string form names a stored key', async () => {
+    await storeKey('42', signing.pkcs8);
+    await expect(keySet().signSnapshot(42, [])).resolves.toEqual({ jws: null });
+    const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: '42' });
+    expect(response.status).toBe(200);
+    expect((await payloadOf(await response.text())).header.kid).toBe('42');
+  });
+
   it('answers 404 while the route is off', async () => {
     for (const version of ['', undefined]) {
       const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: version });
       expect(response.status).toBe(404);
     }
+  });
+
+  it('answers 503 when the key-set object cannot sign', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot').mockRejectedValue(
+      new TypeError('No such method')
+    );
+    const response = await snapshot({ TOKEN_SIGNING_KIDS_REVOKED: unusedKid() });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('persists a pinned bootstrap key and signs with it after the secret is gone', async () => {
+    const name = `${SNAPSHOT_KEY_PREFIX}${KEY_VERSION}`;
+    const bootstrap = {
+      ...env,
+      JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION,
+      JWKS_SNAPSHOT_PUBLIC_KEY: signing.x,
+      JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+    };
+    const revoked = [unusedKid()];
+    const persisted = await runInDurableObject(keySet(), async (_instance, state) => {
+      await state.storage.delete(name);
+      const bootstrapped = new TokenKeySetDO(state, bootstrap);
+      const { jws } = await bootstrapped.signSnapshot(KEY_VERSION, revoked);
+      expect(jws).not.toBeNull();
+      return await state.storage.get<string>(name);
+    });
+    expect(persisted).toBe(signing.pkcs8);
+    // Only memory goes: a cold object signs from the key it stored, with no secret in its env.
+    await runInDurableObject(keySet(), (_instance, state) => state.abort('cold start')).catch(
+      () => undefined
+    );
+    const cold = await runInDurableObject(keySet(), (_instance, state) =>
+      new TokenKeySetDO(state, {
+        ...bootstrap,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: undefined,
+      }).signSnapshot(KEY_VERSION, revoked)
+    );
+    expect(cold.jws).not.toBeNull();
+    expect((await payloadOf(cold.jws ?? '')).payload.key_version).toBe(KEY_VERSION);
+  });
+
+  it('reuses a fresh signature for the same version and revocations only', async () => {
+    const current = await authoritative(unusedKid());
+    const sign = vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot');
+    const first = await (await snapshot()).text();
+    expect(await (await snapshot()).text()).toBe(first);
+    expect(sign).toHaveBeenCalledTimes(1);
+    const revoked = current[0].kid;
+    const changed = await snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked });
+    const { payload } = await payloadOf(await changed.text());
+    expect(payload.jwks.keys.map(key => key.kid)).not.toContain(revoked);
   });
 
   it('answers 503 when the enabled route has no signing key', async () => {

@@ -4544,6 +4544,30 @@ describe('createSessionManager', () => {
 
       await mgr.send({
         payload: {
+          type: 'command',
+          command: 'review',
+          arguments: 'main',
+          mode: 'locked-bot',
+          model: 'payload/model',
+          variant: 'payload-variant',
+        },
+      });
+      expect(mockSession.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payload: {
+            type: 'command',
+            command: 'review',
+            arguments: 'main',
+            mode: 'locked-bot',
+            model: { providerID: 'kilo', modelID: 'openai/gpt-5' },
+            variant: 'high',
+          },
+        })
+      );
+      expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(override);
+
+      await mgr.send({
+        payload: {
           type: 'prompt',
           prompt: 'pinned without variant',
           mode: 'plain-bot',
@@ -4972,11 +4996,14 @@ describe('createSessionManager', () => {
           data: { code: 'BAD_REQUEST', httpStatus: 400 },
         })
       );
+      const onModelUnavailable = jest.fn();
       const accepted = await mgr.send({
         payload: { type: 'prompt', prompt: 'Hello', mode: 'code', model: 'removed-model' },
+        onModelUnavailable,
       });
 
       expect(accepted).toBe(false);
+      expect(onModelUnavailable).toHaveBeenCalledTimes(1);
       expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Hello');
       expect(
         atomValue<{ type: string; message: string } | null>(config.store, mgr.atoms.statusIndicator)

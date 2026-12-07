@@ -1,6 +1,27 @@
 // Test-only STS stand-in: an Ed25519 key, its key set, and service tokens shaped as STS signs them
 // (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd.
 
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+
+export const FIXTURE_PREPARE_TOKEN = 'fixture-prepare-token';
+
+export async function mintPrepareToken({ tokens }: MintRequest): Promise<MintResult> {
+  return {
+    status: 'ok',
+    tokens: tokens.map(entry =>
+      entry.audience === 'cloud-agent-next' && entry.scope === 'cloud-agent-next:session.prepare'
+        ? {
+            ...entry,
+            status: 'issued',
+            token: FIXTURE_PREPARE_TOKEN,
+            jti: 'fixture-prepare',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          }
+        : { ...entry, status: 'denied', reason: 'scope_not_allowed' }
+    ),
+  };
+}
+
 export type TestSigner = {
   kid: string;
   privateKey: CryptoKey;

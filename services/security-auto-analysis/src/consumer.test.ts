@@ -67,6 +67,7 @@ beforeEach(() => {
     status: 'open',
     severity: 'high',
     repo_full_name: 'kilo/repo',
+    provider_repository_id: '4242',
     platform_integration_id: 'integration-a',
   } as never);
   vi.mocked(resolveAutoAnalysisActor).mockResolvedValue({
@@ -77,11 +78,147 @@ beforeEach(() => {
   vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: true, attemptCount: 1 });
   vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
   vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+  vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/repo' }));
+});
+
+// GitHub stand-in: resolves repositories only by immutable ID, for the installation token.
+function githubStandIn(namesById: Record<string, string>) {
+  return vi.fn(async (input: unknown, init?: RequestInit) => {
+    const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)$/.exec(String(input));
+    const authorized = new Headers(init?.headers).get('authorization') === 'Bearer github-token';
+    const fullName = match ? namesById[match[1]] : undefined;
+    if (!match || !authorized || !fullName) return new Response('Not Found', { status: 404 });
+    return Response.json({ id: Number(match[1]), full_name: fullName });
+  });
+}
+
+function scheduledEnv(): CloudflareEnv {
+  return {
+    HYPERDRIVE: { connectionString: 'postgres://example' },
+    ENVIRONMENT: 'development',
+    NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+    INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
+    GIT_TOKEN_SERVICE: {
+      getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
+    },
+  } as unknown as CloudflareEnv;
+}
+
+function scheduledMessage() {
+  return {
+    body: {
+      ownerType: 'user',
+      ownerId: userId,
+      dispatchId: 'dispatch-repository-identity',
+      enqueuedAt: '2026-05-19T08:00:00.000Z',
+    },
+    attempts: 1,
+    ack: vi.fn(),
+    retry: vi.fn(),
+  };
+}
+
+describe('consumeOwnerBatch repository identity', () => {
+  it('analyzes the repository named by the finding ID, not a stale queued name', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/old-name',
+      provider_repository_id: '4242',
+      platform_integration_id: 'integration-a',
+    } as never);
+    vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/new-name', '7': 'kilo/old-name' }));
+    const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: { getTokenForRepositoryId, getTokenForRepo },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: 4242, expectedIntegrationId: 'integration-a' })
+    );
+    expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ githubRepo: 'kilo/new-name', githubToken: 'github-token' })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a primary rate limit', 'API rate limit exceeded', { 'x-ratelimit-remaining': '0' }],
+    [
+      'a secondary rate limit',
+      '{"message":"You have exceeded a secondary rate limit. Please wait a few minutes."}',
+      {},
+    ],
+  ])('requeues when GitHub reports %s on the repository lookup', async (_label, body, headers) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status: 403, headers }))
+    );
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+      })
+    );
+  });
+
+  it.each([
+    ['a finding without a repository ID', null],
+    ['a repository ID the installation cannot see', '9999'],
+  ])('refuses %s', async (_label, providerRepositoryId) => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/repo',
+      provider_repository_id: providerRepositoryId,
+      platform_integration_id: 'integration-a',
+    } as never);
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
   it('keeps the launch handoff unchanged', async () => {
-    const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const message = {
       body: {
         ownerType: 'user',
@@ -102,7 +239,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       fetchedAt: '2026-11-28T00:00:00.000Z',
       secrets: {
         NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 },
-        INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 },
         CALLBACK_TOKEN_SECRET: { value: 'callback-token-secret', version: 1 },
       },
       missing: [],
@@ -116,10 +252,9 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         ENVIRONMENT: 'production',
         STS: { getBundle },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
-        INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo,
+          getTokenForRepositoryId,
         },
       } as unknown as CloudflareEnv,
       { waitUntil, passThroughOnException: vi.fn() }
@@ -128,7 +263,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({
         nextAuthSecret: 'next-auth-secret',
-        internalApiSecret: 'internal-api-secret',
         callbackTokenSecret: 'callback-token-secret',
         lifecycleClaim: {
           source: 'scheduled',
@@ -138,7 +272,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         },
       })
     );
-    expect(getTokenForRepo).toHaveBeenCalledWith(
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
       expect.objectContaining({ expectedIntegrationId: 'integration-a' })
     );
     expect(updateQueueFromPending).not.toHaveBeenCalled();
@@ -175,7 +309,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -236,7 +370,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
           INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
           GIT_TOKEN_SERVICE: {
-            getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+            getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
           },
         } as unknown as CloudflareEnv
       );
@@ -282,7 +416,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -312,12 +446,43 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
-  it('settles a declared permanent start failure once without requeueing it', async () => {
+  it.each([
+    {
+      error: 'Cloud Agent credit admission was refused',
+      classification: { failureCode: 'PERMISSION_DENIED_PERMANENT' } as const,
+      expectedCode: 'PERMISSION_DENIED_PERMANENT',
+      settlementFailures: 0,
+    },
+    {
+      error: 'Session registration could not be confirmed.',
+      classification: { registrationUnconfirmed: true } as const,
+      expectedCode: 'START_CALL_AMBIGUOUS',
+      settlementFailures: 0,
+    },
+    {
+      error: 'Session registration could not be confirmed.',
+      classification: { registrationUnconfirmed: true } as const,
+      expectedCode: 'START_CALL_AMBIGUOUS',
+      settlementFailures: 1,
+    },
+    {
+      error: 'Session registration could not be confirmed.',
+      classification: { registrationUnconfirmed: true } as const,
+      expectedCode: 'START_CALL_AMBIGUOUS',
+      settlementFailures: 2,
+    },
+  ])('settles $expectedCode (write failures: $settlementFailures)', async testCase => {
+    const { error, classification, expectedCode, settlementFailures } = testCase;
+    for (let failure = 0; failure < settlementFailures; failure += 1) {
+      vi.mocked(transitionAnalysisStartLifecycle).mockRejectedValueOnce(
+        new Error('database timeout')
+      );
+    }
     vi.mocked(startSecurityAnalysis).mockResolvedValue({
       started: false,
-      error: 'Cloud Agent credit admission was refused',
+      error,
       failureNeedsLifecycleTransition: true,
-      failureCode: 'PERMISSION_DENIED_PERMANENT',
+      ...classification,
     });
     const message = {
       body: {
@@ -340,12 +505,12 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
 
-    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledTimes(settlementFailures ? 2 : 1);
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
@@ -357,15 +522,21 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         },
         outcome: {
           type: 'start-failed',
-          errorMessage: 'Cloud Agent credit admission was refused',
+          errorMessage: error,
           queueStatus: 'failed',
-          failureCode: 'PERMISSION_DENIED_PERMANENT',
+          failureCode: expectedCode,
           incrementAttempt: true,
           nextRetryAt: null,
         },
       })
     );
+    if (settlementFailures) {
+      expect(vi.mocked(transitionAnalysisStartLifecycle).mock.calls[1]).toEqual(
+        vi.mocked(transitionAnalysisStartLifecycle).mock.calls[0]
+      );
+    }
     expect(updateQueueFromPending).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledOnce();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
   });
@@ -395,7 +566,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -451,6 +622,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       status: 'open',
       severity: 'unexpected',
       repo_full_name: 'kilo/repo',
+      provider_repository_id: '4242',
       platform_integration_id: 'integration-a',
     } as never);
     const message = {
@@ -474,7 +646,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -554,7 +726,7 @@ function stsEnv(getBundle: () => Promise<unknown>): CloudflareEnv {
     ENVIRONMENT: 'production',
     STS: { getBundle },
     GIT_TOKEN_SERVICE: {
-      getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+      getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
     },
   } as unknown as CloudflareEnv;
 }

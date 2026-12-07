@@ -149,7 +149,7 @@ async function hasValidInternalSecret(
     env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
-  route: Extract<GuardRoute, 'dispatch' | 'low_balance_dispatch' | 'glanceable_refresh'>
+  route: Extract<GuardRoute, 'dispatch' | 'glanceable_refresh'>
 ): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
   const labels = {
@@ -217,8 +217,9 @@ const WEB_ROUTES = {
  * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
  * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
  * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
- * different registered scope and caller. It is admitted for `kind: 'low_balance'` only, and
- * only when `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT` explicitly enables it.
+ * different registered scope and caller. It is an STS-only contract, enabled only by the exact
+ * value `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT=sts-only`, and it admits `kind: 'low_balance'`
+ * only: the Gateway holds no shared secret for this route.
  */
 const LOW_BALANCE_DISPATCH_ROUTE = {
   label: 'low_balance_dispatch',
@@ -234,30 +235,38 @@ const receiverConfig = {
   audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
   // The root metadata is for UTS user tokens. STS discovery has its own resource path.
   resourcePath: '/internal',
+  // A deployed production Worker requires STS without a selector: every value but `disabled`
+  // reads `sts-only`, so a stale switch can never re-admit the shared secret.
+  production: (env: InternalReceiverEnv) => env.STS_ENVIRONMENT === 'production',
 } as const;
 const internalReceiver = createInternalServiceReceiver({
   ...receiverConfig,
   routes: WEB_INTERNAL_ROUTES,
 });
-const gatewayDiscovery = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [LOW_BALANCE_DISPATCH_ROUTE],
-});
-const combinedDiscovery = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [...WEB_INTERNAL_ROUTES, LOW_BALANCE_DISPATCH_ROUTE],
-});
 
-// Only the exact Gateway overlay enables its contract. The Web mode still governs requests
+// Only the exact Gateway setting enables its contract, and the contract itself is STS-only: no
+// selector can admit the shared secret on this route. The Web mode still governs requests
 // without that scope hint, including legacy dispatch and all glanceable refreshes.
 function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv | null {
-  const mode = env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT;
-  if (mode !== 'legacy-and-sts') return null;
+  if (env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT !== 'sts-only') return null;
   return {
-    INTERNAL_CREDENTIAL_ACCEPT: mode,
+    WORKER_ENV: env.WORKER_ENV,
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_ISSUER,
     STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
   };
+}
+
+/**
+ * True when the Web routes admit STS. The receiver's production predicate pins a deployed Worker
+ * to `sts-only` whatever the switch says; staging keeps the shared-secret profile behind it.
+ */
+function webStsAdmitted(env: NotificationsReceiverEnv): boolean {
+  return (
+    internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+      production: env.STS_ENVIRONMENT === 'production',
+    })?.sts === true
+  );
 }
 
 async function internalAdmission(
@@ -266,14 +275,13 @@ async function internalAdmission(
     env: NotificationsReceiverEnv;
     executionCtx: SecretsExecutionContext;
   },
-  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES] | typeof LOW_BALANCE_DISPATCH_ROUTE,
-  receiverEnv: InternalReceiverEnv = c.env,
+  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES],
   bearerInspection?: BearerInspection,
   onStsVerified?: (workload: string) => void
 ): Promise<Response | null> {
   return internalReceiver.admit(
     c.req.raw,
-    receiverEnv,
+    c.env,
     route,
     async () => {
       if (!(await hasValidInternalSecret(c, route.label))) {
@@ -295,9 +303,15 @@ app.get(internalReceiver.metadataPath, c => {
   if (gatewayEnv === null) {
     return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
   }
-  const webSts = internalCredentialAcceptance(c.env.INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
-  const discovery = webSts ? combinedDiscovery : gatewayDiscovery;
-  return discovery.protectedResourceMetadata(gatewayEnv) ?? c.notFound();
+  const scopes = new Set<string>();
+  if (webStsAdmitted(c.env)) {
+    for (const route of WEB_INTERNAL_ROUTES) scopes.add(route.scope);
+  }
+  scopes.add(LOW_BALANCE_DISPATCH_ROUTE.scope);
+  return (
+    internalReceiver.stsProtectedResourceMetadata(gatewayEnv, { scopes: [...scopes] }) ??
+    c.notFound()
+  );
 });
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
@@ -307,13 +321,24 @@ app.post('/internal/v1/dispatch', async c => {
   const gatewayEnv = gatewayReceiverEnv(c.env);
   const inspection =
     gatewayEnv === null ? null : inspectBearerScope(c.req.header('authorization') ?? null);
-  const gateway = gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope;
+  // The scope hint only selects the verifier; admitSts still checks the exact scope and the
+  // exact `ai-gateway` workload.
+  const gatewayInspection =
+    gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope
+      ? inspection
+      : null;
   let gatewayWorkload: string | undefined;
-  const refusal = gateway
-    ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv, inspection, workload => {
-        gatewayWorkload = workload;
-      })
-    : await internalAdmission(c, WEB_ROUTES.dispatch, c.env, inspection ?? undefined);
+  // The Gateway contract is admitSts only: the legacy shared secret is never read on this path.
+  const refusal =
+    gatewayEnv !== null && gatewayInspection !== null
+      ? await internalReceiver.admitSts(c.req.raw, gatewayEnv, LOW_BALANCE_DISPATCH_ROUTE, {
+          waitUntil: promise => c.executionCtx.waitUntil(promise),
+          bearerInspection: gatewayInspection,
+          onStsVerified: workload => {
+            gatewayWorkload = workload;
+          },
+        })
+      : await internalAdmission(c, WEB_ROUTES.dispatch, inspection ?? undefined);
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
@@ -328,7 +353,7 @@ app.post('/internal/v1/dispatch', async c => {
 
   // The AI gateway's registered scope names one alert, not the dispatch route: its token
   // authorizes the organization low-balance push and nothing else.
-  if (gateway && parsed.data.kind !== 'low_balance') {
+  if (gatewayInspection !== null && parsed.data.kind !== 'low_balance') {
     console.warn(
       JSON.stringify({
         event: 'notifications_dispatch_kind_refused',
@@ -336,9 +361,26 @@ app.post('/internal/v1/dispatch', async c => {
         kind: parsed.data.kind,
       })
     );
+    // The token verified for one alert; the route this body needs is the Web contract, so the
+    // challenge names that scope. A Web edge that admits no STS token gets no scope hint.
+    const scope = webStsAdmitted(c.env) ? WEB_ROUTES.dispatch.scope : undefined;
+    const resourceMetadata =
+      gatewayEnv?.STS_RESOURCE_ORIGIN === undefined
+        ? undefined
+        : `${gatewayEnv.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
     return c.json(
-      { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
-      { status: 403, headers: { 'cache-control': 'no-store' } }
+      scope === undefined
+        ? { error: 'insufficient_scope' }
+        : { error: 'insufficient_scope', scope },
+      {
+        status: 403,
+        headers: {
+          'cache-control': 'no-store',
+          'www-authenticate': `Bearer error="insufficient_scope"${
+            scope === undefined ? '' : `, scope="${scope}"`
+          }${resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`}`,
+        },
+      }
     );
   }
   if (gatewayWorkload !== undefined) {

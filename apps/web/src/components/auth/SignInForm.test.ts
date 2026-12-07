@@ -81,7 +81,9 @@ jest.mock('@/hooks/useSignInFlow', () => ({
             lastLogin: '2026-01-01T00:00:00.000Z',
           }
         : null,
-      showEmailInput: returning ? false : Boolean(ssoMode) || !isSignUp,
+      showEmailInput: returning
+        ? searchParams.__showEmail === 'true'
+        : Boolean(ssoMode) || !isSignUp,
       email: '',
       isVerifying: false,
       availableProviders: [],

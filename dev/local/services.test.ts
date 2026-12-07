@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { authDir, stsOrigin } from './auth/paths';
 import {
   applyPortOffset,
   candidatePortOffsets,
@@ -17,9 +18,7 @@ import {
   readPersistedPortOffset,
   resolveGroups,
   resolveDeletionMockSessionEnv,
-  resolveE2eInternalSecretSessionEnv,
   resolveFakeLlmWorkerPort,
-  resolveFakeLlmSessionEnv,
   resolveSessionNextAuthUrl,
   resolveTargets,
   serviceCommand,
@@ -29,8 +28,6 @@ import {
 
 import { buildStartCommand } from './runner';
 import { restartSelection } from './manifest';
-import { LOCAL_FAKE_LLM_ADMIN_TOKEN } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
-import { LOCAL_E2E_INTERNAL_API_SECRET } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 
 test('uses an automatic port offset for secondary worktrees by default', () => {
   assert.equal(
@@ -214,11 +211,17 @@ test('runs the AI gateway app with the core services', () => {
     'env',
     `AI_GATEWAY_PORT=${3010 + portOffset}`,
     `AI_GATEWAY_WEB_PORT=${getService('nextjs').port}`,
+    `STS_URL=${stsOrigin}`,
+    `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+    `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
+    'O11Y_API_METRICS_SENDER_AUTH=sts',
+    'STS_LOCAL_WORKLOAD=ai-gateway',
+    'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
     'pnpm',
     'run',
     'dev',
   ]);
-  assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http']);
+  assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http', 'uts-feed']);
   assert.ok(resolveGroups(getAlwaysOnGroupIds()).includes('ai-gateway'));
 });
 
@@ -313,6 +316,22 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
   assert.deepEqual(web.command, [
     'env',
     `AI_GATEWAY_URL=http://localhost:${gateway.port}`,
+    `STS_URL=${stsOrigin}`,
+    `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+    `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
+    'O11Y_ALERTING_SENDER_AUTH=sts',
+    'O11Y_API_METRICS_SENDER_AUTH=sts',
+    'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
+    'USER_DATA_EXPORT_SENDER_AUTH=sts',
+    'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
+    'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
+    'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
+    'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
+    'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
+    'NOTIFICATIONS_SENDER_AUTH=sts',
+    'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
+    'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH=sts',
+    'STS_LOCAL_WORKLOAD=web',
     'pnpm',
     'run',
     'dev',
@@ -334,6 +353,13 @@ test('moves the web app and gateway cross-references with the port offset', () =
       'AI_GATEWAY_URL=http://localhost:7210',
     ]);
     assert.ok(getService('ai-gateway').command.includes('AI_GATEWAY_WEB_PORT=7200'));
+    const o11y = getService('cloudflare-o11y');
+    const origin = 'http://localhost:13029';
+    assert.equal(o11y.port, 13029);
+    assert.ok(o11y.command.includes(`STS_RESOURCE_ORIGIN:${origin}`));
+    for (const app of ['nextjs', 'ai-gateway']) {
+      assert.ok(getService(app).command.includes(`O11Y_SERVICE_URL=${origin}`));
+    }
   } finally {
     if (originalPort === undefined) delete process.env.PORT;
     else process.env.PORT = originalPort;
@@ -354,15 +380,19 @@ test('registers user data export with worktree-aware ports and dependencies', ()
   // SCIM endpoints, so it declares `postgres` and `nextjs` and the topological
   // order places it accordingly.
   assert.deepEqual(resolveTargets(['data-export']), [
+    'local-secret-manager',
     'local-kms',
     'postgres',
     'redis',
     'stripe',
+    'sts',
     'byok-kms',
-    'cloudflare-git-token-service',
-    'cloudflare-session-ingest',
     'redis-http',
+    'uts',
+    'cloudflare-git-token-service',
+    'uts-feed',
     'ai-gateway',
+    'cloudflare-session-ingest',
     'nextjs',
     'user-data-export',
     'cloudflare-scim-sync',
@@ -385,7 +415,7 @@ test('starts the session-ingest worker whenever the web app starts', () => {
   const worker = getService('cloudflare-session-ingest');
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/session-ingest');
-  assert.equal(worker.port, 8800 + portOffset);
+  assert.equal(worker.port, 8821 + portOffset);
 });
 
 test('registers native session sync as an optional local service with an isolated database target', () => {
@@ -394,9 +424,13 @@ test('registers native session sync as an optional local service with an isolate
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/session-sync');
   assert.equal(worker.port, 8817 + portOffset);
-  assert.deepEqual(worker.dependsOn, ['postgres']);
+  assert.deepEqual(worker.dependsOn, ['postgres', 'uts-feed']);
   assert.deepEqual(resolveTargets(['cloudflare-session-sync']), [
+    'local-secret-manager',
     'postgres',
+    'sts',
+    'uts',
+    'uts-feed',
     'cloudflare-session-sync',
   ]);
   assert.ok(resolveTargets(['session-sync']).includes('cloudflare-session-sync'));
@@ -530,7 +564,7 @@ test('starts the latency-ingest worker whenever the mobile stack starts', () => 
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/latency-ingest');
   assert.equal(worker.port, 8816 + portOffset);
-  assert.deepEqual(worker.dependsOn, []);
+  assert.deepEqual(worker.dependsOn, ['uts-feed']);
 });
 
 test('starts Storybook with Storybook v10 port flags', () => {
@@ -605,90 +639,9 @@ test('keeps existing deletion provider keys when injecting deletion-mock hosts',
   assert.equal(env?.POSTHOG_HOST, 'http://127.0.0.1:4010');
 });
 
-test('propagates the fake-llm admin token through the session environment', () => {
-  assert.equal(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['nextjs'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' },
-    }),
-    undefined
-  );
-
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' },
-    }),
-    { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' }
-  );
-
-  assert.deepEqual(resolveFakeLlmSessionEnv({ serviceNames: ['fake-llm'], env: {} }), {
-    FAKE_LLM_ADMIN_TOKEN: LOCAL_FAKE_LLM_ADMIN_TOKEN,
-  });
-});
-
-test('gives the fake-llm Worker the same NEXTAUTH_SECRET as the main Worker', () => {
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm-worker'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'worker-admin-token' },
-      devVars: new Map([['NEXTAUTH_SECRET', 'worker-nextauth-secret']]),
-    }),
-    {
-      FAKE_LLM_ADMIN_TOKEN: 'worker-admin-token',
-      NEXTAUTH_SECRET: 'worker-nextauth-secret',
-    }
-  );
-
-  // The shell environment wins when it already carries a secret.
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm-worker'],
-      env: { NEXTAUTH_SECRET: 'shell-secret' },
-      devVars: new Map([['NEXTAUTH_SECRET', 'file-secret']]),
-    }),
-    {
-      FAKE_LLM_ADMIN_TOKEN: LOCAL_FAKE_LLM_ADMIN_TOKEN,
-      NEXTAUTH_SECRET: 'shell-secret',
-    }
-  );
-});
-
-test('publishes the e2e internal secret into the HTTP e2e session environment only', () => {
-  assert.equal(
-    resolveE2eInternalSecretSessionEnv({
-      serviceNames: ['nextjs'],
-      env: { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' },
-    }),
-    undefined
-  );
-  assert.deepEqual(
-    resolveE2eInternalSecretSessionEnv({
-      serviceNames: ['cloud-agent-next-http'],
-      env: { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' },
-    }),
-    { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' }
-  );
-  // The development default is published too; the renderer rejects it, so an
-  // unexported value fails the group start loudly instead of silently.
-  assert.deepEqual(
-    resolveE2eInternalSecretSessionEnv({ serviceNames: ['cloud-agent-next-http'], env: {} }),
-    { E2E_INTERNAL_API_SECRET: LOCAL_E2E_INTERNAL_API_SECRET }
-  );
-});
-
 test('keeps the e2e internal secret out of the HTTP worker command string', () => {
   const command = getService('cloud-agent-next-http').command.join(' ');
   assert.doesNotMatch(command, /E2E_INTERNAL_API_SECRET/);
-});
-
-test('preserves auto routing backend auth secret name', () => {
-  const service = getService('auto-routing');
-  const wranglerConfig = fs.readFileSync(`${service.dir}/wrangler.jsonc`, 'utf-8');
-
-  assert.match(wranglerConfig, /"binding": "INTERNAL_API_SECRET_PROD"/);
-  assert.match(wranglerConfig, /"secret_name": "INTERNAL_API_SECRET_PROD"/);
-  assert.doesNotMatch(wranglerConfig, /BACKEND_AUTH_TOKEN/);
 });
 
 test('runs the HTTP e2e Worker from the rendered local config', () => {
@@ -706,14 +659,28 @@ test('runs the HTTP e2e Worker from the rendered local config', () => {
   assert.match(packageJson.scripts?.dev ?? '', /--env dev/);
 });
 
-test('starts the fake LLM as a Worker with shell-referenced secrets', () => {
+test('starts the fake LLM Worker from its strict local profile', () => {
   const service = getService('fake-llm-worker');
-  const command = service.command.join(' ');
-  assert.match(command, /wrangler dev --config test\/e2e\/wrangler\.fake-llm\.jsonc/);
-  // The secret values are shell references, so they never enter the command
-  // string (which tmux mirrors into dev/logs).
-  assert.match(command, /--var NEXTAUTH_SECRET:\$NEXTAUTH_SECRET/);
-  assert.match(command, /--var FAKE_LLM_ADMIN_TOKEN:\$FAKE_LLM_ADMIN_TOKEN/);
+  const workerPort = resolveFakeLlmWorkerPort();
+  assert.deepEqual(service.command, [
+    'pnpm',
+    'exec',
+    'tsx',
+    '../../dev/local/auth/worker.ts',
+    '--fake-llm',
+    '--port',
+    String(workerPort),
+    '--inspector-port',
+    String(workerPort + 10000),
+  ]);
+  // The strict profile renders `test/e2e/wrangler.fake-llm.jsonc` and takes
+  // secrets from the local STS, so no secret value enters the shell command
+  // (which tmux mirrors into dev/logs).
+  assert.equal(service.command.includes('--var'), false);
+  assert.equal(
+    service.command.some(part => part.includes('SECRET')),
+    false
+  );
 });
 
 test('publishes the fake-LLM tunnel only when the fake Worker is selected', () => {
@@ -723,7 +690,7 @@ test('publishes the fake-LLM tunnel only when the fake Worker is selected', () =
 
   // A standalone tunnels start must not require a running fake Worker.
   const standalone = tunnels.command.slice(scriptIndex + 1);
-  assert.equal(standalone.length, 3);
+  assert.equal(standalone.length, 4);
   for (const arg of standalone) assert.match(String(arg), /^\d+$/);
   assert.equal(tunnels.command.includes(String(resolveFakeLlmWorkerPort())), false);
 
@@ -732,9 +699,9 @@ test('publishes the fake-LLM tunnel only when the fake Worker is selected', () =
     'fake-llm-worker',
   ]);
   const withFakeArgs = withFake.slice(scriptIndex + 1);
-  assert.equal(withFakeArgs.length, 4);
+  assert.equal(withFakeArgs.length, 5);
   for (const arg of withFakeArgs) assert.match(String(arg), /^\d+$/);
-  assert.equal(withFakeArgs[3], String(resolveFakeLlmWorkerPort()));
+  assert.equal(withFakeArgs[4], String(resolveFakeLlmWorkerPort()));
 
   const withoutFake = serviceCommand('cloud-agent-public-tunnels', ['cloud-agent-public-tunnels']);
   assert.equal(withoutFake.length, tunnels.command.length);
@@ -746,15 +713,15 @@ test('a tunnels restart keeps the live selection and reloads the HTTP worker', (
 
   // `restartServiceInTmux` types this exact command into the pane, and the same
   // selection is forwarded when it has to recreate a vanished pane. Passing it
-  // is what keeps the fourth (fake-LLM) tunnel port; without the selection the
-  // restart falls back to the three-port form and publishes no fake tunnel.
+  // is what keeps the fifth (fake-LLM) tunnel port; without the selection the
+  // restart falls back to the four-port form and publishes no fake tunnel.
   const command = buildStartCommand('cloud-agent-public-tunnels', plan.selection);
   const tokens = command.split(/\s+/);
   const scriptIndex = tokens.findIndex(token => token.endsWith('start-public-tunnels.ts'));
   assert.notEqual(scriptIndex, -1);
   const args = tokens.slice(scriptIndex + 1);
-  assert.equal(args.length, 4);
-  assert.equal(args[3], String(resolveFakeLlmWorkerPort()));
+  assert.equal(args.length, 5);
+  assert.equal(args[4], String(resolveFakeLlmWorkerPort()));
 
   // The post-capture reload must follow the selection too. The HTTP profile
   // renders the tunnel URLs into `.wrangler/.dev.vars`; reloading the plain

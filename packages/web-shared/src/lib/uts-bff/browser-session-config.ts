@@ -8,14 +8,15 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
  * module stays light, so the session read can ask whether the deployment serves UTS browser
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
- * `UTS_BROWSER_SESSIONS=on` enables issuance and the unscoped transition read, and only in the three
- * deployments UTS registers a `kilo-web` callback for: Vercel production, the `staging` custom
- * environment, and a process outside Vercel (local development and tests: `VERCEL` unset, and
- * `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked
- * `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A deployment is
- * `production` or `preview`, so a Vercel build with a missing variable never gets cookies without
- * the `__Host-` prefix. Any other value, and every other deployment (a preview), leaves them off:
- * untagged NextAuth session is read as before. Scoped read and end still use their registered deployment.
+ * `UTS_BROWSER_SESSIONS=on` selects UTS browser sign-in, and only in the deployments UTS registers a
+ * `kilo-web` callback for: Vercel production, the `staging` custom environment, and a process
+ * outside Vercel (local development and tests: `VERCEL` unset, and `VERCEL_ENV` and
+ * `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked `apps/web/.env.test`
+ * carries; `adminNetworkDecision` reads it the same way). A deployment is `production` or
+ * `preview`, so a Vercel build with a missing variable never gets cookies without the `__Host-`
+ * prefix. Any other value, and every other deployment (a preview), keeps the NextAuth sign-in and
+ * session exactly as before. The UTS issuer reads the same switch name for its `kilo-web`
+ * authorization. Scoped read and end still use their registered deployment.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
@@ -92,6 +93,25 @@ export function browserSessionCookieNames(environment: UtsEnvironment): BrowserS
   return { session: `${prefix}kilo-web-session`, transaction: `${prefix}kilo-web-tx` };
 }
 
+/**
+ * The NextAuth session cookie and its chunks (`.0`, `.1`, …), under NextAuth's own default name:
+ * `next-auth.session-token`, prefixed `__Secure-` where the app runs over HTTPS.
+ */
+export const NEXTAUTH_SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token(?:\.\d{1,2})?$/;
+
+/**
+ * Whether the request carries a legacy NextAuth session cookie. This answers presence only: the
+ * cookie is a credential of the retired browser sign-in and is never decoded or admitted. A
+ * browser that holds one is offered the Reconnect page, and its next UTS sign-in expires it.
+ */
+export function hasNextAuthSessionCookie(header: string | null): boolean {
+  if (header === null) return false;
+  return header.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    return separator !== -1 && NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim());
+  });
+}
+
 /** Every value of cookie `name` in a `Cookie` request header. */
 export function cookieValues(header: string | null, name: string): string[] {
   if (header === null) return [];
@@ -103,6 +123,49 @@ export function cookieValues(header: string | null, name: string): string[] {
     }
   }
   return values;
+}
+
+/**
+ * Whether the request carries a UTS browser session cookie for this deployment. Presence only:
+ * the session read decides whether it is live. A browser that holds one stays on the UTS sign-in
+ * at every ramp stage, including `off`.
+ */
+export function hasUtsSessionCookie(header: string | null): boolean {
+  const environment = utsBrowserSessionEnvironment();
+  return (
+    environment !== null &&
+    cookieValues(header, browserSessionCookieNames(environment).session).length > 0
+  );
+}
+
+/** The generation-addressed authority cookie the callback publishes beside the session cookie. */
+const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
+
+function cookieNamePrefix(environment: UtsEnvironment): string {
+  return `${environment === 'development' ? '' : '__Host-'}${SCOPED_AUTHORITY_COOKIE_PREFIX}`;
+}
+
+/**
+ * Whether the request carries a scoped UTS browser authority cookie (`kilo-web-authority-<gen>`).
+ * A browser that holds one is a UTS browser even when its session cookie was cleared separately.
+ */
+export function hasScopedUtsBrowserCookie(header: string | null): boolean {
+  const environment = utsBrowserSessionEnvironment();
+  if (environment === null || header === null) return false;
+  const prefix = cookieNamePrefix(environment);
+  return header.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    return separator !== -1 && pair.slice(0, separator).trim().startsWith(prefix);
+  });
+}
+
+/**
+ * Whether the request carries any UTS browser cookie: the established session or a scoped
+ * authority. This is the precedence check the ramp, the pages and the admin proxy use; a new
+ * start still requires an established session (or the ramp decision), never just a marker.
+ */
+export function hasUtsBrowserCookie(header: string | null): boolean {
+  return hasUtsSessionCookie(header) || hasScopedUtsBrowserCookie(header);
 }
 
 const PEPPER_BINDING_LABEL = 'kilo-web session pepper v1:';

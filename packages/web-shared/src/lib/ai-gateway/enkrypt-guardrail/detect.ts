@@ -79,7 +79,10 @@ export type EnkryptScanCoverage = {
 /** The request a scan belongs to, and the detectors it scans with. */
 export type EnkryptScanContext = {
   sessionId: string | null;
-  microdollarUsageId?: string;
+  microdollarUsageId: string;
+  /** The model id the client requested, lowercased. */
+  requestedModel: string;
+  projectId: string | null;
   /**
    * The request is an authenticated benchmark case. Its guardrail spend is a measurement cost,
    * which must never start an automatic purchase for the paying organization.
@@ -532,12 +535,12 @@ export async function scanRequest(
       kiloUserId: scan.kiloUserId,
       sessionId: scan.sessionId,
       microdollarUsageId: scan.microdollarUsageId,
+      requestedModel: scan.requestedModel,
+      projectId: scan.projectId,
       benchmarkCase: scan.benchmarkCase,
-      apiKind: scan.apiKind,
       decision: attemptDecision(attempt, config),
       creditsCost: attempt.creditsCost,
       scannedCharacters: text.length,
-      totalCharacters: coverage.totalCharacters,
       addedLatencyMs: latencyMs,
       ...(attempt.kind === 'detected' && attempt.firedDetectors.length > 0
         ? { detectorsFired: attempt.firedDetectors }

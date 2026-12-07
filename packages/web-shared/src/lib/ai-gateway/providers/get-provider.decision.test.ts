@@ -218,8 +218,9 @@ const NO_DIRECT_BYOK_MODEL = {
   reason: 'no-match',
 } as const;
 const CHATGPT_UNAVAILABLE = { step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' } as const;
+const CHATGPT_DISABLED = { step: 'chatgpt', outcome: 'skipped', reason: 'disabled' } as const;
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 beforeEach(() => {
   jest.mocked(findDirectByokCatalogModels).mockResolvedValue([]);
@@ -955,7 +956,7 @@ describe('getProvider routing decision', () => {
       model: { ...model, id: 'kimi-k2.6-free' },
     });
     const requestedModel = 'zai-coding/kimi-k2.6-free';
-    expect(isFreeModel(requestedModel)).toBe(true);
+    await expect(isFreeModel(requestedModel)).resolves.toBe(true);
     const decisions: ProviderRoutingDecision[] = [];
 
     const result = await getProvider(
@@ -1204,6 +1205,28 @@ describe('getProvider route order with a ChatGPT connection', () => {
       candidate('direct-byok', 'zai-coding', 0, 'selected'),
     ]);
     expect(checkOpenAiChatGptByok).toHaveBeenCalledTimes(1);
+  });
+
+  test('records a turned-off ChatGPT connection as disabled and takes the next route', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'zai-coding', catalogMode: true, priority: 0 }]);
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockResolvedValue([catalogModel('zai-coding', ['chat_completions', 'responses'])]);
+    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'disabled' });
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('responses'),
+      user,
+      organizationId: undefined,
+    });
+
+    expect(decision.result).toMatchObject({ route: 'direct-byok', payer: 'owner-byok-key' });
+    expect(decision.steps.slice(2)).toEqual([
+      CHATGPT_DISABLED,
+      { step: 'byok-key', outcome: 'selected', route: 'direct-byok', provider_id: 'zai-coding' },
+    ]);
   });
 
   test.each([
@@ -1690,5 +1713,40 @@ describe('getProvider routing decision for custom LLMs', () => {
       { step: 'custom-llm', outcome: 'rejected', visibility: 'private', reason },
     ]);
     expect(decision.result).toEqual({ kind: 'custom-llm-unavailable' });
+  });
+
+  test.each([
+    { reason: 'country-denied', options: { countryCode: 'KP' } },
+    { reason: 'not-eligible', options: { member: false } },
+  ] as const)(
+    'rejects a custom LLM as $reason without decrypting it while the KMS service is down',
+    async ({ reason, options }) => {
+      kms.fail('/decrypt', 503);
+
+      const decision = await routeCustomLlm(options);
+
+      expect(decision.steps).toEqual([
+        { step: 'custom-llm', outcome: 'rejected', visibility: 'private', reason },
+      ]);
+      expect(decision.result).toEqual({ kind: 'custom-llm-unavailable' });
+      expect(kms.requests.filter(request => request.path === '/decrypt')).toEqual([]);
+    }
+  );
+
+  test('fails a custom LLM whose credentials the KMS service does not open', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    kms.fail('/decrypt', 503);
+
+    const decision = await routeCustomLlm();
+
+    expect(decision.steps).toEqual([
+      {
+        step: 'custom-llm',
+        outcome: 'rejected',
+        visibility: 'private',
+        reason: 'unreadable-credential',
+      },
+    ]);
+    expect(decision.result).toEqual({ kind: 'custom-llm-credential-unreadable' });
   });
 });

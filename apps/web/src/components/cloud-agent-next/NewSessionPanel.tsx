@@ -264,6 +264,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     enabled: Boolean(stackedTarget),
   });
   const stackedSource = stackedSourceQuery.data;
+  const stackIpAllowListMessage = stackedTarget ? stackedSourceQuery.ipAllowListMessage : null;
   const [mode, setMode] = useState<AgentMode>('code');
   const [model, setModel] = useState<string>('');
   const [variant, setVariant] = useState<string | undefined>(undefined);
@@ -1191,6 +1192,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     !isPromptTooLong &&
     !publicRepoUrlError &&
     displayModel.length > 0 &&
+    !stackIpAllowListMessage &&
     (!stackedTarget ||
       (Boolean(stackedSource) &&
         (stackedSource?.platform === 'git' ? hasPublicRepo : selectedRepo.length > 0))) &&
@@ -1200,6 +1202,12 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   const handleStartSession = useCallback(() => {
     const guard = creationGuardRef.current;
     if (!guard || !guard.tryBegin()) return;
+
+    if (stackIpAllowListMessage) {
+      toast.error(stackIpAllowListMessage);
+      guard.end();
+      return;
+    }
 
     if (
       !prompt.trim() ||
@@ -1338,6 +1346,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     selectedRepo,
     selectedGitHubIntegrationId,
     sessionEnvironment.selection,
+    stackIpAllowListMessage,
     stackedTarget,
     stackedSource,
     stackedSourceQuery.isError,
@@ -2010,10 +2019,11 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
               />
             </div>
           </div>
-          {stackedTarget && !stackedSource && stackedSourceQuery.isError && (
+          {(stackIpAllowListMessage ||
+            (stackedTarget && !stackedSource && stackedSourceQuery.isError)) && (
             <p className="text-status-destructive text-xs" role="status">
-              This workspace is being deleted or no longer exists. Remove the stack target and start
-              a normal session.
+              {stackIpAllowListMessage ??
+                'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}
           {!organizationId && (

@@ -1,4 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -521,5 +522,461 @@ describe('notifications-worker-client endpoint transport', () => {
     }
 
     errorSpy.mockRestore();
+  });
+});
+
+describe('notifications-worker-client AI gateway low-balance edge', () => {
+  const origin = 'https://notifications.kiloapps.io';
+  const lowBalanceInput = {
+    recipientUserIds: ['user-1'],
+    organizationId: 'org-1',
+    organizationName: 'Acme',
+    minimumBalanceUsd: 5,
+  };
+  const mint = jest.fn();
+
+  beforeEach(() => {
+    jest.resetModules();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    process.env.KILO_STS_WORKLOAD = 'ai-gateway';
+    mint.mockReset().mockResolvedValue('fixture-token');
+    jest.doMock('./sts-service-tokens', () => ({
+      ...jest.requireActual<object>('./sts-service-tokens'),
+      stsCallerToken: mint,
+    }));
+    fetchMock.mockReset().mockImplementation(async () => okResponse());
+    global.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    jest.dontMock('./sts-service-tokens');
+  });
+
+  // The client resolves its switches at import time; load it after mocking config.
+  function load(lowBalanceAuth: string | undefined, webAuth?: string, url = origin) {
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+      NOTIFICATIONS_WORKER_URL: url,
+      NOTIFICATIONS_SENDER_AUTH: webAuth,
+      NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: lowBalanceAuth,
+    }));
+    return import('./notifications-worker-client');
+  }
+
+  it('sends the registered gateway scope only for the low_balance body', async () => {
+    const client = await load('sts', undefined, `${origin}/`);
+    await client.dispatchLowBalancePush(lowBalanceInput);
+    // The ai-gateway build cannot hold the web-only dispatch scope, so a spend_alert from it
+    // sends nothing.
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(false);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:low-balance.dispatch',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [[url, lowBalance]] = fetchMock.mock.calls;
+    expect(url).toBe(`${origin}/internal/v1/dispatch`);
+    expect(JSON.parse(lowBalance.body as string)).toEqual({
+      kind: 'low_balance',
+      ...lowBalanceInput,
+    });
+    expect(lowBalance.headers.Authorization).toBe('Bearer fixture-token');
+    expect(lowBalance.headers['X-Internal-Secret']).toBeUndefined();
+    expect(lowBalance.redirect).toBe('error');
+  });
+
+  it('sends a spend_alert from the web build under the internal-call scope', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', `${origin}/`);
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, spendAlert] = fetchMock.mock.calls[0];
+    expect(JSON.parse(spendAlert.body as string)).toEqual({
+      kind: 'spend_alert',
+      ...spendAlertInput,
+    });
+    expect(spendAlert.headers.Authorization).toBe('Bearer fixture-token');
+    expect(spendAlert.headers['X-Internal-Secret']).toBeUndefined();
+    expect(spendAlert.redirect).toBe('error');
+  });
+
+  it.each([undefined, '', 'legacy', 'sts'])(
+    'pins the gateway low-balance edge to STS in confirmed production for switch %j',
+    async flag => {
+      const client = await load(flag);
+      await client.dispatchLowBalancePush(lowBalanceInput);
+
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(mint).toHaveBeenCalledWith('production', {
+        audience: 'notifications',
+        scope: 'notifications:low-balance.dispatch',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, options] = fetchMock.mock.calls[0];
+      expect(options.headers.Authorization).toBe('Bearer fixture-token');
+      expect(options.headers['X-Internal-Secret']).toBeUndefined();
+      expect(options.redirect).toBe('error');
+    }
+  );
+
+  it('sends the legacy credential outside production for an explicit legacy switch', async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    const client = await load('legacy');
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, options] = fetchMock.mock.calls[0];
+    expect(options.headers['X-Internal-Secret']).toBe('internal-secret');
+    expect(options.headers.Authorization).toBeUndefined();
+    expect(options.redirect).toBeUndefined();
+  });
+
+  it.each([undefined, ''])(
+    'refuses the web edge for an ai-gateway build without a low-balance override (%j)',
+    async flag => {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+      const client = await load(flag, 'sts');
+      await client.dispatchLowBalancePush(lowBalanceInput);
+
+      expect(mint).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        reason: 'not_web_workload',
+      });
+    }
+  );
+
+  it('keeps the web scope when a gateway override is set in the web build', async () => {
+    delete process.env.KILO_STS_WORKLOAD;
+    const client = await load('sts', 'sts');
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an explicit KILO_STS_WORKLOAD=web as the web build', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts');
+    await client.dispatchSpendAlertPush(spendAlertInput);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'https://notifications.example.test',
+    'https://notifications.kiloapps.io:8443',
+    'https://localhost:8804',
+    'https://notifications.kiloapps.io/another-path',
+  ])('refuses gateway STS to %s before mint or fetch', async url => {
+    const client = await load('sts', undefined, url);
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+      reason: 'insecure_url',
+    });
+  });
+
+  it('refuses gateway STS on a preview before mint or fetch', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    const client = await load('sts');
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+      reason: 'sts_production_only',
+    });
+  });
+
+  it('sends nothing in local development when STS names no loopback issuer', async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5 },
+        { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
+      )
+    );
+    const client = await load('sts', undefined, 'http://localhost:8804');
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
+  });
+
+  it('does not fall back to the configured secret when minting fails', async () => {
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5 },
+        { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
+      )
+    );
+    const client = await load('sts');
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
+  });
+
+  it('reports an unreadable 2xx acknowledgement as an unconfirmed dispatch', async () => {
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '',
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON at position 0');
+      },
+    });
+
+    await expect(client.dispatchLowBalancePush(lowBalanceInput)).resolves.toBeUndefined();
+
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).message).toBe(
+      'Notifications worker returned an unreadable dispatch acknowledgement'
+    );
+    expect(context.tags).toMatchObject({
+      source: 'notifications-worker-client',
+      endpoint: 'dispatch',
+      failure_scope: 'unconfirmed',
+    });
+    expect(context.extra).toEqual({
+      kind: 'low_balance',
+      dispatchId: expect.any(String),
+      status: 200,
+      reason: 'invalid_acknowledgement',
+    });
+    // Sanitized: no parser text from the body read reaches telemetry.
+    expect(JSON.stringify([(error as Error).message, context])).not.toContain('Unexpected token');
+  });
+
+  it('keeps the legacy reading of an unreadable 2xx acknowledgement', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    const client = await load(undefined);
+    const sentry = await import('@sentry/nextjs');
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '',
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON at position 0');
+      },
+    });
+
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+    expect(sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('sends the production web dispatch with an STS token to the notifications origin only', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', origin);
+
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [[url, init]] = fetchMock.mock.calls;
+    expect(url).toBe(`${origin}/internal/v1/dispatch`);
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-token');
+    expect(new Headers(init.headers).get('x-internal-secret')).toBeNull();
+  });
+
+  it('refuses a production web dispatch pointed away from the notifications origin', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', 'https://notifications.attacker.test');
+
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(false);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mint).not.toHaveBeenCalled();
+  });
+});
+
+describe('notifications-worker-client account security credential failures', () => {
+  const mint = jest.fn();
+  const accountSecurityInput = {
+    recipientUserId: 'user-1',
+    event: 'device_sign_in_approved' as const,
+    idempotencyKey: 'device_sign_in_approved:fixture',
+    origin: { actor: 'owner' as const, device: 'Kilo CLI', location: null },
+  };
+
+  beforeEach(() => {
+    jest.resetModules();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    process.env.KILO_STS_WORKLOAD = 'web';
+    mint.mockReset();
+    jest.doMock('./sts-service-tokens', () => ({
+      ...jest.requireActual<object>('./sts-service-tokens'),
+      stsCallerToken: mint,
+    }));
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    jest.dontMock('./sts-service-tokens');
+  });
+
+  // The client resolves its switches at import time; load it after mocking config.
+  function load(webAuth: string | undefined) {
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+      NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
+      NOTIFICATIONS_SENDER_AUTH: webAuth,
+    }));
+    return import('./notifications-worker-client');
+  }
+
+  async function mintFailure() {
+    const { ServiceTokenError } = await import('@kilocode/service-token-client');
+    return new ServiceTokenError(
+      { reason: 'unavailable', retryAfterSeconds: 10 },
+      { audience: 'notifications', scope: 'notifications:internal.call' }
+    );
+  }
+
+  it('answers a transient credential failure as a retryable dispatch without an issue', async () => {
+    mint.mockRejectedValue(await mintFailure());
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(client.dispatchAccountSecurityPush(accountSecurityInput)).resolves.toBe(false);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sentry.captureException).not.toHaveBeenCalled();
+    // The sender's own line keeps the closed failure reason countable.
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('credential unavailable'), {
+      event: 'notifications_worker_credential_unavailable',
+      endpoint: 'dispatch',
+      variable: 'NOTIFICATIONS_SENDER_AUTH',
+      reason: 'unavailable',
+    });
+  });
+
+  it('keeps a glanceable refresh credential failure reportable', async () => {
+    mint.mockRejectedValue(await mintFailure());
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(
+      client.refreshGlanceableScope({ userId: 'user-1', organizationId: null })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).name).toBe('ServiceSenderCredentialError');
+    expect(context.tags).toEqual({
+      source: 'notifications-worker-client',
+      endpoint: 'glanceable-refresh',
+    });
+  });
+
+  it('keeps an unexpected mint failure reportable', async () => {
+    mint.mockRejectedValue(new Error('local STS issuer is not configured'));
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(client.dispatchAccountSecurityPush(accountSecurityInput)).resolves.toBe(false);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).name).toBe('ServiceSenderCredentialError');
+    expect((error as Error).message).toBe('Service credential unavailable: mint_failed');
+    expect(context.tags).toEqual({ source: 'notifications-worker-client', endpoint: 'dispatch' });
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no STS token'), {
+      variable: 'NOTIFICATIONS_SENDER_AUTH',
+      errorName: 'Error',
+    });
+  });
+
+  it('keeps a refused sender configuration reportable', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(client.dispatchAccountSecurityPush(accountSecurityInput)).resolves.toBe(false);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).name).toBe('ServiceSenderCredentialError');
+    expect(context.tags).toEqual({ source: 'notifications-worker-client', endpoint: 'dispatch' });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('invalid sender configuration'),
+      { variable: 'NOTIFICATIONS_SENDER_AUTH', reason: 'sts_production_only' }
+    );
   });
 });

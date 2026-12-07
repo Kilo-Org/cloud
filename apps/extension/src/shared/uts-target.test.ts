@@ -1,85 +1,100 @@
 import { KILO_EXTENSION_RELEASE_REDIRECT_URIS } from '@kilocode/uts-contracts';
-import { describe, expect, it, vi } from 'vitest';
-import { UTS_TARGET_SELECTORS, isUtsTargetSelector } from './uts-target-selector';
-import { UTS_TARGETS, acceptsCallback, extensionUtsTarget, resolveUtsTarget } from './uts-target';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UTS_TARGETS, acceptsCallback, extensionUtsTarget } from './uts-target';
 
 const devCallback = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
-const firefoxCallback =
-  'https://0123456789abcdef0123456789abcdef01234567.extensions.allizom.org/kilo-account';
 const release = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
 
-describe('build-time selector', () => {
-  it('is the closed set of two targets', () => {
-    expect(UTS_TARGET_SELECTORS).toStrictEqual(['dev', 'production']);
-  });
-
-  it('is off by default and for every value outside the set', () => {
-    for (const value of [
-      undefined,
-      '',
-      'uts',
-      'development',
-      'Development',
-      'staging',
-      'prod',
-      'https://uts.example',
-      'dev,production',
-    ]) {
-      expect(isUtsTargetSelector(value)).toBe(false);
-      expect(resolveUtsTarget(value)).toBeNull();
-    }
-  });
-
-  it('picks exactly the pinned issuer and resource for each selector', () => {
-    expect(UTS_TARGETS.dev).toStrictEqual({
-      environment: 'development',
-      issuer: 'http://localhost:8800',
-      resource: 'http://localhost:3000',
-      selector: 'dev',
-    });
-    expect(UTS_TARGETS.production).toStrictEqual({
-      environment: 'production',
-      issuer: 'https://uts.kiloapps.io',
-      resource: 'https://app.kilo.ai',
-      selector: 'production',
-    });
-    expect(resolveUtsTarget('dev')).toBe(UTS_TARGETS.dev);
-    expect(resolveUtsTarget('production')).toBe(UTS_TARGETS.production);
-  });
-
-  it('reads the selector from the build environment only', () => {
-    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'dev');
-    expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
-    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'production');
-    expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
-    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', 'staging');
-    expect(() => extensionUtsTarget()).toThrow(/not enabled/u);
-    vi.stubEnv('VITE_EXTENSION_UTS_TARGET', '');
-    expect(() => extensionUtsTarget()).toThrow(/not enabled/u);
+describe('build target', () => {
+  // eslint-disable-next-line vitest/no-hooks -- every test stubs env, so one reset protects the next
+  afterEach(() => {
     vi.unstubAllEnvs();
   });
-});
 
-describe('callback identity', () => {
-  it('lets a development build answer only its own local extension callbacks', () => {
+  it('pins exactly the issuer and resources of each environment', () => {
+    expect(UTS_TARGETS.dev).toStrictEqual({
+      apiBaseUrl: 'http://localhost:3000',
+      environment: 'development',
+      gatewayResource: 'http://localhost:3010',
+      issuer: 'http://localhost:8800',
+      resource: 'http://localhost:3000',
+    });
+    expect(UTS_TARGETS.production).toStrictEqual({
+      apiBaseUrl: 'https://app.kilo.ai',
+      environment: 'production',
+      gatewayResource: 'https://ai-gateway.kilo.ai',
+      issuer: 'https://uts.kiloapps.io',
+      resource: 'https://app.kilo.ai',
+    });
+  });
+
+  it('signs in with production UTS in a release build', () => {
+    vi.stubEnv('MODE', 'production');
+    expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
+  });
+
+  it('signs in with production UTS in the e2e build, whose requests are intercepted', () => {
+    vi.stubEnv('MODE', 'e2e');
+    expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
+  });
+
+  it('signs in with the local UTS in the local-backend E2E build', () => {
+    vi.stubEnv('MODE', 'e2e');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
+  });
+
+  it('signs in with the local UTS in a local build, whatever the shell exports', () => {
+    for (const mode of ['development', 'serve', '']) {
+      vi.stubEnv('MODE', mode);
+      expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
+    }
+  });
+
+  it('accepts only its own callback family', () => {
+    for (const callback of release) {
+      expect(acceptsCallback(UTS_TARGETS.production, callback)).toBe(true);
+      expect(acceptsCallback(UTS_TARGETS.dev, callback)).toBe(false);
+    }
     expect(acceptsCallback(UTS_TARGETS.dev, devCallback)).toBe(true);
-    expect(acceptsCallback(UTS_TARGETS.dev, firefoxCallback)).toBe(true);
-    expect(acceptsCallback(UTS_TARGETS.dev, `${devCallback}/`)).toBe(false);
-    expect(acceptsCallback(UTS_TARGETS.dev, 'http://localhost:3000/kilo-account')).toBe(false);
-    expect(acceptsCallback(UTS_TARGETS.dev, 'https://evil.example/kilo-account')).toBe(false);
-  });
-
-  it('lets a production build answer only the pinned release callbacks', () => {
-    for (const uri of release) {
-      expect(acceptsCallback(UTS_TARGETS.production, uri)).toBe(true);
-    }
     expect(acceptsCallback(UTS_TARGETS.production, devCallback)).toBe(false);
-    expect(acceptsCallback(UTS_TARGETS.production, firefoxCallback)).toBe(false);
   });
 
-  it('never lets the development build answer a released callback', () => {
-    for (const uri of release) {
-      expect(acceptsCallback(UTS_TARGETS.dev, uri)).toBe(false);
-    }
+  it('uses a loopback API transport override only in the local E2E build', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'e2e');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    vi.stubEnv('VITE_UTS_ISSUER', 'http://localhost:8800');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'http://localhost:3100');
+    const fresh = await import('./uts-target');
+    expect(fresh.UTS_TARGETS.dev.apiBaseUrl).toBe('http://localhost:3100');
+  });
+
+  it('refuses a non-loopback API transport override', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'e2e');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    vi.stubEnv('VITE_UTS_ISSUER', 'http://localhost:8800');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'https://gateway.example.test');
+    await expect(import('./uts-target')).rejects.toThrow(/loopback/);
+  });
+
+  it('ignores a configured API URL in a release build', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'http://localhost:3100');
+    const fresh = await import('./uts-target');
+    expect(fresh.UTS_TARGETS.production.apiBaseUrl).toBe('https://app.kilo.ai');
+  });
+
+  it('never reads the local override in a production build that inherits it', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    vi.stubEnv('VITE_UTS_ISSUER', 'http://localhost:8800');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'https://gateway.example.test');
+    const fresh = await import('./uts-target');
+    expect(fresh.UTS_TARGETS.dev.apiBaseUrl).toBe('http://localhost:3000');
+    expect(fresh.UTS_TARGETS.production.apiBaseUrl).toBe('https://app.kilo.ai');
   });
 });

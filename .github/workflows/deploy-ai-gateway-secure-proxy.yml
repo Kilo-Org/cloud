@@ -41,39 +41,27 @@ jobs:
   stage-secure-proxy:
     needs: [verify-main, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud'
-    # Ceiling for the called workflow: its stage job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: production
       vercel_project: ai-gateway-secure-proxy
-      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY || '' }}
 
   promote-secure-proxy:
     needs: [stage-secure-proxy, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud'
-    # Ceiling for the called workflow: its promote job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
-    # This caller requests no Axiom dataset, so neither arm reads an annotation
-    # token and the promotion annotates nothing.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    # This caller requests no Axiom dataset or annotation token.
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
       deployment_url: ${{ needs.stage-secure-proxy.outputs.deployment_url }}
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
-    secrets:
-      VERCEL_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN || '' }}

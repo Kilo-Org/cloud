@@ -12,11 +12,9 @@
   "placement": { "mode": "smart" },
   "dev": { "port": 8809 },
   "vars": {
-    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
-    // STS bundle over the `STS` binding and never falls back; `development` (local dev sets it in
-    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://events.kiloapps.io",
   },
   "routes": [
     {
@@ -62,17 +60,6 @@
       "service": "uts-feed",
       "entrypoint": "FeedReader",
       "props": { "caller": "event-service" },
-    },
-  ],
-
-  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
-  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
-  // copy `pnpm dev:env` seeds.
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
     },
   ],
 }

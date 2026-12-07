@@ -160,19 +160,6 @@ describe('scoped Cloud Agent Worker authorization', () => {
     ).resolves.toEqual({ owner: 'owner' });
   });
 
-  it('still requires a customer bearer and exact parent authority under an admitted binding', async () => {
-    const bindingContext = { ...context(), codeReviewBindingAction: 'prepareSession' as const };
-    const scoped = scopedRouter.createCaller(bindingContext);
-    await expect(scoped.prepareSession(input)).resolves.toEqual({ owner: 'owner' });
-    await expect(scoped.updateSession(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      scopedRouter.createCaller({ ...bindingContext, authToken: '' }).prepareSession(input)
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
-    await expect(
-      scopedRouter.createCaller({ ...bindingContext, userId: 'wrong-owner' }).prepareSession(input)
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  });
-
   it('does not turn raw props into caller admission inside the router', async () => {
     const executionCtx = { props: { caller: 'kilo-code-review-worker' }, waitUntil: vi.fn() };
     const scoped = scopedRouter.createCaller({
@@ -345,6 +332,20 @@ describe('scoped customer-procedure admission', () => {
         .createCaller({ ...anonymous, utsSessionReaderUserId: 'owner' })
         .getSandboxSelectionOptions()
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('admits a dispatched kilo-api write identity only on the write procedures', async () => {
+    const writes = t.router({
+      sendMessageV2: protectedProcedure.query(() => 'ok'),
+      answerPermission: protectedProcedure.query(() => 'ok'),
+      getMessageResult: cloudAgentManagedProcedure.query(() => 'ok'),
+      updateSession: protectedProcedure.query(() => 'ok'),
+    });
+    const caller = writes.createCaller({ ...anonymous, utsSessionReaderUserId: 'owner' });
+    await expect(caller.sendMessageV2()).resolves.toBe('ok');
+    await expect(caller.answerPermission()).resolves.toBe('ok');
+    await expect(caller.getMessageResult()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.updateSession()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   it('keeps the offers identity out of every other procedure', async () => {

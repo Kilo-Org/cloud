@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getGatewayCatalogAuth } from './gateway-bearer';
-import { authorizeBenchmarkCatalog } from './benchmark-catalog-auth';
+import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
+import { authorizeBotCatalog } from './bot-catalog-auth';
 import {
   getDirectByokCatalogServing,
   getDirectByokModelsForUser,
@@ -104,16 +104,17 @@ export async function getPersonalModelList(params: {
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
-  const benchmark = await authorizeBenchmarkCatalog(request, { kind: 'gateway' });
-  if (benchmark.kind === 'refused') return benchmark.response;
+  const bot = await authorizeBotCatalog(request, { kind: 'gateway' });
+  if (bot.kind === 'refused') return bot.response;
+  const bearer = bot.kind === 'bot' ? null : await resolveGatewayBearer(request.headers);
   const auth =
-    benchmark.kind === 'benchmark'
+    bot.kind === 'bot'
       ? {
           authFailedResponse: null,
-          user: { id: benchmark.userId },
-          organizationId: benchmark.organizationId,
+          user: { id: bot.userId },
+          organizationId: bot.organizationId,
         }
-      : await getGatewayCatalogAuth(request.headers);
+      : await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
@@ -124,6 +125,7 @@ export async function handleModelsRequest(
           kiloUserId: auth.user.id,
           countryCode,
           endpoint: 'openrouter/models',
+          organizationBot: bearer?.kind === 'uts-org-bot',
         }),
         'perCaller',
         readDb

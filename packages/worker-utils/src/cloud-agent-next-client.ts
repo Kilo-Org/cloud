@@ -14,6 +14,8 @@ import {
 } from '@kilocode/db/schema-types';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
 import type { SandboxAllocationInput } from './sandbox-allocation.js';
 import {
@@ -22,9 +24,56 @@ import {
   type GetEgressAuditResponse,
 } from './egress-audit';
 
+export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+
+const UnconfirmedSessionRegistrationResponseSchema = z.object({
+  error: z.object({
+    message: z.literal(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE),
+    data: z.object({ code: z.literal('SERVICE_UNAVAILABLE') }),
+  }),
+});
+
+export class UnconfirmedSessionRegistrationError extends Error {
+  constructor() {
+    super(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
+    this.name = 'UnconfirmedSessionRegistrationError';
+  }
+}
+
+export function readUnconfirmedSessionRegistration(
+  status: number,
+  body: string
+): UnconfirmedSessionRegistrationError | undefined {
+  if (status !== 503) return undefined;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  return UnconfirmedSessionRegistrationResponseSchema.safeParse(payload).success
+    ? new UnconfirmedSessionRegistrationError()
+    : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Types — aligned with cloud-agent-next tRPC router contracts
 // ---------------------------------------------------------------------------
+
+/**
+ * The characters a Cloud Agent model ID may contain. The worker's
+ * `modelIdSchema` and the web client's pre-flight check share this rule, so a
+ * value one side accepts is never refused by the other.
+ */
+export const MODEL_ID_PATTERN = /^[a-zA-Z0-9._\-/:~]+$/;
+export const MODEL_ID_MAX_LENGTH = 255;
+export const MODEL_ID_FORMAT_DESCRIPTION =
+  'Model ID can only contain alphanumeric characters, dots, dashes, underscores, slashes, colons, and tildes';
+
+/** Whether a value is a complete model ID: not empty, not too long, allowed characters only. */
+export function isValidModelId(model: string): boolean {
+  return model.length > 0 && model.length <= MODEL_ID_MAX_LENGTH && MODEL_ID_PATTERN.test(model);
+}
 
 export type CallbackTarget = {
   url: string;
@@ -67,6 +116,7 @@ export type CloudAgentPrepareSessionInput = {
   bitbucketPullRequestId?: number;
   bitbucketExpectedHeadSha?: string;
   githubPullRequestNumber?: number;
+  gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, unknown>;
@@ -340,7 +390,7 @@ export function createCloudAgentNextFetchClient(
   const trpc = (procedure: string) => `${baseUrl}/trpc/${procedure}`;
   const sendRequest: SendRequest = fetcher
     ? (url, init) => fetcher.fetch(new Request(url, { ...init, redirect: 'manual' }))
-    : (url, init) => fetch(url, init);
+    : (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
   return {
     async prepareSession(headers, input) {

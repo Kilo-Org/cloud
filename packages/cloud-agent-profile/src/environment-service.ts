@@ -20,10 +20,13 @@ import {
 } from '@kilocode/worker-utils/network-secrets';
 import {
   assertNetworkSecretKeySpace,
-  assertNetworkSecretAllocation,
-  networkSecretColumns,
+  networkSecretAllocationStore,
+  networkSecretRow,
+  parseStoredNetworkValue,
+  storedAwsNetworkSecret,
   storedNetworkSecret,
   validateNetworkSecretChanges,
+  type NetworkSecretWrites,
 } from './network-secret-storage';
 import {
   encryptedEnvelopeSchema,
@@ -64,6 +67,7 @@ import {
 } from './environment-repositories';
 import {
   ENVIRONMENT_SETUP_LIMITS,
+  effectiveEgressAllowlist,
   isOpenSetupRunStatus,
   OPEN_SETUP_RUN_STATUSES,
 } from './environment-setup-contracts';
@@ -389,14 +393,15 @@ async function countsFor(
 export async function createEnvironment(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
-  input: EnvironmentCreateInput
+  input: EnvironmentCreateInput,
+  writes?: NetworkSecretWrites
 ): Promise<{ id: string }> {
   const name = validateEnvironmentName(input.name);
   const repositoryColumns = repositoryColumnsOfCreate(input);
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
   const networkSecrets = input.networkSecrets ?? [];
-  assertNetworkSecretAllocation(networkSecrets.length, input.sandboxAllocation);
+  const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
     [...Object.keys(plainVars), ...Object.keys(secrets)],
@@ -434,11 +439,13 @@ export async function createEnvironment(
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Environment creation failed' });
   }
 
+  const networkRows = await Promise.all(
+    networkSecrets.map(secret =>
+      networkSecretRow(networkStore, publicKeyBase64, secret, undefined, writes)
+    )
+  );
   const variableValues = [
-    ...networkSecrets.map(secret => ({
-      environment_id: environment.id,
-      ...networkSecretColumns(publicKeyBase64, secret),
-    })),
+    ...networkRows.map(row => ({ environment_id: environment.id, ...row })),
     ...Object.entries(plainVars).map(([key, value]) => ({
       environment_id: environment.id,
       key,
@@ -466,7 +473,8 @@ export async function createEnvironment(
 export async function updateEnvironment(
   tx: EnvironmentTransaction,
   publicKeyBase64: string,
-  input: EnvironmentUpdateInput
+  input: EnvironmentUpdateInput,
+  writes?: NetworkSecretWrites
 ): Promise<{ configurationRevision: number }> {
   const name = input.name === undefined ? undefined : validateEnvironmentName(input.name);
   const plainVars =
@@ -555,6 +563,10 @@ export async function updateEnvironment(
             >`case when ${cloud_agent_environment_vars.is_secret} then null else ${cloud_agent_environment_vars.value} end`,
             isSecret: cloud_agent_environment_vars.is_secret,
             delivery: cloud_agent_environment_vars.delivery,
+            // A network row holds a sealed envelope or an SSM reference, never a plaintext value.
+            networkValue: sql<
+              string | null
+            >`case when ${cloud_agent_environment_vars.delivery} = 'network' then ${cloud_agent_environment_vars.value} else null end`,
           })
           .from(cloud_agent_environment_vars)
           .where(eq(cloud_agent_environment_vars.environment_id, input.environmentId))
@@ -581,9 +593,20 @@ export async function updateEnvironment(
     [...Object.keys(plainVars ?? storedPlainVars), ...retainedSecretKeys, ...addedSecretKeys],
     networkKeys
   );
-  assertNetworkSecretAllocation(
+  const storedNetwork = new Map(
+    storedVars.flatMap(row =>
+      row.delivery === 'network' && row.networkValue !== null
+        ? [[row.key, parseStoredNetworkValue(row.networkValue)] as const]
+        : []
+    )
+  );
+  const changedNetworkKeys = new Set(networkChanges.map(change => change.key));
+  const networkStore = networkSecretAllocationStore(
     networkKeys.size,
-    input.sandboxAllocation === undefined ? environment.sandbox_allocation : input.sandboxAllocation
+    input.sandboxAllocation === undefined
+      ? environment.sandbox_allocation
+      : input.sandboxAllocation,
+    [...storedNetwork].flatMap(([key, value]) => (changedNetworkKeys.has(key) ? [] : [value]))
   );
 
   // The variable cap is decided from the resulting set, before the first
@@ -641,6 +664,22 @@ export async function updateEnvironment(
     assertNoPlainSecretCollision(plainVars, [...retainedSecretKeys, ...addedSecretKeys]);
   }
 
+  // SSM writes run in parallel before the first row write; the caller settles them after commit.
+  const networkRows = await Promise.all(
+    networkChanges.flatMap(change =>
+      'delete' in change
+        ? []
+        : [
+            networkSecretRow(
+              networkStore,
+              publicKeyBase64,
+              change,
+              storedNetwork.get(change.key),
+              writes
+            ),
+          ]
+    )
+  );
   for (const change of networkChanges) {
     if ('delete' in change) {
       const deleted = await tx
@@ -654,17 +693,19 @@ export async function updateEnvironment(
         )
         .returning({ key: cloud_agent_environment_vars.key });
       buildInputsChanged ||= deleted.length > 0;
-    } else {
-      const columns = networkSecretColumns(publicKeyBase64, change);
-      await tx
-        .insert(cloud_agent_environment_vars)
-        .values({ environment_id: input.environmentId, ...columns })
-        .onConflictDoUpdate({
-          target: [cloud_agent_environment_vars.environment_id, cloud_agent_environment_vars.key],
-          set: { ...columns, updated_at: new Date().toISOString() },
-        });
-      buildInputsChanged = true;
+      const previous = storedNetwork.get(change.key);
+      if (deleted.length > 0 && previous && 'aws' in previous) writes?.retire(previous.aws);
     }
+  }
+  for (const columns of networkRows) {
+    await tx
+      .insert(cloud_agent_environment_vars)
+      .values({ environment_id: input.environmentId, ...columns })
+      .onConflictDoUpdate({
+        target: [cloud_agent_environment_vars.environment_id, cloud_agent_environment_vars.key],
+        set: { ...columns, updated_at: new Date().toISOString() },
+      });
+    buildInputsChanged = true;
   }
 
   if (secretChanges !== undefined && secretChanges.length > 0) {
@@ -738,12 +779,22 @@ export async function updateEnvironment(
 export async function deleteEnvironment(
   db: WorkerDb,
   environmentId: string,
-  owner: EnvironmentOwner
+  owner: EnvironmentOwner,
+  writes?: NetworkSecretWrites
 ): Promise<void> {
   await db.transaction(async tx => {
     if (owner.type === 'organization') {
       await lockActiveOrganization(tx, owner.id);
     }
+    const networkValues = await tx
+      .select({ value: cloud_agent_environment_vars.value })
+      .from(cloud_agent_environment_vars)
+      .where(
+        and(
+          eq(cloud_agent_environment_vars.environment_id, environmentId),
+          eq(cloud_agent_environment_vars.delivery, 'network')
+        )
+      );
 
     const runs = cloud_agent_environment_setup_runs;
     const openRuns = await tx
@@ -791,6 +842,11 @@ export async function deleteEnvironment(
 
     if (rows.length === 0) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+    // The caller deletes the SSM parameters after commit, once nothing else names them.
+    for (const { value } of networkValues) {
+      const ref = storedAwsNetworkSecret(value);
+      if (ref) writes?.retire(ref);
     }
   });
 }
@@ -1120,6 +1176,11 @@ export async function loadEnvironmentBuildInput(
         networkSecrets,
         sandboxAllocation: environment.sandbox_allocation,
         egressMode: environment.egress_mode,
+        egressAllowlist: effectiveEgressAllowlist(
+          environment.egress_mode,
+          environment.egress_allowlist,
+          environment.egress_required_hosts
+        ),
       };
       return reference.repositories
         ? { ...common, repositories: reference.repositories }

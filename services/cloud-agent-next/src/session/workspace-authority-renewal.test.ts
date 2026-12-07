@@ -11,14 +11,14 @@ const { describeWorkspace, reauthorize, createAuthorization } = vi.hoisted(() =>
 vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: () => ({ describe: describeWorkspace, reauthorize }),
 }));
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: async (getStub: () => unknown, operation: (stub: unknown) => unknown) =>
-    operation(getStub()),
-}));
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   ...(await importActual<typeof RuntimeAuthorizationModule>()),
   createRuntimeAuthorization: createAuthorization,
   sealRuntimeAuthorization: async () => 'fresh-workspace-seal',
+}));
+
+vi.mock('../secrets.js', () => ({
+  readCloudAgentNextSecret: async () => 'fixture-secret',
 }));
 
 const { renewWorkspaceAuthorityForUserSend } = await import('./workspace-authority-renewal.js');
@@ -26,7 +26,6 @@ const { renewWorkspaceAuthorityForUserSend } = await import('./workspace-authori
 const userId = 'oauth/owner';
 const workspaceSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
 const env = {
-  NEXTAUTH_SECRET: 'fixture-secret',
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   ENVIRONMENT: 'production',
 } as unknown as Env;

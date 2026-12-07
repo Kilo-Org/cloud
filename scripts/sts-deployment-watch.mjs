@@ -28,8 +28,7 @@ const PIN_RECEIPT = /^Record STS deployment ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9
 /** The workflows that deploy Workers, and the environment each deploys to (null: either). */
 export const DEPLOY_WORKFLOWS = {
   '.github/workflows/deploy-production.yml': 'production',
-  '.github/workflows/deploy-staging.yml': 'staging',
-  '.github/workflows/deploy-workers.yml': null,
+  '.github/workflows/deploy-workers.yml': 'production',
   [PIN_WORKFLOW]: 'production',
 };
 
@@ -40,8 +39,8 @@ const STS_DEPLOY_JOB = /(^|\/ )Deploy services\/sts$/;
  * The normal STS deploy and the authorized production pin path.
  */
 export const DEPLOY_OWNER =
-  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`) or ' +
-  '`deploy-staging.yml` (policy `ci-deploy-cloud-staging`), a `deploy-workers.yml` dispatch, ' +
+  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`), ' +
+  'a production `deploy-workers.yml` dispatch, ' +
   'or a production pin from `worker-version-deploy.yml` (policy `ci-deploy-cloud`)';
 
 /** The public runbook for each page, and the first action it opens with. */
@@ -111,12 +110,26 @@ const MAX_LOG_BYTES = 4 * 1024 * 1024;
 /** Where GitHub's job-log endpoint redirects: a signed Azure Blob. No other host is followed. */
 const LOG_HOSTS = ['github.com', 'githubusercontent.com', 'blob.core.windows.net'];
 
-/** Newest first, bounded: 20 schedule rows (any status), 5 attempt reads, 5 health rows. */
-const SCHEDULE_RUNS = 'branch=main&event=schedule&per_page=20';
+/**
+ * Newest first, unfiltered, and paged to the seven-day floor: after an Actions outage GitHub's
+ * filtered run index (`branch=`, `event=`, `status=`) served pages hours stale while the unfiltered
+ * one was current, so the history is read here and filtered client-side. GitHub caps a page at 100
+ * runs; the page bound keeps a pathological history bounded. Attempt and receipt reads are separate
+ * caps: five attempt reads, five receipt rows, three receipts.
+ */
+const RUNS_PAGE = 'per_page=100';
+const RUNS_PER_PAGE = 100;
+const MAX_RUN_PAGES = 30;
+const isMainRun = run => run.head_branch === 'main';
+const isScheduledMainRun = run => run.event === 'schedule' && isMainRun(run);
 const SCHEDULE_ATTEMPT_READS = 5;
-const HEALTH_RUNS = 'status=completed&branch=main&per_page=5';
-const LAST_SUCCESS = 'status=success&branch=main&per_page=1';
+const HEALTH_RECEIPT_ROWS = 5;
 const MAX_RECEIPT_CHECKS = 3;
+
+/** One page of a workflow's unfiltered run history, newest first. */
+function runsPageUrl(gh, workflow, page) {
+  return `${gh.api}/actions/workflows/${workflow}/runs?${RUNS_PAGE}&page=${page}`;
+}
 
 /** A coverage-loss page keyed to its blind interval, so a manual check does not repeat it. */
 export const COVERAGE_PREFIX = 'sts-watch-coverage: ';
@@ -187,9 +200,10 @@ const NOT_RUNNING_JOB_STATUSES = ['queued', 'waiting', 'pending', 'requested'];
 const RAN_JOB_CONCLUSIONS = ['success', 'failure'];
 
 /**
- * The STS deploy jobs of the given runs: their environment and a time span (ms). A normal manual
- * workflow can target either environment. A pin can only account for the exact deployment it
- * recorded; its job name and elapsed time alone do not establish that it changed STS.
+ * The STS deploy jobs of the given runs: their environment and a time span (ms). The production
+ * deploy and a manual `deploy-workers.yml` dispatch both target production. A pin can only
+ * account for the exact deployment it recorded; its job name and elapsed time alone do not
+ * establish that it changed STS.
  */
 export function deployJobSpans(runs, now) {
   const spans = [];
@@ -402,16 +416,6 @@ function github(env) {
   };
 }
 
-/** The most recent run of one workflow that matches the query, or null. */
-async function lastRun(fetchImpl, gh, workflow, query) {
-  const body = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${workflow}/runs?${query}`,
-    gh.headers
-  );
-  return body.workflow_runs?.[0] ?? null;
-}
-
 /** Deploy-span inventory reads the run's historical jobs, as the deploy workflows ran them. */
 function runJobsUrl(gh, runId) {
   return `${gh.api}/actions/runs/${runId}/jobs?filter=all&per_page=100`;
@@ -469,39 +473,48 @@ async function attemptOf(fetchImpl, gh, runId, attempt, options) {
 /**
  * The newest scheduled run whose automatic attempt 1 concluded success. Rerun rows are not
  * trusted for the scheduled lane, so their attempt 1 is read (bounded); a failure there is not a
- * baseline, even when a later rerun succeeded. `exhausted` says the inspected history held no
- * automatic success, and `none` says there were no completed scheduled runs at all.
+ * baseline, even when a later rerun succeeded. The unfiltered history is paged until a success is
+ * found, the history ends, or the page bound is reached; a page is never cut short by a timestamp,
+ * because the listing is ordered by creation and a queued run can start after one created later.
+ * `exhausted` says no automatic success was found (the scan may have stopped at the bound), and
+ * `none` says the whole history was read and holds no scheduled run at all.
  */
 export async function scheduledWatermark(fetchImpl, gh) {
-  const body = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${WATCH_WORKFLOW}/runs?${SCHEDULE_RUNS}`,
-    gh.headers
-  );
-  const rows = body.workflow_runs ?? [];
-  if (rows.length === 0) return { none: true };
+  let scheduled = 0;
+  let complete = false;
   let reads = 0;
-  for (const run of rows) {
-    let automatic;
-    if ((run.run_attempt ?? 1) === 1) {
-      // Only a finished first attempt can supply the baseline; an in-progress one cannot.
-      if (run.status !== 'completed' || run.conclusion !== 'success') continue;
-      automatic = { conclusion: run.conclusion, run_started_at: run.run_started_at };
-    } else {
-      // A rerun row, even in progress, keeps its completed attempt 1 as the scheduled record.
-      if (reads >= SCHEDULE_ATTEMPT_READS) return { exhausted: true, rows: rows.length };
-      reads += 1;
-      try {
-        automatic = await attemptOf(fetchImpl, gh, run.id, 1);
-      } catch {
-        // An unreadable attempt 1 is an unknown watermark, never an older row's success.
-        return { exhausted: true, rows: rows.length };
+  for (let page = 1; page <= MAX_RUN_PAGES; page += 1) {
+    const body = await getJson(fetchImpl, runsPageUrl(gh, WATCH_WORKFLOW, page), gh.headers);
+    const pageRows = body.workflow_runs ?? [];
+    for (const pageRow of pageRows) {
+      if (!isScheduledMainRun(pageRow)) continue;
+      scheduled += 1;
+      let automatic;
+      if ((pageRow.run_attempt ?? 1) === 1) {
+        // Only a finished first attempt can supply the baseline; an in-progress one cannot.
+        if (pageRow.status !== 'completed' || pageRow.conclusion !== 'success') continue;
+        automatic = { conclusion: pageRow.conclusion, run_started_at: pageRow.run_started_at };
+      } else {
+        // A rerun row, even in progress, keeps its completed attempt 1 as the scheduled record.
+        if (reads >= SCHEDULE_ATTEMPT_READS) return { exhausted: true, rows: scheduled };
+        reads += 1;
+        try {
+          automatic = await attemptOf(fetchImpl, gh, pageRow.id, 1);
+        } catch {
+          // An unreadable attempt 1 is an unknown watermark, never an older row's success.
+          return { exhausted: true, rows: scheduled };
+        }
       }
+      if (automatic?.conclusion === 'success')
+        return { id: String(pageRow.id), startedAt: automatic.run_started_at, rows: scheduled };
     }
-    if (automatic?.conclusion === 'success')
-      return { id: String(run.id), startedAt: automatic.run_started_at, rows: rows.length };
+    if (pageRows.length < RUNS_PER_PAGE) {
+      complete = true;
+      break;
+    }
   }
-  return { exhausted: true, rows: rows.length };
+  if (!scheduled && complete) return { none: true };
+  return { exhausted: true, rows: scheduled };
 }
 
 /**
@@ -704,8 +717,9 @@ async function lastCheck(env, fetchImpl, gh) {
 
 /**
  * Up to three previous health checks, newest first: this run's earlier attempts, then the newest
- * completed runs. A failed middle attempt is retained so an earlier delivered receipt can be found
- * after it.
+ * completed runs on main, whatever their event (a manual run delivers the same page and receipt).
+ * The unfiltered history is paged until enough rows are read. A failed middle attempt is retained
+ * so an earlier delivered receipt can be found after it.
  */
 async function priorHealthChecks(env, fetchImpl, gh) {
   const candidates = [];
@@ -724,14 +738,19 @@ async function priorHealthChecks(env, fetchImpl, gh) {
       }
     }
   }
-  const body = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${HEALTH_WORKFLOW}/runs?${HEALTH_RUNS}`,
-    gh.headers
-  );
-  for (const row of body.workflow_runs ?? []) {
-    if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
-    candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+  let completed = 0;
+  for (let page = 1; page <= MAX_RUN_PAGES && completed < HEALTH_RECEIPT_ROWS; page += 1) {
+    const body = await getJson(fetchImpl, runsPageUrl(gh, HEALTH_WORKFLOW, page), gh.headers);
+    const pageRows = body.workflow_runs ?? [];
+    // The whole page is kept: a rerun later by creation can be newest by attempt start, and the
+    // sort below must see it before the receipt reads are cut to three.
+    for (const row of pageRows) {
+      if (!isMainRun(row) || row.status !== 'completed') continue;
+      if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
+      candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+      completed += 1;
+    }
+    if (pageRows.length < RUNS_PER_PAGE) break;
   }
   const seen = new Set();
   const unique = candidates.filter(item => {

@@ -42,6 +42,7 @@ import {
   zeroDataRetentionUnavailableResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
+  extractParentSessionId,
   gatewayAccountRateLimitResponse,
   getOrganizationProviderPrivacy,
   inferenceRegionRefusedResponse,
@@ -67,6 +68,10 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { benchmarkRefusalResponse } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewaySettingsRefusal,
   getOrganizationGatewaySettings,
@@ -95,17 +100,35 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * call this before reading the account. The key comes from the signed legacy
  * token or the verified UTS subject, so a flooded request costs no database query.
  * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
+ *
+ * A bot grant or bot runtime lease counts against the source address here, not
+ * the linked account: its live link is only rechecked during authorization, so
+ * until that passes a revoked grant must not spend the account's allowance.
+ * `gatewayValidatedBotRateLimitRejection` charges the account afterwards.
  */
 export async function gatewayAccountRateLimitRejection(
-  request: NextRequest,
+  request: Pick<Request, 'headers' | 'url'>,
   ipAddress: string | undefined,
   gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
   let accountKey: string;
   try {
-    if (gatewayBearer?.kind === 'uts' || gatewayBearer?.kind === 'uts-ci') {
+    if (gatewayBearer?.kind === 'uts-org-bot') {
+      accountKey = gatewayBearer.organizationId;
+    } else if (
+      gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-cimd' ||
+      gatewayBearer?.kind === 'uts-watch' ||
+      gatewayBearer?.kind === 'uts-ci-bot' ||
+      gatewayBearer?.kind === 'uts-benchmark'
+    ) {
       accountKey = gatewayBearer.subject;
-    } else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
+    } else if (
+      gatewayBearer?.kind === 'refused' ||
+      gatewayBearer?.kind === 'uts-bot' ||
+      gatewayBearer?.kind === 'uts-bot-runtime'
+    )
+      accountKey = getAnonymousUserId(ipAddress ?? '');
     else {
       const bearer = extractBearerToken(request.headers.get('authorization'));
       accountKey = await (bearer === null
@@ -121,6 +144,22 @@ export async function gatewayAccountRateLimitRejection(
 }
 
 /**
+ * The account charge for a bot bearer whose authorization already passed (live
+ * link rechecked, or a runtime lease's account resolved). Bot bearers were
+ * IP-capped by `gatewayAccountRateLimitRejection` before that check, so this
+ * is the only subject charge they take. Null for every other bearer.
+ */
+export async function gatewayValidatedBotRateLimitRejection(
+  request: NextRequest,
+  gatewayBearer?: GatewayBearer
+): Promise<NextResponse | null> {
+  if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
+  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
+  return gatewayAccountRateLimitResponse();
+}
+
+/**
  * The anti-abuse limit for free models. Signed-in callers count per account,
  * anonymous callers per IP. Takes the resolved caller rather than the token's
  * claims, so a revoked token cannot spend its account's allowance.
@@ -132,9 +171,16 @@ export async function freeModelRateLimitRejection(params: {
   feature: string | null;
 }): Promise<NextResponse | null> {
   const { caller } = params;
+  // An organization bot key counts against the organization's bot bucket, never a member's.
+  const accountId =
+    caller.kind === 'signed-in'
+      ? isOrganizationBot(caller.botId) && caller.organizationId
+        ? organizationBotUsageUserId(caller.organizationId)
+        : caller.user.id
+      : undefined;
   const subject: FreeModelRateLimitSubject =
     caller.kind === 'signed-in'
-      ? { kind: 'account', kiloUserId: caller.user.id }
+      ? { kind: 'account', kiloUserId: accountId ?? caller.user.id }
       : { kind: 'ip', ipAddress: caller.user.ipAddress };
 
   // The default internal benchmark user is exempt: a run sends every case of
@@ -231,7 +277,7 @@ export function resolveGatewayCaller(
 }
 
 /** Free models are not usage-funded, so reading their balance skips auto top-up. */
-export function readGatewayBalance(
+export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
   model: string,
@@ -240,17 +286,18 @@ export function readGatewayBalance(
    * `fresh`: read the primary. A benchmark payer was just debited by another case request in
    * the same run, and a replica lag would admit the next request on a stale balance.
    */
-  options: { noAutoTopUp?: boolean; fresh?: boolean } = {}
+  options: { noAutoTopUp?: boolean; fresh?: boolean; organizationBot?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({
-    isFreeModel: isFreeModel(model),
+    isFreeModel: await isFreeModel(model),
     benchmark: Boolean(options.fresh || options.noAutoTopUp),
   });
   return getBalanceAndOrgSettings(
     organizationId,
     user,
     read.fresh ? db : readDb,
-    read.fundUsage ? 'usage' : undefined
+    read.fundUsage ? 'usage' : undefined,
+    options.organizationBot === true
   );
 }
 
@@ -313,8 +360,9 @@ export function paidUsageRejection(params: {
   organizationId: string | undefined;
   account: Pick<BalanceAndOrgSettings, 'balance' | 'balanceLimitedByUserAllowance'>;
   exempt: boolean;
+  organizationBot?: boolean;
 }): (() => Promise<NextResponse>) | null {
-  const { user, organizationId, account, exempt } = params;
+  const { user, organizationId, account, exempt, organizationBot } = params;
   if (exempt || canSpendPaidUsage(account.balance)) return null;
   return () =>
     creditsBlockedResponse({
@@ -322,6 +370,7 @@ export function paidUsageRejection(params: {
       balance: account.balance,
       organizationId,
       balanceLimitedByUserAllowance: account.balanceLimitedByUserAllowance,
+      ...(organizationBot === true && { organizationBot: true }),
     });
 }
 
@@ -389,8 +438,14 @@ export function gatewayUsageContextBase(
   opts: { requestStartedAt: number }
 ) {
   const { fraudHeaders, projectId, xKiloCodeVersion } = extractFraudAndProjectHeaders(request);
+  // An organization bot key is not a person: publish under the organization's own bot usage id so
+  // the member-allowance upsert finds no membership. The organization row still pays.
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
   const context = {
-    kiloUserId: caller.user.id,
+    kiloUserId:
+      organizationBot && caller.kind === 'signed-in' && caller.organizationId
+        ? organizationBotUsageUserId(caller.organizationId)
+        : caller.user.id,
     organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,
     fraudHeaders,
     project_id: projectId,
@@ -400,8 +455,10 @@ export function gatewayUsageContextBase(
     session_id:
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
       extractHeaderAndLimitLength(request, 'x-kilo-session'),
-    posthog_distinct_id: caller.kind === 'signed-in' ? caller.user.google_user_email : undefined,
-    prior_microdollar_usage: caller.user.microdollars_used,
+    parent_session_id: extractParentSessionId(request),
+    posthog_distinct_id:
+      caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,
+    prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
     custom_llm_pricing: null,
     max_tokens: null,

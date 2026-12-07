@@ -65,7 +65,11 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     lifecycle: { timestamp: 1, version: 1 },
   });
   const stub = {
+    preparePersonalSessionDeletion: vi.fn(),
+    deletePersonalSessionIfCurrent: vi.fn(),
     stop: vi.fn(),
+    deleteSession: vi.fn(),
+    hasBotReservation: vi.fn().mockResolvedValue(false),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -76,6 +80,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
       },
     }),
     getMetadata: vi.fn().mockResolvedValue(metadata),
+    getSandboxStatus: vi.fn(),
     getSession: vi.fn().mockResolvedValue({
       type: 'found',
       messages: [],
@@ -104,9 +109,16 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     getLatestEventId: vi.fn().mockResolvedValue(null),
     getLatestPreparationAttempt: vi.fn().mockResolvedValue(null),
     getPreparationAttempts: vi.fn().mockResolvedValue([{ id: 'attempt-test', steps: [] }]),
+    getMessageResult: vi.fn(),
   };
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
-  const ingest = { fetch: vi.fn() };
+  const ingest = {
+    fetch: vi.fn(),
+    prepareManagedPersonalSessionDelete: vi.fn(async (input: { generation: string | null }) => ({
+      generation: input.generation,
+    })),
+    confirmManagedPersonalSessionTeardown: vi.fn().mockResolvedValue(undefined),
+  };
   const context = {
     userId,
     authToken: 'test-token',
@@ -121,6 +133,249 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+it('returns a retryable deletion error while bot runtime revocation is pending', async () => {
+  const { caller, stub } = setup();
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
+});
+
+it('authorizes deletion of an unregistered bot reservation before revoking it', async () => {
+  const { caller, stub } = setup();
+  stub.getMetadata.mockResolvedValue(null);
+  stub.hasBotReservation.mockResolvedValue(true);
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
+});
+
+it('does not require session access to delete a session that was never reserved', async () => {
+  const { caller, stub } = setup();
+  stub.getMetadata.mockResolvedValue(null);
+
+  await expect(caller.deleteSession({ sessionId })).resolves.toMatchObject({ success: true });
+  expect(access).not.toHaveBeenCalled();
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+});
+
+describe('personal session deletion', () => {
+  const expectedKiloSessionId = 'ses_12345678901234567890123456';
+  const deleteInput = { sessionId, kiloSessionId: expectedKiloSessionId };
+  const receipt = {
+    ownerId: userId,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: expectedKiloSessionId,
+    generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  };
+
+  it('does not tear down a different Kilo identity', async () => {
+    const { context, stub } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValue(null);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
+  it('leaves the runtime intact when Ingest refuses the managed subtree', async () => {
+    const { context, stub, ingest } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'live', receipt });
+    ingest.prepareManagedPersonalSessionDelete.mockRejectedValue(
+      new Error('workspace_identity_conflict')
+    );
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
+  it('authorizes the ownership row before fencing an absent runtime', async () => {
+    const { context, stub } = setup();
+    const absent = { ...receipt, generation: null };
+    stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'absent', receipt: absent });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+    access.mockResolvedValueOnce({ kiloSessionId: expectedKiloSessionId, organizationId: null });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(absent);
+  });
+
+  it('verifies the existing reservation when replaying an acknowledged runtime delete', async () => {
+    const { context, stub, ingest } = setup();
+    access.mockResolvedValue({ kiloSessionId: expectedKiloSessionId, organizationId: null });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({
+      kind: 'live',
+      receipt,
+    });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(access).toHaveBeenCalledOnce();
+    expect(access).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedKiloSessionId, expectedOrganizationId: null })
+    );
+    expect(stub.deletePersonalSessionIfCurrent.mock.calls).toEqual([[receipt], [receipt]]);
+    const expected = {
+      kiloUserId: userId,
+      cloudAgentSessionId: sessionId,
+      sessionId: expectedKiloSessionId,
+      generation: receipt.generation,
+    };
+    expect(ingest.prepareManagedPersonalSessionDelete.mock.calls).toEqual([[expected], [expected]]);
+    expect(ingest.confirmManagedPersonalSessionTeardown.mock.calls).toEqual([
+      [expected],
+      [expected],
+    ]);
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledBefore(
+      stub.deletePersonalSessionIfCurrent
+    );
+    expect(ingest.fetch).not.toHaveBeenCalled();
+  });
+
+  it('establishes a reservation on retry when legacy teardown writes the receipt before reserve', async () => {
+    const { context, stub, ingest } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'live', receipt });
+    ingest.prepareManagedPersonalSessionDelete.mockImplementationOnce(async () => {
+      stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'deleted', receipt });
+      throw new Error('connection lost before reservation');
+    });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(ingest.confirmManagedPersonalSessionTeardown).not.toHaveBeenCalled();
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledTimes(2);
+    expect(ingest.confirmManagedPersonalSessionTeardown).toHaveBeenCalledOnce();
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+  });
+
+  it('confirms the reserved absent generation after a concrete teardown receipt outlives a lost acknowledgment', async () => {
+    const { context, stub, ingest } = setup();
+    const absent = { ...receipt, generation: null };
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'absent', receipt: absent });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
+    stub.deletePersonalSessionIfCurrent
+      .mockRejectedValueOnce(new Error('reply lost after teardown'))
+      .mockResolvedValueOnce(true);
+    ingest.prepareManagedPersonalSessionDelete.mockResolvedValue({ generation: null });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toThrow('reply lost after teardown');
+    expect(ingest.confirmManagedPersonalSessionTeardown).not.toHaveBeenCalled();
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenLastCalledWith(
+      expect.objectContaining({ generation: receipt.generation })
+    );
+    expect(stub.deletePersonalSessionIfCurrent.mock.calls).toEqual([[absent], [absent]]);
+    expect(ingest.confirmManagedPersonalSessionTeardown).toHaveBeenCalledExactlyOnceWith({
+      kiloUserId: userId,
+      sessionId: expectedKiloSessionId,
+      cloudAgentSessionId: sessionId,
+      generation: null,
+    });
+  });
+});
+
+describe('organization message result', () => {
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  const request = {
+    organizationId,
+    cloudAgentSessionId: sessionId,
+    messageId: 'msg_123456789abc123456789ABCDE',
+    expectedWorktreeId: 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  };
+
+  it('addresses the DO only for the signed tenant, current owner and matching worktree', async () => {
+    const { stub, context, session } = setup();
+    const limit = vi.fn().mockResolvedValue([{ worktreeId: request.expectedWorktreeId }]);
+    const where = vi.fn<(condition: SQL) => { limit: typeof limit }>(() => ({ limit }));
+    const memberJoin = vi.fn<(table: unknown, condition: SQL) => { where: typeof where }>(() => ({
+      where,
+    }));
+    const orgJoin = vi.fn<(table: unknown, condition: SQL) => { innerJoin: typeof memberJoin }>(
+      () => ({ innerJoin: memberJoin })
+    );
+    getPgDb.mockReturnValue({ select: () => ({ from: () => ({ innerJoin: orgJoin }) }) });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionReaderUserId: userId,
+      utsSessionReaderOrganizationId: organizationId,
+    });
+
+    await expect(
+      caller.getMessageResult({ ...request, organizationId: 'other-tenant' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(getPgDb).not.toHaveBeenCalled();
+    limit.mockResolvedValueOnce([]);
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    limit.mockResolvedValueOnce([{ worktreeId: 'different-worktree' }]);
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(session.get).not.toHaveBeenCalled();
+
+    const result = {
+      cloudAgentSessionId: sessionId,
+      messageId: request.messageId,
+      status: 'completed',
+      createdAt: 1,
+    };
+    stub.getMessageResult.mockResolvedValueOnce({ type: 'found', result });
+    await expect(caller.getMessageResult(request)).resolves.toEqual(result);
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(where.mock.calls[0][0]).params).toEqual([
+      userId,
+      organizationId,
+      sessionId,
+    ]);
+    expect(dialect.sqlToQuery(orgJoin.mock.calls[0][1]).sql).toContain(
+      '"organizations"."deleted_at" is null'
+    );
+    expect(dialect.sqlToQuery(memberJoin.mock.calls[0][1]).params).toEqual([userId]);
+    expect(stub.getMessageResult).toHaveBeenCalledExactlyOnceWith(request.messageId);
+  });
 });
 
 describe('interruptSession', () => {
@@ -244,6 +499,25 @@ describe('agent board reads', () => {
 });
 
 describe('personal scoped session reads', () => {
+  it('replays the preparation list on a fresh stub after a deployment reset', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getPreparationAttempts: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(
+      caller.getPreparationAttempts({ cloudAgentSessionId: sessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(stale.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(stub.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual([
+      [`${userId}:${sessionId}`],
+      [`${userId}:${sessionId}`],
+    ]);
+  });
   it('reads an owned personal session but refuses an owned org session and a foreign personal session before obtaining a DO stub', async () => {
     const orgSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const foreignSessionId = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -453,6 +727,15 @@ describe('getSession environment facts', () => {
       ],
     };
     harness.stub.getLatestPreparationAttempt.mockResolvedValue(attempt);
+    if (!setupFailed) {
+      const stale = {
+        ...harness.stub,
+        getLatestPreparationAttempt: vi
+          .fn()
+          .mockRejectedValue(new Error('internal error; reference = example')),
+      };
+      harness.session.get.mockReturnValueOnce(harness.stub).mockReturnValueOnce(stale);
+    }
 
     const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
 
@@ -566,6 +849,70 @@ describe('getSession safe auxiliary metadata', () => {
 });
 
 describe('getSession read concurrency', () => {
+  it('recovers the session summary on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSessionMetadataSummary: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(caller.getSession({ cloudAgentSessionId: sessionId })).resolves.toMatchObject({
+      sessionId,
+      title: 'Native title',
+      updateCursor: 9,
+    });
+    expect(stale.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(2).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('recovers the required health snapshot on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSession: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    stub.getSession.mockResolvedValue({
+      type: 'found',
+      messages: [{ messageId: 'message-1', state: 'accepted' }],
+    });
+    session.get.mockReturnValueOnce(stub).mockReturnValueOnce(stale);
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      executionHealth: 'healthy',
+      activeExecutionStatus: 'running',
+    });
+    expect(stale.getSession).toHaveBeenCalledOnce();
+    expect(stub.getSession).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(4).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('keeps optional sandbox health unknown after its read fails', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getMetadata: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    stub.getSandboxStatus.mockRejectedValueOnce(
+      new Error('Durable Object reset because its code was updated.')
+    );
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxStatus: 'unknown',
+    });
+    expect(stub.getSandboxStatus).toHaveBeenCalledOnce();
+    expect(stale.getMetadata).toHaveBeenCalledOnce();
+    expect(stub.getMetadata).toHaveBeenCalledOnce();
+  });
   it('starts optional enrichment before the DO read resolves, using only one DO RPC', async () => {
     const harness = setup();
     const result = await harness.stub.getSessionMetadataSummary();

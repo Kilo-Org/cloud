@@ -59,10 +59,12 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
   mockCapture.mockReset();
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   if (createdUserIds.length === 0) return;
   await db
     .delete(user_auth_provider)

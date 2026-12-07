@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
@@ -104,21 +111,85 @@ async function recordExaUsageWithinDeadline(record: ExaUsageRecord, remainingMs:
   }
 }
 
+/** The one Exa path whose receiver opts in to UTS; every other path stays legacy-only. */
+const UTS_ADMITTED_PATH: ExaAllowedPath = '/search';
+
+/** This receiver admits only the clients the registry names for the Exa scope. */
+const EXA_UTS_ALLOWED_CLIENTS = utsScopeEntry(KILO_API_UTS_SCOPES.exaSearch)?.allowedClients;
+
+type UtsAdmission = { requestHeaders: Headers; organizationId: string | undefined };
+
+/**
+ * The UTS admission of this request, or null when it keeps the legacy path. The legacy path keeps
+ * `KILO_GATEWAY_AUDIENCE`; the UTS admission refuses that audience on an opted-in route. The
+ * bearer family is decided first, so a UTS bearer, even one this server cannot verify, never
+ * reaches the legacy verifier under its gateway audience. A UTS bearer's own organization header
+ * is removed here: the shared gate refuses it on a personal route, and this route applies the
+ * legacy membership check to the verified subject instead.
+ */
+function utsAdmissionFor(
+  request: NextRequest,
+  exaPath: ExaAllowedPath | null
+): UtsAdmission | null {
+  if (exaPath !== UTS_ADMITTED_PATH) return null;
+  const token = extractBearerToken(request.headers.get('authorization'));
+  if (token === null || kiloApiBearerFamily(token) !== 'uts') return null;
+  const requestHeaders = new Headers(request.headers);
+  const organizationId = requestHeaders.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  requestHeaders.delete(ORGANIZATION_ID_HEADER);
+  return { requestHeaders, organizationId };
+}
+
 export async function POST(request: NextRequest) {
   const invocationStartedAt = performance.now();
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
-    adminOnly: false,
-    expectedAudience: KILO_GATEWAY_AUDIENCE,
-  });
+  const exaPath = extractExaPath(new URL(request.url));
+  const utsAdmission = utsAdmissionFor(request, exaPath);
+  const {
+    user,
+    authFailedResponse,
+    organizationId: authOrganizationId,
+  } = await getUserFromAuth(
+    utsAdmission === null
+      ? { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }
+      : {
+          adminOnly: false,
+          uts: {
+            scope: KILO_API_UTS_SCOPES.exaSearch,
+            ...(EXA_UTS_ALLOWED_CLIENTS !== undefined && {
+              allowedClients: EXA_UTS_ALLOWED_CLIENTS,
+            }),
+          },
+          requestHeaders: utsAdmission.requestHeaders,
+        }
+  );
   if (authFailedResponse) return authFailedResponse;
 
-  const url = new URL(request.url);
-  const exaPath = extractExaPath(url);
   if (!exaPath) {
     return NextResponse.json(
       { error: `Invalid path. Allowed: ${EXA_ALLOWED_PATHS.join(', ')}` },
       { status: 400 }
     );
+  }
+
+  // A personal UTS token selects an organization through the same header and membership rule as
+  // the legacy path; billing then names that organization.
+  let organizationId = authOrganizationId;
+  if (utsAdmission?.organizationId !== undefined) {
+    const selectedOrganizationId = utsAdmission.organizationId;
+    if (!z.uuid().safeParse(selectedOrganizationId).success) {
+      return NextResponse.json(failureResult('Invalid organization ID format'), { status: 400 });
+    }
+    if (
+      !(await hasEffectiveOrganizationAccess(readDb, {
+        kiloUserId: user.id,
+        organizationId: selectedOrganizationId,
+      }))
+    ) {
+      return NextResponse.json(failureResult('Access denied (not a member of the organization)'), {
+        status: 403,
+      });
+    }
+    organizationId = selectedOrganizationId;
   }
 
   let exaApiKey: string;

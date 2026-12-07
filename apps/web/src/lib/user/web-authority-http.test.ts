@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   user_auth_provider,
@@ -15,6 +16,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import {
   createWebAuthoritySender,
   drainWebAuthority,
@@ -23,6 +25,7 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { blockUser } from './block';
 import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
@@ -32,10 +35,14 @@ import { deletePasskey } from '@/lib/auth/passkey';
 import { upsertDirectoryUser } from '@/lib/scim/directory-sync';
 
 const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_RECEIVER === 'on' ? describe : describe.skip;
-const issuer = 'http://127.0.0.1:8800';
-const noRemovalIssuer = 'http://127.0.0.1:8801';
-const sender = (endpoint: string) =>
-  createWebAuthoritySender({ issuer: endpoint, mint: async scope => `uts-dev-sts:web:${scope}` });
+const issuer = process.env.UTS_WEB_AUTHORITY_LOCAL_RECEIVER_URL ?? 'http://127.0.0.1:8800';
+const noRemovalIssuer =
+  process.env.UTS_WEB_AUTHORITY_LOCAL_NO_REMOVAL_URL ?? 'http://127.0.0.1:8801';
+const transport = (endpoint: string) => ({
+  issuer: endpoint,
+  mint: async (scope: string) => `uts-dev-sts:web:${scope}`,
+});
+const sender = (endpoint: string) => createWebAuthoritySender(transport(endpoint));
 const send = sender(issuer);
 const drain = () => drainWebAuthority({ send, lookupSso: async () => null });
 const actor = 'system:proof';
@@ -82,11 +89,11 @@ function receiverPg(subject: string, query: string) {
       '-h',
       '127.0.0.1',
       '-p',
-      '55434',
+      process.env.UTS_WEB_AUTHORITY_LOCAL_DB_PORT ?? '55434',
       '-U',
       'postgres',
       '-d',
-      'uts',
+      process.env.UTS_WEB_AUTHORITY_LOCAL_DB_NAME ?? 'uts',
     ],
     { input: query, encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'uts-local-superuser' } }
   ).trim();
@@ -95,14 +102,22 @@ function receiverPg(subject: string, query: string) {
 proof('Web primary to local UTS receiver', () => {
   const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
   const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
+  const browser = process.env.UTS_BROWSER_SESSIONS;
+  const copy = process.env.UTS_WEB_ACCOUNT_COPY;
   beforeEach(() => {
     process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+    process.env.UTS_WEB_ACCOUNT_COPY = 'off';
+    process.env.UTS_BROWSER_SESSIONS = 'off';
   });
   afterEach(async () => {
     if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
     if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
+    if (browser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = browser;
+    if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+    else process.env.UTS_WEB_ACCOUNT_COPY = copy;
     const ids = fixtureIds.splice(0);
     if (ids.length === 0) return;
     await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
@@ -115,7 +130,7 @@ proof('Web primary to local UTS receiver', () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       disableUserAccessForDeletion(tx, {
         userId: user.id,
         requestedByKiloUserId: null,
@@ -258,7 +273,7 @@ proof('Web primary to local UTS receiver', () => {
     const user = await setupUser();
     const old = await snapshot(user.id);
     const updated = `${randomUUID()}@gmail.com`;
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       await tx
         .update(kilocode_users)
         .set({ google_user_email: updated })
@@ -349,8 +364,12 @@ proof('Web primary to local UTS receiver', () => {
     fixtureIds.push(organization.id);
     await db
       .update(organizations)
-      .set({ directory_id: directoryId, sso_domain: domain })
+      .set({ directory_id: directoryId })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain,
+    });
     await db
       .update(kilocode_users)
       .set({ external_id: externalId })
@@ -462,7 +481,7 @@ proof('Web primary to local UTS receiver', () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({ status: 200 });
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
         kind: 'membership',
         body: { actor, app_organization_id: randomUUID(), role: 'member' },
@@ -487,7 +506,7 @@ proof('Web primary to local UTS receiver', () => {
   it('does not mistake a pre-import membership fence for membership synchronization', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -506,6 +525,50 @@ proof('Web primary to local UTS receiver', () => {
     ]);
   });
 
+  it('reconciles historical and no_subject ordinary memberships against the real receiver', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await setupUser();
+    const stale = await createTestOrganization('Stale membership', user.id, 0);
+    const historical = await createTestOrganization('Historical membership', user.id, 0);
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, user.id, {
+        kind: 'membership',
+        body: { actor, app_organization_id: stale.id, role: 'member' },
+      })
+    );
+    const [old] = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, user.id));
+    expect(old).toBeDefined();
+    await expect(drain()).resolves.toMatchObject({ dead: 1 });
+    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({ status: 200 });
+    await expect(send({ ...old, attempts: 2 })).resolves.toEqual({
+      state: 'dead',
+      reason: 'membership_reconciliation_required',
+    });
+
+    const request = () =>
+      reconcileWebOrganizationMemberships(user.id, [historical.id, stale.id], {
+        transport: transport(issuer),
+        signal: AbortSignal.timeout(5_000),
+      });
+    await expect(request()).resolves.toEqual({ pendingOrganizationIds: [] });
+    await expect(request()).resolves.toEqual({ pendingOrganizationIds: [] });
+    expect(
+      receiverPg(
+        user.id,
+        `SELECT role || ':' || status FROM uts.org_memberships WHERE account_id = :'subject' ORDER BY org_id`
+      )
+    ).toBe('owner:active\nowner:active');
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).toEqual([]);
+  });
+
   it('refuses a pre-policy generic import, then admits it after superseding an unverified SSO intent with a clear', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const domain = `company-${randomUUID()}.invalid`;
@@ -516,15 +579,19 @@ proof('Web primary to local UTS receiver', () => {
     const organization = await createTestOrganization('Synthetic company', user.id, 0);
     fixtureIds.push(user.id, organization.id);
     const old = await snapshot(user.id);
-    const updateSso = (sso_domain: string | null) =>
-      db.transaction(async tx => {
+    const updateSso = (ssoDomain: string | null) =>
+      withWebAuthorityWriter(async tx => {
         await tx
-          .update(organizations)
-          .set({ sso_domain })
-          .where(eq(organizations.id, organization.id));
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+        if (ssoDomain) {
+          await tx
+            .insert(organization_sso_domains)
+            .values({ organization_id: organization.id, domain: ssoDomain });
+        }
         await enqueueSsoAuthority(tx, organization.id, {
           actor,
-          domain: sso_domain,
+          domains: ssoDomain ? [ssoDomain] : [],
           released: false,
         });
       });
@@ -565,10 +632,21 @@ proof('Web primary to local UTS receiver', () => {
       const other = await createTestOrganization('Synthetic competitor', user.id, 0);
       fixtureIds.push(user.id, owner.id, other.id);
       const old = await snapshot(user.id);
-      const setPolicy = (id: string, sso_domain: string | null) =>
-        db.transaction(async tx => {
-          await tx.update(organizations).set({ sso_domain }).where(eq(organizations.id, id));
-          await enqueueSsoAuthority(tx, id, { actor, domain: sso_domain, released: false });
+      const setPolicy = (id: string, ssoDomain: string | null) =>
+        withWebAuthorityWriter(async tx => {
+          await tx
+            .delete(organization_sso_domains)
+            .where(eq(organization_sso_domains.organization_id, id));
+          if (ssoDomain) {
+            await tx
+              .insert(organization_sso_domains)
+              .values({ organization_id: id, domain: ssoDomain });
+          }
+          await enqueueSsoAuthority(tx, id, {
+            actor,
+            domains: ssoDomain ? [ssoDomain] : [],
+            released: false,
+          });
         });
       const lookupSso = async (id: string) => ({
         id: `org_${id}`,
@@ -583,8 +661,8 @@ proof('Web primary to local UTS receiver', () => {
       const drain = () => drainWebAuthority({ send, lookupSso });
       await setPolicy(owner.id, domain);
       // The other org owns B in UTS even though WorkOS now reports B verified for the first org.
-      await db.transaction(tx =>
-        enqueueSsoAuthority(tx, other.id, { actor, domain: conflict, released: false })
+      await withWebAuthorityWriter(tx =>
+        enqueueSsoAuthority(tx, other.id, { actor, domains: [conflict], released: false })
       );
       await expect(drain()).resolves.toMatchObject({ done: 2 });
       await expect(rawImport(old)).resolves.toMatchObject({
@@ -674,7 +752,7 @@ proof('Web primary to local UTS receiver', () => {
         }
       }
       await expect(pending()).resolves.toEqual([
-        expect.objectContaining({ body: expect.objectContaining({ domain: null }) }),
+        expect.objectContaining({ body: expect.objectContaining({ domains: [] }) }),
       ]);
       await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
       await expect(rawImport(old)).resolves.toMatchObject({

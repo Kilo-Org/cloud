@@ -37,6 +37,8 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  *   PAT-eligible, delegates to nothing, and is the `delegatesTo` target of exactly one scope;
  * - a bot-mint-only scope requires an organization, allows no OAuth clients or delegation, and
  *   cannot be carried by a PAT or require a session;
+ * - a runtime-lease scope allows no OAuth clients, is delegable, session-bound, not PAT-eligible,
+ *   delegates to nothing and lives at most 5 minutes;
  * - a `delegatesTo` source is a grant scope that is not delegable itself, and each target is a
  *   registered exchange scope;
  * - a scope has a consent line exactly when a third-party client can ask for it at `/authorize`
@@ -69,6 +71,20 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
         entry.privileged
       ) {
         problem('bot mint scope is not restricted to organization-bound bot mint');
+      }
+    } else if (entry.issuance === 'runtime_lease') {
+      if (
+        entry.allowedClients.length > 0 ||
+        !entry.delegable ||
+        entry.patEligible ||
+        !entry.requiresSession ||
+        entry.requiresOrgClaim ||
+        entry.stepUp ||
+        entry.privileged ||
+        entry.delegatesTo.length > 0 ||
+        entry.maxLifetimeSeconds > 300
+      ) {
+        problem('runtime lease scope is not a short-lived, session-bound workload delegation');
       }
     } else if (entry.allowedClients.length === 0) {
       problem('allows no client');

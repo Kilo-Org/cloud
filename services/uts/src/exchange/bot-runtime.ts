@@ -1,0 +1,545 @@
+import {
+  AutomationRuntimeSourceSchema,
+  automationWorkspaceId,
+  readAutomationRuntimeSource,
+  type AutomationRuntimeSource,
+  BOT_LAUNCH_PURPOSES,
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BotRuntimePurposeSchema,
+  BotRuntimeIssueSchema,
+  BotRuntimeLinkSchema,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_WEB_CLIENT_ID,
+  TokenExchangeResponseSchema,
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  UtsAccessTokenClaimsSchema,
+  type BotRuntimeLink,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { and, eq, gt, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { writeAuditEvent } from '../audit/write';
+import type { AccessTokenKeys } from '../account/bearer';
+import { type UtsDb, withIdentityStore, type WaitUntil } from '../db/client';
+import {
+  accounts,
+  botRuntimeDelegations as leases,
+  botRuntimeStops as stops,
+  revocations,
+  runtimeDelegationRevokedKeys as revokedKeys,
+} from '../db/schema';
+import type { UtsConfig } from '../env';
+import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedText } from '../request-body';
+import { jsonResponse } from '../responses';
+import { StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedPublish } from '../revocation/publish';
+import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import type { SignerAccess } from '../token/mint';
+import { automationRuntimePurpose } from './automation-runtime-authority';
+import {
+  botRuntimeSource,
+  liveBotRuntimeLease,
+  lockBotRuntime,
+  lockRuntimePepper,
+} from './bot-runtime-authority';
+import type { PepperProof } from './delegations';
+import { verifySubject } from './endpoint';
+import { exchangeRetryAfter, type ExchangeWindows } from './limits';
+
+const launchPurposes = Object.entries(BOT_LAUNCH_PURPOSES);
+const Registered = z.object({
+  status: z.enum(['registered', 'invalid_grant', 'pepper_unavailable']),
+});
+const Issued = z.object({
+  outcome: z.literal('issued'),
+  grant_id: z.uuid(),
+  subject: z.string(),
+  organization_id: z.uuid().nullable(),
+  purpose: z.union([
+    BotRuntimePurposeSchema,
+    z.enum(['security-auto-analysis', 'code-review', 'webhook-trigger']),
+  ]),
+  token_id: z.uuid(),
+  lifetime_seconds: z.number().int().positive(),
+});
+const IssueResult = z.discriminatedUnion('outcome', [
+  Issued,
+  z.object({ outcome: z.literal('pepper_unavailable') }),
+]);
+const Revoked = z.object({ entries: StatementFeedEntriesSchema });
+
+export type ValidateBotRuntimeLink = (
+  link: BotRuntimeLink
+) => Promise<'valid' | 'invalid' | 'unavailable'>;
+type RuntimeLink = BotRuntimeLink | AutomationRuntimeSource;
+
+type Lease = { environment: UtsEnvironment; id: string };
+type Register = Lease & {
+  link: RuntimeLink;
+  scope: string;
+  issuedAt: Date;
+  kid: string;
+  deadline: Date;
+  pepper: PepperProof;
+};
+
+export type BotRuntimeStore = {
+  register(input: Register): Promise<z.infer<typeof Registered> | null>;
+  read(input: Lease): Promise<RuntimeLink | null>;
+  issue(
+    input: Lease & { pepper: PepperProof; issuedAt: Date; automation: boolean }
+  ): Promise<z.infer<typeof IssueResult> | null>;
+  revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
+};
+
+export function botRuntimeDelegations(
+  connection: string,
+  context: WaitUntil,
+  automation = false
+): BotRuntimeStore {
+  function transaction<T>(work: (tx: UtsDb) => Promise<T>) {
+    return withIdentityStore(connection, context, store => store.transaction(work));
+  }
+  return {
+    register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper }) =>
+      transaction(async tx => {
+        await lockBotRuntime(tx, environment, id);
+        if ((await lockRuntimePepper(tx, environment)) !== pepper.generation) {
+          return { status: 'pepper_unavailable' };
+        }
+        const source = 'scope' in link ? link : null;
+        const normalizedId = id.toLowerCase();
+        if (
+          normalizedId === link.grantId.toLowerCase() ||
+          (source && 'rootGrantId' in source && normalizedId === source.rootGrantId.toLowerCase())
+        ) {
+          return { status: 'invalid_grant' };
+        }
+        const {
+          rows: [valid],
+        } = await tx.execute<{ active: boolean }>(sql`
+          select ${deadline}::timestamptz > clock_timestamp()
+            and not exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
+            and not exists (select 1 from ${stops} where ${stops.id} = ${id}
+              and ${stops.environment} = ${environment} and ${stops.expiresAt} > clock_timestamp()) as active
+        `);
+        if (!valid?.active || (await subjectRevoked(tx, link.subject, issuedAt.toISOString()))) {
+          return { status: 'invalid_grant' };
+        }
+        if (source !== null) {
+          if ((await automationRuntimePurpose(tx, environment, source)) === null) {
+            return { status: 'invalid_grant' };
+          }
+        } else {
+          const current = await botRuntimeSource(tx, environment, link.grantId, scope);
+          if (
+            current === null ||
+            current.subject !== link.subject ||
+            current.target !== link.target ||
+            current.organizationId !== (link.organizationId?.toLowerCase() ?? null)
+          )
+            return { status: 'invalid_grant' };
+        }
+        const launchScope = source?.scope ?? scope;
+        await tx.execute(sql`
+          insert into ${leases} (id, environment, work_grant_id, launch_scope, launch_kid, launch_issued_at,
+            deadline, pepper_generation, pepper_tag, automation_source)
+          values (${id}, ${environment}, ${link.grantId}, ${launchScope}, ${kid}, ${issuedAt.toISOString()},
+            ${deadline.toISOString()}, ${pepper.generation}, ${Buffer.from(pepper.tag)},
+            ${source === null ? null : JSON.stringify(source)}::jsonb)
+          on conflict (id) do nothing
+        `);
+        const [existing] = await tx
+          .select({ id: leases.id })
+          .from(leases)
+          .where(
+            and(
+              eq(leases.id, id),
+              eq(leases.environment, environment),
+              eq(leases.workGrantId, link.grantId),
+              eq(leases.launchScope, launchScope),
+              eq(leases.deadline, deadline.toISOString()),
+              isNull(leases.revokedAt),
+              source === null
+                ? isNull(leases.automationSource)
+                : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+            )
+          )
+          .for('update');
+        return { status: existing === undefined ? 'invalid_grant' : 'registered' };
+      }),
+    read: ({ environment, id }) =>
+      transaction(async tx => {
+        if (automation) {
+          const live = await liveAutomationLease(tx, environment, id);
+          if (live !== null) return live.source;
+        }
+        const live = await liveBotRuntimeLease(tx, environment, id);
+        if (live === null) return null;
+        const { deadline: _deadline, pepperGeneration: _generation, ...link } = live;
+        return BotRuntimeLinkSchema.parse(link);
+      }),
+    issue: ({ environment, id, pepper, issuedAt, automation }) =>
+      transaction(async tx => {
+        const live = automation
+          ? await liveAutomationLease(tx, environment, id)
+          : await liveBotRuntimeLease(tx, environment, id);
+        if (live === null) return null;
+        const lifetime = Math.min(
+          300,
+          Math.floor((Date.parse(live.deadline) - issuedAt.getTime()) / 1000)
+        );
+        if (lifetime < 1) return null;
+        if (live.pepperGeneration !== pepper.generation) return { outcome: 'pepper_unavailable' };
+        const [match] = await tx
+          .select({ id: leases.id })
+          .from(leases)
+          .where(and(eq(leases.id, id), eq(leases.pepperTag, Buffer.from(pepper.tag))));
+        if (match === undefined) return null;
+        const tokenId = crypto.randomUUID();
+        await writeAuditEvent(tx, {
+          environment,
+          type: 'ai.kilo.uts.workflow_token.issued',
+          classUid: 3002,
+          activityId: 1,
+          outcome: 'success',
+          accountId: live.subject,
+          attributes: {
+            grantId: live.grantId,
+            delegationId: id,
+            purpose: live.purpose,
+            requestingWorkload: UTS_RUNTIME_DELEGATION_ACTOR,
+            org: live.organizationId,
+            scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+            tokenRefs: [tokenId],
+          },
+        });
+        return Issued.parse({
+          outcome: 'issued',
+          grant_id: live.grantId,
+          subject: live.subject,
+          organization_id: live.organizationId,
+          purpose: live.purpose,
+          lifetime_seconds: lifetime,
+          token_id: tokenId,
+        });
+      }),
+    revoke: ({ environment, id }) =>
+      transaction(async tx => {
+        await lockBotRuntime(tx, environment, id);
+        const identity = and(eq(leases.id, id), eq(leases.environment, environment));
+        const [revoked] = await tx
+          .update(leases)
+          .set({ revokedAt: sql`now()` })
+          .where(and(identity, isNull(leases.revokedAt)))
+          .returning({ id: leases.id });
+        if (revoked === undefined) {
+          const [existing] = await tx.select({ id: leases.id }).from(leases).where(identity);
+          if (existing === undefined) {
+            await tx
+              .insert(stops)
+              .values({ environment, id, expiresAt: sql`now() + interval '20 minutes'` })
+              .onConflictDoNothing({ target: [stops.environment, stops.id] });
+            return { entries: [] };
+          }
+        }
+        const entries = await tx
+          .select({
+            kind: revocations.kind,
+            id: revocations.subjectId,
+            revoked_before: sql`null`,
+            revoked_at: sql`floor(extract(epoch from ${revocations.revokedAt}) * 1000)`.mapWith(
+              Number
+            ),
+            expires_at: sql`floor(extract(epoch from ${revocations.feedExpiresAt}) * 1000)`.mapWith(
+              Number
+            ),
+          })
+          .from(revocations)
+          .where(
+            and(
+              eq(revocations.kind, 'workflow_grant'),
+              eq(revocations.subjectId, revoked?.id ?? id.toLowerCase()),
+              gt(revocations.feedExpiresAt, sql`now()`)
+            )
+          );
+        return Revoked.parse({ entries });
+      }),
+  };
+}
+
+async function subjectRevoked(tx: UtsDb, subject: string, issuedAt: string) {
+  const {
+    rows: [row],
+  } = await tx.execute<{ revoked: boolean }>(sql`
+    select exists (select 1 from ${accounts} where ${accounts.id} = ${subject}
+      and ${accounts.revokedBefore} >= ${issuedAt}::timestamptz)
+      or exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
+        and ${revocations.subjectId} = ${subject}
+        and ${revocations.revokedBefore} >= ${issuedAt}::timestamptz) as revoked
+  `);
+  return row.revoked;
+}
+
+async function liveAutomationLease(tx: UtsDb, environment: UtsEnvironment, id: string) {
+  const pepperGeneration = await lockRuntimePepper(tx, environment);
+  if (pepperGeneration === null) return null;
+  const [lease] = await tx
+    .select({
+      source: leases.automationSource,
+      issuedAt: leases.launchIssuedAt,
+      deadline: leases.deadline,
+    })
+    .from(leases)
+    .where(
+      and(
+        eq(leases.id, id),
+        eq(leases.environment, environment),
+        eq(leases.pepperGeneration, pepperGeneration),
+        isNull(leases.revokedAt),
+        gt(leases.deadline, sql`clock_timestamp()`),
+        isNotNull(leases.automationSource),
+        notExists(tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid)))
+      )
+    )
+    .for('share');
+  if (lease === undefined) return null;
+  const source = AutomationRuntimeSourceSchema.parse(lease.source);
+  if (await subjectRevoked(tx, source.subject, lease.issuedAt)) return null;
+  const purpose = await automationRuntimePurpose(tx, environment, source);
+  return purpose === null
+    ? null
+    : {
+        source,
+        grantId: source.grantId,
+        subject: source.subject,
+        organizationId: source.organizationId,
+        purpose,
+        pepperGeneration,
+        deadline: lease.deadline,
+      };
+}
+
+export type BotRuntime = {
+  config: UtsConfig;
+  store: BotRuntimeStore;
+  validateLink: ValidateBotRuntimeLink;
+  validateAutomation?: (
+    link: AutomationRuntimeSource,
+    sessionId: string,
+    phase: 'lease' | 'renew'
+  ) => Promise<'valid' | 'invalid' | 'unavailable'>;
+  publish: FeedPublish;
+  sign: SignerAccess;
+};
+
+const invalidGrant = () => oauthError('invalid_grant', 400);
+
+async function botRuntimeToken(
+  runtime: BotRuntime,
+  id: string,
+  pepper: PepperProof,
+  now: number,
+  first: boolean,
+  link: RuntimeLink
+) {
+  const row = await runtime.store.issue({
+    environment: runtime.config.environment,
+    id,
+    pepper,
+    issuedAt: new Date(now * 1000),
+    automation: 'scope' in link,
+  });
+  if (row === null) return invalidGrant();
+  if (row.outcome === 'pepper_unavailable') return temporarilyUnavailable();
+  if (
+    row.grant_id !== link.grantId ||
+    row.subject !== link.subject ||
+    row.organization_id !== link.organizationId
+  )
+    return invalidGrant();
+  const claims = UtsAccessTokenClaimsSchema.parse({
+    iss: runtime.config.endpoints.issuer,
+    aud: KILO_GATEWAY_AUDIENCE,
+    sub: row.subject,
+    client_id: KILO_WEB_CLIENT_ID,
+    iat: now,
+    exp: now + row.lifetime_seconds,
+    jti: row.token_id,
+    scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    sid: id,
+    act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
+    req: UTS_RUNTIME_DELEGATION_ACTOR,
+    workflow_grant: true,
+    workflow_root: 'rootGrantId' in link ? link.rootGrantId : row.grant_id,
+    ...('scope' in link ? { automation_runtime: true } : {}),
+    ...('rootGrantId' in link ? { workflow_source: row.grant_id } : {}),
+    ...('scope' in link && link.scope === 'cloud-agent-next:webhook.org-bot.execute'
+      ? { bot_user: true }
+      : {}),
+    ...('purpose' in link
+      ? { bot_purpose: link.purpose, bot_provider: BOT_RUNTIME_PROVIDER_BY_PURPOSE[link.purpose] }
+      : {}),
+    target: `workspace_${id}`,
+    ...(row.organization_id === null ? {} : { org: row.organization_id }),
+    env: runtime.config.environment,
+  });
+  const signed = await runtime.sign(id, [claims]);
+  if (signed.status === 'unavailable') return temporarilyUnavailable();
+  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  const response = TokenExchangeResponseSchema.parse({
+    access_token: signed.tokens[0],
+    issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+    token_type: 'Bearer',
+    expires_in: row.lifetime_seconds,
+    scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    ...(first ? { delegation_id: id } : {}),
+  });
+  return jsonResponse(response, 200, { Pragma: 'no-cache' });
+}
+
+export async function renewBotRuntime(
+  runtime: BotRuntime,
+  id: string,
+  pepper: PepperProof,
+  now: number
+) {
+  const link = await runtime.store.read({ environment: runtime.config.environment, id });
+  if (link === null) return invalidGrant();
+  const current =
+    'scope' in link
+      ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
+      : await runtime.validateLink(link);
+  if (current === 'unavailable') return temporarilyUnavailable();
+  if (current !== 'valid') return invalidGrant();
+  return botRuntimeToken(runtime, id, pepper, now, false, link);
+}
+
+export async function issueBotRuntime(
+  request: Request,
+  runtime: BotRuntime,
+  deps: {
+    callers: ServiceTokenVerifier;
+    keys: AccessTokenKeys;
+    pepper: (id: string) => Promise<PepperProof | null>;
+    windows: ExchangeWindows;
+    now: () => number;
+    allowBot?: boolean;
+  }
+): Promise<Response> {
+  if (request.method !== 'POST')
+    return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
+  const caller = await deps.callers(
+    request.headers.get('Authorization'),
+    UTS_BOT_RUNTIME_ISSUE_SCOPE
+  );
+  if (caller.status === 'unavailable') return temporarilyUnavailable();
+  if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
+    return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
+  }
+  try {
+    const nowMs = deps.now();
+    const now = Math.floor(nowMs / 1000);
+    const callerWait = exchangeRetryAfter(deps.windows, 'caller', caller.workload, nowMs);
+    if (callerWait !== null)
+      return jsonResponse({ error: 'slow_down', limit: 'caller' }, 429, {
+        'Retry-After': String(callerWait),
+      });
+    const text = await readBoundedText(request.body, 8192);
+    let json: unknown;
+    try {
+      json = text === null ? null : JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    const input = BotRuntimeIssueSchema.safeParse(json);
+    if (!input.success || input.data.session_deadline <= now)
+      return oauthError('invalid_request', 400);
+    const { launch_token, session_id, session_deadline, request_id } = input.data;
+    const verified = await verifySubject(
+      launch_token,
+      runtime.config,
+      deps.keys,
+      'cloud-agent-next',
+      now,
+      'work_launch'
+    );
+    if (verified.status === 'unavailable') return temporarilyUnavailable();
+    if (verified.status !== 'ok') return invalidGrant();
+    const { claims, kid } = verified.subject;
+    if (claims.exp <= now) return invalidGrant();
+    const subjectWait = exchangeRetryAfter(deps.windows, 'subject', claims.sid, nowMs);
+    if (subjectWait !== null)
+      return jsonResponse({ error: 'slow_down', limit: 'subject' }, 429, {
+        'Retry-After': String(subjectWait),
+      });
+    const automation = readAutomationRuntimeSource(claims, request_id);
+    let link: RuntimeLink;
+    let current: 'valid' | 'invalid' | 'unavailable' | undefined;
+    const maximumDeadline =
+      claims.iat + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
+    if (automation !== null) {
+      if (
+        !runtime.validateAutomation ||
+        automation.source.scope === 'cloud-agent-next:review-session.resume' ||
+        session_id !== (await automationWorkspaceId(automation.source)) ||
+        session_deadline > maximumDeadline
+      )
+        return invalidGrant();
+      link = automation.source;
+      current = await runtime.validateAutomation(link, session_id, 'lease');
+    } else {
+      if (
+        deps.allowBot === false ||
+        request_id !== undefined ||
+        claims.client_id !== KILO_WEB_CLIENT_ID ||
+        claims.workflow_grant !== true ||
+        claims.workflow_root !== undefined ||
+        claims.workflow_source !== undefined ||
+        claims.act?.sub !== 'web' ||
+        claims.act.act !== undefined ||
+        claims.req !== 'web' ||
+        session_id !== `workspace_${claims.jti}` ||
+        session_deadline !== maximumDeadline
+      )
+        return invalidGrant();
+      const purpose = launchPurposes.find(([scope]) => scope === claims.scope)?.[1];
+      const installation = BotRuntimeLinkSchema.safeParse({
+        grantId: claims.sid,
+        subject: claims.sub,
+        purpose,
+        target: claims.target,
+        organizationId: claims.org ?? null,
+      });
+      if (!installation.success) return invalidGrant();
+      link = installation.data;
+      current = await runtime.validateLink(link);
+    }
+    if (current === 'unavailable') return temporarilyUnavailable();
+    if (current !== 'valid') return invalidGrant();
+    const id = session_id.slice('workspace_'.length);
+    const pepper = await deps.pepper(id);
+    if (pepper === null) return temporarilyUnavailable();
+    const registered = await runtime.store.register({
+      environment: runtime.config.environment,
+      id,
+      link,
+      scope: claims.scope,
+      issuedAt: new Date(claims.iat * 1000),
+      kid,
+      deadline: new Date(session_deadline * 1000),
+      pepper,
+    });
+    if (registered === null || registered.status === 'pepper_unavailable')
+      return temporarilyUnavailable();
+    if (registered.status !== 'registered') return invalidGrant();
+    return botRuntimeToken(runtime, id, pepper, now, true, link);
+  } catch (error) {
+    return failureResponse(error, 'bot_runtime_issue');
+  }
+}

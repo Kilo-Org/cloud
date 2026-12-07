@@ -1,6 +1,9 @@
 // Test-only STS stand-in: an Ed25519 key, its key set, and service tokens shaped as STS signs them
 // (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd.
 
+import { STS_ISSUERS, STS_SESSION_SYNC_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import { vi } from 'vitest';
+
 export type TestSigner = {
   kid: string;
   privateKey: CryptoKey;
@@ -70,4 +73,37 @@ export function serviceClaims(input: {
     iat,
     exp: iat + (input.lifetimeSeconds ?? 300),
   };
+}
+
+export const eraseStsConfig = {
+  STS_ENVIRONMENT: 'production',
+  STS_RESOURCE_ORIGIN: 'https://session-sync.test',
+};
+
+export function stubEraseKeySet(signer: TestSigner) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === `${STS_ISSUERS.production}/.well-known/jwks.json`)
+        return Response.json(signer.jwks);
+      return new Response('unexpected', { status: 599 });
+    })
+  );
+}
+
+export async function eraseAuthorization(
+  signer: TestSigner,
+  scope: string = STS_SESSION_SYNC_INTERNAL_CALL.scope
+) {
+  const token = await signToken(
+    signer,
+    serviceClaims({
+      issuer: STS_ISSUERS.production,
+      workload: 'web',
+      audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
+      scope,
+    })
+  );
+  return { authorization: `Bearer ${token}` };
 }

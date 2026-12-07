@@ -2,16 +2,23 @@ import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snap
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
+import {
+  productionWebInternalAuth,
+  webInternalCredential,
+} from '@kilocode/worker-utils/web-internal-credential';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { checkWidgetGrantRevocations } from '../auth';
 import { readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
-import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
-import { sendPushNotifications } from './expo-push';
+import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
+import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
 import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
@@ -22,15 +29,76 @@ const deliveryExtrasSchema = z.object({
 });
 
 /**
+ * One target per installation token. A grant-bound row outranks a legacy row,
+ * and among grant-bound rows the newest `updated_at` wins, so a replaced
+ * grant's row is never delivered.
+ */
+export function selectWidgetTargets<
+  T extends { token: string; grant_id: string | null; updated_at: string },
+>(rows: T[]): T[] {
+  const newest = new Map<string, T>();
+  for (const row of rows) {
+    const current = newest.get(row.token);
+    if (current === undefined) {
+      newest.set(row.token, row);
+    } else if (row.grant_id === null) {
+      // A legacy row only wins when no grant bound this installation.
+      if (current.grant_id === null && row.updated_at > current.updated_at) {
+        newest.set(row.token, row);
+      }
+    } else if (current.grant_id === null || row.updated_at > current.updated_at) {
+      newest.set(row.token, row);
+    }
+  }
+  return [...newest.values()];
+}
+
+/**
  * Per-refresh I/O dependencies, shared by every entrypoint through the user DO. `ctx` is that
  * Durable Object's state: secret reads run under its lifetime.
  */
 export function glanceableDeliveryDeps(
-  env: Env,
+  env: Env & {
+    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
+    STS?: BundleBinding & MintBinding;
+  },
   ctx: SecretsExecutionContext
 ): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;
   const getDbForCall = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
+  // The grant each listed registration was written under (`uts_sid`), kept beside its token until
+  // that token's provider send. A row a UTS delivery grant wrote is sent to only if UTS answers
+  // its grant live right before each provider batch; nothing answered is reused for a later
+  // batch. A row with no grant sends as before.
+  const grants = new Map<string, DeliveryGrantRow>();
+  const grantKey = (token: string, sessionId: string | null = null) =>
+    `${token}\u0000${sessionId ?? ''}`;
+  const remember = (
+    userId: string,
+    rows: readonly { token: string; utsSid?: string | null; sessionId?: string | null }[],
+    keyed: 'token' | 'session'
+  ) => {
+    for (const row of rows) {
+      grants.set(grantKey(row.token, keyed === 'session' ? (row.sessionId ?? null) : null), {
+        userId,
+        // A read that returned no `uts_sid` column names no grant.
+        utsSid: row.utsSid ?? null,
+      });
+    }
+  };
+  const liveness = utsGrantLiveness(env, ctx);
+  // Every production target comes from a list above. A target no list returned names no row
+  // whose grant could be checked, so it is never sent to.
+  const sendable = async <Item>(items: readonly Item[], keyOf: (item: Item) => string) =>
+    (
+      await deliverableRows(
+        items.flatMap(item => {
+          const grant = grants.get(keyOf(item));
+          return grant === undefined ? [] : [{ item, ...grant }];
+        }),
+        liveness
+      )
+    ).rows.map(row => row.item);
   const iosTargets = new Map<
     string,
     Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'>
@@ -62,14 +130,35 @@ export function glanceableDeliveryDeps(
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
         return null;
       }
-      const auth = await glanceableSnapshotAuth(env, baseUrl, ctx);
-      if (auth.kind === 'unavailable') {
-        if (auth.reason === 'internal_secret_missing') {
+      const credential = await webInternalCredential(
+        productionWebInternalAuth(
+          {
+            WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
+            STS: env.STS,
+            STS_ISSUER: env.STS_ISSUER,
+          },
+          env.WORKER_ENV === 'production'
+        ),
+        STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+        {
+          header: 'x-internal-secret',
+          secret: async () => {
+            try {
+              return await readNotificationsSecret(env, 'INTERNAL_API_SECRET', ctx);
+            } catch {
+              return undefined;
+            }
+          },
+        },
+        baseUrl,
+        { ctx }
+      );
+      if (credential.kind === 'unavailable') {
+        if (credential.reason === 'secret_missing') {
           console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
         } else {
           console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
-            reason: auth.reason,
-            ...(auth.deniedReason === undefined ? {} : { deniedReason: auth.deniedReason }),
+            reason: credential.reason,
           });
         }
         return null;
@@ -80,7 +169,7 @@ export function glanceableDeliveryDeps(
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
-          ...auth.headers,
+          [credential.header]: credential.value,
         },
         body: JSON.stringify({ userId, organizationId }),
         // A redirect would carry the credential to wherever it points; a 3xx is a failed read
@@ -148,6 +237,7 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
           expired,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(
@@ -182,6 +272,7 @@ export function glanceableDeliveryDeps(
         )
       );
       const live = rows.filter(row => !row.expired);
+      remember(userId, live, 'token');
       for (const row of live) {
         iosTargets.set(row.token, row);
       }
@@ -192,6 +283,7 @@ export function glanceableDeliveryDeps(
     sendIosSessionLiveActivity: async (send, timestampSeconds, isCurrent) => {
       const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return false;
+      if ((await sendable([send], item => grantKey(item.token))).length === 0) return false;
       const nowSeconds = Math.floor(Date.now() / 1000);
       const result = await sendLiveActivityApns({
         credentials,
@@ -214,7 +306,11 @@ export function glanceableDeliveryDeps(
     },
     listAndroidSessionTokens: async (userId, organizationId) => {
       const rows = await getDbForCall()
-        .select({ token: user_activity_tokens.token, sessionId: user_activity_tokens.session_id })
+        .select({
+          token: user_activity_tokens.token,
+          sessionId: user_activity_tokens.session_id,
+          utsSid: user_activity_tokens.uts_sid,
+        })
         .from(user_activity_tokens)
         .where(
           and(
@@ -227,6 +323,7 @@ export function glanceableDeliveryDeps(
             isNotNull(user_activity_tokens.session_id)
           )
         );
+      remember(userId, rows, 'session');
       return rows.flatMap(row =>
         row.sessionId === null ? [] : [{ token: row.token, sessionId: row.sessionId }]
       );
@@ -239,10 +336,12 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return false;
+      // The send checks the grant right before every submission, retries included.
       const result = await sendPushNotifications(
         [sessionLiveUpdateExpoMessage(send)],
         accessToken,
-        isCurrent
+        isCurrent,
+        admitted => sendable(admitted, () => grantKey(send.token, send.sessionId))
       );
       const accepted = result.ticketTokenPairs.length > 0;
       // An accepted end and an unregistered device both leave nothing to
@@ -274,6 +373,7 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
           superseded_at: user_activity_tokens.superseded_at,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(
@@ -286,6 +386,7 @@ export function glanceableDeliveryDeps(
         // Newest registration first, so `apnsSendsForTokens` can pick one live
         // target deterministically and never thrash between two candidates.
         .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id));
+      remember(userId, rows, 'token');
       // Both kinds: an APNs 410 retires whichever registration it names, and a
       // dead push-to-start row would otherwise keep raising rejected starts.
       for (const row of rows) {
@@ -312,9 +413,11 @@ export function glanceableDeliveryDeps(
     ) => {
       const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return;
+      const allowed = await sendable(tokens, item => grantKey(item.token));
+      if (allowed.length === 0) return;
       const result = await sendLiveActivityApns({
         credentials,
-        tokens,
+        tokens: allowed,
         contentState,
         startAlert,
         nowSeconds: Math.floor(Date.now() / 1000),
@@ -346,48 +449,135 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           token: user_activity_tokens.token,
           updated_at: user_activity_tokens.updated_at,
+          grant_id: user_activity_tokens.grant_id,
+          grant_expires_at: user_activity_tokens.grant_expires_at,
         })
         .from(user_activity_tokens)
         .where(
           and(
             eq(user_activity_tokens.user_id, userId),
             orgPredicate,
-            eq(user_activity_tokens.kind, 'ios_widget')
+            eq(user_activity_tokens.kind, 'ios_widget'),
+            // A retired row is a tombstone for the ownership order, not a target.
+            isNull(user_activity_tokens.retired_at),
+            // A grant that has ended stops waking the installation. Legacy rows carry no
+            // expiry and keep the behaviour they had.
+            or(
+              isNull(user_activity_tokens.grant_expires_at),
+              gt(user_activity_tokens.grant_expires_at, sql`now()`)
+            )
           )
         );
+      // An installation may still hold a row from a grant that a newer grant
+      // replaced. Deliver only the newest grant-bound row per installation, and
+      // never a legacy row beside one.
+      const targets = selectWidgetTargets(rows);
+      // A grant that has ended stops waking the installation before any session
+      // is checked. The query already drops ended rows; this repeats the rule.
+      const nowMs = Date.now();
+      const live = targets.filter(row => {
+        if (row.grant_id === null) return true;
+        if (row.grant_expires_at === null) return false;
+        const expiresAt = Date.parse(row.grant_expires_at);
+        return Number.isFinite(expiresAt) && expiresAt > nowMs;
+      });
+      const grants = live.flatMap(row =>
+        row.grant_id === null ? [] : [{ row, sid: row.grant_id }]
+      );
+      const revoked = new Set<string>();
+      let grantCheckUnavailable = false;
+      if (grants.length > 0) {
+        const check = await checkWidgetGrantRevocations(
+          env,
+          grants.map(grant => grant.sid)
+        );
+        if (check.status !== 'ok') {
+          grantCheckUnavailable = true;
+          console.warn('notifications_widget_grant_check_unavailable');
+        } else {
+          for (const sid of check.revoked) revoked.add(sid);
+        }
+      }
+      // A grant row with no verified issuance or no live session is never delivered. A
+      // revoked grant is retired here so the suppression outlives the feed entry.
+      for (const grant of grants) {
+        if (!revoked.has(grant.sid)) continue;
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .update(user_activity_tokens)
+            .set({ retired_at: sql`now()` })
+            .where(
+              and(
+                eq(user_activity_tokens.id, grant.row.id),
+                eq(user_activity_tokens.updated_at, grant.row.updated_at),
+                eq(user_activity_tokens.grant_id, grant.sid)
+              )
+            )
+        );
+      }
+      const deliverable = live.filter(row => {
+        if (row.grant_id === null) return true;
+        if (grantCheckUnavailable) return false;
+        return !revoked.has(row.grant_id);
+      });
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
         credentials,
-        tokens: rows.map(row => row.token),
+        tokens: deliverable.map(row => row.token),
         isCurrent,
         onGone: async token => {
-          const row = rows.find(candidate => candidate.token === token);
+          const row = deliverable.find(candidate => candidate.token === token);
           if (!row) return;
-          await withDiagnosticStage('activity_token_cleanup', () =>
-            getDbForCall()
-              .delete(user_activity_tokens)
-              .where(
-                and(
-                  eq(user_activity_tokens.id, row.id),
-                  eq(user_activity_tokens.updated_at, row.updated_at),
-                  eq(user_activity_tokens.kind, 'ios_widget')
-                )
-              )
-          );
+          const grantId = row.grant_id;
+          // A grant row keeps the ownership high-water mark: retire it with the same
+          // compare-and-set a registration checks. Only a legacy row is deleted.
+          await withDiagnosticStage('activity_token_cleanup', () => {
+            const table = getDbForCall();
+            return grantId === null
+              ? table
+                  .delete(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.updated_at, row.updated_at),
+                      eq(user_activity_tokens.kind, 'ios_widget')
+                    )
+                  )
+              : table
+                  .update(user_activity_tokens)
+                  .set({ retired_at: sql`now()` })
+                  .where(
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.updated_at, row.updated_at),
+                      eq(user_activity_tokens.kind, 'ios_widget'),
+                      eq(user_activity_tokens.grant_id, grantId)
+                    )
+                  );
+          });
         },
       });
     },
     listIosExpoTokens: async userId => {
       const rows = await getDbForCall()
-        .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
+        .select({
+          token: user_push_tokens.token,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
         .from(user_push_tokens)
         .where(and(eq(user_push_tokens.user_id, userId), eq(user_push_tokens.platform, 'ios')));
+      remember(userId, rows, 'token');
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     listAndroidExpoTokens: async userId => {
       const rows = await getDbForCall()
-        .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
+        .select({
+          token: user_push_tokens.token,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
         .from(user_push_tokens)
         .where(
           and(
@@ -396,6 +586,7 @@ export function glanceableDeliveryDeps(
             isNotNull(user_push_tokens.app_version)
           )
         );
+      remember(userId, rows, 'token');
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     hasAndroidOngoingToken: async (userId, organizationId) => {
@@ -424,7 +615,11 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return;
-      await sendPushNotifications(messages, accessToken, isCurrent);
+      const keyOf = (message: ExpoPushMessage) => grantKey(String(message.to));
+      // The send checks every grant right before every submission, retries included.
+      await sendPushNotifications(messages, accessToken, isCurrent, admitted =>
+        sendable(admitted, keyOf)
+      );
     },
   };
 }

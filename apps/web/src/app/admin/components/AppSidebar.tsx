@@ -118,6 +118,11 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Shield />,
   },
   {
+    title: () => 'Maintenance',
+    url: '/admin/maintenance',
+    icon: () => <Bell />,
+  },
+  {
     title: () => 'Backfills',
     url: '/admin/backfills',
     icon: () => <KeyRound />,

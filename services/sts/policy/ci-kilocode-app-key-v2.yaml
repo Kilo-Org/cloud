@@ -3,6 +3,8 @@
 # ruling M76, the pattern of M62's v2 publish rule). A production policy off main: the loader
 # admits it only as the exact GITHUB_PRODUCTION_REF_EXCEPTIONS entry in src/policy/schema.ts, so
 # any change here must change that entry too. ci-kilocode-app-key (main) is a separate policy.
+# The job mints its own installation token (POST /v1/ci/github-app-token), so this policy delivers
+# no secret; the token covers the branch push, the pull request and the workflow files it carries.
 # legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
 # GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
 workload: ci-kilocode-app-key-v2
@@ -21,5 +23,14 @@ identity:
     - Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2
   events:
     - push
-secrets:
-  - KILOCODE_MAINTAINER_APP_KEY
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 12

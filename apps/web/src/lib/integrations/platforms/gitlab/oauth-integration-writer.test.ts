@@ -201,7 +201,7 @@ describe('GitLab OAuth integration writer', () => {
     expect(JSON.stringify(credential)).not.toContain(input.oauthClientSecret);
   });
 
-  it('records the sync time of a stored project list and clears it for a missing list', async () => {
+  it('retains the last project list but marks it stale when the reconnect fetch fails', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user', id: user.id } as const;
     const input = {
@@ -233,7 +233,7 @@ describe('GitLab OAuth integration writer', () => {
       .select()
       .from(platform_integrations)
       .where(eq(platform_integrations.id, stored.integrationId));
-    expect(withoutList?.repositories).toBeNull();
+    expect(withoutList?.repositories).toEqual(withList?.repositories);
     expect(withoutList?.repositories_synced_at).toBeNull();
   });
 
@@ -857,7 +857,7 @@ describe('GitLab OAuth integration writer', () => {
     expect(reconnected.integration_status).toBe('active');
   });
 
-  it('clears the credential marker when the reconnect stores credentials', async () => {
+  it('clears the credential marker and old workflow grant on a same-account OAuth reconnect', async () => {
     const user = await insertTestUser();
     const providerBaseUrl = 'https://gitlab.example.com/root';
     const [integration] = await db
@@ -875,6 +875,7 @@ describe('GitLab OAuth integration writer', () => {
           gitlab_instance_url: providerBaseUrl,
           webhook_secret: 'preserved-webhook-secret',
           auth_type: 'oauth',
+          uts_forge_grant: { grant_id: '238a9b15-98de-4725-8f31-ce816725e00f' },
         },
       })
       .returning();
@@ -901,6 +902,7 @@ describe('GitLab OAuth integration writer', () => {
     expect(reconnected.integration_status).toBe('active');
     expect(reconnected.auth_invalid_at).toBeNull();
     expect(reconnected.auth_invalid_reason).toBeNull();
+    expect(reconnected.metadata).not.toHaveProperty('uts_forge_grant');
   });
 
   it('keeps a kept project token when the reconnect grants no api scope', async () => {

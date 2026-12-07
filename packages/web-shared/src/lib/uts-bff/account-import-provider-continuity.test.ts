@@ -26,13 +26,18 @@ const openai = { issuer: OPENAI_ISSUER, clientId: 'oaiapp_test', teamId: null };
 const anaconda = { issuer: ANACONDA_ISSUER, clientId: 'anaconda-test-client', teamId: null };
 const gitlab = { issuer: 'https://gitlab.com', clientId: 'gitlab-test-client', teamId: null };
 const claude = { issuer: CLAUDE_ISSUER, clientId: 'claude-test-client', teamId: null };
+const linkedin = {
+  issuer: 'https://www.linkedin.com/oauth',
+  clientId: 'linkedin-test-client',
+  teamId: null,
+};
 const registrations: ContinuityContext['registrations'] = {
   apple,
   openai,
   anaconda,
   gitlab,
   claude,
-  linkedin: { issuer: 'https://www.linkedin.com/oauth', clientId: 'linkedin-test-client' },
+  linkedin,
   workos: { clientId: 'workos-test-client' },
 };
 
@@ -60,7 +65,26 @@ const uts = {
   anaconda: attested(anaconda, { ...anaconda, clientId: 'anaconda-uts' }, 'public_oidc_subject'),
   gitlab: attested(gitlab, { ...gitlab, clientId: 'gitlab-uts' }, 'gitlab_rest_id_equals_oidc_sub'),
   anthropic: attested(claude),
+  linkedin: attested(linkedin),
 };
+
+/** Every registration UTS shares with Web, so the registration itself is the proof. */
+const shared = {
+  ...uts,
+  openai: attested(openai),
+  anaconda: attested(anaconda),
+};
+
+/** A link time after every provider's current Web registration began. */
+const LINKED_UNDER_CURRENT = '2026-11-20T10:00:00.000Z';
+
+function unproven(
+  provider: string,
+  providerAccountId: string,
+  email = 'fixture@example.test'
+): ContinuityMethodRow {
+  return { provider, providerAccountId, email, createdAt: LINKED_UNDER_CURRENT, observed: false };
+}
 
 const workosAuthority = {
   appOrganizationId: '00000000-0000-4000-8000-000000000001',
@@ -73,7 +97,7 @@ function row(
   providerAccountId: string,
   email = 'fixture@example.test'
 ): ContinuityMethodRow {
-  return { provider, providerAccountId, email, createdAt: LINKED_AT };
+  return { provider, providerAccountId, email, createdAt: LINKED_AT, observed: false };
 }
 
 function proof(
@@ -134,16 +158,15 @@ it('approves no provider by default and rejects an unknown approval name', () =>
 });
 
 it.each(CONTINUITY_PROVIDERS)('refuses %s while it is not approved', provider => {
-  const subject = provider === 'linkedin' ? 'member-subject' : 'subject';
   const accountId =
     provider === 'openai'
-      ? `${OPENAI_ISSUER}#${subject}`
+      ? `${OPENAI_ISSUER}#subject`
       : provider === 'claude'
-        ? `${CLAUDE_ISSUER}#${subject}`
-        : subject;
+        ? `${CLAUDE_ISSUER}#subject`
+        : 'subject';
   expect(resolveContinuityIdentity(row(provider, accountId), null, context([]))).toEqual({
     status: 'refused',
-    reason: provider === 'linkedin' ? 'linkedin_reconnect_required' : 'provider_not_approved',
+    reason: 'provider_not_approved',
   });
 });
 
@@ -478,14 +501,222 @@ it('refuses a team identifier on a non-Apple method', () => {
   ).toEqual({ status: 'refused', reason: 'proof_mismatch' });
 });
 
-it('marks a legacy LinkedIn subject for guided reconnect, even when approved', () => {
+it('maps an approved LinkedIn method with its proof to the same UTS member subject', () => {
   expect(
     resolveContinuityIdentity(
-      row('linkedin', 'legacy-member-subject'),
-      proof('linkedin', 'legacy-member-subject', 'legacy-member-subject'),
+      row('linkedin', 'member-subject'),
+      proof('linkedin', 'member-subject', 'member-subject', {
+        verifiedEmail: 'Fixture@Example.test',
+      }),
       context(['linkedin'])
     )
-  ).toEqual({ status: 'refused', reason: 'linkedin_reconnect_required' });
+  ).toEqual({
+    status: 'importable',
+    identity: {
+      provider: 'linkedin',
+      provider_subject: 'member-subject',
+      verified_email: 'fixture@example.test',
+      workos_connection_id: null,
+      linked_at: LINKED_AT,
+      continuity: uts.linkedin.pair,
+    },
+  });
+});
+
+it.each([
+  ['apple', 'apple', 'apple-subject', 'apple-subject', shared.apple],
+  ['claude', 'anthropic', `${CLAUDE_ISSUER}#pairwise`, 'pairwise', shared.anthropic],
+  ['openai', 'openai', `${OPENAI_ISSUER}#openai-subject`, 'openai-subject', shared.openai],
+  ['linkedin', 'linkedin', 'member-subject', 'member-subject', shared.linkedin],
+] as const)(
+  'copies a %s row without a proof when UTS attests Web registration as the same registration',
+  (provider, exported, accountId, subject, attestation) => {
+    expect(
+      resolveContinuityIdentity(
+        unproven(provider, accountId),
+        null,
+        context([provider], { uts: shared })
+      )
+    ).toEqual({
+      status: 'importable',
+      identity: {
+        provider: exported,
+        provider_subject: subject,
+        ...(subject === accountId ? {} : { legacy_provider_subject: accountId }),
+        verified_email: null,
+        workos_connection_id: null,
+        linked_at: LINKED_UNDER_CURRENT,
+        continuity: attestation.pair,
+      },
+    });
+  }
+);
+
+it('copies an Anaconda row without a proof on a public subject, with its Web-verified mailbox', () => {
+  expect(
+    resolveContinuityIdentity(
+      unproven('anaconda', 'anaconda-subject', 'Fixture@Example.test'),
+      null,
+      context(['anaconda'])
+    )
+  ).toEqual({
+    status: 'importable',
+    identity: {
+      provider: 'anaconda',
+      provider_subject: 'anaconda-subject',
+      verified_email: 'fixture@example.test',
+      workos_connection_id: null,
+      linked_at: LINKED_UNDER_CURRENT,
+      continuity: uts.anaconda.pair,
+    },
+  });
+});
+
+it('never carries the Anaconda row mailbox after a callback observed the method without asserting it', () => {
+  expect(
+    resolveContinuityIdentity(
+      { ...unproven('anaconda', 'anaconda-subject', 'Fixture@Example.test'), observed: true },
+      null,
+      context(['anaconda'])
+    )
+  ).toMatchObject({
+    status: 'importable',
+    identity: { provider: 'anaconda', provider_subject: 'anaconda-subject', verified_email: null },
+  });
+});
+
+it('waits for the UTS registration before deciding a row without a proof', () => {
+  expect(
+    resolveContinuityIdentity(
+      unproven('apple', 'apple-subject'),
+      null,
+      context(['apple'], { uts: undefined })
+    )
+  ).toMatchObject({
+    status: 'needs_registration',
+    identity: { provider_subject: 'apple-subject' },
+  });
+});
+
+it('still needs a proof when UTS does not attest Web registration as the proof', () => {
+  const openaiRow = unproven('openai', `${OPENAI_ISSUER}#openai-subject`);
+  // OpenAI on distinct clients: the public subject is not this module's evidence without a proof.
+  expect(resolveContinuityIdentity(openaiRow, null, context(['openai']))).toEqual({
+    status: 'refused',
+    reason: 'proof_missing',
+  });
+  for (const status of ['unattested', 'mismatch', 'invalid', 'unavailable'] as const) {
+    expect(
+      resolveContinuityIdentity(
+        unproven('linkedin', 'member-subject'),
+        null,
+        context(['linkedin'], { uts: { ...shared, linkedin: { status } } })
+      )
+    ).toEqual({
+      status: 'refused',
+      reason: {
+        unattested: 'proof_missing',
+        mismatch: 'uts_registration_mismatch',
+        invalid: 'uts_registration_evidence_invalid',
+        unavailable: 'uts_registration_unavailable',
+      }[status],
+    });
+  }
+  expect(
+    resolveContinuityIdentity(
+      unproven('apple', 'apple-subject'),
+      null,
+      context(['apple'], { uts: { ...shared, apple: { status: 'unattested' } } })
+    )
+  ).toEqual({ status: 'refused', reason: 'proof_missing' });
+});
+
+it('refuses a row without a proof when Web registration is not the attested legacy one', () => {
+  expect(
+    resolveContinuityIdentity(
+      unproven('linkedin', 'member-subject'),
+      null,
+      context(['linkedin'], {
+        uts: shared,
+        registrations: { ...registrations, linkedin: { ...linkedin, clientId: 'another-app' } },
+      })
+    )
+  ).toEqual({ status: 'refused', reason: 'uts_registration_mismatch' });
+});
+
+it.each([
+  ['openai', `${OPENAI_ISSUER}#openai-subject`, 'openai-subject', '2026-09-18T14:08:15.000Z'],
+  // After the env change but before the first production deployment from this repository.
+  ['linkedin', 'member-subject', 'member-subject', '2026-02-03T23:30:00.000Z'],
+] as const)(
+  'keeps a proof required for a %s row linked before the current Web registration',
+  (provider, accountId, subject, createdAt) => {
+    const before = { ...unproven(provider, accountId), createdAt };
+    const current = context([provider], { uts: shared });
+    expect(resolveContinuityIdentity(before, null, current)).toEqual({
+      status: 'refused',
+      reason: 'proof_required_before_registration',
+    });
+    expect(
+      resolveContinuityIdentity(before, proof(provider, accountId, subject), current)
+    ).toMatchObject({ status: 'importable', identity: { provider_subject: subject } });
+  }
+);
+
+it('still refuses a mismatching proof even when the registration alone would copy the row', () => {
+  const sameRegistration = context(['linkedin', 'apple'], { uts: shared });
+  expect(
+    resolveContinuityIdentity(
+      unproven('linkedin', 'member-subject'),
+      proof('linkedin', 'member-subject', 'another-member'),
+      sameRegistration
+    )
+  ).toEqual({ status: 'refused', reason: 'subject_mismatch' });
+  expect(
+    resolveContinuityIdentity(
+      unproven('linkedin', 'member-subject'),
+      proof('linkedin', 'member-subject', 'member-subject', { clientId: 'another-app' }),
+      sameRegistration
+    )
+  ).toEqual({ status: 'refused', reason: 'registration_mismatch' });
+  expect(
+    resolveContinuityIdentity(
+      unproven('apple', 'apple-subject', 'real@example.test'),
+      proof('apple', 'apple-subject', 'apple-subject', { verifiedEmail: 'other@example.test' }),
+      sameRegistration
+    )
+  ).toEqual({ status: 'refused', reason: 'proof_mailbox_mismatch' });
+});
+
+it('keeps WorkOS and GitLab rows proof-required, and the registration proof production-only', () => {
+  expect(
+    resolveContinuityIdentity(
+      unproven('workos', 'prof_test'),
+      null,
+      context(['workos'], { workosAuthority })
+    )
+  ).toEqual({ status: 'refused', reason: 'proof_missing' });
+  expect(resolveContinuityIdentity(unproven('gitlab', '917'), null, context(['gitlab']))).toEqual({
+    status: 'refused',
+    reason: 'proof_missing',
+  });
+  expect(
+    resolveContinuityIdentity(
+      unproven('apple', 'apple-subject'),
+      null,
+      context(['apple'], { uts: shared, sourceEnvironment: 'staging' })
+    )
+  ).toEqual({ status: 'refused', reason: 'proof_environment_mismatch' });
+});
+
+it('refuses a row without a proof whose stored key is not the issuer-prefixed subject', () => {
+  expect(
+    resolveContinuityIdentity(
+      unproven('claude', 'pairwise'),
+      null,
+      context(['claude'], { uts: shared })
+    )
+  ).toEqual({ status: 'refused', reason: 'subject_mismatch' });
 });
 
 it('refuses WorkOS without the synced app-org connection and organization', () => {
@@ -566,7 +797,7 @@ it('refuses a WorkOS connection or organization on another provider', () => {
 it('refuses missing registration, missing proof and a proof for another method', () => {
   expect(
     resolveContinuityIdentity(
-      row('openai', `${OPENAI_ISSUER}#openai-subject`),
+      unproven('openai', `${OPENAI_ISSUER}#openai-subject`),
       null,
       context(['openai'])
     )

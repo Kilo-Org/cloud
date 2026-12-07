@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. Every value is local and synthetic.
+  // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "sts-test",
   "main": "test/fixtures/worker.ts",
   "compatibility_date": "2026-06-10",
@@ -22,15 +22,15 @@
     "STS_ISSUER": "https://sts.sts-test.invalid",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",
-    "MANAGER_PROJECT_SLUG": "test-project",
     "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
+    // Distinct from MANAGER_IDENTITY_ID: the /ci/minting read must use its own identity.
+    "MINTING_MANAGER_IDENTITY_ID": "test-minting-identity-id",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
-    "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.sts-test.invalid",
+    "GITHUB_APP_RELAY_URL": "",
     "CF_DEPLOY_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
-    // The sweep tests build the lease object with their own replica bindings.
-    "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_APP_PASSWORD\",\"clientHost\":\"db.abcdefghijklmnopqrst.supabase.co\",\"clientPort\":5432,\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_UTS_PASSWORD\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"sslMode\":\"verify-full\"},\"app-readonly\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_APP_PASSWORD\",\"clientHost\":\"db.abcdefghijklmnopqrst.supabase.co\",\"clientPort\":5432,\"sslMode\":\"verify-full\"},\"app-dml\":{\"mode\":\"direct\",\"host\":\"127.0.0.1\",\"port\":5432,\"database\":\"postgres\",\"user\":\"kilo_lease_issuer\",\"passwordSecret\":\"DB_MIGRATION_ISSUER_APP_PASSWORD\",\"clientHost\":\"db.abcdefghijklmnopqrst.supabase.co\",\"clientPort\":5432,\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],
@@ -43,19 +43,18 @@
       { "name": "STS_DENIAL_DO", "class_name": "DenialDO" },
       { "name": "STS_TOKEN_SIGNER_DO", "class_name": "TokenSignerDO" },
       { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
-      { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
-      { "name": "LEGACY_PUSH_BUNDLE_DO", "class_name": "LegacyBundleReceiverDO" },
-      { "name": "COMPAT_REFRESHER_DO", "class_name": "CompatRefresherDO" },
+      { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+      { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["BundleDO", "RefresherDO", "SignerDO"] },
     { "tag": "v2", "new_sqlite_classes": ["DenialDO"] },
     { "tag": "v3", "new_sqlite_classes": ["TokenSignerDO"] },
-    { "tag": "v4", "new_sqlite_classes": ["LeaseDO"] },
-    { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
-    { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
-    { "tag": "v7", "new_sqlite_classes": ["LegacyBundleReceiverDO", "CompatRefresherDO"] },
+    { "tag": "v4", "new_sqlite_classes": ["DeployTokenDO"] },
+    { "tag": "v5", "new_sqlite_classes": ["TokenKeySetDO"] },
+    { "tag": "v6", "new_sqlite_classes": ["GithubAppTokenDO"] },
+    { "tag": "v7", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
   ],
 }

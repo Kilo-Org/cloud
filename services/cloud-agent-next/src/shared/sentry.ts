@@ -185,6 +185,9 @@ type CloudflareErrorKind =
   | 'rpc_method_missing'
   | 'internal_error';
 
+const CLOUDFLARE_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
+const CLOUDFLARE_CODE_UPDATED_PREFIX = 'Durable Object reset because its code was updated';
+
 // Platform text, never application text. The internal-error entry keeps the
 // reference prefix so ordinary application text cannot select it.
 const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind])[] = [
@@ -216,9 +219,9 @@ const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind
     'Your account is generating too much load on Durable Objects. Please back off and try again later.',
     'account_overload',
   ],
-  ['Durable Object reset because its code was updated', 'code_updated_reset'],
+  [CLOUDFLARE_CODE_UPDATED_PREFIX, 'code_updated_reset'],
   ['The RPC receiver does not implement the method ', 'rpc_method_missing'],
-  ['internal error; reference = ', 'internal_error'],
+  [CLOUDFLARE_INTERNAL_ERROR_PREFIX, 'internal_error'],
 ];
 
 const CLOUDFLARE_ERROR_EXACT: readonly (readonly [string, CloudflareErrorKind])[] = [
@@ -318,6 +321,30 @@ function cloudflareKind(message: string): CloudflareErrorKind | undefined {
   }
   for (const [prefix, kind] of CLOUDFLARE_ERROR_PREFIXES) {
     if (message.startsWith(prefix)) return kind;
+  }
+  return undefined;
+}
+
+export function confirmedTransientCloudflareErrorKind(error: unknown) {
+  if (
+    !(error instanceof Error) ||
+    readProperty(error, 'overloaded') === true ||
+    readProperty(error, 'remote') === true
+  ) {
+    return undefined;
+  }
+  const message = readProperty(error, 'message');
+  if (typeof message !== 'string') return undefined;
+  const kind = cloudflareKind(message);
+  if (kind === 'internal_error') {
+    const reference = message.slice(CLOUDFLARE_INTERNAL_ERROR_PREFIX.length);
+    return reference.length > 0 && !/\s/.test(reference) ? kind : undefined;
+  }
+  if (
+    kind === 'code_updated_reset' &&
+    (message === CLOUDFLARE_CODE_UPDATED_PREFIX || message === `${CLOUDFLARE_CODE_UPDATED_PREFIX}.`)
+  ) {
+    return kind;
   }
   return undefined;
 }

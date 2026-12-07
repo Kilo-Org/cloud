@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   getOrganizationById,
   mutateOrganizationSettings,
@@ -53,6 +54,9 @@ import {
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { getModelGateways } from '@kilocode/web-shared/lib/ai-gateway/providers/model-gateway-availability';
+import { byokOnlyProviderRulesFor } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   DEFAULT_ORGANIZATION_AUTO_MODEL_SETTINGS,
   MAX_ORGANIZATION_AUTO_ROUTES,
@@ -410,6 +414,16 @@ const UpdateGatewaySettingsInputSchema = OrganizationIdInputSchema.extend({
   data_region: OrganizationDataRegionSchema.nullable().optional(),
 });
 
+const KiloByokOnlyProviderRulesResponseSchema = z.object({
+  rules: z.array(
+    z.object({
+      includes: z.array(z.string()),
+      excludes: z.array(z.string()).optional(),
+      providers: z.array(z.string()),
+    })
+  ),
+});
+
 const GatewaySettingsResponseSchema = z.object({
   /** Whether the `gateway_settings` feature makes the OpenRouter and region policies available. */
   available: z.boolean(),
@@ -460,7 +474,19 @@ function createGatewaySettingsDiffMessage(
 export const organizationsSettingsRouter = createTRPCRouter({
   listAvailableModels: listAvailableModelsProcedure,
 
+  /** The BYOK-only provider rules that apply to the organization, by whether it is a non-trial enterprise. */
+  getKiloByokOnlyProviderRules: organizationMemberProcedure
+    .output(KiloByokOnlyProviderRulesResponseSchema)
+    .query(async ({ input }) => {
+      const [config, isNonTrialEnterprise] = await Promise.all([
+        getByokOnlyProvidersConfig(),
+        isNonTrialEnterpriseOrganization(input.organizationId),
+      ]);
+      return { rules: byokOnlyProviderRulesFor(config, isNonTrialEnterprise) };
+    }),
+
   getGatewaySettings: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(GatewaySettingsResponseSchema)
     .query(async ({ input }) => {
       const organization = await getOrganizationById(input.organizationId);
@@ -493,6 +519,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateGatewaySettings: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateGatewaySettingsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -600,6 +627,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateAllowLists: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateAllowListsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1129,6 +1157,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateMinimumBalanceAlert: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateMinimumBalanceAlertInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {

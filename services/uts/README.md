@@ -22,9 +22,10 @@ The issuer, key set URL and local ports of each environment live in
   (`src/signin/`), the device grant (`src/signin/device/`) and ticket minting (`src/tickets/`) run
   in this fetch handler. Staging and production bind no identity store yet, so they serve none of
   them. Tickets are redeemed only through the `TicketRedeemer` entrypoint, by a caller listed in
-  `TICKET_REDEEMERS` (empty in staging and production). The caller names the audience, the
-  purpose and the resource (or none) it opens, and only a ticket minted for all three redeems; a
-  mismatch leaves the ticket usable (migration 0020).
+  `TICKET_REDEEMERS` (in production and staging, only the Cloud Agent Worker, for the cloud-agent
+  audiences; no producer mints those tickets until its switch is on). The caller names the
+  audience, the purpose and the resource (or none) it opens, and only a ticket minted for all
+  three redeems; a mismatch leaves the ticket usable (migration 0020).
 - The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
   yet, so the authorization endpoint serves it in development only.
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:
@@ -34,10 +35,10 @@ The issuer, key set URL and local ports of each environment live in
   not used: it places only after it has seen traffic from several locations, and it can leave a
   request where it arrived. Placement does not apply to RPC methods or named entrypoints, so token
   minting stays a fetch handler.
-- The account API for PATs and org bot keys and the PAT probe route (`src/account/`, `src/pat/`,
-  see "Account API, PATs and org bot keys") run in this fetch handler too, with RFC 9728
-  protected-resource metadata at `/.well-known/oauth-protected-resource`; PAT lookups for verifiers
-  run in the named entrypoint `PatLookup`.
+- The account API for PATs and org bot keys runs in the fetch handler, with RFC 9728 metadata
+  at `/.well-known/oauth-protected-resource`. Verifiers use the scoped HTTPS lookups
+  `/internal/pats/lookup` under `uts:pats.lookup` and `/internal/bot-keys/lookup` under
+  `uts:bot-keys.lookup`.
 - Traces stay off in every block: a trace records Durable Object storage calls, and the signer
   objects hold private keys. Logs stay on.
 
@@ -231,14 +232,12 @@ The HTTPS feed answers only an admitted STS workload (`services/uts-feed/README.
 `subjects-e2e.ts`, `feed-https-e2e.ts`) starts a stand-in STS (`scripts/fake-sts.ts`: a synthetic
 key set on `UTS_E2E_STS_PORT`) and reads as the `web` workload; the feed Worker runs with
 `--var STS_URL:http://127.0.0.1:<that port>`. `scripts/feed-https-e2e.ts` takes
-`UTS_E2E_FEED_URL`, `UTS_E2E_ADMIN_URL`, `UTS_E2E_STS_PORT` and, optionally,
-`UTS_E2E_FEED_OFF_URL` (a feed Worker run with `--var FEED_HTTPS_ENABLED:false`). It checks the
+`UTS_E2E_FEED_URL`, `UTS_E2E_ADMIN_URL` and `UTS_E2E_STS_PORT`. It checks the
 refusals (no token 401; another workload, audience or scope 403; another environment, an expired
 token or an unknown key 401), the head, list and bootstrap for `web` and `ai-gateway`, a 304
 for an unchanged head and a held list, `@kilocode/verify` running over the transport (one
 bootstrap per cold start, then the head and list calls of one minute while a revocation changes
-the list, and the revoked subject refused), the CPU of the caller check, and the 503 of the
-switched-off Worker.
+the list, and the revoked subject refused), and the CPU of the caller check.
 
 Two runs bring up their own Workers and a fresh identity-store database, so neither needs a
 `wrangler dev` server running: `scripts/keyset-e2e.ts` and `scripts/relay-e2e.ts`. Both take
@@ -307,8 +306,8 @@ development fixture scope (`src/scopes/development-fixtures.ts`) that only the d
 adds on top of the registry, since the registry holds no third-party-safe scope yet. `test/repo`
 checks that the deployed entry's imports never reach the fixtures and that `UTS_SCOPE_REGISTRY`
 holds no `fixture:*` scope. `scripts/pat-e2e.ts` (`UTS_E2E_BASE_URL`,
-`UTS_E2E_ADMIN_URL`) signs the CLI in, creates a PAT, uses it on the probe route, lists and
-revokes it and times until the probe refuses it, creates, lists and revokes an org bot key, shows
+`UTS_E2E_ADMIN_URL`) signs the CLI in, creates, lists and revokes an inference PAT, checks
+the local hash lookup before and after revocation, creates, lists and revokes an org bot key, shows
 the tier B refusal once the sign-in is 11 minutes old, refuses a web-app-only scope to the CLI at
 `/authorize`, refuses an owner-or-member scope to an org admin at `/authorize`, mints it for a
 member with the `org` claim and refuses its refresh once the member is an admin again (neither
@@ -327,7 +326,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `uts.revoke_refresh_token` |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `uts.introspect_refresh_token` (no audit row) |
 
-A registered public first-party client may authorize up to 32 of its registered scopes through
+A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
 audiences. A device authorization has no organization selector, so it refuses scopes that require
 an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
@@ -350,6 +349,17 @@ grant id picks signs all of them, and `issued_tokens` lists them. The claims are
 `iss exp aud sub client_id iat jti scope org act req sid auth_time amr env`, plus `bot_user` on a
 bot token only (`UtsAccessTokenClaimsSchema`). A dependency that does not answer gives 503 with
 `Retry-After`; a failure no retry fixes gives 500.
+
+A refused grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type and
+the client kind (never the code, a token or a subject; a third-party client id is a caller-supplied
+URL, so only a first-party id is named) and writes one `ai.kilo.uts.token.denied` row at most once
+per kind per minute in each isolate (`src/oauth/refusals.ts`) in the background: the 400 never
+waits on the audit store. The row names UTS as its actor, because a refusal of a stored grant
+happens before an account is read, and holds a third-party client id only as its hash. A reused
+code whose statement already wrote `authorization_code.reused` writes no second row, nor do
+`dpop_mismatch` and `reuse_detected`, whose statements wrote `token.denied` or
+`refresh_token.reuse_detected`. A refusal before the statement runs (a malformed code or token) is
+logged and not audited.
 
 The tokens are signed after the statement commits. When signing fails (or the response is lost),
 a first-party client sends the same code exchange again with a new DPoP proof. While the code's
@@ -498,7 +508,7 @@ every mobile scope, and the extension's keychain item is readable by a second pr
 | One per app grant | A new exchange revokes the previous widget grant (`replaced`, with its feed entry); at most 10 exchanges per app grant per hour, then 429 `slow_down` with `Retry-After` |
 | Revocation | `/revoke` with the widget's refresh token ends only the widget. Anything that ends the app grant (sign-out, device revoke, reuse detection, member removal, subject operations) ends the widget in the same statement (`uts.end_grant`), each grant with its own feed entry, and writes the widget's own `grant.revoked` audit row (system actor, the app grant's reason, under the environment the widget grant recorded at its exchange); the device session ends with its last grant. A device revoke that names the app grant also names its widget grants and answers every entry its statement wrote, and a `/revoke` retry of a revoked app grant republishes its widget's entry, so each call publishes the widget's entry before it succeeds. A member removal revokes an org widget of a personal app grant with the member's other org-bound grants |
 | Not allowed | A widget grant mints no ticket (`uts.issue_ticket` answers `invalid_grant`), cannot be exchanged again, and records no device sign-in or new-device notice |
-| Switch | Offered only where `HOME_WIDGET_GRANT_ENABLED` is exactly `true`; otherwise the exchange answers `invalid_request`. `test/repo` keeps it off in production |
+| Availability | The exchange is always offered; it takes no switch |
 
 **Wire contract.** `POST /token`, form-encoded, `DPoP` header: `grant_type`
 `urn:ietf:params:oauth:grant-type:token-exchange`, `client_id` `kilo-mobile`, `subject_token` the
@@ -506,8 +516,8 @@ app's `kilo_rt_` token, `subject_token_type` `urn:ietf:params:oauth:token-type:r
 `scope` `kilo-api:home-widget.use`, optional `requested_token_type` (access token only),
 `resource` (`kilo-api` only) and `org`. A 200 is `HomeWidgetGrantResponseSchema`: the widget's
 first access token with `issued_token_type`, and its `refresh_token` and
-`refresh_token_expires_in`. Errors: 400 `invalid_request` (malformed form, actor or `audience`
-parameters, switch off), 401 `invalid_client`, 400 `unauthorized_client`, 400 `invalid_scope`,
+`refresh_token_expires_in`. Errors: 400 `invalid_request` (malformed form or actor or `audience`
+parameters), 401 `invalid_client`, 400 `unauthorized_client`, 400 `invalid_scope`,
 400 `invalid_target`, 400 `invalid_dpop_proof` (missing, invalid or replayed proof), 400
 `invalid_grant` (app grant unknown, revoked, expired, another key, a widget grant, or the
 organization refused), 429 `slow_down`, 503 `temporarily_unavailable` with `Retry-After` (retry
@@ -614,12 +624,17 @@ statements. The run serves the metadata document and the fake STS key set itself
 
 ## Cloud Agent runtime delegation
 
-Cloud Agent Next exchanges a signed UTS Cloud Agent session read or write token at `POST /token`
+Cloud Agent Next exchanges a signed UTS Cloud Agent session write token at `POST /token`
 using its `uts:token-exchange` STS credential. Use the Gateway resource origin for the environment,
 request `kilo-gateway:inference`, and include the session deadline as `session_deadline` in Unix
 seconds. The response adds `delegation_id`. The token preserves the subject's client and signed
 organization, if present, and carries `act.sub = cloud-agent-next`. Direct inference grants and
-the Kilo MCP exchange do not change.
+the Kilo MCP exchange do not change. The session read scope does not delegate: reads never mint
+inference, and only the write scope carries `delegatesTo`.
+
+UTS stores the earliest of `session_deadline`, 24 hours after the exchange, and the expiry of the
+subject's refresh grant. It refuses a past `session_deadline`, a refresh grant that is revoked,
+expired, idle or ends before the first token, and a revoked device session.
 
 Call `POST /internal/delegations/renew` with JSON `{ "delegation_id": "<uuid>" }` and a
 Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal returns the token
@@ -636,14 +651,20 @@ of Cloud Agent delegated tokens to be live. The initial pepper value is `1:<high
 Without the active pepper, exchange and renewal fail closed. Local development can use synthetic
 STS credentials and the local UTS secret bundle.
 
+Runtime delegation is always on. The Cloud Agent Next exchange, renew and revoke routes answer
+once the environment binds its identity store and the active pepper is present; the minute cron
+maintains the delegation rows. The Kilo MCP exchange and direct inference grants are
+independent of it.
+
 To rotate, publish the next generation and a new high-entropy value together as
 `<next generation>:<pepper>`. As `uts_owner`, call
 `uts.advance_runtime_delegation_pepper(environment, current_generation)` to activate it. This
 only increments the current generation and returns the new generation, or null if the expected
-generation is no longer current. The database refuses the old generation as soon as this change
-commits, even if an isolate still considers its old bundle fresh. Isolates with a mismatched
-generation cannot create delegations until they read the active bundle. Never replace the pepper
-without incrementing its generation.
+generation is no longer current. The database refuses delegations from the old generation as soon
+as this change commits. If the delegation is still valid but the isolate has the wrong generation
+loaded, renewal returns `503` with `Retry-After`. Isolates with a mismatched generation cannot
+create delegations until they read the active bundle. Never replace the pepper without
+incrementing its generation.
 
 ## Work-source exchange
 
@@ -653,6 +674,17 @@ client assertion, the `purpose`, the requested `scope` values, the exact `target
 when the resource belongs to an organization. Save the returned grant ID on the authorized
 resource and revoke it when that authorization ends. A replacement or resumed resource gets a
 new grant ID.
+
+Unattended Security Analysis and Code Review enroll a root on configuration or installation
+enablement. Security targets are `security-config:<config UUID>` →
+`finding:<finding UUID>:<attempt digest>`, with a lowercase SHA-256 hex digest of the current
+random queue claim. A retry changes the attempt target; never send the claim itself.
+Review targets are `review-installation:<integration UUID>` → `review-attempt:<attempt UUID>`.
+Each review child resolves its immutable repository identity from the persisted attempt. The enrolled root cannot mint. The exact workload sends
+`{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
+UTS checks the current Web job link and returns one revocable child ID for that job and scope.
+The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
+`workflow_root`.
 
 The declared actor sends an STS bearer for audience `uts` and scope `uts:token-exchange` to
 `POST /token` with the RFC 8693 exchange grant type, the grant ID as `subject_token`,
@@ -664,133 +696,43 @@ an eligible work source.
 
 `POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
 `uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
+Web can also revoke a Security Analysis or Code Review root or a bot installation grant when Web
+has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
+this route.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
-use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
-the deployed configuration; enable only after the migration, exact STS policies, and paired
-resource checks ship.
+use the existing device-revoke route. Enrollment, mint and this revoke route are always served.
+Security Analysis grant issuance additionally needs the alert request itself to supply
+immutable repository origin evidence; a current installation lookup alone cannot identify the
+original repository of a historical finding.
 
-## CI token exchange
-
-A GitHub Actions job trades its GitHub OIDC token for one UTS access token at `POST /token`
-(`src/ci/`; design 5.3, 5.5 and 6.2; RFC 8693). It replaces a long-lived Kilo API key in
-repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
-
-- **Switch.** The trust policies are the Worker var `CI_TOKEN_POLICIES`, a JSON array per
-  environment in `wrangler.jsonc`. Absent or `[]`: the exchange answers `unsupported_grant_type`
-  and the metadata does not list the token exchange for it. A value that breaks a load rule keeps
-  it off and logs `uts.ci_token.misconfigured` with the rules it breaks. Production sets none, and
-  `test/repo/worker-configs.test.ts` keeps it that way and checks every configured list.
-- **Policy.** One entry per repository id, GitHub environment and workflow file:
-
-  ```json
-  {
-    "name": "ci-kilocode-docs-sync",
-    "repository": "Kilo-Org/kilocode",
-    "repositoryId": "946087422",
-    "repositoryOwnerId": "201822503",
-    "environment": "agent",
-    "refs": ["refs/heads/main"],
-    "jobWorkflowRefs": ["Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"],
-    "events": ["schedule", "workflow_dispatch"],
-    "legacySubject": true,
-    "subject": "<UTS account id of the dedicated CI account>",
-    "scopes": ["kilo-gateway:inference"],
-    "lifetimeSeconds": 600
-  }
-  ```
-
-  The load rules (`src/ci/policy.ts`) follow the STS GitHub rules (design 6.3): `ci-<job>` names;
-  workflow entries of the policy's own repository, each on a listed ref; events from `push`,
-  `schedule`, `workflow_dispatch` and `workflow_run` only, `workflow_run` alone and never in
-  production; production accepts only `refs/heads/main`; `legacySubject` only for
-  Kilo-Org/kilocode (decision Q62a). Every scope must be registered, PAT-eligible and need no
-  organization claim, so a CI token never holds more than a PAT of the same account could.
-- **Subject.** Each policy names a dedicated UTS account, not an org bot. The token carries `sub`,
-  `client_id` (the policy name), `scope`, `aud`, `env`, `jti` and expiry; no `sid`, `org`, `act` or
-  refresh token is issued. Gateway CI inference has a separate admission rule below.
-- **Stopping CI tokens.** Removing a policy stops new CI tokens only: tokens already issued live
-  until their expiry, up to 1 hour. The emergency stop is an access block of the CI account
-  (subject operation `revoke`, reason `access_block`): its statement refuses every later exchange
-  and puts a `subject` entry (with `revoked_before`) and a `blocked_account` entry on the
-  revocation feed for 70 minutes, past the longest CI token issued before it. A verifier refuses
-  such a token once its feed copy holds the entries, not at once (design 3, 5.6, 7): the first
-  request 10 seconds after its last fetch refreshes the copy in the background, a request waits
-  for a refresh once the signed head is over 30 seconds old (about 41 seconds in the worst case),
-  and, for a policy lifetime over 10 minutes, the verifier answers 503 rather than accept it once
-  the head is over 60 seconds old (10 minutes for a shorter lifetime).
-  `test/runtime/ci-token.test.ts` proves both with `@kilocode/verify`; `test/db/ci-token.test.ts`
-  proves the block's feed entries.
-- **Checks.** The OIDC token is `RS256` under GitHub's key set, issuer
-  `https://token.actions.githubusercontent.com`, exactly the environment's UTS issuer URL as its
-  one audience, `exp` with 60 seconds of skew and no future `iat`. The repository and owner ids,
-  GitHub environment and workflow entry select the policy; its immutable subject (or the default
-  subject on a `legacySubject` policy), ref, event and the entry's pin to the token's own ref must
-  match. Refusals: `invalid_request`, `invalid_scope`, `invalid_target`, `invalid_grant`, and 503
-  `temporarily_unavailable` with `Retry-After` when GitHub's key set or the identity store fails.
-- **GitHub key set** (`github-keys.ts`). One plain-data copy per isolate, used for at most 5
-  minutes; an unknown `kid` refreshes it at most once per 5 minutes; a failed fetch is not
-  retried for 10 seconds. The URL is pinned, redirects are not followed, the fetch gives up after
-  5 seconds and reads at most 64 KB.
-- **Audit and cost.** A token that matches no policy costs no statement. Otherwise one statement,
-  `uts.exchange_ci_token` (migration 0023), checks that the account is active and writes
-  `ai.kilo.uts.ci_token.issued` (with the token id, policy and run) or
-  `ai.kilo.uts.ci_token.denied`, then one `signMany` call signs the token in the signer its `jti`
-  picks. A token that names a policy's workflow but breaks a binding, or asks for a scope the
-  policy lacks, writes a denied row at most once per policy and reason per minute in each isolate.
-
-### Gateway CI inference (off by default)
-
-The only CI inference policies are `ci-kilocode-docs-sync` (schedule and dispatch) and
-`ci-kilocode-v2-port-tracker` (push and dispatch). Each pins its same-named workflow file, the
-`agent` GitHub environment, `refs/heads/main`, and the Kilo-Org/kilocode repository and owner IDs
-in the example above. The caller workflow must be that exact file: if GitHub also supplies a job
-workflow ref, the two refs must match. The name-only GitHub subject remains available for this
-repository via `legacySubject`, with both immutable IDs required. Each policy needs a distinct
-dedicated subject and grants only `kilo-gateway:inference` for 600 seconds.
-
-The Gateway only accepts these credentials on `POST /api/v1/chat/completions`. In addition to
-its normal UTS acceptance and feed, it requires the server-only `KILO_GATEWAY_CI_INFERENCE`
-JSON object with `organizationId` (UUID) and `subjects` (a map from the exact enabled policy
-names to their distinct dedicated Web user IDs, matching the UTS account IDs). Missing or invalid
-config admits no CI credentials. The server selects the organization; the request can omit the
-organization header or supply that same value only. The Gateway checks the active user and its
-effective organization membership, then applies the ordinary organization inference policy.
-
-The credential broker in the workflow must obtain GitHub OIDC with the exact UTS issuer as
-audience, exchange it at the same issuer's `/token` with resource `urn:kilo:service:kilo-gateway`
-and scope `kilo-gateway:inference`, and send `Authorization: Bearer <access_token>` only to the
-configured Gateway chat origin. The broker can keep a token in memory until a bounded renewal
-window shortly before expiry. It must fetch fresh GitHub OIDC for each renewal, with no refresh
-token or long-lived key fallback. Keep GitHub's OIDC-request capability and both tokens in the
-broker, not in the agent process, its filesystem, argv, outputs, or environment. A long-lived
-agent uses an isolated chat transport to the broker; rerunning an earlier step cannot renew a
-credential held by an already-running agent. The broker must stop when the job ends.
-
-Activation is separate: verify the current payer and provision the dedicated subjects in UTS and
-Web with access to that same organization; deploy the environment's authenticated feed and
-Gateway configuration first, then the matching mint policies, then the reviewed client transport.
-To stop acceptance, remove the Gateway CI mapping and deploy and promote a Gateway build without
-it, then retire every older deployment that still takes traffic; a running deployment keeps the
-mapping it started with. Remove the mint policies to stop further issuance. The emergency stop for
-already-issued tokens is the existing UTS subject block (subject operation `revoke`, reason
-`access_block`), which the revocation feed publishes to every Gateway. Remove the old mapping and
-drain or revoke outstanding tokens before changing the payer; use new dedicated subject IDs for
-the new binding.
+Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
+reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
+`uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
+the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
+is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
+it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
+routes apply. Renewal still checks the current Web installation link. Issuance, renewal and
+session stop are always served, including when stop arrives before the first mint. The cron
+maintains the bot lease tables in every environment but staging.
 
 ## Bot-token mint
 
 A workload that runs as a bot account gets one short-lived UTS access token for that account at
 `POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). The account is either an
-internal bot (`bot-internal-<slug>`, such as the bouncer watch or the auto-routing benchmark) or a
-per-organization product bot (`bot-webhook-<organization uuid>`, the id the webhook ingest creates
-for an organization). It replaces the web app's `/api/internal/bot-token` and its shared
+internal bot (`bot-internal-<slug>`, such as the bouncer watch, the auto-routing benchmark or one
+of the per-job CI bots) or a per-organization product bot (`bot-webhook-<organization uuid>`).
+It replaces the web app's `/api/internal/bot-token` and its shared
 `BOT_TOKEN_MINT_SECRET`. The wire contract is `bot-token.ts` in `@kilocode/uts-contracts`.
 
 - **Switch and allow-list.** The policies are the Worker var `BOT_TOKEN_POLICIES`, a JSON array
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
   that breaks a load rule keeps it off and logs `uts.bot_token.misconfigured` with the rules it
-  breaks. The workloads the policies name are the route's whole caller allow-list. Production sets
-  none, and `test/repo/worker-configs.test.ts` keeps it that way and checks every configured list.
+  breaks. The workloads the policies name are the route's whole caller allow-list. Production
+  names twelve: the auto-routing benchmark, Bouncer Watch (Gateway inference and its own
+  organization's model catalog, 10 minutes), and the ten per-job CI bots (each its
+  `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone, 10
+  minutes, or the bench workloads' full hour); `test/repo/worker-configs.test.ts` pins exactly
+  those and checks every configured list.
 - **Policy.** One entry per workload and bot account:
 
   ```json
@@ -815,6 +757,21 @@ for an organization). It replaces the web app's `/api/internal/bot-token` and it
   "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of it per call.
   The account is an internal bot id or a product bot id (`bot-webhook-<organization uuid>`). A
   workload that calls two services mints one token per audience.
+  The registered per-job GitHub CI workloads instead send only
+  `{"audience":"kilo-gateway","scope":"kilo-gateway:inference"}`; UTS derives the account and
+  organization from the workload's policy. Each such policy must name that workload's exact
+  registered `bot-internal-<slug>` account in the Kilo organization and grant no other scope; no
+  other workload may claim a registered CI bot account. A Web administrator provisions all ten
+  bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
+  which creates the Web records and ensures the UTS accounts and memberships through
+  `/internal/internal-bot-account`. Provisioning requires `INTERNAL_BOT_ENSURE_MODE=on` on Web
+  (with admin step-up enabled); this Worker always serves the route. With the Web gate off the
+  mutation refuses before writing anything. After provisioning, verify every bot's UTS result is
+  `ensured` (the mutation reports one outcome per bot, and its audit row records a
+  `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
+  that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
+  every call is refused `account_inactive` or `membership_denied`. A blocked or removed account
+  is not re-created by retrying the request.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,
@@ -848,6 +805,54 @@ for an organization). It replaces the web app's `/api/internal/bot-token` and it
 - **STS side.** `uts:bot-token.mint` must be registered under audience `uts` in the STS scope
   registry and granted to each minting workload's STS policy; STS and its policy files are owned
   outside this service.
+
+## Sandbox grant issue and broker mint
+
+A Cloud Agent run reaches its destinations through a credential broker that holds no user bearer
+(design 5.10; contract C5). UTS records one grant per sandbox session at launch and the broker
+mints one short-lived access token per destination scope from it (`src/sandbox/`; wire contract
+`sandbox.ts` in `@kilocode/uts-contracts`).
+
+- **Availability.** `POST /internal/sandbox-grants` and `POST /internal/sandbox-tokens` are
+  always served. The STS admission of their two scopes admits only the `cloud-agent-next`
+  workload. Both scopes are registered in `packages/sts-contracts`.
+- **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
+  "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
+  binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24
+  hours. `session_id` is the reserved key `<sessionId>:<generation>` (a decimal generation); any
+  other shape is `400 invalid_request`. The answer is `{ "grant_id", "expires_at" }`, the
+  persisted expiry in epoch seconds; a repeated launch with the same live binding answers the same
+  pair. A different, ended or expired binding for the session, or a retired session key, is
+  `session_conflict`. Only approved
+  sandbox destinations are eligible. Organization scopes also require a live membership and
+  the destination's required role. A subject reset at or after the request's arrival, less a
+  fixed 10-second clock-skew bound, is `subject_reset`; a launch in the 10 seconds after a reset
+  is therefore refused and retried.
+- **Broker mint.** `{ "grant_id", "scope" }` with `Authorization: Bearer <STS token>` for
+  `uts:sandbox-token.mint`. The grant must be active and unexpired, its account active, its
+  organization membership current, and the scope allowed both by the grant and by the current
+  destination policy. The answer is `200 { access_token, token_type, expires_in, audience, scope }`,
+  at most 5 minutes and no longer than the grant's remainder. The token carries `sub` =
+  the grant account, `sid` = the grant, `org` = the grant organization, `client_id` and `req` =
+  `cloud-agent-next`, and `act: { sub: "cloud-agent-next" }`; no refresh token. Renewal mints
+  again.
+- **End.** `DELETE /internal/sandbox-grants` with the issue scope and `{ "session_id",
+  "authorization_id", "allocation_id" }` retires the reserved session key and answers `204`,
+  ending its grant if one was issued. The key stays retired even when no grant exists yet, so a
+  delayed first issue for it is refused. A repeat with the same binding answers `204` again and
+  republishes the same entry if feed publication failed; another binding for the key is `403
+  access_denied`. A mint holds the grant row while it decides, so an end waits for it or the
+  mint sees the grant ended. Account revocation and organization membership
+  removal also end the affected grants and publish their `sandbox_grant` revocation entries.
+- **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a grant scope outside the
+  sandbox destination allowlist or the organization role), `401 invalid_token`, `403
+  insufficient_scope` (another scope or workload), `403 access_denied` with the closed reason from
+  `SANDBOX_GRANT_DENIALS` (`account_inactive`, `membership_denied`, `session_conflict`,
+  `subject_reset`) or `SANDBOX_TOKEN_DENIALS` (`unknown_grant`, `grant_ended`,
+  `scope_not_granted`, `account_inactive`, `membership_denied`); a mint whose grant expires before
+  the answer is `grant_ended`. `404 not_found` (off), `503 temporarily_unavailable` with
+  `Retry-After` (identity store, signer, or a mint in the second of an account reset), `500
+  server_error`.
 
 ## Account API, PATs and org bot keys
 
@@ -916,7 +921,6 @@ organization a request names against the subject itself.
 | `GET /account/orgs/<org>/bot-keys` | `uts:bot-keys.manage` | The live keys; a flagged key shows when it stops | `uts.list_bot_keys` |
 | `DELETE /account/orgs/<org>/bot-keys/<id>` | `uts:bot-keys.manage` | Revokes; 15-minute feed entry | `uts.revoke_bot_key` |
 | `POST /account/orgs/<org>/bot-keys/<id>/keep` | `uts:bot-keys.manage` | Keeps a flagged key before its 7-day cutoff; tier B gate, since keeping restores long-lived access | `uts.keep_bot_key` |
-| `GET /probe/pat` | `uts:probe.read` on the PAT | Answers whose PAT it is: the offline format check, a client address, 20 lookups per second per client (an IPv4 address or an IPv6 /64) per isolate, then the lookup with no cache, so a revoked PAT fails on its next use | `uts.lookup_pat` (PAT config) |
 
 - The CLI and the web BFF `kilo-web` hold `uts:pats.manage` and `uts:bot-keys.manage` (design
   5.5). A `kilo-web` token names its browser session in `sid`: `uts.account_session` (migration
@@ -938,8 +942,10 @@ organization a request names against the subject itself.
   the new credential, or the create waits for the removal and is refused. The 100-credential caps
   hold under concurrent creates: the account's row lock orders PAT creates, a transaction advisory
   lock per organization orders bot key creates.
-- Last use of PATs and bot keys is not written yet: `last_used_at` stays null until the lookup
-  carries the client network (design 5.3 hourly last use and new-network audit).
+- The PAT and org bot key lookups record `last_used_at`, display metadata, at most once an hour
+  after the answer in `waitUntil` (migration 0038 exempts that one-column update on active rows
+  from the lifecycle trigger; 0039 grants the column on `org_bot_keys`). The lookup carries no
+  client network, so design 5.3's new-network audit and `last_used_ip` stay pending.
 - PATs and bot keys are `kilo_pat_` or `kilo_bot_` plus 32 random bytes in base64url plus a
   6-character CRC-32 checksum (`src/pat/format.ts`, the format `@kilocode/verify` parses). The
   identity store keeps the SHA-256 and the last four characters; audit rows name a credential by
@@ -961,26 +967,25 @@ organization a request names against the subject itself.
   an in-session method link consume a pass of their own browser session, which
   `uts.open_tier_a_gate_pass` (a grant's device session) cannot open. No route opens a pass or
   sends a tier A code yet: both wait for the account pages and the mail sender.
-- `PatLookup` (`src/pat/entrypoint.ts`) is the lookup port of `@kilocode/verify` for Worker
-  verifiers: the lowercase-hex SHA-256 in, `found`, `not_found`, `rate_limited` or `unavailable`
-  out (`UtsPatLookupResultSchema`). It answers only callers its environment lists
-  (`PAT_LOOKUP_CALLERS`), runs at most min(100, 3 × `PAT_LOOKUP_CONNECTIONS`) lookups at once per
-  isolate (see "Deploys"), and sends one statement through the PAT config. A lookup that has not
-  answered in 5 seconds, connecting included, answers `unavailable` (`pg`'s connect timeout cannot
-  end a hung connect on a Workers socket), and a lookup's slot lapses after 10 seconds even if its
-  promise never settles, as when Workers cancels a request whose client went away. The probe route
-  uses the same cap.
+- `/internal/pats/lookup` is the lookup port of `@kilocode/verify` for verifiers: the
+  lowercase-hex SHA-256 in, `found`, `not_found`, `rate_limited` or `unavailable` out
+  (`UtsPatLookupResultSchema`). It answers only callers its environment lists, runs at most
+  min(100, 3 × `PAT_LOOKUP_CONNECTIONS`) lookups at once per isolate (see "Deploys"), and sends
+  one statement through the PAT config. A lookup that has not answered in 5 seconds, connecting
+  included, answers `unavailable` (`pg`'s connect timeout cannot end a hung connect on a Workers
+  socket), and a lookup's slot lapses after 10 seconds even if its promise never settles, as when
+  Workers cancels a request whose client went away.
 - The scope registry is `UTS_SCOPE_REGISTRY` in `@kilocode/uts-contracts`; `test/repo` checks every
   entry against the rules of design 5.3 (no PAT carries a privileged, step-up, staff,
   credential-changing or session-bound scope; a privileged scope needs a step-up and lives at most
   5 minutes; a scope needs the `org` claim exactly when its subjects are organization members, in
   any role or in listed roles; no delegated token carries a privileged, step-up, staff or
   credential-changing scope; a scope limited to listed roles is neither third-party-safe nor
-  PAT-eligible). It lists the account API scopes (`uts:pats.manage`, `uts:bot-keys.manage`,
-  session-bound, for the CLI and the web BFF), `uts:probe.read` (PATs, and the CLI),
+  PAT-eligible). Only `kilo-gateway:inference` is PAT-eligible. The account API scopes
+  (`uts:pats.manage`, `uts:bot-keys.manage`) require a CLI or web BFF session. Other scopes include
   `uts:security.read` (the web app's security view,
   session-bound), `uts:browser-session.read` (the web app's bootstrap at its code exchange,
-  session-bound, no account change), `kilo-api:profile.read` (CLI and PATs), the CLI's Kilo API
+  session-bound, no account change), `kilo-api:profile.read` (access tokens only), the CLI's Kilo API
   route scopes
   (`kilo-api:notifications.read`, `organizations.read`, `auto-routing.read`; session-bound
   `organizations.write` for organization members, `auto-routing.write`, `sessions.write`,
@@ -991,35 +996,27 @@ organization a request names against the subject itself.
   each access token its scope's registered maximum lifetime when shorter than 10 minutes (5
   minutes for the export and disconnect scopes).
 - First-party clients are `UTS_FIRST_PARTY_CLIENTS` in `@kilocode/uts-contracts`: `kilo-cli` (public
-  native, loopback `/callback`), `kilo-web`, the web BFF (confidential, `private_key_jwt`, redirect
-  URIs `<app origin>/api/auth/uts/callback` per environment), `kilo-mobile` (public native,
-  private-use redirect, device attestation required) and `kilo-extension` (public native whose
-  redirect is a browser-owned HTTPS URL). A development run admits only the exact callbacks the
+  native, loopback `/callback`), `kilo-pi` (public native, loopback `/callback`), `kilo-web`, the web
+  BFF (confidential, `private_key_jwt`, redirect URIs `<app origin>/api/auth/uts/callback` per
+  environment), `kilo-mobile` (public native, private-use redirect, device attestation required) and
+  `kilo-extension` (public native whose redirect is a browser-owned HTTPS URL). `kilo-cli` and
+  `kilo-pi` may sign in with the device grant. A development run admits only the exact callbacks the
   installed opt-in extension reports, enrolled with `UTS_EXTENSION_REDIRECT_URIS`; staging registers
-  none. Production registers the released Chrome and Firefox callbacks pinned in
-  `KILO_EXTENSION_RELEASE_REDIRECT_URIS` only with `UTS_EXTENSION_RELEASE_CLIENT=on` (default off),
-  and a development run never admits them. `kilo-web` authenticates with a private-key
+  none. The released Chrome and Firefox callbacks pinned in `KILO_EXTENSION_RELEASE_REDIRECT_URIS`
+  are registered in every environment, and a development run never admits them. `kilo-web` authenticates with a private-key
   JWT under one of the at most two Ed25519 keys of the var `KILO_WEB_CLIENT_JWKS` (`src/bff/`);
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange
   returns that session and an opaque handle (migration 0013), and the BFF then calls
   `POST /account/browser-sessions/{read,token,end,end-all}` and `/account/devices/revoke`
   (`@kilocode/uts-contracts` `browser-sessions.ts`). `token` takes an optional `org` (design 5.8):
-  `uts.mint_web_session_token` (migration 0025) reads the subject's membership and the
-  organization's SSO policy in the minting statement and binds the token only for an active member
-  in a role the scope allows whose handle sign-in meets the SSO rule, else 403 `access_denied`; a
-  scope that needs the `org` claim needs `org`. A member removal refuses the next mint; a token
-  minted before it is not revoked and ends at its expiry, 10 minutes at most. The legacy bridge
-  (RFC 8693, subject token
-  `typ` `kilo-legacy-session+jwt`) is a high-risk switch: its subject token vouches for a legacy
-  session of any app user. It runs only where `LEGACY_BRIDGE_ENABLED` is `true`, and verifies the
-  token only under its own one or two Ed25519 keys in `KILO_WEB_BRIDGE_JWKS` (kid prefix
-  `kilo-bridge-`), never under a client assertion key: while that var is unset, invalid, or shares a
-  key with `KILO_WEB_CLIENT_JWKS` (`uts.legacy_bridge.key_reused`), the bridge answers 503, so
-  removing the bridge key turns the bridge off; its SSO
-  authority check confirms nothing until UTS holds the SSO authority data, so a bridged session
-  carries no SSO provenance. `scripts/bff-e2e.ts` runs the whole surface locally with a stand-in
-  signer. `test/repo` holds each confidential client to
+  `uts.mint_web_session_token` checks the live browser handle, organization SSO policy, and the
+  scope's role restrictions. The Web BFF can send `inherited_membership` for an organization
+  resource scope after checking effective membership and the parent-inclusive SSO policy live.
+  The token names the child organization, and the issuance audit records the inherited source.
+  Other org mints still require a direct membership. Removal refuses the next mint; a token
+  already minted lasts until expiry, at most 10 minutes. `scripts/bff-e2e.ts` runs the whole
+  surface locally with a stand-in signer. `test/repo` holds each confidential client to
   `private_key_jwt` and exact HTTPS redirect URIs with a path (a loopback origin in development
   only), each desktop client to a loopback path, and each mobile client to one reverse-domain
   private-use URI and attestation.
@@ -1034,27 +1031,55 @@ so an older mint Worker rejects it before exchange rather than issuing a browser
 ## Sign-in providers, SSO and email
 
 The sign-in page of an authorization request (and of `/device`, `/signin/passkeys` and
-`/signin/done`) offers the passkey, every configured provider, SSO and the email sign-in. Each
-provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and
-returns to the page that offered it, so an authorization request then issues its code
-(`src/signin/handoff.ts`).
+`/signin/done`) offers every configured provider, one address field for SSO and the email
+sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Google, GitHub,
+ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
+options", a `<details>` disclosure that needs no script. With the email sign-in, the address
+field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
+active SSO connection and sends the email otherwise; without it, the field is the SSO form. An
+address of an org whose SSO is optional goes to SSO too: the field has one answer per address,
+and with no separate SSO form, routing only required domains would leave that org's staff no
+way to start SSO; they keep the provider tiles and the passkey, and an SSO sign-in refused because
+the account already exists under the address (`email_in_use`) shows an email form that posts with
+`route=email`, which skips the lookup and keeps every check of the email sign-in. Each provider, SSO or email
+sign-in ends in a browser session (`__Host-uts_session`, design 5.3) and returns to the page
+that offered it, so an authorization request then issues its code (`src/signin/handoff.ts`).
 
-With `UTS_GUIDED_ACCOUNT_MIGRATION=on`, a verified sign-in with an unknown subject offers **Use
-previous sign-in** at the configured `UTS_GUIDED_WEB_ORIGIN`. It does not create an account or
-attach a method by email. Existing methods and the signed-in confirmation for adding a method
-keep working. Account creation remains an explicit choice on Web during the overlap. Leave the
-flag unset until Web is ready to guide returning users and is the only enrollment authority,
-including for addresses already present only in UTS. An absent or invalid Web origin does not
-restore automatic account creation.
+The page also:
 
-For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
-workload can start a reconnect, retrieve the observation, and authorize a return to a pending
-sign-in. The callback sends a receipt only in a POST body; Web may retry that receipt while the
-attempt is active. Each pending sign-in has its own short-lived browser cookie and opaque selector.
-After import, a Web form POST with the exact browser cookie and completion capability returns to
-that sign-in once; a top-level GET cannot spend it. Web never supplies the client's redirect.
-WorkOS reconnects require a single synced active connection for the same organization and a
-verified company domain; Web checks that the account is still a member before import.
+- shows a "Last used" badge on the method this browser last signed in with. Every finished
+  sign-in sets `__Host-uts_last_method` (the method name only, no account data; `HttpOnly`,
+  `SameSite=Lax`, one year), and the page renders the badge server-side. The "Other sign-in
+  options" disclosure opens when the badged provider sits in it.
+- offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
+  browser supports conditional mediation and can use the relying party's passkeys on this host,
+  the script keeps one conditional WebAuthn request pending from page load. That request asks
+  `POST /signin/passkey/options` once per page load, an anonymous write in the passkey window, so
+  page views never use up an email or provider start. The passkey tile aborts it and stays for
+  other browsers.
+- explains a passkey refusal of an account whose organization requires single sign-on. The
+  refusal answers `sso_required` with the verified address only after the assertion verified;
+  the page shows it in a notice at the top of the card, fills the address field, and, where the
+  page offers SSO, offers "Continue with SSO", which submits that field's own form; the server
+  hands an SSO domain to its organization before any Turnstile check. Nothing redirects, so
+  every other method and passkey stays available.
+- holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
+  then posts it. Without JavaScript the form posts at once.
+- ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and
+  `https://kilo.ai/privacy`.
+
+A page that needs JavaScript for a step says which one in its `<noscript>` notice. The
+"not available" page (503) links back to the page that started the step when the route knows it.
+
+The `kilo-web` authorization is always served. Web remains responsible for account
+creation and method enrollment during account copy. A provider subject not yet present in UTS can
+sign in as its existing Web account only if the exact subject is already linked there. If a new
+subject's email already belongs to an account, the issuer offers an existing sign-in method or a
+separate email sign-in link. A new identity and email proceed to ordinary Web signup.
+
+The loopback browser proof is `scripts/lazy-signin-e2e.ts`. Run it in an isolated checkout with
+egress disabled outside loopback, a local migrated Web database (`UTS_E2E_WEB_DB_URL`), and a
+local identity store (`UTS_E2E_ADMIN_URL`, provisioned by `dev/local/auth/identity-db.sh`).
 
 In production the passkey's relying-party id is the app host (`WEBAUTHN_RP_ID`), so on the issuer
 host a passkey ceremony needs the browser's WebAuthn related-origin support (design 5.14). Staging
@@ -1072,7 +1097,7 @@ for the related-origin check.
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
 | `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
+| `POST /signin/email/start` | While the environment offers SSO and the form has no `route=email`, the domain lookup runs first (counted in its own lookup window): an address whose domain has one active SSO connection whose org requires SSO starts SSO as `POST /signin/sso/start` does, with no Turnstile check (it sends nothing); an org that enforces SSO only optionally gets a choice page (the organization, or this email route with `route=email`, so an email-only account or a down identity provider keeps a way in); an `off` policy (the sync keeps the connection and domain) gets the email; a failed lookup answers 503 with `Retry-After` when it can be retried, otherwise 500. Any other address, with Mailgun: a form without a Turnstile token gets the check step, a page with the widget that posts the address again with `route=email` and counts no write; then the Turnstile token is checked (a refused token shows the check step again, 400), then the recipient rule; then the email is stored (link hash, keyed code hash) and sent through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
@@ -1081,7 +1106,20 @@ for the related-origin check.
 | `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code | `uts.read_device_code` |
 | `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `uts.decide_device_code` |
 | `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `uts.end_issuer_browser_session` |
+| `POST /signin/native/challenge` | The mobile app's one-time challenge. Apple and Google store the same sign-in flow the web sign-in starts and answer `challenge_id`, `challenge` and the ID-token `nonce`; the passkey answers the WebAuthn options. `kilo-mobile` only, in the anonymous-write windows | `uts.start_sign_in_flow`, or the passkey challenge statement |
+| `POST /signin/native/email/start` | Sends the sign-in email (link and six-digit code) to the app; an address whose organization requires SSO answers `sso_required` | `uts.start_email` |
+| `POST /signin/native/token` | Verifies the ID token, email code or passkey assertion with the pages' own checks, consumes the challenge once, starts the same session, then issues one authorization code bound to the request's PKCE challenge, redirect URI and DPoP key | `uts.complete_provider_sign_in`, `uts.verify_email_code`, `uts.complete_passkey_sign_in` |
 | `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
+
+Native sign-in (`src/signin/native/`) serves `kilo-mobile` without a system browser and without a
+second account path: the app proves the identity with the platform (Apple or Google ID token, a
+six-digit email code, or a passkey assertion), the endpoints settle it through the sign-in pages'
+statements, and the app exchanges the returned code at `POST /token` with its PKCE verifier, its
+DPoP proof and its App Attest or Play Integrity proof, exactly as after a browser sign-in. The
+grant table, the revocation feed and the audit trail are therefore the same as for every other
+UTS grant, and the organization pending-interactions read stays a browser sign-in's grant (it
+needs the selected WorkOS connection the app cannot prove). Its contract is
+`packages/uts-contracts/src/native-signin.ts`.
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives
@@ -1090,6 +1128,22 @@ own site) of the browser that started the flow. The PKCE verifier and the OpenID
 HMAC-SHA-256 values of the binder (`src/signin/flows.ts`), so no flow secret is stored. The sign-in
 forms post only from the issuer's own pages (`Origin`), so another site cannot sign a visitor into
 an account it chose.
+
+A code exchange the provider refused (`token_400`, `token_403`, an OAuth error code) answers 400
+with the `provider_refused` page: the code expired or was reused, or the provider refused the
+user's authorization, so the user starts again. A provider that did not answer, answered 5xx, or
+asked for a slower retry (429, or a 403 with no rate-limit budget or with a `Retry-After`) answers
+503 with `Retry-After`: the answer's own delay (seconds or an HTTP date, clamped to 1..300
+seconds), else the time to its `x-ratelimit-reset`, else two seconds. An answer that fails its
+checks (an ID token that does not verify, a body without its fields, a redirect), a 401, and a
+client-authentication error (`invalid_client`, `unauthorized_client`,
+`incorrect_client_credentials`) answer 502: our configuration or a broken upstream, not the
+user's sign-in. Each failure logs `uts.signin.provider_failed` with the provider, kind and
+reason. The lazy import's own failures (`src/signin/lazy-import.ts`: no origin or binding, no STS
+token, a non-2xx answer, a timeout or a failed request, a body that is not a resolve answer, a
+resolve that answered `retry`) log `uts.signin.lazy_import_failed` with the step, the status or a
+fixed error category (`timeout`, `network`, `invalid_json`, `invalid_schema`) and the elapsed
+time, and never the token, the sign-in input or an error's own message.
 
 **Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
 each request), so no sign-in route asks for a reusable secret in one: the email link's token
@@ -1154,11 +1208,9 @@ so a callback's code never reaches the invocation logs, and the callback page se
 - A known method signs in to its account. A blocked account, or an account whose address is in a
   verified domain of an org that requires SSO (for any method but SSO, passkeys included: 0009
   redefines `uts.complete_passkey_sign_in()`), is refused.
-- A new method links to an existing account only when the provider proves the address and exactly
-  one account holds it as its primary email, or inside a browser session of the account with an
-  open tier A `method_add` pass of that session, which the link consumes and the method's row
-  keeps. Any other new method on an existing address is refused (`link_required`): the user signs
-  in with a method the account has and links the new one.
+- An email sign-in code or link can sign in to the one account that holds the address as its
+  primary email. A provider's profile email never links a new method to an existing account.
+  To add a provider, sign in with an existing method and then link it from account settings.
 - SSO accepts a profile only of the flow's connection and in a domain that connection's org
   verified, and outside a domain whose org requires SSO it never links by email. Inside such a
   domain every other method is refused, so SSO settles onto the one account that holds the
@@ -1215,26 +1267,31 @@ is not a plain addr-spec (in any letter case), logs only how many it dropped
 (`src/signin/email/delivery.ts`):
 
 - Mailgun, where `SIGNIN_EMAIL_HASH_KEY` and every mail setting are set (Configuration below). The
-  sign-in page then carries Cloudflare Turnstile's widget in the email form (its CSP adds
-  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the start, in this
+  sign-in page then carries Cloudflare Turnstile's widget in the address form, dark, and as wide
+  as its card: the page script renders it explicitly (`?render=explicit`), so a card narrower than
+  300px gets the `compact` widget and a live resize across that width re-renders it
+  and shown only when Cloudflare needs the visitor to interact (`interaction-only`; its CSP adds
+  `https://challenges.cloudflare.com` to `script-src` and `frame-src`), and the email start, in this
   order: takes one anonymous-write slot; checks the form's `cf-turnstile-response` once with
   siteverify (`src/signin/email/turnstile.ts`: the token must pass for action `email-sign-in` on
   the issuer's host; a refused token answers 400, a siteverify that fails or does not answer within
   3 s 503, a refused secret 500); outside production refuses an address that
   `UTS_MAIL_ALLOWED_RECIPIENTS` does not list (403, no row, no message; after Turnstile, so the
-  allow-list cannot be probed without passing it); stores the email; and sends one plain-text
-  message (link, code, expiry; tracking off; Mailgun gets 10 s). A Mailgun 429 or 5xx answers 503,
-  any other refusal 502. Log lines carry outcomes, Cloudflare's error codes and setting names,
-  never the token, the key, the secret or the address.
+  allow-list cannot be probed without passing it); stores the email; and sends one message with a
+  plain-text and an HTML part (link, code, expiry; tracking off; Mailgun gets 10 s). A Mailgun 429
+  or 5xx answers 503, any other refusal 502. Log lines carry outcomes, Cloudflare's error codes
+  and setting names, never the token, the key, the secret or the address.
 - The development entry's recording port (`GET /__dev/mail?to=`), when no mail setting is set. It
   sends nothing, so it needs no Turnstile check.
 
 With neither, the routes answer 404 and the page does not offer email; with a partial or invalid
 mail setting they answer 500 and log `uts.signin.misconfigured` with the names.
 
-Cost per email start with Mailgun: one siteverify call and, once it passed, one
+Cost per email start with Mailgun: while the environment offers SSO, one SSO-domain lookup
+statement (none with `route=email`); then one siteverify call and, once it passed, one
 `uts.start_email_sign_in` statement and one Mailgun `POST /v3/<domain>/messages`; no audit row and
-no queue message (an unauthenticated write names no account). A refusal by the recipient rule
+no queue message (an unauthenticated write names no account). An SSO domain costs the lookup and
+then the SSO start. A form without a token costs only the lookup. A refusal by the recipient rule
 costs the siteverify call only; a refused address form or the anonymous-write limit makes no
 network call and no statement. A code entry is still one `uts.verify_email_code` statement; the
 network count adds one primary-key probe, and one upsert on a wrong code. Neither route is on a
@@ -1243,9 +1300,17 @@ section 3 hot path.
 Open items before deploy:
 
 - The provider, SSO and email sign-in starts are anonymous sign-in writes (`src/signin/limits.ts`):
-  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with passkey challenges and device
-  authorizations, and SSO starts 60 a minute in their own window, because an org's staff often
-  share one egress address. A refused start answers the sign-in page's message page with 429 and
+  per isolate, 10 a minute per IPv4 address or IPv6 /48, shared with device authorizations; SSO
+  starts 60 a minute in their own window, because an org's staff often share one egress address;
+  and SSO-domain lookups 60 a minute in a window of their own, so the lookup before an SSO start
+  never uses up the start itself;
+  and passkey sign-in challenges 60 a minute in their own window, because nothing else may use
+  them up. The page's passkey autofill asks for a challenge on every sign-in page view, so its
+  conditional requests count in a smaller window of their own (30 a minute): ordinary page loads
+  from a shared egress never take the passkey button's 60. The email start counts one lookup-window
+  write before its SSO-domain lookup, hit or miss, and the SSO start it may lead to counts its own,
+  so one optional flow is one lookup and one start; the email path then counts its shared write
+  before Turnstile. A refused start answers the sign-in page's message page with 429 and
   `Retry-After`.
 - Past the code cap every sign-in email carries only the link, and at most 5 such link-only emails
   go to an address in its hour (migration 0020); the Turnstile check and the anonymous-write limit
@@ -1274,7 +1339,7 @@ and no usable bundle it is not offered and its routes answer 503 with `Retry-Aft
 
 Apple is off unless `SIGNIN_APPLE_ENABLED` is exactly `true`. While off, it is not listed on the
 sign-in page and its start and callback routes return 404, even if all credentials are present.
-Production configures the credentials with this switch off.
+Production sets this switch to `true`; setting it to `false` turns Apple off without a credential change.
 
 The five mail settings (`UTS_MAILGUN_SENDING_KEY`, `UTS_MAILGUN_DOMAIN`, `UTS_MAIL_FROM`,
 `UTS_TURNSTILE_SITE_KEY`, `UTS_TURNSTILE_SECRET_KEY`) are one switch for the sign-in mail and the
@@ -1316,7 +1381,7 @@ and statuses only and exits 1 on any failure (a network error, 429 or 5xx is mar
 
 ```sh
 UTS_PROOF_ISSUER=https://uts-staging.kiloapps.io \
-UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78mnagua76hqnx \
+UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78sc7295on6beo \
 pnpm exec tsx scripts/provider-signin-proof.ts
 ```
 
@@ -1371,8 +1436,16 @@ label, a platform string or an app name is the attacker's own words when the eve
 (a phone number, an instruction). The text names the event, the time, the approximate place from
 the network (`placeName`: letters only), and the kind of device from a closed list (a web browser,
 a desktop client such as the Kilo CLI, a mobile device), and points to the security page.
-`plainText` refuses anything a mail client or a phone could open as a link. Email is plain text
-with Mailgun tracking off.
+`plainText` refuses anything a mail client or a phone could open as a link. Email has a plain-text
+part and an HTML part with the same words and no anchor, with Mailgun tracking off.
+
+**Email layout.** Every UTS email's HTML part (`src/notices/email-layout.ts`) uses the layout of
+Web's transactional emails (`packages/web-shared/src/emails`, design table in its `AGENTS.md`):
+heading, body, boxed security note, divided footer and Kilo's branding footer, inline light colors
+with the `kc-*` classes, system fonts, no image, script or external resource. The dark palette and
+the HTML escaping are shared code (`@kilocode/app-shared/email-theme`), so both apps render the
+same dark theme. A block takes text and escapes it; only the sign-in email uses the `link` block
+(Web's button plus the URL to copy) and the `code` block (Web's code box).
 
 **Delivery.** One delivery round is three steps, each its own statement or call, and the
 identity-store connection is not held while a provider answers:
@@ -1421,8 +1494,7 @@ delivers the notice.
 
 | Channel | Provider | Adapter |
 |---|---|---|
-| Push | Expo push through the `notifications` Worker, which holds the users' Expo push tokens and the Expo access token: its named entrypoint `SecurityNotices`, bound with the mint Worker's deployed name (`UTS_MINT_DEPLOYMENTS` in `@kilocode/uts-contracts`) as `props.caller`; RPC `dispatchSecurityNotice` `{ userId, idempotencyKey, kind, title, body }` with no presence, preference or rate-limit suppression | `notificationsServicePush` |
-| Email | Mailgun messages API, plain text, tracking off, one message per address | `mailgunEmail` |
+| Email | Mailgun messages API, a plain-text and an HTML part, tracking off, one message per address | `mailgunEmail` |
 
 Locally both channels use `fakeTransports` (`src/notices/fake-transports.ts`), which send nothing.
 
@@ -1451,9 +1523,7 @@ Each call is one statement with its audit row (actor: the calling workload; the 
 string in `requestedBy`). It answers 200 only once a vouching feed object took the entries the
 statement wrote.
 
-**Callers.** Workers bind the mint Worker's named entrypoint `SubjectRevocation` with
-`props.caller` (`SUBJECT_REVOCATION_CALLERS`, empty in staging and production until a caller
-proof names one). The web app calls `POST <issuer>/internal/...` with an STS token for audience
+**Callers.** The web app calls `POST <issuer>/internal/...` with an STS token for audience
 `uts`, workload `web` (`UTS_INTERNAL_WORKLOADS`), and the route's one scope:
 
 - `/internal/subjects/revoke` and `/unblock`: `uts:subjects.revoke`;
@@ -1463,14 +1533,11 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/accounts/import`: `uts:accounts.import`;
 - `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
   the read replica's `uts_read.accounts` view, never cached and never echoing the id;
-- `/internal/authority/email`, `/membership`, `/sso-organization`: `uts:authority.sync`;
-- `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
+- `/internal/authority/email`, `/membership`, `/sso-organization`: `uts:authority.sync`.
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
-The existing gates are unchanged: guided migration for the web app on its own scopes, web
-authority admission, and the bot-token policy allowlist. Its only exchange caller is the broker
-(`kilo-mcp`, scope `uts:token-exchange`), in every environment.
+The other gates govern Web authority writes, bot tokens, and broker exchanges separately.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in
@@ -1482,11 +1549,13 @@ bearer, `uts-dev-sts:<workload>:<scope>`, for local testing only.
 0 to 2^53 - 1. An `operation_id` is kept 7 days; a repeat answers `already_applied` and hands the
 entries of the first run to the feed again.
 
-- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before = now` (70
-  minutes in the feed), every browser session, device grant, third-party family, PAT, CI trust
-  policy and sandbox grant revoked, each grant and session with its `revoked_sids` entry and each
-  PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an authorization
-  code not yet exchanged is deleted and every third-party consent is revoked (migration 0021), so
+- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before` = the clock
+  once the statement holds the subject lock, so it follows every token an earlier mint of the
+  subject signed (70 minutes in the feed), every browser session, device grant, third-party family,
+  PAT, CI trust policy and sandbox grant revoked, each grant and session with its `revoked_sids`
+  entry and each PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an
+  authorization code not yet exchanged is deleted and every third-party consent is revoked
+  (migration 0021), so
   neither code becomes a grant and the consent screen comes back; the active org bot keys the
   subject created are flagged (audit rows and org admin notices), not revoked, because a key
   belongs to its organization. `access_block` also blocks the account and lists it in
@@ -1533,17 +1602,15 @@ connection of another organization, or on an inactive connection). The independe
 `UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE` switch enables the required-domain import check; it stays
 off by default. Broad admission must always enforce the synced SSO policy.
 
-**Credential removal.** The Web authority scope can additionally send `credential-removal`
-when `UTS_CREDENTIAL_REMOVAL_SYNC_MODE=on`. Leave it unset on deployment. The event identifies
-one legacy identity or passkey, not all methods on the account. An import that changes a provider
+**Credential removal.** The Web authority scope can additionally send `credential-removal`.
+The event identifies one legacy identity or passkey, not all methods on the account. An import that changes a provider
 subject must carry the exact original Web subject as `legacy_provider_subject` alongside the
 verified replacement. Imports older than a credential removal are stale; an import at the same
 version cannot carry the removed method. A removal of an already imported method revokes the
-account's sessions and user credentials and sends the usual sign-in-method notice. With the same
-switch on, an email sync that removes the old email method revokes email-origin sessions and
-refresh credentials and cancels outstanding email-origin device approvals and authorization codes.
-Turning the switch off preserves existing behavior for new events and preserves the revocation
-receipt on a retry of a committed event. Other methods keep their original cooling-off times. A
+account's sessions and user credentials and sends the usual sign-in-method notice. An email sync
+that removes the old email method revokes email-origin sessions and refresh credentials and
+cancels outstanding email-origin device approvals and authorization codes. Other methods keep
+their original cooling-off times. A
 current snapshot with no remaining method after a removal, loss of the strongest required proof
 class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
 Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
@@ -1559,8 +1626,7 @@ credentials remain subject to the revocation feed contract. Reconcile preexistin
 provenance, general memberships (a `no_subject` receipt is not an application), and organization
 SSO policy and domain authority separately before enabling a broader cohort.
 
-**Subject authority holds.** Leave `UTS_AUTHORITY_HOLD_MODE` off until the Web sender is ready.
-Before committing a sensitive change, Web reserves the next contiguous subject versions and
+**Subject authority holds.** Before committing a sensitive change, Web reserves the next contiguous subject versions and
 prepares their complete ordered batch, bound to a digest of the Web mutation. While prepared,
 imports and account admission are refused without altering the permanent access-block decision.
 Deliver the exact effects through their existing routes and scopes, then commit the hold. Once
@@ -1568,16 +1634,15 @@ enrolled, all Web subject authority effects must use this chain: each predecesso
 committed version, and a standalone event cannot advance it. Aborting requires a durable Web
 decision that the mutation never committed and that no effect started. If the outcome is unknown,
 read the exact hold status and reconcile. Do not release it based on age or a sender lease.
-Pause new Web changes before disabling the switch so outstanding holds can settle. Organization
-domain policy and membership bootstrap require separate readiness before broad intake.
+Pause new Web changes while outstanding holds settle. Organization domain policy and membership
+bootstrap require separate readiness before broad intake.
 
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
 Production UTS requires the pin for reads and for imports that do not use the qualified bulk
 path. An absent or mismatched pin refuses those requests before accessing the identity store.
-For the single-account canary, configure only the approved id in both deployments and enable
-`UTS_AUTHORITY_SYNC_MODE` without committing the pin. Check the account, confirm the target,
-and choose **Import this account**.
+For the single-account canary, configure only the approved id in both deployments without
+committing the pin. Check the account, confirm the target, and choose **Import this account**.
 
 Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
 pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
@@ -1594,8 +1659,8 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop new imports, turn off `UTS_AUTHORITY_SYNC_MODE` and remove both canary pins. This does not
-undo an import already committed or revoke a canary token. Revoke any canary credentials and
+To stop new imports, remove both canary pins. This does not undo an import already committed or
+revoke a canary token. Revoke any canary credentials and
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.
@@ -1603,13 +1668,16 @@ the service paths as well.
 **Provider continuity.** Keep the Web `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list and UTS
 `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` unset until the exact production registrations have
 approved, recorded owned-account evidence of subject equality. The second setting is a JSON
-object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, or `gitlab`.
-Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the reviewed record,
-and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }` (`teamId` is `null`
-except for Apple). The entry's `basis` must be `same_registration` for Apple (same team, Services
-ID and app grouping) or Claude (same app and issuer), `public_oidc_subject` for OpenAI and
-Anaconda (equal public `sub` on distinct clients), or `gitlab_rest_id_equals_oidc_sub` for GitLab
-(same decimal REST ID and OIDC `sub` on distinct clients). Client IDs alone are not evidence.
+object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, `gitlab` or
+`linkedin`. Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the
+reviewed record, and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }`
+(`teamId` is `null` except for Apple). The entry's `basis` is `same_registration` when `legacy` and
+`uts` name the same registration: one client and issuer is one subject namespace. It is the only
+basis for Apple (same team, Services ID and app grouping), Claude and LinkedIn (same app and
+issuer; both issue a different `sub` to each app), and OpenAI and Anaconda accept it too.
+`public_oidc_subject` covers OpenAI and Anaconda on distinct clients (equal public `sub`),
+and `gitlab_rest_id_equals_oidc_sub` covers GitLab (same decimal REST ID and OIDC `sub` on distinct
+clients). Client IDs alone are not evidence for distinct clients.
 GitLab REST email does not prove a mailbox; another method must still verify the primary email.
 
 Each approved pair carries `utsRegistrationVersion`, the `sha256:<64 lowercase hex>` digest of
@@ -1618,10 +1686,27 @@ settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently 
 object mapping providers to the versions that deployment serves. A missing serving version is
 invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
 
+Production attests Apple, Claude, OpenAI and LinkedIn as `same_registration`, since UTS signs in
+through Web's own registrations, and Anaconda as `public_oidc_subject`: UTS has its own Anaconda
+client, and the issuer offers only public subjects (`subject_types_supported: ["public"]` in its
+discovery document), so a user has the same `sub` at both clients. The reviewed record is
+`import-continuity-evidence.json`; each version is the SHA-256 of `JSON.stringify` of that
+provider's entry, and `test/repo` checks that the deployed attestations match it. Changing an entry
+changes its version, so update both settings in the same change. Web's
+`UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
+
+The registration is the proof. Web copies a method row of a provider whose pair is
+`same_registration` (or `public_oidc_subject` for Anaconda) without a callback observation when its
+own registration is the attested `legacy` one and the row was linked under it. Web keeps a link
+time for a provider whose registration changed after its first rows
+(`REGISTRATION_LINKED_SINCE` in `account-import-provider-continuity.ts`); an older row still needs
+an observation. A row that has an observation must still match it.
+
 The production Web service reads the current pair over an authenticated `uts:accounts.import`
 request. It requires an accepted production-origin legacy observation from the exact legacy
-registration. UTS compares the supplied pair to its own parsed sign-in registration again before
-writing; a change or missing scope returns `provider_continuity_mismatch` and writes nothing.
+registration, or the registration proof above. UTS compares the supplied pair to its own parsed
+sign-in registration again before writing; a change or missing scope returns
+`provider_continuity_mismatch` and writes nothing.
 An unavailable secret or service verifier returns retryable `503` with `Retry-After` before any
 write. The scanner holds its page checkpoint on transient registration outages; the drainer keeps
 the claim pending. Invalid evidence and tuple mismatches are separate from transport outages.
@@ -1642,19 +1727,54 @@ requests have drained. This check does not fence overlapping Worker deployments 
 provider-side changes that were not recorded as updated evidence.
 
 **Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
-sender and precommit holds are qualified. A request outside the canary is eligible only when
-authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
-the guided sign-in guard with a valid Web origin are all on. The `web` workload must separately
-receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
-from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
-`POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
-The import statement checks expiration again, and refuses unsupported providers, unproved
-primary mailboxes and generic imports into a required SSO domain. The pinned account read and
-manual import are independent. `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is empty by default;
-only add an approved UTS provider after confirming registration, method and authority continuity.
+sender and precommit holds are qualified. A request outside the canary is eligible whenever the
+Web browser sign-in is served, which it always is. The `web` workload must separately receive the
+necessary STS grants. A signed, scoped
+`POST /internal/authority/readiness/heartbeat` from the healthy Web hold sender carries
+`{ accept_by, generation }` (positive integers, `WebAuthorityHeartbeatRequestSchema`) and stores
+`accept_by` as the absolute freshness cutoff. The receiver accepts it only in
+`clock < accept_by <= clock + 15,250 ms`, so 15,250 ms is the acceptance ceiling, not a granted
+lifetime. Web sends the primary clock plus 14,500 ms (the 15,000 ms window less 250 ms of signed
+skew on each side) and fences its own writers 1,000 ms past it. Transit time always shortens the
+receiver's remaining window; clock skew can move it either way, since a Web clock ahead of UTS
+lengthens it up to the 15,250 ms ceiling and a Web clock behind shortens it (migrations 0064 and
+0013; the retired boolean writer's 150 seconds was invalidated with the former). The same scope
+protects `POST /internal/authority/readiness/check`, which accepts only `{}` and does not renew.
+The organization authority hold also keeps these two readiness routes open while the bulk
+receiver is off, so the organization hold renews the same row. The import statement checks
+expiration again, and refuses unsupported providers, unproved primary mailboxes and generic
+imports into a required SSO domain. The pinned account read and manual import are independent.
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` is optional: unset or empty it means `[]`, leaving only
+the statement's baseline providers; add an approved UTS provider only after confirming
+registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is
+missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_import_not_ready`.
 
-Pause bulk receipt by removing its switch, not by turning off the hold or authority-sender
-switches. Stopping the receiver does not reverse already committed imports.
+**Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true
+because UTS always serves `kilo-web` (production, staging and local development). The on-demand sign-in copy
+(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
+it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on. The snapshot's
+`source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
+exists, a deletion snapshot included, and only falls back to the Web `updated_at` in epoch
+milliseconds when it does not. The drain loads each claimed snapshot and, before sending, checks
+the work budget and that the snapshot is not older than the claim. After the response it compares a
+mirror success's `source_version` with the sent snapshot; a mismatch marks the claim pending with
+`unexpected_reply` and records an invariant failure, without preventing or
+rolling back the UTS request. The legacy sender counts as on only with
+`UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
+imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
+on-demand copy never checks readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import
+route writes those snapshots through `importSubjects` (`src/subjects/routes.ts`), which carries no
+`UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row; provider continuity
+admission and every mirror check still run, including stale versions, prepared holds, mailbox
+conflicts, the SSO authority match and deletion revocation. Turning
+`UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in copy
+included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
+before the statement, and after it only when the statement returned `imported` (an
+`already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
+pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
+does not reverse already committed imports, and pausing the drain does not fence an
+in-flight send.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another
@@ -1676,22 +1796,12 @@ when another organization's sync takes the connection or domain during this one.
 the version already applied is `already_applied` without these checks, so a late older sync never
 waits on a connection or domain that moved on. UTS holds no DNS challenge for a synced domain (the
 app verified it through WorkOS), so `dns_challenge_hash` is required only while a domain is
-pending. The authority check behind the legacy bridge and `sso_app_organization` is
-`uts.sso_app_organization` through `src/subjects/authority.ts`: verified
-only when the connection is active, belongs to that WorkOS organization, maps to the app
-organization, and the active account holds an active membership there.
-
-**The user-created event.** Inserting an account with a `uts_` id writes one `uts.app_account_events`
-row in the same statement (trigger `accounts_user_created`). The app reads the oldest with
-`/internal/app-events/read` `{ limit }` and acknowledges with `/internal/app-events/ack`
-`{ event_ids }`, which deletes them; a deleted account takes its unread event along. Each event is
-`{ event_id, type: "user.created", occurred_at, account: { id, primary_email } }`; the app creates
-its user row with `account.id` as the user id, idempotently.
+pending.
 
 `scripts/subjects-e2e.ts` (`UTS_E2E_BASE_URL`, `UTS_E2E_FEED_URL`, `UTS_E2E_ADMIN_URL`) plays the
 outbox against the mint and feed Workers: the import cases, each operation's effect on a CLI grant,
 a mobile grant, a PAT and a browser session with its feed entries, the unblock wait, a 503 while no
-feed object answers, terminal deletion, the user-created event and the audit rows.
+feed object answers, terminal deletion and the audit rows.
 
 ## Tests
 
@@ -1705,7 +1815,7 @@ feed object answers, terminal deletion, the user-created event and the audit row
   endpoint against a recording grant store and feed publisher, the feed objects (keys kept across
   restarts, no head without a good backfill, refused names), the publisher and the `FeedReads`
   caller check, the PAT and bot key format against fixed vectors, every account route against a
-  recording account store with tokens from the real signers, the probe route, the PAT lookup and
+  recording account store with tokens from the real signers, the PAT lookup and
   its entrypoint over real service bindings, and the runtime secrets of both sources (a stand-in
   STS binding: delivered, missing, refused, unavailable and stale bundles, and the routes that must
   not wait for it); unit tests cover feed entries, list serialization and
@@ -1810,8 +1920,8 @@ production sets 32 (cap 96), the PAT config's 20 percent of `max_connections` 16
 config's connection limit changes the var in the same deploy. Staging and production refuse to
 start without a valid var; development may leave it out (cap 100).
 
-Staging and production bind all three configs in `wrangler.jsonc`; both identity stores hold
-migrations 0000 to 0014. `test/repo` fails a deployed block whose Hyperdrive bindings differ from
+Staging and production bind the primary, PAT lookup, import and replica configs in `wrangler.jsonc`.
+`test/repo` fails a deployed block whose Hyperdrive bindings differ from
 `IDENTITY_STORE_HYPERDRIVE` in `test/repo/worker-configs.ts`, or that names a local connection
 string. Apply a new migration to both stores before the deploy that needs it.
 
@@ -1830,7 +1940,12 @@ GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSE
 `SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY`,
 `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` and `UTS_RUNTIME_DELEGATION_PEPPER`) come only from the
 UTS STS bundle, `/workloads/uts` of the environment, over the `STS` binding (`SecretsBroker`,
-caller `uts`, policy `services/sts/policy/uts.yaml`). `@kilocode/secrets-client` keeps one bundle per isolate,
+caller `uts`, policy `services/sts/policy/uts.yaml`). In production the five names that duplicate a
+Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
+`UTS_MAILGUN_SENDING_KEY`, `SIGNIN_WORKOS_API_KEY` and `SIGNIN_LINKEDIN_CLIENT_SECRET` — are
+references to their canonical `/shared` rows, approved per name by the policy's `aliases`; every
+other name is a plain row of `/workloads/uts`.
+`@kilocode/secrets-client` keeps one bundle per isolate,
 revalidates it in the background after 4 minutes, waits for STS only on a cold isolate or past the
 5-minute cache life, and serves the held copy for up to 24 hours while STS fails.
 
@@ -1888,21 +2003,32 @@ secrets have no Worker secret (Production sign-in providers).
 |---|---|---|
 | `IDENTITY_STORE` | Hyperdrive binding | The identity store's primary config (design 5.2); unset, no OAuth or sign-in endpoint is served |
 | `IDENTITY_STORE_PAT` | Hyperdrive binding | The PAT lookup config (logins `uts_pat_a`, `uts_pat_b`); unset, no PAT lookup is served |
+| `IDENTITY_STORE_IMPORT` | Hyperdrive binding | Separate primary config using `uts_import`, exclusively for account import; absent, import fails closed. Production prerequisite: provision that login's password and bind its distinct Hyperdrive config before enabling copy. |
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
+| `WEBAUTHN_ANDROID_ORIGINS` | var | Comma-separated `android:apk-key-hash:<sha256 of the signing certificate>` origins the native Android passkey sign-in accepts, and only that route. Production lists the two release certificates `apps/web/public/.well-known/assetlinks.json` publishes (upload key, then release key); staging registers none, because its passkeys live on its own issuer host |
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of public Ed25519 client keys for `kilo-web`: `kty: OKP`, `crv: Ed25519`, `alg: EdDSA`, `use: sig`, `x` in unpadded base64url, and `kid` equal to `kilo-web-` plus the RFC 7638 SHA-256 thumbprint. Staging and production each publish one distinct public key; UTS accepts up to two for rotation. The matching private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Both environments set all five (Production sign-in providers) |
-| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
+| `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_APPLE_ENABLED` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, UTS's own Anaconda client, and the Apple switch (Production sign-in providers) |
+| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. In production the five that duplicate a Web credential reference their canonical `/shared` rows (Runtime secrets) |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
 
 ### Production sign-in providers (runbook)
 
-Production offers GitHub, Google, GitLab, Discord and LinkedIn sign-in through the five client id
-vars in the top level of `wrangler.jsonc`. Their client secrets exist only in production's
-`/workloads/uts` folder, never as Worker secrets; STS is the only source of runtime secrets
-(Runtime secrets), so a client id needs no other switch.
+Production offers GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude
+sign-in through the client id vars (and `SIGNIN_APPLE_ENABLED`) in the top level of
+`wrangler.jsonc`. OpenAI, Apple, Claude and LinkedIn reuse the Web app's registrations, each with
+the UTS callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and
+keys live in production's `/workloads/uts` folder, never as Worker secrets; the five that duplicate
+a Web credential — `SIGNIN_OPENAI_CLIENT_SECRET` (`/shared/OPENAI_CLIENT_SECRET`),
+`SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (`/shared/CLAUDE_FEDERATION_PRIVATE_KEY`),
+`UTS_MAILGUN_SENDING_KEY` (`/shared/MAILGUN_API_KEY`), `SIGNIN_WORKOS_API_KEY`
+(`/shared/WORKOS_API_KEY`) and `SIGNIN_LINKEDIN_CLIENT_SECRET`
+(`/shared/LINKEDIN_CLIENT_SECRET`) — reference their canonical `/shared` rows through the approved
+aliases instead of holding a second copy. STS is the only source of runtime secrets (Runtime
+secrets), so a client id needs no other switch.
 
 The changes land in this order, each only after the one before it passed:
 
@@ -1968,7 +2094,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78ip501sirfk5q \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78089xi7ptev4z \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -1976,7 +2102,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78ip501sirfk5q \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78089xi7ptev4z \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -1988,16 +2114,17 @@ In this order:
    hour's LinkedIn refusals and new accounts: `uts.signin.outcome` lines with `provider` `linkedin`
    and `outcome` `link_required`, `email_unverified` or `email_required` (LinkedIn gave no email
    address), and `ai.kilo.uts.account.created` audit rows whose `attributes` name `provider`
-   `linkedin`. The new production LinkedIn app gives imported users a new member id, so they link
-   only through a proven email, and a different LinkedIn email creates a separate account (design
-   decision M161): these counts bound how many sign-in attempts were refused (attempts, not users)
-   and how many may have got a separate account (new LinkedIn accounts, which also include
-   first-time users).
+   `linkedin`. Since UTS signs in through Web's LinkedIn app, imported users keep their member id;
+   before that, UTS's own LinkedIn app gave them a new one, so they linked only through a proven
+   email, and a different LinkedIn email created a separate account (design decision M161): these
+   counts bound how many sign-in attempts were refused (attempts, not users) and how many may have
+   got a separate account (new LinkedIn accounts, which also include first-time users).
 
    The real Discord sign-in after the deploy is the final proof of step 3: it is the first call
    that sends the client secret to Discord. If Discord refuses the client (`invalid_client`, which
    UTS logs as `uts.signin.provider_failed` with `provider` `discord`, `kind` `refused` and
-   `reason` `token_401` or `token_400`, the status of the token call), roll back
+   `reason` `token_401_invalid_client` or `token_400_invalid_client`, the status of the token
+   call and the provider's OAuth error code), roll back
    `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
    stay.
 
@@ -2022,6 +2149,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
 | `scripts/migrate.sh` | Production migration launcher |
+| `scripts/ci-migrate.sh`, `production-migration-target.json` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2180,7 +2308,7 @@ rotated that login.
    handshake test from a Worker against the environment's direct host must pass first. The job
    never connects with `rejectUnauthorized: false`; if the test fails, the alternatives are a host
    whose certificate chains to a public root, or running the `ALTER` where the Supabase CA can be
-   pinned (for example the migration proxy's Container), each recorded in design Q88.
+   pinned (for example inside a Container), each recorded in design Q88.
 2. **A config edit under load.** The local end-to-end run does not go through Hyperdrive: its
    clients open their own connections with the stand-in config's login. How a Hyperdrive pool
    behaves when its config's login changes is not verified here, so a real `PATCH` of a staging
@@ -2212,9 +2340,10 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
 
 ### Rules for statements
 
-- A Worker sends one SQL statement per call and never opens a multi-statement transaction through
-  Hyperdrive. A mint, refresh or revoke is one statement that calls a stored function, which writes
-  the credential row and its audit row together.
+- Legacy calls send one SQL statement; a stored function couples its writes and audit. New
+  Drizzle stores use the same request client. Use a single statement for reads and a bounded
+  `store.transaction` for atomic writes. Use the transaction handle for all queries in the unit
+  and complete external work before or after it, not while holding locks.
 - Opaque values (refresh grants, PATs, bot keys, codes, tickets, session cookies) are stored only as
   32-byte hashes. A PAT or org bot key also keeps its last four characters for display; its prefix
   (`kilo_pat_`, `kilo_bot_`) is fixed by its table, so no column stores it.
@@ -2285,6 +2414,35 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   connection the system error code (`ECONNREFUSED`, `ETIMEDOUT`, ...). The server's error detail can
   quote the refused row, so it never leaves `src/db/client.ts`.
 
+### Retained SQL
+
+`0037_slice12_cleanup.sql` removes the legacy plpgsql surface that no caller reaches: 54
+cross-table guard triggers and 250 uncalled functions. It applies only after the Drizzle writers
+hold full rollout, and it is one-way, because those routines were the old Worker's fallback.
+
+146 routines in the `uts` schema stay, behind 23 `EXECUTE` grants:
+
+- the routines the TypeScript stores and the DDL still call, with their helpers;
+- the row-local single-invariant triggers, the row-local clauses of the mixed guards, and the
+  structural CHECK and generated-column functions they and the constraints pin. The kept guards
+  are `runtime_handle_rebinding`, `bot_key_keep_deadline`, `browser_insert_sso_proof`,
+  `browser_selected_sso_proof`, `preview_ticket_redemption` and
+  `third_party_consent_withdrawal`; `guard_attestation_claim` and `guard_notice_transition` keep
+  their row-local transition clauses without the cross-table lookups;
+- `uts.exchange_ci_token`, dropped with its grant by migration `0041_drop_exchange_ci_token.sql`;
+- the remaining slice-12B authority-hold and subject-import routines, dropped by migration
+  `0043_drop_slice12_routines.sql` once the Web backfill drained to zero. Their Drizzle stores in
+  `src/subjects` are the only implementation; the migration gate fails on any dependency the drop
+  list misses.
+
+The cross-table guard triggers are removed by plan decision: a trigger that refuses one table's
+write because of another table's rows cannot be seen by the Drizzle store that writes them, so
+Drizzle and TypeScript now enforce those invariants inside the store transaction. `test:migration-gate`
+applies the migration against a fixture and fails when a dropped routine still has a dependency
+PostgreSQL records. It does not execute surviving TypeScript paths or routine bodies, and PL/pgSQL
+resolves its runtime calls without recorded dependencies, so the static caller audit and the full
+Postgres suite cover what the gate cannot.
+
 ### Audit outbox
 
 `uts.audit_events` is partitioned by UTC day. Each row records its transaction id (`xid8`) and its
@@ -2295,14 +2453,19 @@ The relay (`src/audit/relay.ts`) is one Durable Object per shard (`UtsAuditRelay
 `<environment>:audit-relay:<shard>`). It finds its shard by comparing its id with the id of each
 shard's name, not by `ctx.id.name`, which an alarm after an eviction or a deploy does not carry;
 an object whose id is no shard's in this environment and jurisdiction refuses to run. Its alarm
-runs every 5 seconds: it reads up to 500 rows past
+runs every 5 seconds while it sends rows: it reads up to 500 rows past
 the watermark, sends them as one gzipped `AuditBatch` to `AUDIT_QUEUE`, the environment's UTS
 audit queue `kilo-audit-uts[-staging|-local]` (halving any batch the encoder refuses, so each
 message stays under 60 KB), and moves the watermark after each message the queue accepted, only
 from the `last_seq` it read. Only UTS sends to that queue, so the audit relay service accepts only
 the 8 `uts:<environment>:<shard>` streams from it (design decision Q66). A run reads at most 10
 times; one that reached that budget runs again at once. A failed run leaves the watermark in place.
-What comes next depends on the failure (`src/audit/relay-schedule.ts`):
+An idle run's only work is that one read, so a shard that finds nothing waits 10 and then 20
+seconds after idle runs in a row, and a run that sends rows starts the 5-second period again: the
+longest wait is a third of the 60-second lag alert, which leaves 40 seconds for a row that becomes
+readable just after an idle read. An empty read asks whether any committed row stands past the
+watermark behind the oldest open transaction; while one does, the shard keeps the 5-second interval
+and never backs off. What comes next depends on the failure (`src/audit/relay-schedule.ts`):
 
 - **Retryable** (a connection, lock or statement timeout, or a queue send that threw): the next run
   waits 5 seconds, doubling per failed run in a row up to 60.
@@ -2313,10 +2476,13 @@ What comes next depends on the failure (`src/audit/relay-schedule.ts`):
   nothing failed, so the next run comes after the usual 5 seconds, the failure count stays as it
   was, and the run logs only a `uts.audit_relay.superseded` warning.
 
-The object keeps its count of failed runs in a row in its storage, so the backoff holds when the
-runtime evicts it between alarms; a good run deletes the count. A batch the queue took before a
-failure is sent again under the same sequence numbers, and the audit relay service dedupes it
-against its archive, so a shard has no gap and no lost row.
+The object keeps its counts of failed runs and of idle runs in a row in its storage, so the
+backoff holds when the runtime evicts it between alarms; a good run deletes both, and the idle
+count stops at its longest delay so an idle shard writes nothing. It also answers `wake()`, which
+drops the idle backoff and arms a run at once; the write path has no relay binding today, so
+nothing calls it yet. A batch the queue took before a failure is sent again under the same
+sequence numbers, and the audit relay service dedupes it against its archive, so a shard has no gap
+and no lost row.
 
 The watermark moves only through `uts.advance_audit_watermark()` (migration 0002, SECURITY
 DEFINER); the app login has no UPDATE on the watermarks. The function locks the shard's row and
@@ -2537,12 +2703,30 @@ port.
 
 ### Migrations
 
-Migrations are plain SQL, not generated by drizzle-kit, because the identity store needs roles,
-grants, a partitioned table, an `xid8` column and stored functions, which drizzle-kit cannot
-express. The migrator runs each file in its own transaction as the database's admin login. It
-records each file with its SHA-256, and refuses to continue when an applied file changed,
-disappeared, or a new file sorts before an applied one. Add new files at the end; never edit an
-applied file.
+The numbered migrations are the immutable legacy history. The final numbered marker verifies
+that history's catalog and pins `drizzle/0000_baseline.sql` and its snapshot. The reference
+baseline is never applied, including on an empty database. After the marker, the launcher
+applies the Drizzle journal in order and records `drizzle/<name>.sql` in the same SHA-256 ledger.
+Never edit an applied file, and do not run `drizzle-kit migrate` or `drizzle-kit push`.
+
+From `services/uts`, run `pnpm exec drizzle-kit generate --name=<change>` for representable schema
+changes. Use `generate --custom --name=<change>` for roles, grants, partitions, triggers, and
+other PostgreSQL features Kit cannot express. Review the SQL. Drizzle files run as `uts_owner`
+unless they explicitly reset the role for administrative work. Separate statements with
+`--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration.
+
+To refresh an **unapplied** baseline after the legacy chain changes, replay only the exact
+numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
+Use Kit `pull` with the `uts` and `uts_read` schemas, leaving rolling children out, and reconcile
+the typed schema with that catalog. Replace the unshipped reference artifacts with a fresh
+`generate --name=baseline`. Keep any later snapshot at the journal entry that actually changes
+those tables; do not add generated SQL for a change that the journal already applies. Remove
+the superseded, unapplied marker and run
+`pnpm exec tsx scripts/create-drizzle-baseline.ts > migrations/<final-number>_drizzle_baseline.sql`.
+Land the legacy chain before shipping the marker. If another numbered migration lands before the
+marker is applied, refresh the marker so it follows and pins the new legacy tip. A checkout with
+a stale legacy prefix refuses to apply. Once the marker is applied, add new migrations only to
+the Drizzle journal. Run the PostgreSQL and migration gate tests before shipping.
 
 An operator runs the migrator (design section 5.2): a break-glass read of the admin login's password
 from `/admin/identity-store`, approved by a secret admin, and a run that raises the same alert as
@@ -2552,19 +2736,24 @@ administrator-managed path `/usr/local/libexec/kilo/uts-migration-node`, and ins
 locked dependencies before running. The secure runner injects `UTS_MIGRATION_DATABASE_URL` without
 printing it. The launcher starts Node with a fixed executable and a clean environment containing
 only the credential and a fixed `PATH`; do not invoke the TypeScript module or a package runner
-directly in production. The URL must use the direct identity-store endpoint on port 5432, with
-`sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
-Hyperdrive.
+directly in production. The URL must use port 5432 with `sslmode=verify-full` and
+`sslrootcert=<Supabase Root 2021 CA file>`, and either the direct identity-store endpoint as
+`postgres`, or the project's session pooler (the target's `poolerHost`) as
+`postgres.<projectRef>`. The pooler is the IPv4 path; the direct host has only an IPv6 address.
+Do not use the transaction pooler (port 6543), another pooler host, or Hyperdrive. The session
+pooler drops startup options, so status and dry runs set `default_transaction_read_only` in the
+session and check it before reading.
 
 Run the launcher from a fresh login shell on the operator machine.
 
 Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
 directory, outside the checkout. The account must own the file and its parent directories under
 the home directory, and they must not be group- or world-writable. Do not use symlinks. The
-command does not accept a policy path override. Store `projectRef` and `caSha256` in this JSON
-file. Obtain the production identity-store project reference and root CA file from the provider's
-project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
-pins independently of the credential URL; never derive them from it.
+command does not accept a policy path override. Store `projectRef`, `caSha256` and, for the pooler,
+`poolerHost` in this JSON file. Obtain the production identity-store project reference, pooler
+host and root CA file from the provider's project settings, and record the lowercase SHA-256 of the
+exact PEM file bytes.
+Provision these pins independently of the credential URL; never derive them from it.
 
 First read the live ledger from the pinned database. `--status` is read-only, verifies the applied
 prefix against the release checkout, and prints each applied filename and SHA-256, then the ordered
@@ -2580,6 +2769,57 @@ reviewed release checkout ending at the approved migration, not one containing l
 The second command is a dry run. Dry run and apply both require the exact ordered pending list
 (`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
+migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
+unless that repository's `main` still carries the files this run applies, byte for byte, and adds
+no migration that sorts before one of them (a newer migration on `main` waits for its own run).
+Both are checked again under the lock, right before the first write, so a refusal leaves the
+ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+
+#### Production migrations from CI
+
+The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
+applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
+`uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
+commit's migrations are applied before CI reports success. The production deploy
+(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
+commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
+failed apply fails CI, and with it the deploy.
+
+- `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
+  read-only.
+- `mode: apply` (what the CI call runs) applies every pending migration in order, each in its own
+  transaction, and stops at the first failure; the migrations already committed stay applied.
+  `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
+  launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
+  it, and fetches `main`. It refuses without writing if the checkout no longer matches an exact
+  prefix of main's migration history; later Drizzle entries wait for their own run. A refusal is
+  retried once. The run succeeds only when the status reports nothing pending and verifies every
+  applied checksum against this checkout.
+
+Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
+ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy
+(`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
+its migrations are already applied.
+
+The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
+deployments from `main` only and has no required reviewers. The `build` job installs the
+launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
+nothing. It installs the committed target (`production-migration-target.json`,
+pinning the project reference and the SHA-256 of the Supabase Root 2021 CA
+file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
+the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+`scripts/ci-migrate.sh` connects to the direct `db.<projectRef>.supabase.co:5432` URL (dedicated
+IPv4 add-on enabled) that STS issues for the run and runs `scripts/migrate.sh`; it never prints the
+URL.
+
+The connection comes from a short-lived migration login that the job issues through
+`.github/actions/sts-db-lease` (workload `ci-uts-migrate`,
+`services/sts/policy/ci-uts-migrate.yaml`): STS creates a dedicated role for the run and revokes it
+at job end, so CI holds no stored database password. The policy admits a `push` to `main` and a
+manual dispatch on `main`. The runner must reach `db.<projectRef>.supabase.co:5432`: the job checks
+this before it issues the lease. The cutover is complete; a rollback is a revert of this change,
+which restores the STS password arm and needs its secret again.

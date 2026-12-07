@@ -2,6 +2,7 @@ import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as SandboxPlacementModule from './sandbox-placement.js';
 import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import {
   getSandboxAllocation,
@@ -137,6 +138,7 @@ function createInternalApiContext(options: {
   requestInternalApiKey?: string | null;
   skipBalanceCheck?: boolean;
   doStub?: ReturnType<typeof createMockDOStub>;
+  getSessionStub?: (id: unknown) => ReturnType<typeof createMockDOStub>;
   getTokenForRepo?: ReturnType<typeof vi.fn>;
   getBitbucketToken?: ReturnType<typeof vi.fn>;
 }): TRPCContext {
@@ -180,7 +182,7 @@ function createInternalApiContext(options: {
       CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
       SANDBOX_SESSION: {
         idFromName: vi.fn((id: string) => ({ id })),
-        get: vi.fn(() => doStub),
+        get: options.getSessionStub ?? vi.fn(() => doStub),
       } as unknown as TRPCContext['env']['SANDBOX_SESSION'],
       SESSION_INGEST: {
         fetch: vi.fn(),
@@ -1068,7 +1070,7 @@ describe('prepareSession endpoint', () => {
     ).not.toHaveProperty('token');
   });
 
-  it('persists only generic Bitbucket repository identity after access preflight', async () => {
+  it('persists the trusted Bitbucket review target after repository access preflight', async () => {
     const doStub = createMockDOStub();
     const getBitbucketToken = vi
       .fn()
@@ -1128,6 +1130,10 @@ describe('prepareSession endpoint', () => {
             workspaceUuid: '123e4567-e89b-12d3-a456-426614174020',
             repositoryUuid: '123e4567-e89b-12d3-a456-426614174021',
             bitbucketIntegrationId: integrationId,
+            reviewTarget: {
+              pullRequestId: 42,
+              expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
+            },
             upstreamBranch: 'feature/bitbucket',
           }),
         }),
@@ -1555,7 +1561,10 @@ describe('prepareSession endpoint', () => {
         model: 'claude-3',
         githubRepo: 'acme/repo',
       })
-    ).rejects.toThrow('unknown registration outcome');
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session registration could not be confirmed.',
+    });
   });
 
   it('attempts best-effort ownership-row compensation on explicit registration rejection', async () => {
@@ -1604,46 +1613,169 @@ describe('prepareSession endpoint', () => {
     expect(deleteCliSessionMock).toHaveBeenCalled();
   });
 
-  it('retries idempotent registration without compensating an unknown committed state', async () => {
-    const retryableError = Object.assign(new Error('registration response lost'), {
-      retryable: true,
-    });
-    const registerSessionFromMetadata = vi.fn().mockRejectedValue(retryableError);
+  const splitInput = {
+    prompt: 'Initial prompt',
+    mode: 'code',
+    model: 'test/model',
+    githubRepo: 'o/r',
+  } as const;
+  const deploymentReset = new Error('Durable Object reset because its code was updated.');
+  const transientInternalError = Object.assign(new Error('internal error; reference = synthetic'), {
+    retryable: true,
+  });
+  const unconfirmedRegistration = {
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Session registration could not be confirmed.',
+  };
+
+  it.each([deploymentReset, transientInternalError])(
+    'replays registration on a fresh stub for the same allocation after %s',
+    async error => {
+      const first = createMockDOStub({
+        registerSessionFromMetadata: vi.fn().mockRejectedValue(error),
+      });
+      const replay = createMockDOStub();
+      const getSessionStub = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(replay);
+      const caller = appRouter.createCaller(createInternalApiContext({ getSessionStub }));
+
+      await expect(caller.prepareSession(splitInput)).resolves.toHaveProperty(
+        'cloudAgentSessionId'
+      );
+      expect(getSessionStub).toHaveBeenCalledTimes(2);
+      expect(getSessionStub.mock.calls[1]).toEqual(getSessionStub.mock.calls[0]);
+      expect(first.registerSessionFromMetadata).toHaveBeenCalledOnce();
+      expect(
+        first.registerSessionFromMetadata.mock.calls[0]?.[0].metadata.initialMessage
+      ).toMatchObject({
+        id: expect.stringMatching(/^msg_/),
+        prompt: splitInput.prompt,
+      });
+      expect(replay.registerSessionFromMetadata).toHaveBeenCalledOnce();
+      expect(replay.registerSessionFromMetadata.mock.calls[0]?.[0]).toBe(
+        first.registerSessionFromMetadata.mock.calls[0]?.[0]
+      );
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(selectControlPlaneSandboxMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['rejection', 'platform error'])(
+    'returns an unconfirmed, non-retryable HTTP 503 after a replay %s',
+    async outcome => {
+      const registerSessionFromMetadata = vi.fn().mockRejectedValueOnce(transientInternalError);
+      if (outcome === 'rejection') {
+        registerSessionFromMetadata.mockResolvedValueOnce({ success: false, error: 'Rejected' });
+      } else {
+        registerSessionFromMetadata.mockRejectedValueOnce(deploymentReset);
+      }
+      const ctx = createInternalApiContext({
+        doStub: createMockDOStub({ registerSessionFromMetadata }),
+      });
+      const response = await fetchRequestHandler({
+        endpoint: '/trpc',
+        req: new Request('https://example.com/trpc/prepareSession', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(splitInput),
+        }),
+        router: appRouter,
+        createContext: () => ctx,
+      });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: {
+          message: unconfirmedRegistration.message,
+          data: {
+            code: unconfirmedRegistration.code,
+            clientError: { retryable: false },
+          },
+        },
+      });
+      expect(registerSessionFromMetadata).toHaveBeenCalledTimes(2);
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('stops waiting at the 500 ms deadline without removing ownership', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const registerSessionFromMetadata = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        firstStarted.resolve();
+        throw deploymentReset;
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
     const caller = appRouter.createCaller(
       createInternalApiContext({ doStub: createMockDOStub({ registerSessionFromMetadata }) })
     );
+    const outcome = caller.prepareSession(splitInput).catch((error: unknown) => error);
 
-    await expect(
-      caller.prepareSession({
-        prompt: 'Test prompt',
-        mode: 'code',
-        model: 'claude-3',
-        githubRepo: 'acme/repo',
-      })
-    ).rejects.toThrow('registration response lost');
+    try {
+      await firstStarted.promise;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(registerSessionFromMetadata).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await outcome).toMatchObject(unconfirmedRegistration);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    expect(registerSessionFromMetadata).toHaveBeenCalledTimes(3);
+  it.each([
+    'Durable Object is overloaded. Too many requests queued.',
+    'Durable Object exceeded its CPU time limit and was reset.',
+    "Durable Object's isolate exceeded its memory limit and was reset.",
+    'Durable Object storage operation exceeded timeout which caused object to be reset.',
+    'internal error',
+  ])('does not replay %s even with the retry flag', async message => {
+    const registerSessionFromMetadata = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error(message), { retryable: true, durableObjectReset: true })
+      );
+    const caller = appRouter.createCaller(
+      createInternalApiContext({ doStub: createMockDOStub({ registerSessionFromMetadata }) })
+    );
+    await expect(caller.prepareSession(splitInput)).rejects.toMatchObject(unconfirmedRegistration);
+    expect(registerSessionFromMetadata).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 
-  it('retains ownership state when registration outcome remains unknown', async () => {
+  it('does not replay an opaque internal error without the retry flag', async () => {
     const registerSessionFromMetadata = vi
       .fn()
-      .mockRejectedValue(new Error('unknown registration outcome'));
+      .mockRejectedValue(new Error(transientInternalError.message));
     const caller = appRouter.createCaller(
       createInternalApiContext({ doStub: createMockDOStub({ registerSessionFromMetadata }) })
     );
 
-    await expect(
-      caller.prepareSession({
-        prompt: 'Test prompt',
-        mode: 'code',
-        model: 'claude-3',
-        githubRepo: 'acme/repo',
-      })
-    ).rejects.toThrow('unknown registration outcome');
+    await expect(caller.prepareSession(splitInput)).rejects.toMatchObject(unconfirmedRegistration);
+    expect(registerSessionFromMetadata).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
 
-    expect(registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+  it('does not replay after the caller cancels', async () => {
+    const abort = new AbortController();
+    const registerSessionFromMetadata = vi.fn().mockImplementationOnce(async () => {
+      abort.abort();
+      throw deploymentReset;
+    });
+    const ctx = createInternalApiContext({
+      doStub: createMockDOStub({ registerSessionFromMetadata }),
+    });
+    ctx.request = new Request('https://example.com/trpc/prepareSession', {
+      headers: ctx.request.headers,
+      signal: abort.signal,
+    });
+
+    await expect(appRouter.createCaller(ctx).prepareSession(splitInput)).rejects.toMatchObject(
+      unconfirmedRegistration
+    );
+    expect(registerSessionFromMetadata).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 });
@@ -1652,6 +1784,7 @@ describe('start endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectControlPlaneSandboxMock.mockReset();
+    getSandboxAllocationCandidatesMock.mockResolvedValue({});
     generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
     createCliSessionMock.mockResolvedValue({ created: true });
     deleteCliSessionMock.mockResolvedValue({ deleted: true });
@@ -1956,7 +2089,7 @@ describe('start endpoint', () => {
     ).rejects.toThrow('admission failed');
   });
 
-  it('preserves an unknown Durable Object outcome', async () => {
+  it('reports unconfirmed admission when the Durable Object outcome is unknown', async () => {
     const doStub = createMockDOStub({
       createSessionWithInitialAdmission: vi.fn().mockRejectedValue(new Error('rpc unavailable')),
     });
@@ -1968,7 +2101,11 @@ describe('start endpoint', () => {
         agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
         repository: { type: 'github', repo: 'acme/repo' },
       })
-    ).rejects.toThrow('rpc unavailable');
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
   });
 
   it('resolves organization profile defaults for an authorized member', async () => {
@@ -2289,8 +2426,9 @@ describe('start endpoint', () => {
         agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
         repository: { type: 'github', repo: 'acme/repo' },
       })
-    ).rejects.toThrow('rpc unavailable');
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
 
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 

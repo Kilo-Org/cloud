@@ -3,6 +3,9 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
 import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
@@ -27,6 +30,8 @@ export const activeSessionSchema = z.object({
   status: z.string(),
   title: z.string(),
   connectionId: z.string(),
+  scopedRosterWorktreeId: z.string().nullable().optional(),
+  scopedRosterFence: z.uuid().optional(),
   gitUrl: z.string().optional(),
   gitBranch: z.string().optional(),
   createdOnPlatform: z.string().optional(),
@@ -379,12 +384,23 @@ const ACTIVE_SESSIONS_LIST_BUDGET_MS = 7_000;
  * makes a partial answer possible.
  */
 const SESSION_INGEST_READ_BUDGET_MS = 4_500;
+const REFUSAL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** Raised when a merge phase runs out of the answer's budget. */
+/** The merge phase that ran out of the answer's budget. */
+type ActiveSessionsBudgetPhase = 'enrichment' | 'cloud_candidates';
+
+/**
+ * Raised when a merge phase runs out of the answer's budget. Its name is the
+ * shared answer-budget contract, which is what keeps this retryable expiry out
+ * of Sentry and counted in Axiom instead.
+ */
 class ActiveSessionsBudgetError extends Error {
-  constructor(label: string) {
+  constructor(
+    label: string,
+    readonly phase: ActiveSessionsBudgetPhase
+  ) {
     super(`${label} exceeded the active-sessions budget`);
-    this.name = 'ActiveSessionsBudgetError';
+    this.name = ANSWER_BUDGET_ERROR_NAME;
   }
 }
 
@@ -400,10 +416,11 @@ class ActiveSessionsBudgetError extends Error {
 async function withinRemainingBudget<T>(
   work: () => PromiseLike<T>,
   deadlineAt: number,
-  label: string
+  label: string,
+  phase: ActiveSessionsBudgetPhase
 ): Promise<T> {
   const budgetMs = deadlineAt - Date.now();
-  const budgetError = new ActiveSessionsBudgetError(label);
+  const budgetError = new ActiveSessionsBudgetError(label, phase);
   if (budgetMs <= 0) throw budgetError;
   const expired = Promise.withResolvers<never>();
   const timer = setTimeout(() => expired.reject(budgetError), budgetMs);
@@ -426,10 +443,11 @@ type PhaseOutcome<T> = { ok: true; rows: T } | { ok: false; error: unknown };
 async function startPhase<T>(
   work: () => PromiseLike<T>,
   deadlineAt: number,
-  label: string
+  label: string,
+  phase: ActiveSessionsBudgetPhase
 ): Promise<PhaseOutcome<T>> {
   try {
-    return { ok: true, rows: await withinRemainingBudget(work, deadlineAt, label) };
+    return { ok: true, rows: await withinRemainingBudget(work, deadlineAt, label, phase) };
   } catch (error) {
     return { ok: false, error };
   }
@@ -438,8 +456,19 @@ async function startPhase<T>(
 function throwOrgContextFailure(error: unknown): never {
   // A phase that ran out of the answer's budget has not answered at all, so it
   // is retried rather than reported as a defect this control plane is unsure
-  // about.
+  // about. The structured event is the countable record (Sentry drops this
+  // class through the shared answer-budget contract); the phase says which read
+  // spent the budget.
   if (error instanceof ActiveSessionsBudgetError) {
+    // One JSON line: Axiom indexes it without matching free text, and it is the
+    // only count of this expiry because Sentry drops the class.
+    console.warn(
+      JSON.stringify({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: error.phase,
+        budget: 'active_sessions_list',
+      })
+    );
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Active sessions took too long to resolve',
@@ -500,6 +529,8 @@ export async function listActiveSessions({
     // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
     // of adding up, and the merge keeps its share of the answer's budget.
     const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+    let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
+    let upstreamStatus: number | undefined;
     try {
       // Both phases are bounded and both failures land in the same handler: a
       // refused sender or a mint that does not settle is this read's failure,
@@ -518,10 +549,12 @@ export async function listActiveSessions({
       );
 
       // A credential that answered at the deadline leaves nothing to dispatch
-      // with: the read failed, exactly as a fetch that ran out would have.
+      // with: the read failed before the fetch could start, so it is reported
+      // against the operation that spent the budget rather than as a fetch that
+      // ran out.
       const remainingBudgetMs = readDeadlineAt - Date.now();
       if (remainingBudgetMs <= 0) {
-        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'fetch_headers');
+        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'operation');
       }
 
       // Bounded: a session-ingest worker that never answers aborts inside what
@@ -531,6 +564,7 @@ export async function listActiveSessions({
       // its own share of the answer's budget, and the body is read inside what
       // the headers left of it: a worker that sends headers and then stalls the
       // body must not hold the answer open either.
+      stage = 'fetch_headers';
       const response = await fetchWithinBudget(
         url,
         {
@@ -540,12 +574,18 @@ export async function listActiveSessions({
         { budgetMs: remainingBudgetMs }
       );
 
+      upstreamStatus = response.status;
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         if (requireCompleteSnapshot) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Failed to fetch active sessions',
+          const refusalId = response.redirected
+            ? null
+            : response.headers.get(ACTIVE_SESSIONS_REFUSAL_ID_HEADER);
+          throw new ActiveSessionsReadError({
+            reason: 'upstream_non_ok',
+            stage,
+            upstreamStatus,
+            refusalId: refusalId && REFUSAL_ID_PATTERN.test(refusalId) ? refusalId : undefined,
           });
         }
         console.warn(`[active-sessions] fetch failed: ${response.status} ${response.statusText}`);
@@ -554,26 +594,49 @@ export async function listActiveSessions({
         // runs", with or without the cloud merge.
         upstreamReadFailed = true;
       } else {
+        stage = 'response_body';
         const raw = await readJsonWithinBudget(
           response,
           readDeadlineAt - Date.now(),
           SESSION_INGEST_READ_BUDGET_MS
         );
-        parsed = activeSessionsResponseSchema.parse(raw);
+        const validated = activeSessionsResponseSchema.safeParse(raw);
+        if (!validated.success) {
+          if (requireCompleteSnapshot) {
+            throw new ActiveSessionsReadError({ reason: 'invalid_schema', stage, upstreamStatus });
+          }
+          throw validated.error;
+        }
+        parsed = validated.data;
       }
     } catch (error) {
+      if (requireCompleteSnapshot) {
+        if (error instanceof ActiveSessionsReadError) throw error;
+        if (error instanceof ServiceFetchTimeoutError) {
+          throw new ActiveSessionsReadError({
+            reason: 'read_deadline',
+            stage: error.stage,
+            upstreamStatus,
+          });
+        }
+        if (
+          stage === 'response_body' &&
+          upstreamStatus !== undefined &&
+          error instanceof SyntaxError
+        ) {
+          throw new ActiveSessionsReadError({ reason: 'invalid_json', stage, upstreamStatus });
+        }
+        throw new ActiveSessionsReadError(
+          stage === 'operation'
+            ? { reason: 'credential_failure', stage }
+            : { reason: 'transport_failure', stage, upstreamStatus }
+        );
+      }
       if (error instanceof ServiceFetchTimeoutError) {
         console.warn({
           event: 'active_sessions_list_timeout',
           stage: error.stage,
           budget: 'session_ingest_active_sessions_read',
-        });
-      }
-      if (requireCompleteSnapshot) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch active sessions',
-          cause: error,
         });
       }
       if (!(error instanceof ServiceFetchTimeoutError)) {
@@ -656,7 +719,8 @@ export async function listActiveSessions({
                 )
               ),
           mergeDeadlineAt,
-          'active-session enrichment'
+          'active-session enrichment',
+          'enrichment'
         )
       : undefined;
 
@@ -757,7 +821,8 @@ export async function listActiveSessions({
           .orderBy(desc(cli_sessions_v2.created_at))
           .limit(CLOUD_AGENT_CANDIDATE_LIMIT),
       mergeDeadlineAt,
-      'live cloud-agent candidates'
+      'live cloud-agent candidates',
+      'cloud_candidates'
     );
   }
 

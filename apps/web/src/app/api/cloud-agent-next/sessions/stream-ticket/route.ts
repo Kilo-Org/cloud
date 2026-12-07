@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   verifyUserOwnsSessionV2ByCloudAgentId,
   verifyOrgOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
@@ -13,7 +16,12 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
 
 const streamTicketSchema = z.object({
   cloudAgentSessionId: z.string().min(1),
-  organizationId: z.string().uuid().optional(),
+  // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
+  organizationId: z
+    .string()
+    .transform(value => value.toLowerCase())
+    .pipe(z.uuid())
+    .optional(),
 });
 
 function handleTRPCError(error: unknown): NextResponse {
@@ -52,7 +60,21 @@ function handleTRPCError(error: unknown): NextResponse {
  */
 async function postStreamTicketHandler(request: Request) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    // A personal grant may act for the session's organization: its ownership check also reads
+    // current membership. A signed organization is the only organization context the gate can
+    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    const signedOrganizationId = await utsSignedOrganizationId(
+      request.headers.get('authorization')
+    );
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+      requestHeaders: request.headers,
+      uts: {
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
+      },
+    });
+    const { user, authFailedResponse, userBearerFamily } = auth;
 
     if (authFailedResponse) {
       return authFailedResponse;
@@ -80,34 +102,71 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;
-
-    const sessionAccess = organizationId
-      ? {
-          verify: () =>
-            verifyOrgOwnsSessionV2ByCloudAgentId(db, organizationId, user.id, cloudAgentSessionId),
-          refusal: 'Organization does not own this session',
-          ticketFields: { organizationId },
-        }
-      : {
-          verify: () => verifyUserOwnsSessionV2ByCloudAgentId(db, user.id, cloudAgentSessionId),
-          refusal: 'Session not found or access denied',
-          ticketFields: {},
-        };
-
-    const sessionOwnership = await sessionAccess.verify();
-
-    if (!sessionOwnership) {
-      return NextResponse.json({ error: sessionAccess.refusal }, { status: 403 });
+    if (
+      userBearerFamily === 'uts' &&
+      signedOrganizationId !== undefined &&
+      signedOrganizationId !== organizationId
+    ) {
+      return NextResponse.json(
+        { error: 'Organization does not match the ticket target' },
+        { status: 403 }
+      );
     }
 
-    return NextResponse.json(
-      await signStreamTicket({
-        userId: user.id,
-        kiloSessionId: sessionOwnership.kiloSessionId,
-        cloudAgentSessionId,
-        ...sessionAccess.ticketFields,
-      })
-    );
+    const sessionOwnership = await (organizationId
+      ? verifyOrgOwnsSessionV2ByCloudAgentId(db, organizationId, user.id, cloudAgentSessionId)
+      : verifyUserOwnsSessionV2ByCloudAgentId(db, user.id, cloudAgentSessionId));
+
+    if (!sessionOwnership) {
+      return NextResponse.json(
+        {
+          error: organizationId
+            ? 'Organization does not own this session'
+            : 'Session not found or access denied',
+        },
+        { status: 403 }
+      );
+    }
+
+    try {
+      return NextResponse.json(
+        await mintUtsEntryTicket({
+          headers: request.headers,
+          userId: user.id,
+          organizationId,
+          target: { purpose: 'stream', cloudAgentSessionId },
+          auth,
+        }),
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    } catch (error) {
+      if (!(error instanceof EntryTicketRefusal)) throw error;
+      // Installed mobile, extension and harness builds hold no UTS browser session yet. They keep
+      // the legacy ticket until those builds drain; a refusal that names a revoked or mismatched
+      // session stays final.
+      if ((error.status === 401 || error.status === 410) && auth.scopedUtsBrowserSession !== true) {
+        return NextResponse.json(
+          await signStreamTicket({
+            userId: user.id,
+            kiloSessionId: sessionOwnership.kiloSessionId,
+            cloudAgentSessionId,
+            ...(organizationId === undefined ? {} : { organizationId }),
+          })
+        );
+      }
+      return NextResponse.json(
+        { error: error.message },
+        {
+          status: error.status,
+          headers: {
+            'Cache-Control': 'no-store',
+            ...(error.retryAfterSeconds === null
+              ? {}
+              : { 'Retry-After': String(error.retryAfterSeconds) }),
+          },
+        }
+      );
+    }
   } catch (error) {
     return handleTRPCError(error);
   }

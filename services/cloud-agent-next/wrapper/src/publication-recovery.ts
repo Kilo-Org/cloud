@@ -3,10 +3,23 @@ import {
   assistantReportsNoActionableOutput,
 } from '../../src/shared/assistant-failure.js';
 import { GITHUB_REVIEW_TOOL_PERMISSION_KEY } from '../../src/shared/github-review-target.js';
+import {
+  CODE_REVIEW_PUBLICATION_ERROR_CODES,
+  type CodeReviewPublicationErrorCode,
+  type ControlPlaneReviewPublicationTarget,
+} from '../../src/shared/control-plane-protocol.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
 export const PUBLICATION_RECOVERY_PROMPT =
   'Reminder: the review summary has not been published yet. When your review is complete, publish it with the code_review_publish_review_summary tool, passing only the summary wording rather than using gh.';
+
+/**
+ * GitLab posts its summary directly with `glab`, so the reminder names no tool
+ * and carries no GitHub wording. The review keeps its completed analysis and
+ * only finishes the publication step.
+ */
+export const GITLAB_PUBLICATION_RECOVERY_PROMPT =
+  'The turn ended before the review finished and the summary was not published. Continue from the current repository state; do not repeat completed analysis or answer with a plan. Post the verified inline findings, then run the instructed summary command exactly once.';
 
 const NO_PROMPT_ERROR_CODES = new Set([
   'locked',
@@ -18,9 +31,53 @@ const NO_PROMPT_ERROR_CODES = new Set([
 
 export type PublicationRecoverySignal =
   | { kind: 'verified'; commentId: number }
+  | { kind: 'verified-gitlab' }
   | { kind: 'error'; code: string };
 
 export type PublicationRecoveryDecision = 'seal' | 'prompt';
+
+/** Whether a signal proves the summary reached the provider. */
+export function isVerifiedPublicationSignal(signal: PublicationRecoverySignal | null): boolean {
+  return signal?.kind === 'verified' || signal?.kind === 'verified-gitlab';
+}
+
+/**
+ * Whether the tool part is the GitHub summary publish call, in any status. The
+ * recovery classifier ignores a call with no usable result, but telemetry must
+ * still distinguish an observed call from a review that never called the tool.
+ */
+export function observesPublicationToolCall(tool: ActivityTool): boolean {
+  return tool.name === GITHUB_REVIEW_TOOL_PERMISSION_KEY;
+}
+
+/**
+ * The telemetry form of a publication signal. A tool error keeps its terminal
+ * code only when the publish tool defines it; any other error text collapses to
+ * `unverified`, so a reported result never carries raw provider text. A call the
+ * classifier ignored, or a review whose event feed was interrupted before any
+ * result was seen, is `unverified`; only a completely observed review with no
+ * call is `absent`.
+ */
+export function publicationSignalClass(
+  signal: PublicationRecoverySignal | null,
+  observedCall: boolean,
+  incompleteObservation: boolean
+):
+  | { signal: 'verified' }
+  | { signal: 'error'; code: CodeReviewPublicationErrorCode }
+  | { signal: 'absent' } {
+  if (signal === null)
+    return observedCall || incompleteObservation
+      ? { signal: 'error', code: 'unverified' }
+      : { signal: 'absent' };
+  if (signal.kind !== 'error') return { signal: 'verified' };
+  const code = CODE_REVIEW_PUBLICATION_ERROR_CODES.includes(
+    signal.code as CodeReviewPublicationErrorCode
+  )
+    ? (signal.code as CodeReviewPublicationErrorCode)
+    : 'unverified';
+  return { signal: 'error', code };
+}
 
 /**
  * One-shot recovery decision for a terminal batch that did not verify a
@@ -29,7 +86,8 @@ export type PublicationRecoveryDecision = 'seal' | 'prompt';
  * batch budget is unused. A turn that failed (an assistant error, including
  * the output limit, or a no-actionable-output notice) never prompts: the
  * review is already settled as failed, so recovery could only publish a
- * partial review next to a failed status.
+ * partial review next to a failed status. The decision is provider-neutral:
+ * GitHub and GitLab signals are both verified results.
  */
 export function decidePublicationRecovery(input: {
   configured: boolean;
@@ -39,7 +97,7 @@ export function decidePublicationRecovery(input: {
 }): PublicationRecoveryDecision {
   if (!input.configured) return 'seal';
   if (input.turnFailed) return 'seal';
-  if (input.signal?.kind === 'verified') return 'seal';
+  if (isVerifiedPublicationSignal(input.signal)) return 'seal';
   if (input.signal?.kind === 'error' && NO_PROMPT_ERROR_CODES.has(input.signal.code)) return 'seal';
   if (input.budgetUsed) return 'seal';
   return 'prompt';
@@ -77,6 +135,175 @@ export function classifyPublicationToolPart(tool: ActivityTool): PublicationReco
     return { kind: 'error', code: code && code.length > 0 ? code : 'unverified' };
   }
   return null;
+}
+
+/** The shell tools Kilo uses for a direct command, by native harness version. */
+const GITLAB_PUBLICATION_SHELL_TOOLS = new Set(['bash', 'shell']);
+
+/**
+ * Reads a positive GitLab publication signal: a completed shell tool whose own
+ * command is one direct canonical `glab api` call that creates a note on the
+ * trusted merge request, or updates one of that request's notes, exiting 0. The
+ * web layer owns the real verification (the note marker and the true author);
+ * this only decides whether the wrapper should spend its one recovery prompt.
+ * The signal is deliberately distinct from the GitHub one: GitLab posts
+ * directly, so no GitHub comment id exists to report.
+ */
+export function classifyGitLabPublicationToolPart(
+  tool: ActivityTool,
+  target: ControlPlaneReviewPublicationTarget
+): PublicationRecoverySignal | null {
+  if (tool.status !== 'completed') return null;
+  if (!GITLAB_PUBLICATION_SHELL_TOOLS.has(tool.name)) return null;
+  if (tool.exit !== 0 || tool.command === undefined) return null;
+  return matchesGitLabNotesCommand(tool.command, target) ? { kind: 'verified-gitlab' } : null;
+}
+
+type GitLabNotesEndpoint = {
+  method: 'POST' | 'PUT';
+  project: string;
+  mergeRequestIid: number;
+};
+
+/**
+ * A direct canonical summary post: one `glab api --method POST
+ * projects/<project>/merge_requests/<iid>/notes`, or `--method PUT` on
+ * `.../notes/<positive note id>`. The command may continue the line with a
+ * backslash and feed the JSON body from `--input <path>` or a `--input -`
+ * here-doc, as the GitLab prompt posts it. This is a deliberately restricted
+ * recognition, not a shell parser: the command must be the first word, no
+ * unquoted compound operator may survive the option tail, and any here-doc body
+ * is never read, so text in a payload that merely names the command cannot
+ * match. The endpoint must name exactly the trusted project and merge request.
+ */
+function matchesGitLabNotesCommand(
+  command: string,
+  target: ControlPlaneReviewPublicationTarget
+): boolean {
+  // A shell joins a backslash-newline continuation before it runs the command.
+  const lines = command
+    .replace(/\\\r?\n/g, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
+  const header = lines[0] ?? '';
+  const prefix = /^\s*glab\s+api\s+--method\s+(POST|PUT)\s+/.exec(header);
+  if (prefix === null) return false;
+  const endpoint = firstShellWord(header.slice(prefix[0].length));
+  if (endpoint === undefined) return false;
+  const request = parseGitLabNotesEndpoint(endpoint);
+  if (
+    request === null ||
+    request.method !== prefix[1] ||
+    request.project !== target.projectPath ||
+    request.mergeRequestIid !== target.mergeRequestIid
+  )
+    return false;
+  return isDirectGlabOptionTail(header, lines.slice(1));
+}
+
+/**
+ * True when the command header carries only options and, at most, one here-doc
+ * start, and the remaining lines are either blank or the closed here-doc body.
+ * Delimiter line, never body text, decides completeness, so a trailing or
+ * compound command after the close is rejected.
+ */
+function isDirectGlabOptionTail(header: string, bodyLines: string[]): boolean {
+  const heredoc = /\s<<-?\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>`$()]+))/.exec(header);
+  const withoutHeredoc =
+    heredoc === null
+      ? header
+      : `${header.slice(0, heredoc.index)} ${header.slice(heredoc.index + heredoc[0].length)}`;
+  const bare = stripQuotedSegments(withoutHeredoc);
+  if (/[\n;|&<>`$()\\?#]/.test(bare)) return false;
+  const delimiter = heredoc?.[1] ?? heredoc?.[2] ?? heredoc?.[3];
+  return heredocBodyIsComplete(bodyLines, delimiter);
+}
+
+function heredocBodyIsComplete(bodyLines: string[], delimiter: string | undefined): boolean {
+  if (delimiter === undefined) return bodyLines.every(line => line.trim() === '');
+  const closeIndex = bodyLines.findIndex(line => line.trim() === delimiter);
+  if (closeIndex < 0) return false;
+  return bodyLines.slice(closeIndex + 1).every(line => line.trim() === '');
+}
+
+/** Removes quoted segments, so only an unquoted shell operator can be tested. */
+function stripQuotedSegments(text: string): string {
+  let bare = '';
+  let index = 0;
+  while (index < text.length) {
+    const character = text.charAt(index);
+    if (character === '"' || character === "'") {
+      index += 1;
+      while (index < text.length) {
+        const inner = text.charAt(index);
+        if (inner === '\\' && character === '"' && index + 1 < text.length) {
+          index += 2;
+          continue;
+        }
+        index += 1;
+        if (inner === character) break;
+      }
+      bare += ' ';
+      continue;
+    }
+    bare += character;
+    index += 1;
+  }
+  return bare;
+}
+
+/** The first shell word, with one layer of single or double quotes removed. */
+function firstShellWord(text: string): string | undefined {
+  const body = text.replace(/^\s+/, '');
+  const quote = body[0] === '"' || body[0] === "'" ? body[0] : undefined;
+  if (quote === undefined) return /^\S+/.exec(body)?.[0];
+  const inner = body.slice(1);
+  let value = '';
+  for (let index = 0; index < inner.length; index += 1) {
+    const character = inner.charAt(index);
+    // A double-quoted shell word drops a backslash before one character.
+    if (character === '\\' && quote === '"' && inner[index + 1] !== undefined) {
+      value += inner[index + 1];
+      index += 1;
+      continue;
+    }
+    if (character === quote) return value;
+    value += character;
+  }
+  return undefined;
+}
+
+function parseGitLabNotesEndpoint(endpoint: string): GitLabNotesEndpoint | null {
+  const projectPrefix = 'projects/';
+  const marker = '/merge_requests/';
+  if (!endpoint.startsWith(projectPrefix)) return null;
+  const markerIndex = endpoint.indexOf(marker);
+  if (markerIndex <= projectPrefix.length) return null;
+  const project = endpoint.slice(projectPrefix.length, markerIndex);
+  const segments = endpoint.slice(markerIndex + marker.length).split('/');
+  const mergeRequestIid = positiveInteger(segments[0]);
+  if (mergeRequestIid === undefined) return null;
+  if (segments.length === 2 && segments[1] === 'notes')
+    return { method: 'POST', project: projectPathOf(project), mergeRequestIid };
+  if (
+    segments.length === 3 &&
+    segments[1] === 'notes' &&
+    positiveInteger(segments[2]) !== undefined
+  )
+    return { method: 'PUT', project: projectPathOf(project), mergeRequestIid };
+  return null;
+}
+
+/** A path segment as a positive integer, or undefined. */
+function positiveInteger(text: string | undefined): number | undefined {
+  if (text === undefined || !/^[0-9]+$/.test(text)) return undefined;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/** The project path with the percent-encoding a clone URL uses for separators. */
+function projectPathOf(project: string): string {
+  return project.replace(/%2f/gi, '/');
 }
 
 export { assistantReportsNoActionableOutput };

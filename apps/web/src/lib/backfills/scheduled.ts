@@ -11,24 +11,25 @@ import { backfillSafetyIdentifiersBatch } from '@/lib/backfills/safety-identifie
 
 type ScheduledBackfill = {
   name: string;
-  run: () => Promise<BackfillBatchResult>;
+  run: (deadlineAt: number) => Promise<BackfillBatchResult>;
 };
 
 // Email domains are filled before blacklisted domains are blocked.
 const scheduledBackfills: ScheduledBackfill[] = [
-  { name: 'normalized_email', run: backfillNormalizedEmailBatch },
-  { name: 'email_domain', run: backfillEmailDomainBatch },
+  { name: 'normalized_email', run: () => backfillNormalizedEmailBatch() },
+  { name: 'email_domain', run: () => backfillEmailDomainBatch() },
   {
     name: 'block_blacklisted_domains',
-    run: async () =>
+    run: async deadlineAt =>
       backfillBlockBlacklistedDomainsBatch({
+        deadlineAt,
         actorId: null,
         domains: await listBlacklistedDomains(),
       }),
   },
-  { name: 'blocked_at', run: backfillBlockedAtBatch },
-  { name: 'blocked_user_pepper', run: backfillBlockedUserPepperBatch },
-  { name: 'safety_identifiers', run: backfillSafetyIdentifiersBatch },
+  { name: 'blocked_at', run: () => backfillBlockedAtBatch() },
+  { name: 'blocked_user_pepper', run: () => backfillBlockedUserPepperBatch() },
+  { name: 'safety_identifiers', run: () => backfillSafetyIdentifiersBatch() },
 ];
 
 export type ScheduledBackfillOutcome = { name: string } & (
@@ -51,7 +52,7 @@ export async function runScheduledBackfills(params: {
       continue;
     }
     try {
-      outcomes.push({ name, status: 'completed', ...(await run()) });
+      outcomes.push({ name, status: 'completed', ...(await run(params.deadlineAt)) });
     } catch (error) {
       console.error('Scheduled backfill failed', {
         backfill: name,

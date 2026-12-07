@@ -4,8 +4,7 @@
   "type": "module",
   "scripts": {
     "deploy:prod": "wrangler deploy",
-    "deploy:dev": "wrangler deploy --env dev",
-    "dev": "wrangler dev --env dev",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/security-auto-analysis/src",
     "types": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts",
@@ -15,7 +14,9 @@
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/encryption": "workspace:*",
+    "@kilocode/github-egress-client": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/service-token-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",

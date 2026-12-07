@@ -1,12 +1,28 @@
 import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BrowserInheritedMembershipSchema,
+  type BrowserInheritedMembership,
+  hasInteractiveBrowserSignIn,
+  isPersonalRuntimeControlScope,
   SessionHandleSchema,
+  type TicketResponse,
+  UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
+  UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
   UTS_RESOURCE_ORIGINS,
+  UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
+  UtsTicketPurposeSchema,
+  UtsTicketResourceSchema,
+  parsePreviewTicketResource,
+  resourceOriginOf,
+  ticketMappingOfScope,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
@@ -16,7 +32,7 @@ import { signMinted } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import { clientScopeRefusal } from '../scopes/policy';
-import { sha256 } from '../token/credentials';
+import { randomCredential, sha256 } from '../token/credentials';
 import { type JtiUse, authenticateWebClient } from './client-auth';
 import { type WebClientDeps, WEB_MINT_CLIENT } from './deps';
 import { handleRetryAfter } from './limits';
@@ -38,13 +54,14 @@ import type { HandleInput } from './store';
  * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
  * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
  * that vouches for its list took the entries, else 503 with `Retry-After`; a repeat returns the
- * entries still in the feed, so the retry publishes them. `token` binds its token to the `org` it
- * names only when the minting statement finds the subject an active member there (design 5.8).
+ * entries still in the feed, so the retry publishes them. An org-bound `token` needs a live
+ * direct membership or an effective membership vouched for by the authenticated BFF.
  */
 
 const BROWSER_SESSION_PATHS = [
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
+  UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_DEVICE_REVOKE_PATH,
@@ -71,6 +88,31 @@ async function afterPublish(
 const SidSchema = z.uuid();
 const OrgSchema = z.uuid();
 
+/** The one `org` parameter, or null; `repeated` and a malformed value are refused. */
+function orgOf(params: Params): { ok: true; orgId: string | null } | { ok: false } {
+  const param = params.one('org');
+  if (param.status === 'absent') return { ok: true, orgId: null };
+  if (param.status === 'repeated') return { ok: false };
+  const parsed = OrgSchema.safeParse(param.value);
+  return parsed.success ? { ok: true, orgId: parsed.data } : { ok: false };
+}
+
+const InheritedMembershipSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid inherited membership' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserInheritedMembershipSchema);
+const inheritedMembershipScopes = new Set<string>([
+  ...BFF_ORG_RESOURCE_SCOPES,
+  ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+]);
+
 /** The answer to a statement that refused the call. */
 function refusal(
   outcome: 'assertion_replay' | 'invalid_session' | 'org_denied' | 'step_up_required'
@@ -91,12 +133,16 @@ async function mintSessionToken(
   if (scopeParam.status !== 'present' || resourceParam.status !== 'present') {
     return oauthError('invalid_request', 400, 'scope and resource are required once');
   }
-  const orgParam = params.one('org');
-  const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
-  if (orgParam.status === 'repeated' || (org !== null && !org.success)) {
-    return oauthError('invalid_request', 400, 'org must be one organization id');
+  const deadlineParam = params.one(UTS_BROWSER_SESSION_DEADLINE_PARAM);
+  if (
+    deadlineParam.status === 'repeated' ||
+    (deadlineParam.status === 'present' && deadlineParam.value !== 'true')
+  ) {
+    return oauthError('invalid_request', 400, 'include_session_deadline must be true once');
   }
-  const orgId = org?.data ?? null;
+  const org = orgOf(params);
+  if (!org.ok) return oauthError('invalid_request', 400, 'org must be one organization id');
+  const orgId = org.orgId;
   const scope = UtsScopeSchema.safeParse(scopeParam.value);
   const client = WEB_MINT_CLIENT;
   const entry = scope.success ? deps.scopes(scope.data) : null;
@@ -111,6 +157,21 @@ async function mintSessionToken(
   if (entry.requiresOrgClaim && orgId === null) {
     return oauthError('invalid_scope', 400, 'this scope needs an organization');
   }
+  // An account-only scope acts for the account alone; an org-bound token would be unusable.
+  if (entry.accountOnly === true && orgId !== null) {
+    return oauthError('invalid_scope', 400, 'this scope is account-only');
+  }
+  const control = isPersonalRuntimeControlScope(scope.data);
+  const cloudSession = params.one('cloud_session');
+  if (
+    control
+      ? cloudSession.status !== 'present' ||
+        cloudSession.value.length === 0 ||
+        cloudSession.value.length > 255
+      : cloudSession.status !== 'absent'
+  ) {
+    return oauthError('invalid_request', 400, 'cloud_session must name the control target');
+  }
   const origins = UTS_RESOURCE_ORIGINS[deps.config.environment];
   if (
     !Object.hasOwn(origins, resourceParam.value) ||
@@ -118,23 +179,138 @@ async function mintSessionToken(
   ) {
     return oauthError('invalid_target', 400, "resource must be the scope's service origin");
   }
+  let inheritedMembership: BrowserInheritedMembership | undefined;
+  const membershipParam = params.one(UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM);
+  if (membershipParam.status !== 'absent') {
+    const parsed =
+      membershipParam.status === 'present'
+        ? InheritedMembershipSchema.safeParse(membershipParam.value)
+        : null;
+    if (!parsed?.success || orgId === null || !inheritedMembershipScopes.has(scope.data)) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'inherited membership needs an organization resource scope'
+      );
+    }
+    inheritedMembership = parsed.data;
+  }
   const result = await deps.sessions(sessions =>
-    sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
+    sessions.mint({
+      ...input,
+      scope: scope.data,
+      stepUp: entry.stepUp,
+      orgId,
+      ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
-  const signed = await signMinted(deps, client, result.sessionId, result);
+  if (control && !hasInteractiveBrowserSignIn(result.amr)) {
+    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+  }
+  const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
+  const signed = await signMinted(deps, client, result.sessionId, result, {
+    now: deps.now,
+    issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
+    deadlineSeconds,
+    ended: invalidSession,
+    ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
+  });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;
   return jsonResponse(
     {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: claims.exp - claims.iat,
+      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
+      ...(deadlineParam.status === 'present' ? { session_deadline: deadlineSeconds } : {}),
       scope: claims.scope,
     },
     200,
     { Pragma: 'no-cache' }
   );
+}
+
+/**
+ * A one-time ticket from the live browser session (contract C3). `UTS_TICKET_SCOPE_MAPPING` alone
+ * admits the scope and picks the purpose and audience; the scope registry is not consulted, so no
+ * bearer scope mints a ticket and no ticket scope mints a bearer. The resource must be that
+ * audience and the scope's service must run in this environment. The organization, SSO and role
+ * checks are the statement's. The ticket names the session, so ending it fails the redemption.
+ */
+async function mintSessionTicket(
+  params: Params,
+  deps: WebClientDeps,
+  input: HandleInput
+): Promise<Response> {
+  const scopeParam = params.one('scope');
+  const resourceParam = params.one('resource');
+  const purposeParam = params.one('purpose');
+  if (
+    scopeParam.status !== 'present' ||
+    resourceParam.status !== 'present' ||
+    purposeParam.status !== 'present'
+  ) {
+    return oauthError('invalid_request', 400, 'scope, resource and purpose are required once');
+  }
+  const mapping = UtsScopeSchema.safeParse(scopeParam.value).success
+    ? ticketMappingOfScope(scopeParam.value)
+    : null;
+  if (mapping === null) return oauthError('invalid_scope', 400, 'the scope mints no ticket');
+  const purpose = UtsTicketPurposeSchema.safeParse(purposeParam.value);
+  if (!purpose.success || purpose.data !== mapping.purpose) {
+    return oauthError('invalid_request', 400, "purpose is not the scope's ticket purpose");
+  }
+  if (resourceParam.value !== mapping.audience) {
+    return oauthError('invalid_target', 400, "resource is not the scope's ticket audience");
+  }
+  if (resourceOriginOf(deps.config.environment, mapping.service) === null) {
+    return oauthError('invalid_target', 400, "the scope's service is not in this environment");
+  }
+  const org = orgOf(params);
+  if (!org.ok) return oauthError('invalid_request', 400, 'org must be one organization id');
+  const resourceIdParam = params.one('resource_id');
+  if (resourceIdParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'resource_id repeats');
+  }
+  const resource =
+    resourceIdParam.status === 'present'
+      ? UtsTicketResourceSchema.safeParse(resourceIdParam.value)
+      : null;
+  if (resource !== null && !resource.success) {
+    return oauthError('invalid_request', 400, 'resource_id is malformed');
+  }
+  if (
+    mapping.purpose === 'preview' &&
+    (!resource?.success || parsePreviewTicketResource(resource.data) === null)
+  ) {
+    return oauthError('invalid_request', 400, 'the preview target and port are required');
+  }
+  const ticket = randomCredential();
+  const ticketHash = await sha256(ticket);
+  const result = await deps.sessions(sessions =>
+    sessions.issueTicket({
+      ...input,
+      ticketHash,
+      purpose: mapping.purpose,
+      audience: mapping.audience,
+      resource: resource?.data ?? null,
+      scope: scopeParam.value,
+      orgId: org.orgId,
+    })
+  );
+  if (result.outcome !== 'issued') return refusal(result.outcome);
+  // The stored expiry may be shorter than 60 seconds when the session ends sooner.
+  const expiresIn = Math.floor((result.expiresAt.getTime() - deps.now()) / 1000);
+  // No full second remains: the stored ticket is unusable, and a retry mints a fresh one.
+  if (expiresIn < 1) return temporarilyUnavailable();
+  const body: TicketResponse = {
+    ticket,
+    expires_in: Math.min(UTS_TICKET_LIFETIME_SECONDS, expiresIn),
+    purpose: mapping.purpose,
+    audience: mapping.audience,
+  };
+  return jsonResponse(body, 200, { Pragma: 'no-cache' });
 }
 
 async function serve(
@@ -152,6 +328,8 @@ async function serve(
     }
     case UTS_BROWSER_SESSION_TOKEN_PATH:
       return await mintSessionToken(params, deps, input);
+    case UTS_BROWSER_SESSION_TICKET_PATH:
+      return await mintSessionTicket(params, deps, input);
     case UTS_BROWSER_SESSION_END_PATH: {
       const result = await deps.sessions(sessions => sessions.end(input));
       if (result.outcome !== 'ended' && result.outcome !== 'already_ended') {

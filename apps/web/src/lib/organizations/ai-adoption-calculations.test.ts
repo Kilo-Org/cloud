@@ -7,6 +7,7 @@ import {
   calculateCoverageScore,
   calculateUserScore,
   calculateWeeklyTrends,
+  generateDailyTimeseries,
   AI_ADOPTION_THRESHOLDS,
   type UserMetrics,
   type DailyActivityData,
@@ -495,6 +496,28 @@ describe('AI Adoption Calculations', () => {
       expect(trends?.frequency.trend).toBe('neutral'); // < 1% change
     });
 
+    it('compares the first and last days with activity, skipping days without any', () => {
+      const gap = { frequency: null, depth: null, coverage: null };
+      const data = [
+        gap,
+        { frequency: 10, depth: 10, coverage: 5 },
+        gap,
+        { frequency: 20, depth: 20, coverage: 10 },
+        gap,
+      ];
+
+      const trends = calculateWeeklyTrends(data);
+      expect(trends?.total.change).toBe(100);
+      expect(trends?.total.trend).toBe('up');
+    });
+
+    it('returns null when fewer than two days have activity', () => {
+      const gap = { frequency: null, depth: null, coverage: null };
+      expect(
+        calculateWeeklyTrends([gap, { frequency: 10, depth: 10, coverage: 5 }, gap])
+      ).toBeNull();
+    });
+
     it('should handle zero to non-zero transition', () => {
       const data = [
         { frequency: 0, depth: 0, coverage: 0 },
@@ -505,6 +528,59 @@ describe('AI Adoption Calculations', () => {
       expect(trends).not.toBeNull();
       expect(trends?.frequency.change).toBe(100); // 0 -> 10 is treated as 100%
       expect(trends?.frequency.trend).toBe('up');
+    });
+  });
+
+  describe('generateDailyTimeseries', () => {
+    const members: MemberInfo[] = [{ userId: 'user1', email: 'user1@example.com' }];
+    const activityData: DailyActivityData = {
+      agentInteractions: new Map([
+        ['2026-12-01', new Map([['user1', 10]])],
+        ['2026-12-03', new Map([['user1', 10]])],
+      ]),
+      cloudAgentSessions: new Map(),
+      codeReviews: new Map(),
+    };
+
+    it('does not add the day an end at midnight excludes', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-12-03T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.map(point => point.datetime)).toEqual(['2026-12-03T00:00:00.000Z']);
+      expect(timeseries[0].frequency).toBeGreaterThan(0);
+    });
+
+    it('keeps the last day when the range ends on an hour inside it', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-11-26T10:00:00.000Z',
+        '2026-12-03T10:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.at(-1)?.datetime).toBe('2026-12-03T10:00:00.000Z');
+      expect(timeseries.at(-1)?.frequency).toBeGreaterThan(0);
+    });
+
+    it('gives a day without member activity null scores instead of zeros', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.map(point => point.frequency === null)).toEqual([false, true, false]);
+      expect(timeseries[1]).toEqual({
+        datetime: '2026-12-02T00:00:00.000Z',
+        frequency: null,
+        depth: null,
+        coverage: null,
+      });
     });
   });
 });

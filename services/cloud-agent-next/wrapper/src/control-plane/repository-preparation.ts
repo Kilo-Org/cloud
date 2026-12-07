@@ -113,6 +113,12 @@ export type RepositoryPreparationDeps = {
   mkdir: (directory: string) => Promise<void>;
   hasGit: (directory: string) => Promise<boolean>;
   log: (message: string) => void;
+  /**
+   * The subtype a timed-out `headCommit` reports. The session preparation
+   * selects it from the launch gate; the environment builder omits it and keeps
+   * the legacy `workspace_setup_unknown`.
+   */
+  headCommitTimeoutSubtype?: WorkspaceFailureSubtype;
 };
 
 export type CloneInput = {
@@ -175,6 +181,7 @@ export function createRepositoryPreparation(
   deps: RepositoryPreparationDeps
 ): RepositoryPreparation {
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
+  const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
 
   /** Runs a git command that talks to the remote; a network failure retries with backoff. */
   async function runNetworkGit(
@@ -404,7 +411,7 @@ export function createRepositoryPreparation(
     if (isTimeoutTermination(result)) {
       throw new WrapperBootstrapError({
         code: 'WORKSPACE_SETUP_FAILED',
-        subtype: 'workspace_setup_unknown',
+        subtype: headCommitTimeoutSubtype,
         message: 'Reading the repository commit timed out',
         retryable: true,
       });

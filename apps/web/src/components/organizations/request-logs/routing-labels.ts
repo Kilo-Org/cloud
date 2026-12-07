@@ -81,6 +81,8 @@ const REJECTED_RESULT_LABELS: Record<string, string> = {
   'claude-billing-unavailable': 'Rejected: Claude organization billing is unavailable',
   'claude-billing-reconnect': 'Rejected: the Claude organization must be linked again',
   'custom-llm-unavailable': 'Rejected: the promotional model is unavailable',
+  'custom-llm-credential-unreadable':
+    'Rejected: the promotional model credentials could not be decrypted',
   'byok-private-provider-unavailable': 'Rejected: the private provider is unavailable',
   'direct-byok-catalog-only':
     'Rejected: the key or private provider only serves Kilo catalog model IDs',
@@ -96,6 +98,7 @@ const PROMOTIONAL_MODEL_REJECTION_LABELS: Record<string, string> = {
   'country-denied': 'This promotional model is not available in the country the request came from.',
   'not-eligible': 'This promotional model is not available to this user.',
   'invalid-credentials': 'This promotional model is temporarily unavailable.',
+  'unreadable-credential': "This promotional model's credentials could not be decrypted.",
 };
 
 function lookup(labels: Record<string, string>, value: string): string {
@@ -276,7 +279,9 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
-      return 'No ChatGPT connection is available.';
+      return step.reason === 'disabled'
+        ? 'The ChatGPT connection is turned off or must be reconnected.'
+        : 'No ChatGPT connection is available.';
   }
 }
 

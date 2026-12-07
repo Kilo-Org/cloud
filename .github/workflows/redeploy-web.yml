@@ -39,38 +39,26 @@ jobs:
 
   stage-app:
     needs: [verify-main, vercel-cli]
-    if: github.repository == 'Kilo-Org/cloud'
-    # Ceiling for the called workflow: its stage job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secret otherwise.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: production
       vercel_project: app
-      vercel_project_id_var: VERCEL_PROJECT_ID_APP
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_APP || '' }}
 
   promote-app:
     needs: [stage-app, vercel-cli]
-    if: github.repository == 'Kilo-Org/cloud'
-    # Ceiling for the called workflow: its promote job reads the STS bundle when
-    # the family variable selects it, and keeps the legacy secrets otherwise.
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
-    secrets:
-      AXIOM_ANNOTATION_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.AXIOM_ANNOTATION_TOKEN || '' }}
-      VERCEL_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN || '' }}

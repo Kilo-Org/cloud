@@ -1,20 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  readSecurityAutoAnalysisInternalApiSecret,
   readSecurityAutoAnalysisSecret,
   secretsSource,
   type SecurityAutoAnalysisSecretName,
   type SecurityAutoAnalysisSecretsEnv,
 } from './secrets';
 
-const NAMES: SecurityAutoAnalysisSecretName[] = [
-  'INTERNAL_API_SECRET',
-  'CALLBACK_TOKEN_SECRET',
-  'NEXTAUTH_SECRET',
-];
+const NAMES: SecurityAutoAnalysisSecretName[] = ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'];
 /** The binding each bundle name reads in development, repeated so a loop can place it in the env. */
 const BINDING: Record<SecurityAutoAnalysisSecretName, string> = {
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
 };
@@ -36,7 +32,7 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
 }
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
-function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' })) {
+function stsBinding(bundle = okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' })) {
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
   return { binding: { getBundle } satisfies BundleBinding, getBundle };
 }
@@ -92,22 +88,22 @@ describe('readSecurityAutoAnalysisSecret', () => {
   it('reads a plain Worker secret in development, which arrives as a string', async () => {
     expect(
       await readSecurityAutoAnalysisSecret(
-        { ENVIRONMENT: 'development', INTERNAL_API_SECRET: 'plain-value' },
-        'INTERNAL_API_SECRET'
+        { ENVIRONMENT: 'development', NEXTAUTH_SECRET: 'plain-value' },
+        'NEXTAUTH_SECRET'
       )
     ).toBe('plain-value');
   });
 
   it('refuses a name the production bundle does not serve without reading the binding', async () => {
     const store = storeSecret('legacy-value');
-    const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
+    const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
     const env = {
-      ...legacyEnv('INTERNAL_API_SECRET', store.secret),
+      ...legacyEnv('NEXTAUTH_SECRET', store.secret),
       STS: sts.binding,
       ENVIRONMENT: 'production',
     };
 
-    await expect(readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
+    await expect(readSecurityAutoAnalysisSecret(env, 'NEXTAUTH_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
     );
     expect(store.get).not.toHaveBeenCalled();
@@ -116,23 +112,23 @@ describe('readSecurityAutoAnalysisSecret', () => {
   it('refuses every read without the STS binding or in an unrecognised environment', async () => {
     const store = storeSecret('legacy-value');
     const production = {
-      ...legacyEnv('INTERNAL_API_SECRET', store.secret),
+      ...legacyEnv('CALLBACK_TOKEN_SECRET', store.secret),
       ENVIRONMENT: 'production',
     };
 
-    await expect(readSecurityAutoAnalysisSecret(production, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /requires the STS service binding/
-    );
+    await expect(
+      readSecurityAutoAnalysisSecret(production, 'CALLBACK_TOKEN_SECRET')
+    ).rejects.toThrow(/requires the STS service binding/);
     await expect(
       readSecurityAutoAnalysisSecret(
-        { ...legacyEnv('INTERNAL_API_SECRET', store.secret), ENVIRONMENT: 'staging' },
-        'INTERNAL_API_SECRET'
+        { ...legacyEnv('CALLBACK_TOKEN_SECRET', store.secret), ENVIRONMENT: 'staging' },
+        'CALLBACK_TOKEN_SECRET'
       )
     ).rejects.toThrow(/ENVIRONMENT/);
     await expect(
       readSecurityAutoAnalysisSecret(
-        { ...legacyEnv('INTERNAL_API_SECRET', store.secret), ENVIRONMENT: undefined },
-        'INTERNAL_API_SECRET'
+        { ...legacyEnv('CALLBACK_TOKEN_SECRET', store.secret), ENVIRONMENT: undefined },
+        'CALLBACK_TOKEN_SECRET'
       )
     ).rejects.toThrow(/ENVIRONMENT/);
     expect(store.get).not.toHaveBeenCalled();
@@ -140,20 +136,51 @@ describe('readSecurityAutoAnalysisSecret', () => {
 
   it('fails closed when the development binding is absent', async () => {
     await expect(
-      readSecurityAutoAnalysisSecret({ ENVIRONMENT: 'development' }, 'INTERNAL_API_SECRET')
-    ).rejects.toThrow(/INTERNAL_API_SECRET is not configured/);
+      readSecurityAutoAnalysisSecret({ ENVIRONMENT: 'development' }, 'CALLBACK_TOKEN_SECRET')
+    ).rejects.toThrow(/CALLBACK_TOKEN_SECRET is not configured/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
-    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+    const sts = stsBinding(okBundle({ CALLBACK_TOKEN_SECRET: 'bundle-callback' }));
     const env = { STS: sts.binding, ENVIRONMENT: 'production' };
 
-    expect(await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET')).toBe(
-      'bundle-internal'
+    expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
+      'bundle-callback'
     );
-    expect(await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET')).toBe(
-      'bundle-internal'
+    expect(await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
+      'bundle-callback'
     );
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('readSecurityAutoAnalysisInternalApiSecret', () => {
+  it('reads the development binding, plain or wrapped', async () => {
+    expect(
+      await readSecurityAutoAnalysisInternalApiSecret({
+        ENVIRONMENT: 'development',
+        INTERNAL_API_SECRET: 'plain',
+      })
+    ).toBe('plain');
+    expect(
+      await readSecurityAutoAnalysisInternalApiSecret({
+        ENVIRONMENT: 'development',
+        INTERNAL_API_SECRET: { get: async () => 'stored' },
+      })
+    ).toBe('stored');
+  });
+
+  it('refuses production and unknown environments without an STS read', async () => {
+    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+    for (const environment of ['production', 'staging', undefined]) {
+      await expect(
+        readSecurityAutoAnalysisInternalApiSecret({
+          ENVIRONMENT: environment,
+          STS: sts.binding,
+          INTERNAL_API_SECRET: 'plain',
+        })
+      ).rejects.toThrow(/development Secrets Store profile/);
+    }
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });

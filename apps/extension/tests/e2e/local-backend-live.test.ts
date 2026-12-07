@@ -3,7 +3,13 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page, Request } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod';
-import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import {
+  openSettings,
+  confirmLocalUtsApp,
+  establishLocalUtsSession,
+  launchExtensionContext,
+  startFixtureServer,
+} from './extension-context-fixture';
 import { expectSelectedModelId, selectModelById } from './model-picker-e2e-helpers';
 
 const localBackendUrl = process.env['LOCAL_BACKEND_ORIGIN'] ?? 'http://localhost:3000';
@@ -176,7 +182,11 @@ const recordChatRequestOutcomes = (
   });
 };
 
-const signInWithLocalDeviceAuth = async ({
+/**
+ * Sign in through the local UTS. The development hand-off approves the authorization the panel
+ * opened, so the panel returns to a mounted agent surface with no code to type.
+ */
+const signInToUts = async ({
   context,
   extensionId,
   sidePanel,
@@ -185,65 +195,19 @@ const signInWithLocalDeviceAuth = async ({
   extensionId: string;
   sidePanel: Page;
 }): Promise<void> => {
+  await establishLocalUtsSession(context, localBackendUrl);
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  const codeLocator = sidePanel.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/u).first();
-  let codeText: string | null = null;
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await sidePanel.getByRole('button', { name: 'Sign in' }).click();
-
-    const didShowCode = await codeLocator
-      .waitFor({ state: 'visible', timeout: 20_000 })
-      .then(() => true)
-      .catch(() => false);
-
-    if (didShowCode) {
-      codeText = await codeLocator.textContent();
-      break;
-    }
-
-    await expect(sidePanel.getByRole('alert')).toBeVisible();
-  }
-
-  const code = codeText?.trim();
-
-  if (code === undefined || code === '') {
-    throw new Error('Device auth code was not visible.');
-  }
-
-  const authPage = await context.newPage();
-  const callbackPath = `/device-auth?code=${encodeURIComponent(code)}&app=1`;
-  // Shared stack may run with APP_URL_OVERRIDE at a LAN IP.
-  // Cookies set off-origin make the post-login redirect silently drop authentication.
-  let authOrigin = localBackendUrl;
-
-  try {
-    const probe = await context.request.get(`${localBackendUrl}/users/after-sign-in`, {
-      maxRedirects: 0,
-    });
-    const { location } = probe.headers();
-
-    if (
-      probe.status() >= 300 &&
-      probe.status() < 400 &&
-      location !== undefined &&
-      location !== ''
-    ) {
-      authOrigin = new URL(location).origin;
-    }
-  } catch {
-    // Fall back to localBackendUrl on non-redirect, missing/invalid location, or request error.
-  }
-
-  await authPage.goto(
-    `${authOrigin}/users/sign_in?fakeUser=${encodeURIComponent(localUserEmail)}&callbackPath=${encodeURIComponent(callbackPath)}`
-  );
-  // The post-login redirect can swallow the Authorize click; retry until the panel logs in.
   await expect(async () => {
-    await authPage.getByRole('button', { name: 'Authorize' }).click({ timeout: 10_000 });
+    const results = await Promise.allSettled([
+      confirmLocalUtsApp(context),
+      sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 }),
+    ]);
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure !== undefined && failure.status === 'rejected') {
+      throw failure.reason instanceof Error ? failure.reason : new Error(String(failure.reason));
+    }
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 90_000 });
-  await authPage.close();
 };
 
 const selectFrontierModel = async (sidePanel: Page): Promise<void> => {
@@ -355,11 +319,49 @@ const getExtensionStorage = (page: Page, keys: string[]): Promise<Record<string,
     return storage.get(storageKeys);
   }, keys);
 
-const getStoredConversationSnapshot = async (page: Page): Promise<string> => {
-  const storage = await getExtensionStorage(page, ['kiloAgentConversations']);
+/* The signed-in subject comes from the live issuer, so read every scoped conversation key. */
+const getStoredConversationSnapshot = (page: Page): Promise<string> =>
+  page.evaluate(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const chromeApi = (
+          globalThis as typeof globalThis & {
+            chrome?: {
+              runtime?: { lastError?: { message?: string } };
+              storage?: {
+                local?: {
+                  get: (
+                    keys: string[] | null,
+                    callback: (items: Record<string, unknown>) => void
+                  ) => void;
+                };
+              };
+            };
+          }
+        ).chrome;
+        const runtime = chromeApi?.runtime;
+        const storage = chromeApi?.storage?.local;
 
-  return JSON.stringify(storage['kiloAgentConversations'] ?? null);
-};
+        if (runtime === undefined || storage === undefined) {
+          reject(new Error('Extension storage is unavailable.'));
+          return;
+        }
+
+        storage.get(null, items => {
+          const message = runtime.lastError?.message;
+          if (message !== undefined && message !== '') {
+            reject(new Error(message));
+            return;
+          }
+          const conversations = Object.entries(items).filter(
+            ([key]) => key === 'kiloAgentConversations' || key.startsWith('kiloAgentConversations:')
+          );
+          resolve(
+            JSON.stringify(conversations.length === 0 ? null : Object.fromEntries(conversations))
+          );
+        });
+      })
+  );
 
 const waitForStoredConversationSnapshot = async (
   page: Page,
@@ -384,7 +386,7 @@ test('live local backend keeps frontier conversations stable across modes, reloa
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live backend E2E target');
     await selectFrontierModel(sidePanel);
 
@@ -435,21 +437,20 @@ test('live local backend keeps frontier conversations stable across modes, reloa
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 30_000 });
     await expectSelectedModelId(sidePanel, frontierModel);
     await expect(sidePanel.getByLabel(/Danger mode/u)).toBeVisible();
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAuth', 'kiloAgentConversations'])
-    ).resolves.toHaveProperty('kiloAuth');
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toHaveProperty(
+      'kiloAccountOwner'
+    );
 
     await sidePanel.screenshot({
       fullPage: true,
       path: testInfo.outputPath('local-backend-live-before-logout.png'),
     });
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await expect(sidePanel.getByText(localUserEmail)).toBeVisible();
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAuth', 'kiloAgentConversations'])
-    ).resolves.toStrictEqual({});
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toStrictEqual({});
+    expect(await getStoredConversationSnapshot(sidePanel)).toBe('null');
 
     expect(requests.some(request => request.model === frontierModel)).toBe(true);
     expect(requests.some(request => request.toolNames.includes('kilo_browser_evaluate'))).toBe(
@@ -481,7 +482,7 @@ test('live local backend snapshots the selected target tab per send', async () =
     await firstTarget.bringToFront();
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live target alpha');
     await selectFrontierModel(sidePanel);
     await sidePanel.getByLabel('Target tab').selectOption({ label: 'Kilo live target alpha' });
@@ -541,7 +542,7 @@ test('live local backend runs parallel frontier conversations without switching 
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live parallel target');
     await selectFrontierModel(sidePanel);
 
@@ -628,7 +629,7 @@ test('live local backend aborts an active frontier request on logout', async () 
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live logout abort target');
     await selectFrontierModel(sidePanel);
 
@@ -637,7 +638,7 @@ test('live local backend aborts an active frontier request on logout', async () 
       .fill('LOCAL_LOGOUT_ABORT: write a very long answer with at least 1500 words.');
     await sidePanel.getByLabel('Message agent').press('Enter');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await expect(sidePanel.getByText(localUserEmail)).toBeVisible();
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
@@ -645,9 +646,7 @@ test('live local backend aborts an active frontier request on logout', async () 
     await expect.poll(() => outcomes.length, { timeout: 30_000 }).toBeGreaterThan(0);
     expect(outcomes.some(outcome => outcome.status === 'failed')).toBe(true);
     expect(outcomes.some(outcome => outcome.status === 'finished')).toBe(false);
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAuth', 'kiloAgentConversations'])
-    ).resolves.toStrictEqual({});
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toStrictEqual({});
   } finally {
     await context.close();
     await fixture.close();
@@ -669,7 +668,7 @@ test('live local backend can stop a frontier response and continue chatting', as
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live manual stop target');
     await selectFrontierModel(sidePanel);
 
@@ -719,7 +718,7 @@ test('live local backend recovers after side panel reload during an active reque
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText(
       'Kilo live reload recovery target'
     );
@@ -741,9 +740,9 @@ test('live local backend recovers after side panel reload during an active reque
     ).toBeVisible();
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeVisible();
     await expectSelectedModelId(sidePanel, frontierModel);
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAuth', 'kiloAgentConversations'])
-    ).resolves.toHaveProperty('kiloAuth');
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toHaveProperty(
+      'kiloAccountOwner'
+    );
 
     await expect.poll(() => outcomes.length, { timeout: 30_000 }).toBeGreaterThan(0);
     expect(outcomes.some(outcome => outcome.status === 'failed')).toBe(true);
@@ -780,7 +779,7 @@ test('live local backend keeps real tool rows from overlapping', async () => {
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live tool spacing target');
     await selectFrontierModel(sidePanel);
     await startConversationGapSampler(sidePanel);
@@ -816,7 +815,7 @@ test('live local backend preserves and deletes frontier conversations through hi
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live history target');
     await selectFrontierModel(sidePanel);
 
@@ -870,9 +869,7 @@ test('live local backend preserves and deletes frontier conversations through hi
         snapshot.includes('LOCAL_HISTORY_REOPEN') && !snapshot.includes('LOCAL_HISTORY_DELETE')
     );
 
-    const storageSnapshot = JSON.stringify(
-      await getExtensionStorage(sidePanel, ['kiloAgentConversations'])
-    );
+    const storageSnapshot = await getStoredConversationSnapshot(sidePanel);
 
     expect(storageSnapshot).toContain('LOCAL_HISTORY_REOPEN');
     expect(storageSnapshot).not.toContain('LOCAL_HISTORY_DELETE');
@@ -895,7 +892,7 @@ test('live local backend dangerous mode eval can update the selected page', asyn
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live eval target');
     await selectFrontierModel(sidePanel);
     await sidePanel.getByLabel('Target tab').selectOption({ label: 'Kilo live eval target' });
@@ -946,7 +943,7 @@ test('live local backend manual Compact now compacts a frontier conversation', a
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo live compaction target');
     await selectFrontierModel(sidePanel);
 
@@ -1052,7 +1049,7 @@ test('live local backend personal favorites round-trip for frontier', async () =
   let wasFavoriteBefore: 'unknown' | boolean = 'unknown';
 
   try {
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Model')).toBeEnabled({ timeout: 30_000 });
 
     await sidePanel.getByLabel('Model').click();

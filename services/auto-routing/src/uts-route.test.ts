@@ -23,7 +23,7 @@ function bindings(overrides: Record<string, unknown> = {}): Env & AutoRoutingUts
   return overrides as unknown as Env & AutoRoutingUtsEnv;
 }
 
-const STS_ENV = { INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
+const STS_ENV = { STS_ENVIRONMENT: 'production' };
 const ServedSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });
 
 describe('the custom-router UTS contracts', () => {
@@ -75,7 +75,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const fixture = await createUtsFixture();
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       }),
@@ -99,7 +98,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
@@ -126,7 +124,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
@@ -141,21 +138,11 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
       malformed
     );
     expect(response).toBe(malformed);
-  });
-
-  it('answers nothing under an unknown accepting mode', async () => {
-    const sts = protectedResourceMetadata(bindings(STS_ENV));
-    const response = await autoRoutingProtectedResourceMetadata(
-      bindings({ ...STS_ENV, USER_BEARER_ACCEPT: 'legacy-and-sts' }),
-      sts
-    );
-    expect(response).toBe(sts);
   });
 });

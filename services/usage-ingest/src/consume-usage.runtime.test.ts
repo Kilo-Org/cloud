@@ -6,18 +6,17 @@ import { STS_STAND_IN_TOKEN, stsStandIn, stsStandInToken } from './sts-stand-in.
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage } from './usage.test-fixture';
 
-// The committed `USAGE_WRITER_AUTH`: production (no entry) is unset, so legacy sends the secret;
-// staging is `sts`, so it sends only the token its STS binding issued, which the stand-in issued
-// for exactly audience `web` and scope `web:usage.record`.
+const stsCredential = {
+  secret: undefined,
+  authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
+};
+
 it.each([
-  [undefined, { secret: 'local-writer', authorization: undefined }],
-  [
-    'staging',
-    { secret: undefined, authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}` },
-  ],
+  { mode: 'production', env: undefined },
+  { mode: 'staging', env: 'staging' },
 ])(
-  'processes the configured %s entry through Queues and the real HTTP writer client',
-  async (env, credential) => {
+  'processes $mode through Queues and the real HTTP writer client',
+  async ({ env }) => {
     const calls: {
       path: string | undefined;
       body: unknown;
@@ -67,11 +66,10 @@ it.each([
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-              USAGE_INGEST_PUBLISH_AUTH: 'legacy',
+              STS_ENVIRONMENT: 'staging',
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
-              USAGE_WRITER_SECRET: 'local-writer',
               USAGE_WRITER_PROTECTION_BYPASS: 'local-bypass',
             },
           },
@@ -116,7 +114,7 @@ it.each([
         Array.from({ length: 2 }, () => ({
           path: '/api/internal/usage/record',
           body: toUsageRecordWireBody(event),
-          ...credential,
+          ...stsCredential,
           bypass: 'local-bypass',
           source: 'queue',
         }))
@@ -140,7 +138,6 @@ it.each([
       expect(processingLogs()[0].writer_duration_ms).toBeGreaterThanOrEqual(100);
       for (const sensitive of [
         'local-publisher',
-        'local-writer',
         'local-bypass',
         STS_STAND_IN_TOKEN,
         usage.metadata.http_user_agent,

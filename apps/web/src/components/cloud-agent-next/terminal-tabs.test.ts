@@ -17,6 +17,7 @@ import type { WorkspaceArtifactsView } from './WorkspaceArtifacts';
 import type { ConversationMessages } from './assistant-ui/test-renderers';
 import type { StoredMessage, StoredSession } from './types';
 import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
+import type { UseSessionModelsResult } from './hooks/useSessionModels';
 import type { useWorktreeReview } from './useWorktreeReview';
 import type { WorktreeReviewDialog } from './WorktreeReviewDialog';
 import type { WorktreeReviewComment } from './worktree-review';
@@ -83,11 +84,14 @@ const mockSetAtom = jest.fn();
 const mockOpenSession = jest.fn();
 const mockRequestOlderMessages = jest.fn();
 let mockChatInput: Record<string, unknown> | null = null;
+let mockGatewayAvailability: UseSessionModelsResult['gatewaySelectionAvailability'];
+const mockRefreshGatewayCatalog = jest.fn(async () => {});
 const mockManager = {
   atoms: new Proxy({}, { get: (_target, key) => key }),
   switchSession: jest.fn(),
   destroy: jest.fn(),
   send: jest.fn(async () => true),
+  setCloudAgentModelOverride: jest.fn(),
 };
 const mockQueryClient = { invalidateQueries: jest.fn(), query: jest.fn() };
 const mockUploadEndpoint = { mutationOptions: () => ({}) };
@@ -114,6 +118,7 @@ jest.mock('jotai', () => ({
   useSetAtom: () => mockSetAtom,
 }));
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/cloud/chat',
   useSearchParams: () =>
     new URLSearchParams({
       ...(mockSessionId ? { sessionId: mockSessionId } : {}),
@@ -220,6 +225,8 @@ jest.mock('@/hooks/useCliSessionPresence', () => ({ useCliSessionPresence: jest.
 jest.mock('./hooks/useSessionModels', () => ({
   useSessionModels: () => ({
     modelOptions: [],
+    gatewaySelectionAvailability: mockGatewayAvailability,
+    refreshGatewayCatalog: mockRefreshGatewayCatalog,
     gatewayContextLengthByModelId: new Map(),
     remoteContextLengthByProviderAndModel: new Map(),
   }),
@@ -616,6 +623,10 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     mockParentQuery.mockClear();
     mockPreviewOptions.mockClear();
     mockParentQueryOptions.mockClear();
+    mockGatewayAvailability = undefined;
+    mockRefreshGatewayCatalog.mockClear();
+    mockManager.send.mockClear();
+    mockManager.setCloudAgentModelOverride.mockClear();
     mockAtomValues = {
       sessionId: 'workspace_recent',
       fetchedSessionData: {
@@ -1595,6 +1606,63 @@ describe('CloudChatPage terminal ownership across navigation', () => {
       })
     );
   });
+
+  it.each(['checking', 'catalog-error'] as const)(
+    'blocks sends and failed-message Retry while the selected model check is %s',
+    async availability => {
+      mockAtomValues.canSend = true;
+      mockAtomValues.isReadOnly = false;
+      mockAtomValues.sessionConfig = { mode: 'code', model: 'test/saved' };
+      mockAtomValues.statusIndicator = {
+        type: 'error',
+        code: 'selected-model-unavailable',
+        message: 'Select another model.',
+      };
+      mockAtomValues.dynamicMessages = [
+        {
+          info: { ...anchorMessage('msg_failed').info, role: 'user', synthetic: true },
+          parts: [{ type: 'text', text: 'Failed message' }],
+        },
+      ];
+      mockAtomValues.pendingMessages = new Map([
+        ['msg_failed', { status: 'failed', reason: 'exhausted' }],
+      ]);
+      const retryButton = () =>
+        Array.from(dom.container.querySelectorAll('button')).find(
+          button => button.textContent === 'Retry'
+        );
+
+      mockGatewayAvailability = 'available';
+      render();
+      expect(retryButton()).toBeDefined();
+      mockGatewayAvailability = availability;
+      render();
+      expect(mockChatInput).toMatchObject({
+        disabled: true,
+        textareaDisabled: false,
+        toolbarDisabled: false,
+      });
+      if (
+        typeof mockChatInput?.onSend !== 'function' ||
+        typeof mockChatInput?.onSendCommand !== 'function'
+      ) {
+        throw new Error('Composer missing');
+      }
+      await expect(mockChatInput.onSend('Blocked prompt')).resolves.toBe(false);
+      await expect(mockChatInput.onSendCommand('review', 'main')).resolves.toBe(false);
+      expect(mockManager.send).not.toHaveBeenCalled();
+      if (availability === 'catalog-error') {
+        expect(dom.container.textContent).toContain('The model list did not load.');
+        const retry = retryButton();
+        if (!retry) throw new Error('Catalog retry missing');
+        act(() => retry.click());
+        expect(mockRefreshGatewayCatalog).toHaveBeenCalledTimes(1);
+        expect(mockManager.send).not.toHaveBeenCalled();
+      } else {
+        expect(retryButton()).toBeUndefined();
+      }
+    }
+  );
 
   it('carries a pinned runtime-agent model and variant when a slash command is sent', async () => {
     mockAtomValues.sessionConfig = {

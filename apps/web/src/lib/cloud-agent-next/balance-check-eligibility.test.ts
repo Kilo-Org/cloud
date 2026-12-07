@@ -120,7 +120,7 @@ function granted(row: Record<string, unknown> | null) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockIsFreeModel.mockReturnValue(false);
+  mockIsFreeModel.mockResolvedValue(false);
   mockGetModelUserByokProviders.mockResolvedValue([]);
   mockGetUserByokProviderIds.mockResolvedValue([]);
   mockGetOrganizationByokProviderIds.mockResolvedValue([]);
@@ -138,7 +138,7 @@ beforeEach(() => {
 
 describe('computeCloudAgentNextBalanceCheckEligibility', () => {
   it('returns isFree and skips BYOK when the model is free', async () => {
-    mockIsFreeModel.mockReturnValueOnce(true);
+    mockIsFreeModel.mockResolvedValueOnce(true);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
       fromDb: fakeDb,

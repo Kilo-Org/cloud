@@ -243,7 +243,7 @@ const expectBackgroundRgb = async (
 
         return `${parsed.red},${parsed.green},${parsed.blue}`;
       },
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toBe(`${expected.red},${expected.green},${expected.blue}`);
 

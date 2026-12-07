@@ -28,13 +28,6 @@ import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 // The route runs the real check on the shared `STS_SCOPE_REGISTRY`; the wrapper only records calls,
 // so a test can prove the legacy paths never reach it.
 vi.mock('../util/callback-sts', async importOriginal => {
@@ -202,6 +195,28 @@ describe('execution callback credential accept mode', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    undefined,
+    'legacy-only',
+    'legacy-and-sts',
+    'legacy-and-binding',
+    'binding-only',
+  ] as const)('pins production to STS when the switch is %j', async mode => {
+    const h = await harness({
+      ...STS_VARS,
+      ENVIRONMENT: 'production',
+      ...(mode === undefined ? {} : { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode }),
+    });
+    expect((await post(h.env, { callbackToken: await legacyToken() })).status).toBe(401);
+    expect(h.secretGet).not.toHaveBeenCalled();
+    const response = await post(h.env, {
+      bearer: await stsToken(),
+      capability: h.capability,
+    });
+    expect(response.status).toBe(200);
+    expect(h.updateRequest).toHaveBeenCalledOnce();
+  });
+
   it('refuses a valid STS token and capability under legacy-only', async () => {
     const h = await harness({ ...STS_VARS });
     const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
@@ -231,23 +246,39 @@ describe('execution callback credential accept mode', () => {
 describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mode => {
   const vars = { ...STS_VARS, EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode };
 
-  it('accepts a cloud-agent-next token for the claimed session without a capability', async () => {
+  it('settles only with the scoped bearer and live execution capability', async () => {
     const h = await harness(vars);
-    const response = await post(h.env, { bearer: await stsToken() });
+    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
     expect(response.status).toBe(200);
     expect(h.updateRequest).toHaveBeenCalledWith(
       REQUEST_ID,
       expect.objectContaining({ process_status: 'success' })
     );
-    expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
+    expect(h.hasLiveCallbackCapability).toHaveBeenCalledOnce();
     expect(h.secretGet).not.toHaveBeenCalled();
   });
   it('refuses a valid token for another session', async () => {
     const h = await harness(vars, { storedSessionId: 'another-session' });
-    const response = await post(h.env, { bearer: await stsToken() });
+    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
     expect(response.status).toBe(403);
     expect(h.updateRequest).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 'invalid', 'A'.repeat(43), 'expired'])(
+    'refuses a %j capability even with a valid bearer',
+    async capability => {
+      const h = await harness(
+        vars,
+        capability === 'expired' ? { capabilityExpiresAt: Date.now() } : {}
+      );
+      const response = await post(h.env, {
+        bearer: await stsToken(),
+        capability: capability === 'expired' ? h.capability : capability,
+      });
+      expect(response.status).toBe(403);
+      expect(h.updateRequest).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     ['another workload', { workload: 'web' }, 403],
@@ -485,7 +516,10 @@ describe('execution callback STS check on the shared registry', () => {
     const check = createExecutionCallbackStsCheck();
     const response = await check({
       env: STS_VARS,
-      authorization: `Bearer ${await stsToken()}`,
+      request: new Request('https://hooks.kilosessions.ai/api/callbacks/execution', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken()}` },
+      }),
       waitUntil: () => {},
     });
     expect(response).toBeNull();

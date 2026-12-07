@@ -6,10 +6,12 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { parseRepoReference } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import type { WebhookInstallationOwner } from './upsert-cli-session-pull-requests';
@@ -589,6 +591,19 @@ export async function linkStackedPullRequestsFromWebhook(
       if (outcome === 'linked') break;
     }
   } catch (error) {
+    // An installation token is created before any stack request. A GitHub
+    // organization IP allow list refuses that token creation with a 403, so
+    // the link cannot run for that organization. It is a known external
+    // condition, not a defect: log it and keep it out of Sentry.
+    if (isGitHubIpAllowListDenial(error)) {
+      logExceptInTest(
+        JSON.stringify({
+          event: 'github.stack_linking_ip_allow_list_denied',
+          reason: GITHUB_IP_ALLOW_LIST_ERROR,
+        })
+      );
+      return;
+    }
     logExceptInTest('stack link: failed', {
       repo: repo.url,
       pr_number: payload.pull_request.number,

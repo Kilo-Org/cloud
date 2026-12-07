@@ -4,7 +4,11 @@ import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
 import { validateControlSessionOptions } from '../sandbox-session/attach-payload.js';
 import { envVarsSchema } from '../types.js';
 import { encryptWithPublicKey } from '../utils/encryption.js';
-import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
+import {
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
+  CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  commitReadTimeoutSubtypeEnabled,
+} from '../shared/runtime-environment.js';
 
 describe('cloud-agent Sentry reserved environment names', () => {
   it.each(['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT'])(
@@ -31,6 +35,19 @@ describe('cloud-agent Sentry reserved environment names', () => {
       ).toThrow(`Reserved control runtime environment variable: ${key}`);
     }
   );
+
+  it('reserves the commit-read launch gate from profile configuration', () => {
+    const key = CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV;
+    expect(CONTROL_RUNTIME_RESERVED_ENV_VARS).toContain(key);
+    expect(envVarsSchema.safeParse({ [key]: '1' }).success).toBe(false);
+    expect(() => validateControlSessionOptions({ profile: { envVars: { [key]: '1' } } })).toThrow(
+      `Reserved control runtime environment variable: ${key}`
+    );
+    // One predicate owns the gate decision for the Worker and the wrapper.
+    expect(commitReadTimeoutSubtypeEnabled({ [key]: '1' })).toBe(true);
+    expect(commitReadTimeoutSubtypeEnabled({ [key]: '0' })).toBe(false);
+    expect(commitReadTimeoutSubtypeEnabled({})).toBe(false);
+  });
 
   it('keeps generic Sentry environment variables available to the user application', () => {
     expect(

@@ -21,17 +21,12 @@
       "persist": true,
       "invocation_logs": false,
     },
-    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
-    // (services/sts/test/repo/worker-configs.ts).
+    // Traces stay off: the ingest routes make no outbound call a trace would explain.
     "traces": { "enabled": false },
   },
   "logpush": true,
   "vars": {
-    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
-    // STS bundle over the `STS` binding and never falls back; `development` (`env.dev`, which
-    // local dev runs) reads the Secrets Store binding. Any other value refuses every read.
     "ENVIRONMENT": "production",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://model-eval-ingest.engineering-e11.workers.dev",
   },
@@ -45,30 +40,11 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-  // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // model-eval-ingest.yaml grants INTERNAL_API_SECRET. Production reads its secrets only here.
-  // `env.dev` sets no STS binding, since no local STS runs.
   "services": [
     {
       "binding": "BENCH_DASHBOARD",
       "service": "kilo-bench-dashboard",
       "entrypoint": "Dashboard",
-    },
-    {
-      "binding": "STS",
-      "service": "sts",
-      "entrypoint": "SecretsBroker",
-      "props": { "caller": "model-eval-ingest" },
-    },
-  ],
-  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
-  // that fixed production on STS needs no binding change. `env.dev` reads its own copy below.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "env": {
@@ -96,13 +72,6 @@
           "binding": "BENCH_DASHBOARD",
           "service": "kilo-bench-dashboard-dev",
           "entrypoint": "Dashboard",
-        },
-      ],
-      "secrets_store_secrets": [
-        {
-          "binding": "INTERNAL_API_SECRET",
-          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "INTERNAL_API_SECRET_DEV",
         },
       ],
     },

@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { type Env, readConfig, type UtsConfig } from '../env';
 import { rotationManager } from '../manager/key-set';
@@ -33,6 +34,13 @@ export type LoginRotationRun =
  * the manager and the Cloudflare API.
  */
 export class UtsLoginRotationDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure read: `#store().load()` reads the stored state and writes nothing.
+    retryable(this.prototype.phase);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   readonly #config: UtsConfig;
   readonly #refusal: string | null;
   /** The one admission guard: set before the first await of a run, cleared when it settles. */

@@ -95,16 +95,16 @@ describe('anonymous sign-in write limit', () => {
     const start = 3_000_000;
     for (let write = 0; write < 5; write++) {
       expect(anonymousWriteRefusal('198.51.3.1', 'device_authorization', start)).toBeNull();
-      expect(anonymousWriteRefusal('198.51.3.1', 'passkey_sign_in_challenge', start)).toBeNull();
+      expect(anonymousWriteRefusal('198.51.3.1', 'email_sign_in_start', start)).toBeNull();
     }
-    expect(anonymousWriteRefusal('198.51.3.1', 'passkey_sign_in_challenge', start)).not.toBeNull();
-    expect(anonymousWriteRefusal('198.51.4.1', 'passkey_sign_in_challenge', start)).toBeNull();
+    expect(anonymousWriteRefusal('198.51.3.1', 'email_sign_in_start', start)).not.toBeNull();
+    expect(anonymousWriteRefusal('198.51.4.1', 'email_sign_in_start', start)).toBeNull();
   });
 
   it('shares one window among requests without an address', () => {
     const start = 4_000_000;
     spend(null, start);
-    expect(anonymousWriteRefusal(null, 'passkey_sign_in_challenge', start + 1)).not.toBeNull();
+    expect(anonymousWriteRefusal(null, 'email_sign_in_start', start + 1)).not.toBeNull();
   });
 
   it('logs a refusal as an auth action that stored nothing, and a write it allows not at all', () => {
@@ -112,11 +112,11 @@ describe('anonymous sign-in write limit', () => {
     const start = 5_000_000;
     spend('198.51.5.1', start);
     expect(log).not.toHaveBeenCalled();
-    anonymousWriteRefusal('198.51.5.1', 'passkey_sign_in_challenge', start + 1);
+    anonymousWriteRefusal('198.51.5.1', 'email_sign_in_start', start + 1);
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(log.mock.calls[0][0]))).toEqual({
       event: 'auth_action',
-      action: 'passkey_sign_in_challenge',
+      action: 'email_sign_in_start',
       outcome: 'rate_limited',
       stored: false,
     });
@@ -146,6 +146,48 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + 100)).toBe(60);
   });
 
+  it('gives IdP-initiated starts their own 60 a minute, apart from the address form', () => {
+    const start = 3_200_000;
+    const office = '198.51.9.11';
+    for (let click = 0; click < 60; click++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_idp_start', start + click)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_idp_start', start + 30_000)).toBe(30);
+    // The tile clicks left the address form's SSO starts their own 60.
+    for (let begin = 0; begin < 60; begin++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + begin)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
+  });
+
+  it('gives the card’s own POST its window before its lookup, leaving the GETs theirs', () => {
+    const start = 3_700_000;
+    const office = '198.51.9.12';
+    for (let post = 0; post < 60; post++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_connection_confirm', start + post)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_connection_confirm', start + 30_000)).toBe(30);
+    // A bogus POST never uses up the card GETs it shares an address with.
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_connection_lookup', start + lookup)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_connection_lookup', start + 30_000)).toBe(30);
+  });
+
+  it('gives the SSO-domain lookup its own window, so it leaves the start its 60', () => {
+    const start = 3_500_000;
+    const office = '198.51.9.10';
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_domain_lookup', start + lookup)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_domain_lookup', start + 30_000)).toBe(30);
+    // The 60 lookups of optional and required addresses left every start its own slot.
+    for (let begin = 0; begin < 60; begin++) {
+      expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + begin)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
+  });
+
   it('gives client metadata fetches their own 10 a minute, apart from the sign-in writes', () => {
     const start = 4_000_000;
     const network = '198.51.10.10';
@@ -155,5 +197,40 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start + 15_000)).toBe(45);
     // Client lookups never use up a sign-in of the same network.
     expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start + 100)).toBeNull();
+  });
+
+  it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {
+    const start = 5_500_000;
+    const office = '198.51.11.11';
+    // The passkey button's challenges never use up an email or provider start.
+    for (let view = 0; view < 60; view++) {
+      expect(
+        anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + view)
+      ).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
+    for (let write = 0; write < 10; write++) {
+      expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + write)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'email_sign_in_start', start + 100)).toBe(60);
+  });
+
+  it('caps the passkey autofill at 30 a minute, leaving the button its 60', () => {
+    const start = 5_600_000;
+    const office = '198.51.12.12';
+    // 60 ordinary page loads ask for a conditional challenge; only 30 pass, the rest say
+    // nothing, as a dismissed autofill does, and the anonymous writes stay bounded.
+    const views = Array.from({ length: 60 }, (_, view) =>
+      anonymousWriteRetryAfter(office, 'passkey_autofill_challenge', start + view)
+    );
+    expect(views.filter(after => after === null)).toHaveLength(30);
+    expect(anonymousWriteRetryAfter(office, 'passkey_autofill_challenge', start + 40_000)).toBe(20);
+    // Every button press after those 60 page loads still gets its challenge.
+    for (let press = 0; press < 60; press++) {
+      expect(
+        anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + press)
+      ).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
   });
 });

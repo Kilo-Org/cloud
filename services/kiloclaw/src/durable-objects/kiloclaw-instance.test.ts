@@ -4770,6 +4770,33 @@ describe('getGmailOidcEmail', () => {
   });
 });
 
+describe('retryable read methods', () => {
+  it('repeats getProviderMetadata, getGmailOidcEmail and getConfig without writes', async () => {
+    const { instance, storage } = createInstance();
+    await seedRunning(storage, {
+      gmailPushOidcEmail: 'gmail-push@my-project.iam.gserviceaccount.com',
+    });
+    const putSpy = vi.spyOn(storage, 'put');
+
+    const readAll = () =>
+      Promise.all([
+        instance.getProviderMetadata(),
+        instance.getGmailOidcEmail(),
+        instance.getConfig(),
+      ]);
+
+    const first = await readAll();
+    const second = await readAll();
+
+    expect(second).toEqual(first);
+    expect(first[0]).toEqual({ provider: 'fly', capabilities: expect.any(Object) });
+    expect(first[1]).toEqual({
+      gmailPushOidcEmail: 'gmail-push@my-project.iam.gserviceaccount.com',
+    });
+    expect(putSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('parseRegions', () => {
   it('splits comma-separated regions', () => {
     expect(parseRegions('dfw,yyz,cdg')).toEqual(['dfw', 'yyz', 'cdg']);
@@ -10980,8 +11007,8 @@ describe('channel config patch builder', () => {
     version: 1 as const,
   };
 
-  it('builds telegram, discord, and slack config patches from stored channels', () => {
-    const patch = buildChannelConfigPatch(createFakeEnv(), {
+  it('builds telegram, discord, and slack config patches from stored channels', async () => {
+    const patch = await buildChannelConfigPatch(createFakeEnv(), {
       telegramBotToken: { ...fakeEnvelope, encryptedData: 'telegram-token' },
       discordBotToken: { ...fakeEnvelope, encryptedData: 'discord-token' },
       slackBotToken: { ...fakeEnvelope, encryptedData: 'slack-bot-token' },
@@ -11016,22 +11043,22 @@ describe('channel config patch builder', () => {
     });
   });
 
-  it('returns null for empty channels or partial slack state', () => {
+  it('returns null for empty channels or partial slack state', async () => {
     const env = createFakeEnv();
 
-    expect(buildChannelConfigPatch(env, null)).toBeNull();
-    expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).toBeNull();
+    await expect(buildChannelConfigPatch(env, null)).resolves.toBeNull();
+    await expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).resolves.toBeNull();
   });
 
-  it('throws when stored channels need decrypting but the worker has no private key', () => {
-    expect(() =>
+  it('throws when stored channels need decrypting but the worker has no private key', async () => {
+    await expect(
       buildChannelConfigPatch(
         { ...createFakeEnv(), AGENT_ENV_VARS_PRIVATE_KEY: undefined },
         {
           telegramBotToken: fakeEnvelope,
         }
       )
-    ).toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
+    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
   });
 });
 

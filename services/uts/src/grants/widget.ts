@@ -1,0 +1,198 @@
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_HOME_WIDGET_GRANTS_PER_HOUR,
+} from '@kilocode/uts-contracts';
+import { and, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import { auditClientId, writeAuditEvent } from '../audit/write';
+import type { UtsDb } from '../db/client';
+import { orgMemberships as orgMembershipTable, refreshGrants } from '../db/schema';
+import { feedEntriesOfTransaction } from '../revocation/store';
+import { lockAccount, lockMembership } from '../subjects/authority-locks';
+import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
+import { base64url } from '../token/credentials';
+import { claimDeniedAudit } from '../token/denied-audit';
+import { accessTokenLifetimeSeconds } from '../token/mint';
+import { endGrant } from './end';
+import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
+import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
+
+const orgMemberships = alias(orgMembershipTable, 'widget_membership');
+
+export async function exchangeWidget(
+  tx: UtsDb,
+  input: HomeWidgetExchangeInput
+): Promise<HomeWidgetExchangeResult> {
+  const [located] = await tx
+    .select({
+      accountId: refreshGrants.accountId,
+      orgId: refreshGrants.orgId,
+      scopes: refreshGrants.allowedScopes,
+      connection: refreshGrants.selectedSsoConnection,
+      organization: refreshGrants.selectedSsoOrganization,
+      activation: refreshGrants.selectedSsoActivation,
+    })
+    .from(refreshGrants)
+    .where(sql`${refreshGrants.tokenHash} = ${input.parentTokenHash}`);
+  if (
+    !located ||
+    (located.orgId !== null &&
+      located.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE))
+  )
+    return { outcome: 'invalid_grant' };
+  const requestedOrg = input.orgId;
+  const targetOrg = located.orgId ?? requestedOrg;
+  if (
+    targetOrg !== null &&
+    !(await selectedOrgAuthorityIsCurrent(tx, located.accountId, targetOrg, located))
+  )
+    return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
+  await lockAccount(tx, located.accountId, 'key share');
+  const requestedMembership =
+    requestedOrg === null
+      ? undefined
+      : and(
+          eq(orgMemberships.accountId, located.accountId),
+          eq(orgMemberships.orgId, requestedOrg)
+        );
+  if (located.orgId === null && requestedOrg !== null) {
+    await lockMembership(tx, requestedOrg, located.accountId, 'share');
+  }
+  const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, true);
+  if (
+    !parent?.live ||
+    parent.id !== input.parentGrantId ||
+    parent.clientId !== input.clientId ||
+    parent.clientId !== 'kilo-mobile' ||
+    parent.clientClass !== 'mobile' ||
+    parent.parentId !== null
+  ) {
+    return { outcome: 'invalid_grant' };
+  }
+  if (!parent.jkt.equals(input.proof.jkt)) {
+    if (await claimDeniedAudit(tx, 'first_party', parent.id)) {
+      await writeAuditEvent(tx, {
+        environment: input.environment,
+        type: 'ai.kilo.uts.token.denied',
+        classUid: 6003,
+        activityId: 1,
+        outcome: 'denied',
+        outcomeDetail: 'dpop key mismatch',
+        accountId: parent.accountId,
+        attributes: {
+          grantType: 'token_exchange',
+          clientId: await auditClientId(parent.clientId),
+          grantId: parent.id,
+        },
+      });
+    }
+    return { outcome: 'dpop_mismatch' };
+  }
+  if (!(await consumeProof(tx, parent.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
+  if (!parent.orgAllowed) return { outcome: 'invalid_grant' };
+  const { scope } = input;
+  if (scope !== 'kilo-api:home-widget.use' || !parent.scopes.includes(scope))
+    return { outcome: 'invalid_scope' };
+
+  const [quota] = await tx
+    .select({
+      count: sql<number>`count(*)::integer`,
+      retryAfterSeconds: sql<number>`greatest(1, ceil(extract(epoch FROM min(${refreshGrants.createdAt}) + interval '1 hour' - now()))::integer)`,
+    })
+    .from(refreshGrants)
+    .where(
+      and(
+        eq(refreshGrants.parentGrantId, parent.id),
+        sql`${refreshGrants.createdAt} > now() - interval '1 hour'`
+      )
+    );
+  if (quota.count >= UTS_HOME_WIDGET_GRANTS_PER_HOUR)
+    return { outcome: 'rate_limited', retryAfterSeconds: quota.retryAfterSeconds };
+
+  const orgId = parent.orgId ?? requestedOrg;
+  let role = parent.role;
+  if (parent.orgId !== null) {
+    if (requestedOrg !== null && requestedOrg !== parent.orgId) return { outcome: 'org_denied' };
+  } else if (requestedMembership !== undefined && requestedOrg !== null) {
+    const [member] = await tx
+      .select({ role: orgMemberships.role })
+      .from(orgMemberships)
+      .where(requestedMembership)
+      .for('share', { of: orgMemberships });
+    role = member?.role ?? null;
+  }
+  const scopes = [scope];
+  if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
+
+  const [replaced] = await tx
+    .select({ id: refreshGrants.id })
+    .from(refreshGrants)
+    .where(and(eq(refreshGrants.parentGrantId, parent.id), eq(refreshGrants.status, 'active')));
+  const clientId = await auditClientId(parent.clientId);
+  if (replaced && (await endGrant(tx, 'first_party', replaced.id, 'replaced')) !== null) {
+    await writeAuditEvent(tx, {
+      environment: input.environment,
+      type: 'ai.kilo.uts.grant.revoked',
+      classUid: 3002,
+      activityId: 2,
+      outcome: 'success',
+      accountId: parent.accountId,
+      attributes: {
+        clientId,
+        clientKind: 'first_party',
+        grantId: replaced.id,
+        parentGrantId: parent.id,
+        reason: 'replaced',
+      },
+    });
+  }
+  const { rows } = await tx.execute(sql`INSERT INTO ${refreshGrants} (
+    id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment,
+    selected_sso_connection, selected_sso_organization, selected_sso_activation
+  ) VALUES (${input.widgetGrantId}, ${parent.accountId}, ${parent.deviceSessionId}, ${parent.clientId}, 'mobile',
+    ${input.widgetTokenHash}, ${parent.jkt}, ${sql.param(scopes)}::text[], ${orgId}, ${parent.idleExpiresAt},
+    ${parent.idleExpiresAt}, ${parent.id}, ${input.environment},
+    ${parent.selectedSsoConnection}, ${parent.selectedSsoOrganization},
+    ${parent.selectedSsoActivation}) RETURNING widget_revision::text AS revision`);
+  const revision: unknown = rows[0]?.revision;
+  if (typeof revision !== 'string') throw new Error('widget insert returned no revision');
+  const tokenIds = [crypto.randomUUID()];
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.grant.created',
+    classUid: 3002,
+    activityId: 1,
+    outcome: 'success',
+    accountId: parent.accountId,
+    attributes: {
+      grantType: 'token_exchange',
+      clientId,
+      clientKind: 'first_party',
+      grantId: input.widgetGrantId,
+      parentGrantId: parent.id,
+      parentRefreshRef: base64url(input.parentTokenHash.subarray(0, 6)),
+      refreshRef: base64url(input.widgetTokenHash.subarray(0, 6)),
+      tokenRefs: tokenIds,
+      scopes,
+      audiences: ['kilo-api'],
+      tokenLifetimeSeconds: [String(accessTokenLifetimeSeconds(scope))],
+      org: orgId,
+    },
+  });
+  const deadline = new Date(parent.idleExpiresAt);
+  return {
+    outcome: 'issued',
+    subjectId: parent.accountId,
+    orgId,
+    orgRole: role,
+    authTime: new Date(parent.authTime),
+    amr: parent.amr,
+    tokenIds,
+    scopes,
+    refreshExpiresAt: deadline,
+    grantRevision: Number(revision),
+    grantExpiresAt: deadline,
+    feedEntries: replaced ? await feedEntriesOfTransaction(tx) : [],
+  };
+}

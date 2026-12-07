@@ -1,0 +1,283 @@
+import { DurableObject } from 'cloudflare:workers';
+import { z } from 'zod';
+import { awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
+import { awsEc2AccountIdSchema } from '@kilocode/worker-utils/aws-ec2';
+import {
+  AWS_STACK_PROXY_FRESHNESS_MS,
+  AWS_STACK_PROXY_MAX_GRANTS,
+  awsStackProxyGrantSchema,
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyMessageSchema,
+  type AwsStackProxyGrant,
+  type AwsStackProxyMessage,
+  type AwsStackProxyWorkerMessage,
+} from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  AwsStackProxyProofError,
+  verifyAwsStackProxyProof,
+} from '@kilocode/worker-utils/aws-stack-proxy-proof';
+import { logger } from '../logger.js';
+import type { Env } from '../types.js';
+import { answerStackProxyRequest } from './stack-proxy-requests.js';
+
+const LINK_TAG = 'link';
+const MAX_MESSAGE_BYTES = 256 * 1024;
+const MAX_UNPROVEN_LINKS = 4;
+/** The proxy measures freshness from receipt, so allow for delivery before trusting expiry. */
+const EXPIRY_MARGIN_MS = 5_000;
+const CLOSE = { protocol: 4400, unauthorized: 4401, replaced: 4409, unavailable: 4503 } as const;
+
+const stackSchema = z
+  .object({ region: awsRegionSchema, accountId: awsEc2AccountIdSchema })
+  .strict();
+export type AwsStackProxyStack = z.infer<typeof stackSchema>;
+const revocationSchema = z.object({ requestedAt: z.number().int().nonnegative() });
+
+/** Socket attachments are the only per-link state that survives hibernation. */
+type Link =
+  | { phase: 'challenge'; seq: number; nonce: string }
+  | { phase: 'proving'; seq: number }
+  | { phase: 'ready'; seq: number; instanceId: string; snapshotAt: number; acknowledged: boolean };
+
+const KEYS = {
+  stack: 'stack',
+  freshSentAt: 'fresh-sent-at',
+  grant: (address: string) => `grant:${address}`,
+  revocation: (address: string, allocationId: string) => `revocation:${address}/${allocationId}`,
+};
+
+function nonce() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '');
+}
+
+/**
+ * One per AWS stack, named by its installation ID. It owns the stack proxy's link and the stack's
+ * egress grants: which sandbox, allocation and policy each private address has. The Sandbox and
+ * Environment Build DOs grant and revoke; the proxy mirrors the grants and asks here for audit and
+ * SCM decisions, which go to the grant's owner. The proxy proves its instance role once per link.
+ */
+export class AwsStackProxy extends DurableObject<Env> {
+  private grants: Map<string, AwsStackProxyGrant> | undefined;
+
+  async fetch(request: Request): Promise<Response> {
+    const installationId = awsStackProxyInstallationIdSchema.safeParse(this.ctx.id.name);
+    if (!installationId.success) return new Response('Not found', { status: 404 });
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
+      return new Response('Expected WebSocket upgrade', { status: 426 });
+    // The proxy reconnects with backoff, so an unconfigured stack is a retry, not an error.
+    if (!(await this.ctx.storage.get(KEYS.stack)))
+      return new Response('Stack not configured', { status: 503 });
+    const links = this.ctx.getWebSockets(LINK_TAG);
+    const unproven = links.filter(socket => this.link(socket)?.phase !== 'ready');
+    for (const socket of unproven.slice(0, Math.max(0, unproven.length - MAX_UNPROVEN_LINKS + 1)))
+      socket.close(CLOSE.unavailable, 'too many links');
+    const seq = Math.max(0, ...links.map(socket => this.link(socket)?.seq ?? 0)) + 1;
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [LINK_TAG]);
+    const link: Link = { phase: 'challenge', seq, nonce: nonce() };
+    pair[1].serializeAttachment(link);
+    this.send(pair[1], { type: 'challenge', nonce: link.nonce });
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    const link = this.link(socket);
+    if (!link || typeof data !== 'string' || data.length > MAX_MESSAGE_BYTES)
+      return socket.close(CLOSE.protocol, 'protocol error');
+    let message: AwsStackProxyMessage;
+    try {
+      const parsed = awsStackProxyMessageSchema.safeParse(JSON.parse(data));
+      if (!parsed.success) return socket.close(CLOSE.protocol, 'protocol error');
+      message = parsed.data;
+    } catch {
+      return socket.close(CLOSE.protocol, 'protocol error');
+    }
+    if (link.phase === 'challenge' && message.type === 'proof')
+      return this.prove(socket, link, message.proof);
+    if (link.phase !== 'ready') return socket.close(CLOSE.protocol, 'protocol error');
+    switch (message.type) {
+      case 'heartbeat':
+        return this.heartbeat(socket, link);
+      case 'revoked':
+        await this.ctx.storage.delete(KEYS.revocation(message.address, message.allocationId));
+        return;
+      case 'audit':
+      case 'scm':
+      case 'secret': {
+        const grant = await this.grantFor(message.sandboxId, message.allocationId);
+        const reply = await answerStackProxyRequest(this.env, grant, message);
+        if (socket.readyState === WebSocket.OPEN) this.send(socket, reply);
+        return;
+      }
+      default:
+        return socket.close(CLOSE.protocol, 'protocol error');
+    }
+  }
+
+  async webSocketClose(): Promise<void> {}
+  async webSocketError(): Promise<void> {}
+
+  /** Records where the stack proxy's instance role lives. Setup and every grant call this. */
+  async configure(stack: AwsStackProxyStack): Promise<void> {
+    const next = stackSchema.parse(stack);
+    const current = stackSchema.optional().parse(await this.ctx.storage.get(KEYS.stack));
+    if (current && JSON.stringify(current) === JSON.stringify(next)) return;
+    await this.ctx.storage.put(KEYS.stack, next);
+    // A link proven against another account must prove itself again.
+    for (const socket of this.ctx.getWebSockets(LINK_TAG))
+      socket.close(CLOSE.unauthorized, 'stack changed');
+  }
+
+  /** Gives a sandbox address egress. A newer allocation on the address replaces the older one. */
+  async grant(stack: AwsStackProxyStack, value: AwsStackProxyGrant): Promise<void> {
+    await this.configure(stack);
+    const grant = awsStackProxyGrantSchema.parse(value);
+    const grants = await this.loadGrants();
+    if (!grants.has(grant.address) && grants.size >= AWS_STACK_PROXY_MAX_GRANTS)
+      throw new Error('AWS stack proxy grant limit reached');
+    await this.ctx.storage.put(KEYS.grant(grant.address), grant);
+    grants.set(grant.address, grant);
+    const ready = this.readyLink();
+    if (ready) this.send(ready, { type: 'grant', grant });
+  }
+
+  /**
+   * Withdraws an allocation's egress. `revoked` means the proxy holds no grant for it: it
+   * acknowledged the revoke, replaced its grants from a later snapshot, or has had no renewal for
+   * longer than its grants last. Only then may the caller stop, reuse or terminate the address.
+   */
+  async revoke(address: string, allocationId: string): Promise<'revoked' | 'pending'> {
+    const key = KEYS.revocation(z.ipv4().parse(address), z.uuid().parse(allocationId));
+    const grants = await this.loadGrants();
+    if (grants.get(address)?.allocationId === allocationId) {
+      // The revocation marker and the grant removal must commit together: a
+      // marker without the removal reports 'revoked' while egress stays live.
+      await this.ctx.storage.transaction(async txn => {
+        await txn.put(key, { requestedAt: Date.now() });
+        await txn.delete(KEYS.grant(address));
+      });
+      grants.delete(address);
+    }
+    if (!revocationSchema.safeParse(await this.ctx.storage.get(key)).success) return 'revoked';
+    const freshSentAt = z
+      .number()
+      .catch(0)
+      .parse(await this.ctx.storage.get(KEYS.freshSentAt));
+    if (Date.now() - freshSentAt > AWS_STACK_PROXY_FRESHNESS_MS + EXPIRY_MARGIN_MS) {
+      await this.ctx.storage.delete(key);
+      return 'revoked';
+    }
+    // The proxy answers every revoke, so repeating one recovers a message the link lost.
+    const ready = this.readyLink();
+    if (ready) this.send(ready, { type: 'revoke', address, allocationId });
+    return 'pending';
+  }
+
+  private async prove(
+    socket: WebSocket,
+    link: Extract<Link, { phase: 'challenge' }>,
+    proof: unknown
+  ) {
+    // A nonce is good for one proof, whatever its outcome.
+    socket.serializeAttachment({ phase: 'proving', seq: link.seq } satisfies Link);
+    const stack = stackSchema.safeParse(await this.ctx.storage.get(KEYS.stack));
+    if (!stack.success) return socket.close(CLOSE.unavailable, 'stack not configured');
+    let instanceId: string;
+    try {
+      ({ instanceId } = await verifyAwsStackProxyProof({
+        proof,
+        nonce: link.nonce,
+        region: stack.data.region,
+        accountId: stack.data.accountId,
+        installationId: this.ctx.id.name ?? '',
+      }));
+    } catch (error) {
+      const code = error instanceof AwsStackProxyProofError ? error.code : 'unavailable';
+      logger.withFields({ code }).warn('AWS stack proxy proof rejected');
+      return socket.close(
+        code === 'unavailable' ? CLOSE.unavailable : CLOSE.unauthorized,
+        'proof rejected'
+      );
+    }
+    if (socket.readyState !== WebSocket.OPEN) return;
+    for (const other of this.ctx.getWebSockets(LINK_TAG))
+      if (other !== socket && this.link(other)?.phase === 'ready')
+        other.close(CLOSE.replaced, 'replaced');
+    const snapshotAt = Date.now();
+    socket.serializeAttachment({
+      phase: 'ready',
+      seq: link.seq,
+      instanceId,
+      snapshotAt,
+      acknowledged: false,
+    } satisfies Link);
+    const sent = this.send(socket, {
+      type: 'snapshot',
+      grants: [...(await this.loadGrants()).values()],
+      freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
+    });
+    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, snapshotAt);
+  }
+
+  private async heartbeat(socket: WebSocket, link: Extract<Link, { phase: 'ready' }>) {
+    if (!link.acknowledged) {
+      // Messages arrive in order, so this heartbeat proves the proxy applied the snapshot.
+      socket.serializeAttachment({ ...link, acknowledged: true } satisfies Link);
+      const revocations = await this.ctx.storage.list({ prefix: 'revocation:' });
+      const settled = [...revocations]
+        .filter(([, value]) => {
+          const parsed = revocationSchema.safeParse(value);
+          return !parsed.success || parsed.data.requestedAt <= link.snapshotAt;
+        })
+        .map(([key]) => key);
+      if (settled.length) await this.ctx.storage.delete(settled);
+    }
+    const sent = this.send(socket, {
+      type: 'renew',
+      freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
+    });
+    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, Date.now());
+  }
+
+  /** The proxy names a sandbox and allocation; only a matching grant row authorizes the request. */
+  private async grantFor(sandboxId: string, allocationId: string) {
+    for (const grant of (await this.loadGrants()).values())
+      if (grant.allocationId === allocationId && grant.sandboxId === sandboxId) return grant;
+    return undefined;
+  }
+
+  private async loadGrants() {
+    if (this.grants) return this.grants;
+    const grants = new Map<string, AwsStackProxyGrant>();
+    for (const value of (await this.ctx.storage.list({ prefix: 'grant:' })).values()) {
+      const grant = awsStackProxyGrantSchema.parse(value);
+      grants.set(grant.address, grant);
+    }
+    this.grants = grants;
+    return grants;
+  }
+
+  private readyLink() {
+    return this.ctx
+      .getWebSockets(LINK_TAG)
+      .find(socket => socket.readyState === WebSocket.OPEN && this.link(socket)?.phase === 'ready');
+  }
+
+  private link(socket: WebSocket): Link | undefined {
+    return (socket.deserializeAttachment() as Link | null) ?? undefined;
+  }
+
+  /** A dead link must not fail an RPC whose durable writes already committed. */
+  private send(socket: WebSocket, message: AwsStackProxyWorkerMessage): boolean {
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

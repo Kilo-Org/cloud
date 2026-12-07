@@ -8,9 +8,9 @@
  * `.github/workflows/kilo-app-changelog-history.yml` for the one-time rewrite),
  * which ask the gateway for reader-facing release notes. The CLI and the notes
  * script authenticate against the gateway with a user API token for the benchmarking
- * service account, not a maintainer's login. The mint accepts the legacy shared secret
- * or, with `MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual`, the scoped STS bearer of one of the
- * three trusted CI jobs.
+ * service account, not a maintainer's login. Production accepts only the scoped STS bearer of one
+ * of the three trusted CI jobs and never reads the shared secret; outside production,
+ * `MCP_CATALOG_TOKEN_RECEIVER_AUTH` keeps selecting the legacy shared secret or a dual arm.
  *
  * The minted token is a full user API token (includes `apiTokenPepper`) so the
  * gateway accepts it as a real user token. It expires in 1 hour — one catalog

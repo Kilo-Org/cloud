@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto';
+import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
+import { and, eq, or, sql } from 'drizzle-orm';
+import { auditClientId, writeAuditEvent } from '../audit/write';
+import { IdentityStoreError, type UtsDb } from '../db/client';
+import {
+  accounts,
+  deviceSessions,
+  refreshGrants,
+  revocations,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../db/schema';
+import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
+import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
+import { claimDeniedAudit } from './denied-audit';
+
+const account = accounts;
+const grant = refreshGrants;
+const family = thirdPartyGrantFamilies;
+
+function firstParty(tx: UtsDb, input: DelegatedExchangeInput) {
+  return tx
+    .select({
+      live: sql<boolean>`${grant.status} = 'active' AND ${grant.expiresAt} > now()
+      AND ${grant.idleExpiresAt} > now() AND ${deviceSessions.status} = 'active'
+      AND ${account.status} = 'active' AND ${grant.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+      held: sql<boolean>`${grant.allowedScopes} @> ARRAY[${input.subjectScope}]::text[]`,
+      consented: sql<boolean>`true`,
+    })
+    .from(grant)
+    .innerJoin(deviceSessions, eq(deviceSessions.id, grant.deviceSessionId))
+    .innerJoin(account, eq(account.id, grant.accountId))
+    .where(
+      and(
+        eq(grant.id, input.grantId),
+        eq(grant.accountId, input.accountId),
+        eq(grant.clientId, input.clientId)
+      )
+    );
+}
+
+function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
+  const client = thirdPartyClients;
+  const consent = thirdPartyConsents;
+  return tx
+    .select({
+      live: sql<boolean>`${family.status} = 'active' AND ${family.expiresAt} > now()
+      AND ${client.status} = 'active' AND ${account.status} = 'active'
+      AND ${family.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+      held: sql<boolean>`${family.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
+      consented: sql<boolean>`${consent.status} = 'active' AND ${consent.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
+    })
+    .from(family)
+    .innerJoin(consent, eq(consent.id, family.consentId))
+    .innerJoin(client, eq(client.clientId, family.clientId))
+    .innerJoin(account, eq(account.id, family.accountId))
+    .where(
+      and(
+        eq(family.id, input.grantId),
+        eq(family.accountId, input.accountId),
+        eq(family.clientId, input.clientId)
+      )
+    );
+}
+
+export async function exchangeDelegated(
+  tx: UtsDb,
+  input: DelegatedExchangeInput
+): Promise<DelegatedExchangeResult> {
+  const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
+  if (
+    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    (clientKind !== 'third_party' ||
+      actor !== 'kilo-mcp' ||
+      subjectScope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+      !(await selectedOrgMcpGrantIsCurrent(tx, accountId, grantId, input.clientId, input.orgId)))
+  ) {
+    return { outcome: 'invalid_grant' };
+  }
+  if (clientKind === 'first_party' && input.clientId === 'kilo-extension' && input.orgId !== null) {
+    const orgId = input.orgId;
+    const [source] = await tx
+      .select({
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+        activation: grant.selectedSsoActivation,
+      })
+      .from(grant)
+      .where(
+        and(
+          eq(grant.id, grantId),
+          eq(grant.accountId, accountId),
+          eq(grant.clientId, input.clientId),
+          eq(grant.orgId, orgId)
+        )
+      );
+    if (!source || !(await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, source)))
+      return { outcome: 'invalid_grant' };
+  }
+  if (
+    !Number.isInteger(input.lifetimeSeconds) ||
+    input.lifetimeSeconds < 1 ||
+    input.lifetimeSeconds > 300
+  ) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  }
+  const [authority] = await (clientKind === 'third_party'
+    ? thirdParty(tx, input)
+    : firstParty(tx, input));
+  let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
+  if (!authority?.live) {
+    refusal = 'invalid_grant';
+  } else {
+    const [revoked] = await tx
+      .select({ id: revocations.id })
+      .from(revocations)
+      .where(
+        or(
+          and(
+            eq(revocations.kind, 'subject'),
+            eq(revocations.subjectId, accountId),
+            sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+          ),
+          and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
+        )
+      )
+      .limit(1);
+    if (revoked) refusal = 'invalid_grant';
+    else if (
+      !authority.held ||
+      !authority.consented ||
+      !utsScopeEntry(subjectScope)?.delegatesTo.includes(scope)
+    ) {
+      refusal = 'invalid_scope';
+    }
+  }
+  if (refusal && !(await claimDeniedAudit(tx, clientKind, grantId))) return { outcome: refusal };
+  const clientId = await auditClientId(input.clientId);
+  const attributes = {
+    grantType: 'token_exchange',
+    clientId,
+    clientKind,
+    grantId,
+    actor,
+    subjectTokenRef: input.subjectTokenId,
+    scopes: [scope],
+  };
+  if (refusal) {
+    await writeAuditEvent(tx, {
+      environment,
+      type: 'ai.kilo.uts.token.exchange_refused',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'denied',
+      outcomeDetail: refusal,
+      accountId,
+      attributes,
+    });
+    return { outcome: refusal };
+  }
+  const tokenId = randomUUID();
+  await writeAuditEvent(tx, {
+    environment,
+    type: 'ai.kilo.uts.token.exchanged',
+    classUid: 6003,
+    activityId: 1,
+    outcome: 'success',
+    accountId,
+    attributes: {
+      ...attributes,
+      subjectScope,
+      tokenRefs: [tokenId],
+      audiences: [scope.split(':', 1)[0]],
+      tokenLifetimeSeconds: [String(input.lifetimeSeconds)],
+      org: input.orgId,
+    },
+  });
+  return { outcome: 'issued', tokenId };
+}

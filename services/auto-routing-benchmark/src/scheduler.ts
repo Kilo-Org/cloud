@@ -8,6 +8,11 @@ import {
   type BenchmarkSchedulerSettingKey,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
+import type { BenchmarkLaneFailureClass } from './profile-failure';
+import {
+  livePendingRecoveryCondition,
+  settledPendingRecoveryCutoffIso,
+} from './settled-pending-recovery';
 
 export type PaidExecutionKey = {
   runId: string;
@@ -709,12 +714,30 @@ export async function deferCatalogChunk(
     .run();
 }
 
-export async function failChunk(db: D1Database, id: string, token: string): Promise<void> {
-  await db
-    .prepare(`UPDATE scheduler_chunks SET status = 'failed', slot = NULL, lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active')`)
-    .bind(id, token)
-    .run();
+/** Settle an owned chunk with its lane cause before recovery can see an unclassified failure. */
+export async function failChunk(
+  db: D1Database,
+  id: string,
+  token: string,
+  failureClass: BenchmarkLaneFailureClass,
+  nowIso: string = new Date().toISOString()
+): Promise<boolean> {
+  const [, failed] = await db.batch([
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status = 'active'
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(nowIso, failureClass, id, token),
+    db
+      .prepare(`UPDATE scheduler_chunks SET status = 'failed', slot = NULL, lease_until = 0
+        WHERE id = ? AND token = ? AND status = 'active'`)
+      .bind(id, token),
+  ]);
+  return (failed?.meta.changes ?? 0) > 0;
 }
 
 /**
@@ -882,7 +905,11 @@ export async function recoverChunks(db: D1Database, now: number): Promise<Schedu
   return results[2]?.results ?? [];
 }
 
-const UNSETTLED_CHUNK_PREDICATE = `
+/**
+ * The settled-work rule: an active chunk is always live; a pending or queued chunk is live
+ * unless its lane already dead-lettered. Exported so every settled-run guard uses one text.
+ */
+export const SCHEDULER_UNSETTLED_CHUNK_PREDICATE = `
   chunk.status IN ('pending', 'queued', 'active')
     AND (chunk.status = 'active' OR NOT EXISTS (
       SELECT 1 FROM run_lane_failures AS failure
@@ -890,19 +917,58 @@ const UNSETTLED_CHUNK_PREDICATE = `
         AND failure.variant = chunk.variant AND failure.rep = chunk.rep))
 `;
 
+/**
+ * A `failed` chunk whose lane has no recorded death yet: recovery still owes that lane a
+ * `run_lane_failures` row and its pending-output recovery pass. Exported so run finalization
+ * never synthesizes a lane death that would race that recovery.
+ */
+export const SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE = `
+  failed_chunk.status = 'failed'
+    AND NOT EXISTS (
+      SELECT 1 FROM run_lane_failures AS failure
+      WHERE failure.run_id = failed_chunk.run_id
+        AND failure.model = failed_chunk.model
+        AND failure.variant = failed_chunk.variant
+        AND failure.rep = failed_chunk.rep)
+`;
+
+/** SQL for the run-scoped unrecorded-death probe; exported for the query-plan test. */
+export const SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL = `
+  SELECT 1 FROM scheduler_chunks AS failed_chunk
+  WHERE failed_chunk.run_id = ? AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+  LIMIT 1
+`;
+
 /** SQL for {@link hasUnsettledChunks}; exported for the query-plan regression test. */
 export const SCHEDULER_UNSETTLED_SQL = `
   SELECT 1 FROM scheduler_chunks AS chunk
-  WHERE chunk.run_id = ? AND ${UNSETTLED_CHUNK_PREDICATE}
+  WHERE chunk.run_id = ? AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
   LIMIT 1
 `;
+
+/**
+ * The settled-scheduler-run condition on `benchmark_runs AS run`: the run is
+ * scheduler-initialized and none of its scheduled work is outstanding. Recovery uses this
+ * to grade a settled run's durable output before any lane is declared dead.
+ */
+export const SCHEDULER_SETTLED_RUN_PREDICATE = `(
+    EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = run.id)
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = run.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = run.id AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+  )`;
 
 /** SQL for {@link listSettledSchedulerRuns}; exported for the query-plan regression test. */
 export const SCHEDULER_SETTLED_RUNS_SQL = `
   SELECT id FROM benchmark_runs WHERE kind = 'decider' AND status = 'running'
     AND EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = benchmark_runs.id)
     AND NOT EXISTS (SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = benchmark_runs.id AND ${UNSETTLED_CHUNK_PREDICATE})
+      WHERE chunk.run_id = benchmark_runs.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE})
   LIMIT ?
 `;
 
@@ -925,6 +991,143 @@ export async function hasUnsettledChunks(db: D1Database, runId: string): Promise
 export async function listSettledSchedulerRuns(db: D1Database, limit: number): Promise<string[]> {
   const rows = await db.prepare(SCHEDULER_SETTLED_RUNS_SQL).bind(limit).all<{ id: string }>();
   return rows.results.map(row => row.id);
+}
+
+/**
+ * Records one dead-lane row per lane whose scheduler work settled without producing a
+ * result for a slot its chunks scheduled: a chunk can complete after a billed provider stop
+ * without writing a result. One statement covers every lane, and its guards (`running`,
+ * scheduler-initialized, zero unsettled chunks, zero unrecorded failed chunks — the same
+ * settled rule dispatch uses) make it commit only on a settled transaction, so it can never
+ * kill a lane with live work. The lane shortfall is re-checked here slot by slot (a copied
+ * historical result never hides a missing scheduled slot), so a result or a payer pause that
+ * lands before this write leaves the lane owing nothing. `INSERT OR IGNORE` keeps an
+ * existing cause.
+ */
+export const SETTLED_INCOMPLETE_LANE_FAILURE_SQL = `
+  INSERT OR IGNORE INTO run_lane_failures (
+    run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+  )
+  SELECT ?1, json_extract(lane.value, '$.model'), json_extract(lane.value, '$.variant'),
+    CAST(json_extract(lane.value, '$.rep') AS INTEGER), 0, 0, ?2, 'ambiguous_execution'
+  FROM json_each(?3) AS lane
+  WHERE EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
+    AND EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = ?1)
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = ?1 AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = ?1 AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM benchmark_case_runs AS live_case
+      JOIN pending_decider_outputs AS pending
+        ON pending.run_id = live_case.executor_run_id
+        AND pending.model = live_case.model
+        AND pending.variant = live_case.variant
+        AND pending.rep = live_case.rep
+        AND pending.case_id = live_case.case_id
+      WHERE live_case.executor_run_id = ?1
+        AND live_case.status = 'running'
+        AND live_case.result_usable = 0
+        AND live_case.executor_token IS NOT NULL
+        AND live_case.model = json_extract(lane.value, '$.model')
+        AND live_case.variant = json_extract(lane.value, '$.variant')
+        AND live_case.rep = CAST(json_extract(lane.value, '$.rep') AS INTEGER)
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'live_case', pendingAlias: 'pending', engineParam: '?4', cutoffParam: '?5', nowParam: '?6' })}
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM benchmark_runs AS r
+      CROSS JOIN scheduler_chunks AS c
+      CROSS JOIN json_each(c.case_ids) AS planned
+      WHERE r.id = ?1
+        AND c.run_id = r.id
+        AND c.model = json_extract(lane.value, '$.model')
+        AND c.variant = json_extract(lane.value, '$.variant')
+        AND c.rep = CAST(json_extract(lane.value, '$.rep') AS INTEGER)
+        AND NOT EXISTS (
+          SELECT 1 FROM case_results AS cr
+          WHERE cr.run_id = r.id
+            AND cr.model = c.model
+            AND cr.variant = c.variant
+            AND cr.rep = c.rep
+            AND cr.case_id = planned.value
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM benchmark_case_runs AS case_run
+          WHERE case_run.engine_identity = r.engine_identity
+            AND case_run.model = c.model
+            AND case_run.variant = c.variant
+            AND case_run.rep = c.rep
+            AND case_run.case_id = planned.value
+            AND case_run.status IN ('cancelled', 'paused')
+            AND case_run.result_usable = 0
+        )
+    )
+`;
+
+/**
+ * Scheduled slots of one run that hold no result and were not cancelled: the exact lane
+ * shortfall a scheduler-initialized run settles on. A copied historical result for another
+ * case can never hide a scheduled slot that never produced one. Exported for the
+ * query-plan regression test and the settled-run accounting reads.
+ */
+export const LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL = `
+  SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
+  FROM benchmark_runs AS run
+  CROSS JOIN scheduler_chunks AS chunk
+  CROSS JOIN json_each(chunk.case_ids) AS planned
+  WHERE run.id = ?
+    AND chunk.run_id = run.id
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS cr
+      WHERE cr.run_id = run.id
+        AND cr.model = chunk.model
+        AND cr.variant = chunk.variant
+        AND cr.rep = chunk.rep
+        AND cr.case_id = planned.value
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = chunk.model
+        AND case_run.variant = chunk.variant
+        AND case_run.rep = chunk.rep
+        AND case_run.case_id = planned.value
+        AND case_run.status IN ('cancelled', 'paused')
+        AND case_run.result_usable = 0
+    )
+  GROUP BY chunk.model, chunk.variant, chunk.rep
+`;
+
+/** Statement for {@link SETTLED_INCOMPLETE_LANE_FAILURE_SQL}; exported for honest tests. */
+export function recordSettledIncompleteLanesStatement(
+  db: D1Database,
+  input: {
+    runId: string;
+    lanes: readonly { model: string; variant: string; rep: number }[];
+    failedAtIso: string;
+    currentEngineIdentity: string;
+    now?: number;
+  }
+): D1PreparedStatement {
+  const now = input.now ?? Date.now();
+  return db
+    .prepare(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)
+    .bind(
+      input.runId,
+      input.failedAtIso,
+      JSON.stringify(
+        input.lanes.map(lane => ({ model: lane.model, variant: lane.variant, rep: lane.rep }))
+      ),
+      input.currentEngineIdentity,
+      settledPendingRecoveryCutoffIso(now),
+      now
+    );
 }
 
 /**

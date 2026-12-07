@@ -33,7 +33,7 @@ export async function fetchExecutableBenchmarkModelCatalog(
       'X-KiloCode-OrganizationId': benchmarkOrgId,
     },
     signal: AbortSignal.timeout(10_000),
-    ...(env.BENCHMARK_BOT_TOKEN_SOURCE === 'uts' ? { redirect: 'manual' } : {}),
+    redirect: 'manual',
   });
   if (!response.ok)
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);

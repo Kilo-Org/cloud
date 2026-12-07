@@ -21,6 +21,11 @@ export function isPublicCustomLlm(
   return definition.public !== undefined;
 }
 
+/** Whether anonymous callers may use the custom LLM, provided its public id is also free. */
+export function allowsAnonymousCustomLlm(definition: CustomLlmDefinition): boolean {
+  return isPublicCustomLlm(definition) && definition.public.require_authentication !== true;
+}
+
 export type PartnerCustomLlmDefinition = CustomLlmDefinition & {
   partner: NonNullable<CustomLlmDefinition['partner']>;
   pricing: NonNullable<CustomLlmDefinition['pricing']>;

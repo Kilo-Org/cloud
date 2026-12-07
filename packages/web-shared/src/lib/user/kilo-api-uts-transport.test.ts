@@ -4,13 +4,17 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 }));
 
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
   UTS_FEED_HEAD_PATH,
   UTS_FEED_READ_SCOPE,
   UTS_JWKS_PATH,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   utsScopeEntry,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -63,12 +67,24 @@ describe('UTS deployment selection', () => {
     expect(utsDeploymentEnvironment(env)).toBe(expected);
   });
 
-  test.each(['', STS_ISSUERS.production, 'http://sts.localhost.test'])(
+  test.each([STS_ISSUERS.production, 'http://sts.localhost.test'])(
     'refuses a development feed transport with noncanonical STS issuer %s',
     stsUrl => {
       expect(utsEnvironmentTransportFor('development', stsUrl).status).toBe('unconfigured');
     }
   );
+
+  test('defaults an unset development STS_URL to the loopback issuer and mints against it', () => {
+    const config = utsEnvironmentTransportFor('development', '');
+    expect(config.status).toBe('configured');
+    readTokenFrom.mockResolvedValue(FEED_TOKEN);
+    if (config.status === 'configured') config.transport.prewarmFeedToken(() => {});
+    expect(readTokenFrom).toHaveBeenCalledWith(LOCAL_STS_ISSUER, {
+      audience: UTS_FEED_AUDIENCE,
+      scope: UTS_FEED_READ_SCOPE,
+    });
+    expect(readToken).not.toHaveBeenCalled();
+  });
 
   test("accepts the local feed config's loopback issuer and mints against it", () => {
     const wrangler = readFileSync(
@@ -112,7 +128,26 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    expect(entry?.allowedClients).toContain('kilo-cli');
+    if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
+      // A mobile-only authority: no CLI, extension or web client is named.
+      expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
+    } else if (scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate) {
+      // History hydration is a mobile and extension authority; never the CLI or the web BFF.
+      expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID, KILO_EXTENSION_CLIENT_ID]);
+    } else {
+      // Other scopes either name their Web client (the CLI, the browser extension or the web
+      // BFF) or are mobile-only authorities that name only the app.
+      const clients = entry?.allowedClients ?? [];
+      expect(
+        (clients.length > 0 && clients.every(client => client === KILO_MOBILE_CLIENT_ID)) ||
+          clients.some(
+            client =>
+              client === 'kilo-cli' ||
+              client === KILO_EXTENSION_CLIENT_ID ||
+              client === KILO_WEB_CLIENT_ID
+          )
+      ).toBe(true);
+    }
     expect(entry?.delegable).toBe(false);
     const transport = environmentTransport('development');
     expect(transport.scopeRegistry('kilo-api', scope)).toEqual({
@@ -120,6 +155,34 @@ describe('UTS deployment selection', () => {
       patEligible: entry?.patEligible,
     });
     expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
+  });
+
+  test('serves the runtime catalog scope at kilo-api without public issuance', () => {
+    const scope = KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
+    expect(utsScopeEntry(scope)).toMatchObject({
+      audience: 'kilo-api',
+      issuance: 'runtime_lease',
+      allowedClients: [],
+      requiresSession: true,
+      patEligible: false,
+      delegatesTo: [],
+    });
+    const transport = environmentTransport('development');
+    expect(transport.scopeRegistry('kilo-api', scope)).toEqual({
+      requiresSession: true,
+      patEligible: false,
+    });
+    expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
+    expect(transport.scopeRegistry('kilo-gateway', scope)).toBeNull();
+  });
+
+  test('an extension-less Web scope stays closed to the extension', () => {
+    // The widened owner check above must not admit the extension anywhere its registry entry does
+    // not name it. The CLI and web BFF can mint notification tokens.
+    expect(utsScopeEntry(KILO_API_UTS_SCOPES.notificationsRead)?.allowedClients).toEqual([
+      'kilo-cli',
+      'kilo-web',
+    ]);
   });
 });
 

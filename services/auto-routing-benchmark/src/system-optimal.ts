@@ -14,6 +14,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -276,29 +277,30 @@ export function optimizeThresholdPolicy(params: {
  * last computed values instead of inventing numbers or stalling the tick.
  */
 export async function fetchProductionAutoMetrics(
-  env: Env & WebInternalAuthEnv,
+  env: Env & WebInternalAuthEnv & { STS_ENVIRONMENT?: string },
   ctx?: SecretsExecutionContext
 ): Promise<ProductionAutoMetrics | null> {
   try {
-    // The route reads a bearer either way: the internal secret unless `WEB_INTERNAL_AUTH=sts`,
-    // then an STS `web:auto-routing.production-profile.read` token.
+    // The route reads a bearer either way: production pins an STS
+    // `web:auto-routing.production-profile.read` token; elsewhere `WEB_INTERNAL_AUTH` selects it
+    // or the internal secret.
+    const url = `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`;
     const credential = await webInternalCredential(
-      env,
+      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
       {
         header: 'authorization',
         secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
         format: secret => `Bearer ${secret}`,
-      }
+      },
+      url
     );
     if (credential.kind === 'unavailable') return null;
-    const response = await fetch(
-      `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`,
-      {
-        headers: { [credential.header]: credential.value },
-        signal: AbortSignal.timeout(10_000),
-      }
-    );
+    const response = await fetch(url, {
+      redirect: 'manual',
+      headers: { [credential.header]: credential.value },
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!response.ok) {
       console.warn(
         JSON.stringify({

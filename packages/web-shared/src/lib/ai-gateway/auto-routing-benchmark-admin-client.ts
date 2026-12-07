@@ -58,6 +58,7 @@ import * as z from 'zod';
 import {
   createWorkerAdminFetch,
   ErrorBodySchema,
+  parseRetryAfterSeconds,
   WORKER_ADMIN_TIMEOUT_MS,
   WORKER_TOKEN_UNAVAILABLE_ERROR,
   workerAdminCredential,
@@ -181,8 +182,21 @@ export function getBenchmarkRegistry(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
 
 export function requeueBenchmarkRegistry(
   scope: BenchmarkQueueSelector,
-  router: AutoRouter = DEFAULT_AUTO_ROUTER
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  options?: { ignoreBackoff?: boolean }
 ) {
+  if (options?.ignoreBackoff) {
+    return fetchBenchmarkAdmin(
+      'benchmarkAdminWrite',
+      `/admin/registry/requeue-immediate?router=${router}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ scope, router }),
+      },
+      RequeueBenchmarkRegistryResponseSchema
+    );
+  }
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
     `/admin/registry/requeue?router=${router}`,
@@ -198,18 +212,31 @@ export function requeueBenchmarkRegistry(
 /**
  * Re-admit one failed registry pair, retryable or permanent: its failure history is
  * cleared and it measures again on the next drain, unless the catalog cannot run it.
+ * The dedicated readmit route is tried first; a 404 means a Worker that predates it, so
+ * the legacy refresh route is called once with `mode: 'refresh'` for the same pair.
  */
-export function readmitBenchmarkProfile(
+export async function readmitBenchmarkProfile(
   entry: BenchmarkPair,
   router: AutoRouter = DEFAULT_AUTO_ROUTER
 ) {
+  const result = await fetchBenchmarkAdmin(
+    'benchmarkAdminWrite',
+    `/admin/registry/readmit?router=${router}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ router, mode: 'readmit', entries: [entry] }),
+    },
+    RefreshBenchmarkProfilesResponseSchema
+  );
+  if (result.status !== 404) return result;
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
     `/admin/registry/refresh?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ router, mode: 'refresh', entries: [entry] }),
+      body: JSON.stringify({ router, mode: 'refresh', entries: [entry], failedOnly: true }),
     },
     RefreshBenchmarkProfilesResponseSchema
   );
@@ -359,7 +386,7 @@ export type PaidBenchmarkWorkerError = { code: string | null; message: string };
 
 export type PaidBenchmarkWorkerResult<T> =
   | { ok: true; body: T }
-  | { ok: false; status: number; error: PaidBenchmarkWorkerError };
+  | { ok: false; status: number; error: PaidBenchmarkWorkerError; retryAfterSeconds?: number };
 
 function readPaidBenchmarkError(status: number, body: unknown): PaidBenchmarkWorkerError {
   const parsed = PaidBenchmarkErrorSchema.safeParse(body);
@@ -434,10 +461,17 @@ async function postPaidBenchmark<T>(
   }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
+    // A busy worker answers 503 (D1 overload) or 429 with `Retry-After`; the UI names that wait
+    // instead of only saying "try again".
+    const retryAfterSeconds =
+      response.status === 503 || response.status === 429
+        ? parseRetryAfterSeconds(response.headers)
+        : undefined;
     return {
       ok: false,
       status: response.status,
       error: readPaidBenchmarkError(response.status, body),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     };
   }
   const parsed = schema.safeParse(body);

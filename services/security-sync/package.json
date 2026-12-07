@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --env dev",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "deploy:prod": "wrangler deploy",
     "deploy:dev": "wrangler deploy --env dev",
     "typecheck": "tsgo --noEmit",
@@ -15,7 +15,9 @@
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/encryption": "workspace:*",
+    "@kilocode/github-egress-client": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/service-token-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
@@ -23,7 +25,6 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
-    "@kilocode/service-token-client": "workspace:*",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "jsonc-parser": "3.3.1",

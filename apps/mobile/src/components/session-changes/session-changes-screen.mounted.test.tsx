@@ -234,13 +234,17 @@ describe('session changes header eyebrow', () => {
     renderer.unmount();
   });
 
-  it('settles a direct legacy route instead of waiting for a disabled diff query', () => {
-    state.data = changesData({ readOnly: true, legacy: { isPending: true } });
+  it('keeps the reserved line while a read-only Web diff answers', () => {
+    state.data = changesData({
+      readOnly: true,
+      personalDiffAvailable: false,
+      legacy: { isPending: true },
+    });
     const renderer = renderScreen();
     try {
-      expect(headerProps(renderer).eyebrowPlaceholder).toBeUndefined();
-      const body = renderer.root.findByProps({ legacyUnavailable: true });
-      expect(body.props.legacyPending).toBe(false);
+      expect(headerProps(renderer).eyebrowPlaceholder).toBeTruthy();
+      const body = renderer.root.findByProps({ legacyPending: true });
+      expect(body.props.legacyUnavailable).toBe(false);
     } finally {
       renderer.unmount();
     }

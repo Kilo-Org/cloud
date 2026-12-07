@@ -147,7 +147,6 @@ type TestEnv = {
   CONNECTION_TICKET_DO: TicketStore['namespace'];
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
-  USER_BEARER_ACCEPT?: string;
   NEXTAUTH_SECRET_PROD?: { get: () => Promise<string | null> };
 };
 
@@ -365,7 +364,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const env: TestEnv = {
       ...makeEnv(null),
       NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'production',
       UTS_FEED: fixture.feed,
     };
@@ -397,16 +395,6 @@ describe('kiloJwtAuthMiddleware', () => {
     // Another client cannot hold the diff scope, whatever its token says.
     const foreign = await fixture.mint({ ...claims, client_id: 'kilo-web' });
     expect((await request(foreign, { env, path: diffPath }).response).status).toBe(403);
-
-    // With UTS off the same token takes the legacy verifier, which refuses it.
-    expect(
-      (
-        await request(diffToken, {
-          env: { ...env, USER_BEARER_ACCEPT: 'legacy-only' },
-          path: diffPath,
-        }).response
-      ).status
-    ).toBe(401);
   });
 
   it('uses one signed UTS bootstrap, verifies warm locally and never falls back to legacy', async () => {

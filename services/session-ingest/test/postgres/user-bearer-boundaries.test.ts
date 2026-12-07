@@ -2182,11 +2182,6 @@ it('serves the signed mobile bearer only on the authorized personal diff route',
   expect(await oldReader.json()).toEqual({ success: true, kiloSessionId: id, diff });
   expect(readDiff).toHaveBeenCalledOnce();
   readDiff.mockClear();
-  const legacyOnly = makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' });
-  expect((await request(`${path}/diff`, signed, {}, legacyOnly)).status).toBe(401);
-  expect(readDiff).not.toHaveBeenCalled();
-  expect(readPersonalDiff).not.toHaveBeenCalled();
-
   expect((await request(`${path}/export`, legacyBearer)).status).toBe(200);
   expect(cache.get(id)?.organizationId).toBe(null);
   await reclassify(id);
@@ -2194,7 +2189,7 @@ it('serves the signed mobile bearer only on the authorized personal diff route',
   expect(readPersonalDiff).not.toHaveBeenCalled();
   expect(readDiff).not.toHaveBeenCalled();
   expect((await request(`${path}/diff`, readBearer)).status).toBe(404);
-  expect((await request(`${path}/diff`, legacyBearer, {}, legacyOnly)).status).toBe(200);
+  expect((await request(`${path}/diff`, legacyBearer)).status).toBe(200);
 });
 
 it('preserves the retryable diff result for an admitted personal reader', async () => {

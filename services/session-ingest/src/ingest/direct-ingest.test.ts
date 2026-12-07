@@ -68,7 +68,6 @@ function makeRequest(params: {
   items: unknown[];
   sessionRow: { parentSessionId: string | null; createdOnPlatform?: string | null } | null;
   sessionLookupError?: Error;
-  managedDiffs?: boolean;
   ingest?: ReturnType<typeof vi.fn>;
   sendAgentSessionNotification?: ReturnType<typeof vi.fn>;
   sendCloudAgentSessionNotification?: ReturnType<typeof vi.fn>;
@@ -123,7 +122,6 @@ function makeRequest(params: {
   const env = {
     DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    USER_BEARER_ACCEPT: params.managedDiffs ? 'legacy-and-uts' : undefined,
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     SESSION_INGEST_R2: { put: vi.fn(), delete: vi.fn() },
     NOTIFICATIONS: { sendAgentSessionNotification, sendCloudAgentSessionNotification },
@@ -210,18 +208,16 @@ describe('agent_notification direct ingest', () => {
     expect(markAgentNotificationDispatched).toHaveBeenCalledWith('note_1');
   });
 
-  it('proves only explicitly personal direct diffs when managed reads are enabled', async () => {
+  it('proves only explicitly personal direct diffs', async () => {
     const diff = { type: 'session_diff', data: [] };
     const meta = { type: 'kilo_meta', data: { platform: 'cli' } };
-    for (const { items, managedDiffs, proven } of [
-      { items: [meta, diff], managedDiffs: true, proven: false },
-      { items: [diff], managedDiffs: true, proven: false },
-      { items: [{ ...diff, orgId: null }], managedDiffs: true, proven: true },
-      { items: [{ ...diff, orgId: null }], managedDiffs: false, proven: false },
+    for (const { items, proven } of [
+      { items: [meta, diff], proven: false },
+      { items: [diff], proven: false },
+      { items: [{ ...diff, orgId: null }], proven: true },
     ]) {
       const { request, ingest } = makeRequest({
         items,
-        managedDiffs,
         sessionRow: { parentSessionId: null },
       });
       expect((await handleDirectIngestRequest(request)).status).toBe(200);
@@ -240,7 +236,6 @@ describe('agent_notification direct ingest', () => {
     const items = [{ type: 'session_diff', orgId: null, data: [] }];
     const { request, ingest } = makeRequest({
       items,
-      managedDiffs: true,
       sessionRow: { parentSessionId: null },
       sessionLookupError: new Error('database unavailable'),
     });

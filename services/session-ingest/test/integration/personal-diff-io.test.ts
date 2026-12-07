@@ -50,7 +50,6 @@ vi.mock('@kilocode/db/client', () => {
 
 const bindings: Env = {
   ...env,
-  USER_BEARER_ACCEPT: 'legacy-and-uts',
   DIRECT_INGEST_PERCENT: '100',
   DIRECT_INGEST_MAX_BYTES: '4194304',
 };

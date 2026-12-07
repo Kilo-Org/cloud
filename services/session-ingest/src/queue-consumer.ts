@@ -12,7 +12,6 @@ import {
 } from './util/ingest-limits';
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
 import { confirmPersonalDiffUpload, hasDiffOrganizationHint } from './services/session-access';
-import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
@@ -169,18 +168,15 @@ async function ingestStagedSessionItems(
   mergedChanges: Map<string, string | null>,
   mergedAttentionSignals: AttentionSignal[]
 ): Promise<{ accepted: boolean; hasReplayableDiffs: boolean }> {
-  const observeStructure = userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true;
   const chunker = createIngestChunker(
     env,
     msg,
     mergedChanges,
-    mergedAttentionSignals,
-    observeStructure
+    mergedAttentionSignals
   );
   const { parseError, complete } = await streamSessionItems(
     msg.r2Key,
     body,
-    observeStructure,
     rawItem => chunker.stage(rawItem)
   );
 
@@ -199,10 +195,9 @@ async function ingestStagedSessionItems(
 async function streamSessionItems(
   r2Key: string,
   body: ReadableStream<Uint8Array>,
-  observeStructure: boolean,
   onItem: (rawItem: Record<string, unknown>) => Promise<boolean>
 ): Promise<{ parseError: Error | null; complete: boolean }> {
-  const extractor = createItemExtractor(r2Key, { observeStructure });
+  const extractor = createItemExtractor(r2Key, { observeStructure: true });
   const { tokenizer, pending } = extractor;
   const reader = body.getReader();
   let completed = false;
@@ -229,7 +224,6 @@ async function streamSessionItems(
     return {
       parseError: extractor.getParseError(),
       complete:
-        observeStructure &&
         extractor.isComplete() &&
         extractor.hasUniqueDataArray() &&
         extractor.getSkippedItemCount() === 0,
@@ -346,8 +340,7 @@ function createIngestChunker(
   env: Env,
   msg: IngestQueueMessage,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[],
-  observeStructure: boolean
+  mergedAttentionSignals: AttentionSignal[]
 ) {
   const { r2Key, kiloUserId, sessionId, ingestVersion, ingestedAt } = msg;
   const encoder = new TextEncoder();
@@ -356,7 +349,7 @@ function createIngestChunker(
   let chunkR2References: Record<string, string> = {};
   let chunkBytes = 0;
   let accepted = true;
-  let eligible = observeStructure;
+  let eligible = true;
   let candidate: { receipt: string; version: string } | undefined;
   let itemIndex = 0;
   let finalDiff:
@@ -500,7 +493,6 @@ function createIngestChunker(
         : `${ingestedAt}${retrySuffix}`;
       const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${digest ? 'replayable/' : ''}${version}`;
       if (digest) replayableDiffs = true;
-      const itemBytes = encoder.encode(itemDataJson);
       const staged = await getSessionIngestDO(env, { kiloUserId, sessionId }).stageR2Object(
         {
           kiloUserId,

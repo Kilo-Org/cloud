@@ -2,7 +2,6 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import type { IngestBatch } from '../types/session-sync';
@@ -46,7 +45,6 @@ export async function provePersonalDiffUpload(
   kiloSessionId: string,
   items: IngestBatch
 ): Promise<true | undefined> {
-  if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return undefined;
   let lastDiffIsPersonal = false;
   for (const item of items) {
     if (hasDiffOrganizationHint(item)) return undefined;

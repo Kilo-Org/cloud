@@ -186,11 +186,8 @@ function presentedScope(token: string): string | null {
  */
 export function selectUtsDiffRoute() {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    const mode = c.env.USER_BEARER_ACCEPT;
     const token = extractBearerToken(c.req.header('Authorization'));
     if (
-      mode &&
-      mode !== 'legacy-only' &&
       c.req.raw.method === 'GET' &&
       token !== null &&
       presentedScope(token) === SESSION_INGEST_DIFF_SCOPE

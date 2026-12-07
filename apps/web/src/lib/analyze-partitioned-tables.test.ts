@@ -1,7 +1,15 @@
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
+}));
+
 import { computeDatabaseUrl } from '@kilocode/db';
 import { createDrizzleClient } from '@kilocode/db/client';
 import { db, pool, sql } from '@kilocode/web-shared/lib/drizzle';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
+  ANALYZE_APPLICATION_NAME,
   DEFAULT_ANALYZE_LIMITS,
   analyzePartitionedTables,
   listPartitionedTables,
@@ -56,15 +64,36 @@ async function testTablePages(): Promise<number> {
   return pages;
 }
 
-/** Holds an ACCESS EXCLUSIVE lock on the test table on its own connection until released. */
+/**
+ * Holds an ACCESS EXCLUSIVE lock on the test table on its own connection until released. Releasing
+ * twice is a no-op.
+ */
 async function lockTestTable(): Promise<() => Promise<void>> {
   const client = await pool.connect();
   await client.query('BEGIN');
   await client.query(`LOCK TABLE ${QUALIFIED_TEST_TABLE} IN ACCESS EXCLUSIVE MODE`);
+  let released = false;
   return async () => {
+    if (released) return;
+    released = true;
     await client.query('ROLLBACK');
     client.release();
   };
+}
+
+function loggedLines(): Array<Record<string, unknown>> {
+  return [
+    ...jest.mocked(logExceptInTest).mock.calls,
+    ...jest.mocked(warnExceptInTest).mock.calls,
+  ].map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+}
+
+/** The job's backends, by the application name it sets. */
+async function analyzeBackends(): Promise<Array<{ pid: number; wait_event_type: string | null }>> {
+  const { rows } = await db.execute<{ pid: number; wait_event_type: string | null }>(sql`
+    SELECT pid, wait_event_type FROM pg_stat_activity WHERE application_name = ${ANALYZE_APPLICATION_NAME}
+  `);
+  return rows;
 }
 
 function farDeadline() {
@@ -72,7 +101,10 @@ function farDeadline() {
 }
 
 describe('analyze-partitioned-tables', () => {
-  beforeEach(createTestTables);
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    await createTestTables();
+  });
   afterEach(dropTestTables);
 
   it('finds partitioned parents in public at runtime, cheapest first', async () => {
@@ -120,6 +152,7 @@ describe('analyze-partitioned-tables', () => {
       outcome: 'analyzed',
       durationMs: expect.any(Number),
       statementTimeoutMs: DEFAULT_ANALYZE_LIMITS.statementTimeoutMs,
+      pid: expect.any(Number),
     });
     expect(await inheritedStatsCount('public', TEST_TABLE)).toBe(2);
     expect(await inheritedStatsCount(OTHER_SCHEMA, 'events')).toBe(0);
@@ -149,6 +182,49 @@ describe('analyze-partitioned-tables', () => {
     ]);
     expect(summary.tables.filter(table => table.outcome === 'analyzed').length).toBeGreaterThan(4);
     expect(await inheritedStatsCount('public', TEST_TABLE)).toBe(0);
+  }, 20_000);
+
+  it('names its backend and logs its process ID, so lock waits can be traced to it', async () => {
+    const release = await lockTestTable();
+    let waitingPid: number | undefined;
+    let summary;
+    try {
+      const run = analyzePartitionedTables({
+        db,
+        deadline: farDeadline(),
+        limits: { ...DEFAULT_ANALYZE_LIMITS, lockTimeoutMs: 5_000 },
+      });
+      for (let attempt = 0; attempt < 100 && waitingPid === undefined; attempt++) {
+        const backends = await analyzeBackends();
+        waitingPid = backends.find(backend => backend.wait_event_type === 'Lock')?.pid;
+        if (waitingPid === undefined) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      await release();
+      summary = await run;
+    } finally {
+      await release();
+    }
+
+    expect(waitingPid).toEqual(expect.any(Number));
+    const lines = loggedLines().filter(line => line.table === TEST_TABLE);
+    expect(lines).toEqual([
+      expect.objectContaining({ type: 'analyze_partitioned_table_started', pid: waitingPid }),
+      expect.objectContaining({
+        type: 'analyze_partitioned_table',
+        outcome: 'analyzed',
+        pid: waitingPid,
+      }),
+    ]);
+    expect(summary.tables.find(table => table.table === TEST_TABLE)).toMatchObject({
+      outcome: 'analyzed',
+      pid: waitingPid,
+    });
+    // Every table gets a result line as it finishes, not only in the run's summary.
+    expect(loggedLines().filter(line => line.type === 'analyze_partitioned_table')).toHaveLength(
+      summary.tables.length
+    );
+    // SET LOCAL ends with each transaction, so the pooled connections keep their own name.
+    expect(await analyzeBackends()).toEqual([]);
   }, 20_000);
 
   it('applies the statement timeout to the ANALYZE on the same connection', async () => {

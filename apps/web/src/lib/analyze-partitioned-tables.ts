@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
 /**
@@ -44,6 +45,13 @@ export type AnalyzeLimits = typeof DEFAULT_ANALYZE_LIMITS;
  * releases the connection and the table locks soon after.
  */
 const IDLE_IN_TRANSACTION_TIMEOUT_MS = 30_000;
+
+/**
+ * Names the job's backend in `pg_stat_activity` and the database logs, apart from other
+ * `kilocode-web` traffic. Lock-wait log entries name the holder by process ID, which each table's
+ * log lines carry.
+ */
+export const ANALYZE_APPLICATION_NAME = 'kilocode-web-analyze';
 
 export type PartitionedTable = {
   /** Unquoted table name in the `public` schema. */
@@ -124,11 +132,13 @@ type TableFields = { table: string; partitionCount: number; estimatedPages: numb
 
 export type PartitionedTableResult = TableFields &
   (
-    | { outcome: 'analyzed'; durationMs: number; statementTimeoutMs: number }
+    | { outcome: 'analyzed'; durationMs: number; statementTimeoutMs: number; pid: number }
     | {
         outcome: 'failed';
         durationMs: number;
         statementTimeoutMs: number;
+        /** The backend's process ID, or null when the transaction failed before reading it. */
+        pid: number | null;
         /** SQLSTATE: `57014` is the statement timeout, `55P03` the lock timeout. */
         code: string | null;
         error: string;
@@ -161,13 +171,16 @@ async function analyzeTable(
   qualifiedName: string,
   limits: AnalyzeLimits,
   /** Read once the transaction has started, so connection waits count against the deadline. */
-  statementTimeout: () => number
-): Promise<void> {
-  await db.transaction(async tx => {
+  statementTimeout: () => number,
+  /** Called with the backend's process ID just before ANALYZE starts. */
+  onStart: (pid: number) => void
+): Promise<number> {
+  return await db.transaction(async tx => {
     const statementTimeoutMs = statementTimeout();
     await tx.execute(
       sql.raw(
         [
+          `SET LOCAL application_name = '${ANALYZE_APPLICATION_NAME}'`,
           `SET LOCAL statement_timeout = ${statementTimeoutMs}`,
           `SET LOCAL lock_timeout = ${limits.lockTimeoutMs}`,
           `SET LOCAL idle_in_transaction_session_timeout = ${IDLE_IN_TRANSACTION_TIMEOUT_MS}`,
@@ -176,8 +189,22 @@ async function analyzeTable(
         ].join('; ')
       )
     );
+    const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+    const pid = rows[0]?.pid;
+    if (pid === undefined) throw new Error('pg_backend_pid() returned no row');
+    onStart(pid);
     await tx.execute(sql.raw(`ANALYZE ${qualifiedName}`));
+    return pid;
   });
+}
+
+/**
+ * Logs each table's result as it is known, so a run that is stopped before it returns still shows
+ * which tables finished.
+ */
+function logTableResult(result: PartitionedTableResult): void {
+  const log = result.outcome === 'analyzed' ? logExceptInTest : warnExceptInTest;
+  log(JSON.stringify({ type: 'analyze_partitioned_table', ...result }));
 }
 
 /**
@@ -202,6 +229,11 @@ export async function analyzePartitionedTables({
   const results: PartitionedTableResult[] = [];
   let overBudget = false;
 
+  const record = (result: PartitionedTableResult) => {
+    results.push(result);
+    logTableResult(result);
+  };
+
   for (const table of await listPartitionedTables(db)) {
     const fields = {
       table: table.name,
@@ -209,39 +241,59 @@ export async function analyzePartitionedTables({
       estimatedPages: table.estimatedPages,
     };
     if (!table.owned) {
-      results.push({ ...fields, outcome: 'skipped', reason: 'not_owner' });
+      record({ ...fields, outcome: 'skipped', reason: 'not_owner' });
       continue;
     }
     if (overBudget) {
-      results.push({ ...fields, outcome: 'skipped', reason: 'over_budget' });
+      record({ ...fields, outcome: 'skipped', reason: 'over_budget' });
       continue;
     }
     const startedAt = clock();
     const remainingMs = deadline - startedAt;
     if (remainingMs < limits.minStatementMs) {
       overBudget = true;
-      results.push({ ...fields, outcome: 'skipped', reason: 'over_budget' });
+      record({ ...fields, outcome: 'skipped', reason: 'over_budget' });
       continue;
     }
     let statementTimeoutMs = Math.min(limits.statementTimeoutMs, remainingMs);
+    // Set from the callback, so a failed ANALYZE still reports its backend.
+    let startedPid: number | null = null;
     try {
-      await analyzeTable(db, table.qualifiedName, limits, () => {
-        // At least 1 ms: a statement_timeout of 0 would disable it.
-        statementTimeoutMs = Math.max(1, Math.min(limits.statementTimeoutMs, deadline - clock()));
-        return statementTimeoutMs;
-      });
-      results.push({
+      const pid = await analyzeTable(
+        db,
+        table.qualifiedName,
+        limits,
+        () => {
+          // At least 1 ms: a statement_timeout of 0 would disable it.
+          statementTimeoutMs = Math.max(1, Math.min(limits.statementTimeoutMs, deadline - clock()));
+          return statementTimeoutMs;
+        },
+        backendPid => {
+          startedPid = backendPid;
+          logExceptInTest(
+            JSON.stringify({
+              type: 'analyze_partitioned_table_started',
+              ...fields,
+              statementTimeoutMs,
+              pid: backendPid,
+            })
+          );
+        }
+      );
+      record({
         ...fields,
         outcome: 'analyzed',
         durationMs: clock() - startedAt,
         statementTimeoutMs,
+        pid,
       });
     } catch (error) {
-      results.push({
+      record({
         ...fields,
         outcome: 'failed',
         durationMs: clock() - startedAt,
         statementTimeoutMs,
+        pid: startedPid,
         code: getPostgresErrorCode(error),
         error: errorMessage(error),
       });

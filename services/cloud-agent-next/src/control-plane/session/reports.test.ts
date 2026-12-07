@@ -180,6 +180,32 @@ describe('projectSettledMessageFailure', () => {
   });
 });
 
+describe('interrupted report classification', () => {
+  it.each([
+    ['interrupted', 'user_interrupt'],
+    ['queued_message_cancelled', 'user_interrupt'],
+    ['sandbox_stopped', 'system_interrupt'],
+    ['execution_limit', 'system_interrupt'],
+  ] as const)(
+    'stores the interruption code for a cancelled message with reason %s',
+    (reason, code) => {
+      const report = buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: message({ state: 'cancelled', acceptedAt: 1, reason }),
+      });
+
+      expect(report?.run).toMatchObject({
+        status: 'interrupted',
+        failureStage: 'interruption',
+        failureCode: code,
+      });
+      // Responsibility stays off an interrupted report by contract; the outcome
+      // aggregate derives it from this code when it reads the run row.
+      expect(report?.run.failureResponsibility).toBeUndefined();
+    }
+  );
+});
+
 describe('buildControlPlaneMessageReport container metadata', () => {
   it.each(['completed', 'failed', 'cancelled'] as const)(
     'retains the message runtime in a %s report',

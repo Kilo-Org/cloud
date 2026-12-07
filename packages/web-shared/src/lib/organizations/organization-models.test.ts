@@ -843,18 +843,15 @@ describe('organization model producer publication', () => {
       expect(result.data.map(model => model.id)).not.toContain('openai/gpt-5.4');
     });
 
-    it('keeps a model a connection serves only through a provider the policy allows', async () => {
-      const tag = (modelId: string) => async (_owner: unknown, models: OpenRouterCatalogModel[]) =>
+    it('keeps such a model when a connection serves it', async () => {
+      mockTagClaude.mockImplementationOnce(async (_owner, models) =>
         models.map(model =>
-          model.id === modelId ? { ...model, hasUserByokAvailable: true } : model
-        );
-      mockTagChatGpt.mockImplementationOnce(tag('openai/gpt-5.5'));
-      mockTagClaude.mockImplementationOnce(tag('anthropic/claude-opus-5'));
+          model.id === 'anthropic/claude-opus-5' ? { ...model, hasUserByokAvailable: true } : model
+        )
+      );
 
       const ids = (await resultFor()).data.map(model => model.id);
 
-      // The ChatGPT connection is checked as OpenAI, which the policy does not allow.
-      expect(ids).not.toContain('openai/gpt-5.5');
       expect(ids).toContain('anthropic/claude-opus-5');
     });
 

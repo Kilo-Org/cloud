@@ -101,12 +101,14 @@ export async function getAvailableModelsForOrganization(
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const restrictionCandidates = [...responseData.data];
 
-  const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
-    policy,
-    restrictionCandidates,
-    byokProviderIds,
-    new Set(directByokCatalogServing.keys())
-  );
+  const { filteredModels, allowedProvidersByModel, keyOnlyModelIds } =
+    await applyModelPolicyToCatalog(
+      policy,
+      restrictionCandidates,
+      byokProviderIds,
+      new Set(directByokCatalogServing.keys()),
+      organization
+    );
 
   let availableModels = addDirectByokCatalogAvailability(
     await addUserByokAvailability(filteredModels, byokProviderIds, modelId =>
@@ -132,39 +134,17 @@ export async function getAvailableModelsForOrganization(
     ))
   );
 
-  // Which route makes each model BYOK-available, since a connection is policy-checked as the
-  // provider it stands for (see `DELEGATED_ROUTE_POLICY_PROVIDER_ID`).
-  const byokServingProviders = new Map<string, string | null>();
-  const recordByokServing = (
-    models: readonly OpenRouterCatalogModel[],
-    provider: string | null
-  ) => {
-    for (const model of models) {
-      if (model.hasUserByokAvailable === true && !byokServingProviders.has(model.id)) {
-        byokServingProviders.set(model.id, provider);
-      }
-    }
-  };
-  recordByokServing(availableModels, null);
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
   if (chatGptOwner) {
     availableModels = await tagOpenAiChatGptByokModels(chatGptOwner, availableModels);
-    recordByokServing(availableModels, 'openai');
   }
   availableModels = await tagClaudeBillingByokModels(
     { kind: 'organization', organizationId },
     availableModels
   );
-  recordByokServing(availableModels, 'anthropic');
-  availableModels = await withoutModelsOnlyKeysServe(availableModels, organization, modelId => {
-    const allowedProviders = allowedProvidersByModel.get(modelId);
-    if (!allowedProviders || !byokServingProviders.has(modelId)) return allowedProviders;
-    const connectionProvider = byokServingProviders.get(modelId);
-    // A key serves the model under the policy; a connection only through a provider it allows.
-    return connectionProvider === null || allowedProviders.has(connectionProvider ?? '')
-      ? undefined
-      : allowedProviders;
-  });
+  availableModels = availableModels.filter(
+    model => !keyOnlyModelIds.has(model.id) || model.hasUserByokAvailable === true
+  );
 
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
@@ -177,34 +157,6 @@ export async function getAvailableModelsForOrganization(
 }
 
 /**
- * Leaves out a model whose policy-allowed providers are all providers Kilo does not route it to on
- * its own accounts (see `getByokOnlyProviders`), as auto routing does (see
- * `deniedAutoRoutingCandidates`). `kiloRestrictedProviders` returns those allowed providers, or
- * undefined when the policy does not restrict them or one of the caller's keys or connections
- * serves the model.
- */
-async function withoutModelsOnlyKeysServe<T extends { id: string }>(
-  models: T[],
-  organization: Pick<Organization, 'id' | 'plan'>,
-  kiloRestrictedProviders: (modelId: string) => ReadonlySet<string> | undefined
-): Promise<T[]> {
-  let isNonTrialEnterprise: Promise<boolean> | undefined;
-  const kiloRoutesExhausted = kiloRoutesExhaustedFor(
-    () =>
-      (isNonTrialEnterprise ??=
-        organization.plan === 'enterprise'
-          ? isNonTrialEnterpriseOrganization(organization.id, readDb)
-          : Promise.resolve(false))
-  );
-  const keep = await Promise.all(
-    models.map(
-      async model => !(await kiloRoutesExhausted(model.id, kiloRestrictedProviders(model.id)))
-    )
-  );
-  return models.filter((_model, index) => keep[index]);
-}
-
-/**
  * Applies the effective model policy to the catalog. An unrestricted grant admits
  * every catalog model and records no provider routes, so a per-model decision would
  * only discard its own result: skip the walk and keep the request independent of the
@@ -214,17 +166,30 @@ async function applyModelPolicyToCatalog(
   policy: EffectiveOrganizationModelPolicy,
   candidates: readonly OpenRouterCatalogModel[],
   byokProviderIds: readonly UserByokProviderId[],
-  directByokCatalogModelIds: ReadonlySet<string>
+  directByokCatalogModelIds: ReadonlySet<string>,
+  organization: Pick<Organization, 'id' | 'plan'>
 ): Promise<{
   filteredModels: OpenRouterCatalogModel[];
   allowedProvidersByModel: Map<string, ReadonlySet<string>>;
+  /** Allowed models whose allowed providers are all BYOK-only, so only a key can serve them. */
+  keyOnlyModelIds: Set<string>;
 }> {
   const filteredModels: OpenRouterCatalogModel[] = [];
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
+  const keyOnlyModelIds = new Set<string>();
   if (policy.memberGrant.mode === 'unrestricted') {
     filteredModels.push(...candidates);
-    return { filteredModels, allowedProvidersByModel };
+    return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
   }
+
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  const kiloRoutesExhausted = kiloRoutesExhaustedFor(
+    () =>
+      (isNonTrialEnterprise ??=
+        organization.plan === 'enterprise'
+          ? isNonTrialEnterpriseOrganization(organization.id, readDb)
+          : Promise.resolve(false))
+  );
 
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
   for (const model of candidates) {
@@ -246,6 +211,12 @@ async function applyModelPolicyToCatalog(
     filteredModels.push(model);
     if (decision.eligibleProviderRoutes) {
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
+      if (
+        decision.allowed &&
+        (await kiloRoutesExhausted(model.id, decision.eligibleProviderRoutes))
+      ) {
+        keyOnlyModelIds.add(model.id);
+      }
     }
   }
   // One record per pass: this loop touches every catalog model, so a per-model
@@ -255,5 +226,5 @@ async function applyModelPolicyToCatalog(
       `[applyModelPolicyToCatalog] no user byok providers for ${inferenceCheck.withoutProviders} of ${inferenceCheck.checked} models`
     );
   }
-  return { filteredModels, allowedProvidersByModel };
+  return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
 }

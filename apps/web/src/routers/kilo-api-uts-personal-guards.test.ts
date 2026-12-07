@@ -2,8 +2,9 @@ import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/tes
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organization_sso_domains } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { Organization, User } from '@kilocode/db/schema';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 
@@ -128,16 +129,74 @@ describe('UTS personal-only Agent history guards', () => {
     expect(JSON.stringify(list)).toContain(ORG_ID);
   });
 
-  it('refuses an explicit organization to a UTS active-session list and stays personal when omitted', async () => {
-    const uts = await createUtsBearerCallerForUser(user.id);
+  it("admits a member organization to the mobile app's personal token and stays personal when omitted", async () => {
+    const unknownPersonalId = 'ses_uts_unattributed_guard_01';
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          sessions: [
+            {
+              id: unknownPersonalId,
+              status: 'busy',
+              title: TITLE,
+              connectionId: 'conn-uts-personal',
+            },
+            { id: ORG_ID, status: 'busy', title: TITLE, connectionId: 'conn-uts-org' },
+          ],
+        })
+      )
+    );
+
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
+    });
+    const memberList = await uts.activeSessions.list({ organizationId: organization.id });
+    expect(memberList.sessions.map(session => session.id)).toEqual([ORG_ID]);
+
+    const personalList = await uts.activeSessions.list();
+    expect(personalList.sessions.map(session => session.id)).toEqual([unknownPersonalId]);
+
+    const foreignUser = await insertTestUser();
+    const foreignOrganization = await createTestOrganization(
+      'UTS Personal Guards Foreign Org',
+      foreignUser.id,
+      0
+    );
+    fetchSpy.mockClear();
+    await expect(
+      uts.activeSessions.list({ organizationId: foreignOrganization.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization roster to an extension personal token', async () => {
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+    });
+    fetchSpy = jest.spyOn(global, 'fetch');
+
     await expect(
       uts.activeSessions.list({ organizationId: organization.id })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    fetchSpy = mockWorker();
-    await uts.activeSessions.list();
-    expect(fetchSpy).toHaveBeenCalled();
-    const listUrl = fetchSpy.mock.calls[0]?.[0];
-    expect(String(listUrl)).not.toContain(`organizationId=${organization.id}`);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses an SSO-required organization roster to a personal mobile token', async () => {
+    const ssoOrganization = await createTestOrganization('UTS Personal Guards SSO Org', user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: ssoOrganization.id,
+      domain: 'uts-personal-guards-sso.example',
+    });
+
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
+    });
+    fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(
+      uts.activeSessions.list({ organizationId: ssoOrganization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('keeps the legacy explicit-organization active list unchanged', async () => {
@@ -177,13 +236,6 @@ describe('native UTS runtime reads at the procedure boundary', () => {
 
   afterEach(() => {
     delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
-  });
-
-  it('refuses a native read with the selector off instead of minting a legacy token', async () => {
-    const uts = await createUtsBearerCallerForUser(user.id);
-    await expect(
-      uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
-    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 
   it('returns runtime state while forwarding the exact inbound Authorization', async () => {

@@ -4,13 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
-import {
-  BINDINGS as sessionIngestBindings,
-  readSessionIngestSecret,
-} from '../../../session-ingest/src/secrets';
-import { testSts as sessionIngestSts } from '../../../session-ingest/src/sts-test-fixture';
+import { readSessionIngestSecret } from '../../../session-ingest/src/secrets';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
+import { repoRoot, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 import { testBundle } from '../worker-bundle-fixture';
 
@@ -22,10 +18,6 @@ type CopierRow = {
   workload: string;
   /** The binding the Worker reads today, and the name the copier keeps or retires. */
   oldBinding: string;
-  /** The Secrets Store `secret_name` behind that binding, or `—` for a plain Worker secret. */
-  storeSecretName: string;
-  /** The STS bundle name, which is also the Infisical key in the target path below. */
-  stsLookup: string;
   /** The entry services/sts/policy/<workload>.yaml grants. */
   policyEntry: string;
 };
@@ -41,12 +33,6 @@ type WorkerUnderTest<N extends string> = {
         source: 'sts';
         read: (env: { STS: { getBundle(): Promise<BundleResult> } }, name: N) => Promise<string>;
       };
-  /**
-   * Production Secrets Store bindings that hold an identifier rather than a credential (a key id,
-   * a public key). They are config-like reads left on `env` by design, so the reader never maps
-   * them and the table does not carry them.
-   */
-  identifierStoreBindings?: readonly string[];
 };
 
 /**
@@ -93,12 +79,7 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
   for (const name of worker.names) {
     let binding: string;
     if (worker.reader.source === 'sts') {
-      // The retired binding remains in the manifest under the same name as the bundle key.
       binding = name;
-      expect(
-        storeEntries.map(entry => entry.binding),
-        `${worker.workload}: ${name}`
-      ).toContain(binding);
       const bundle = testBundle(worker.workload, { [name]: `sentinel:${name}` });
       await expect(
         worker.reader.read({ STS: { getBundle: async () => bundle } }, name)
@@ -122,37 +103,21 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
 
     // A credential is never a var: a var is plaintext in the manifest and no reader maps it.
     expect(vars, `${worker.workload}: ${name}`).not.toContain(binding);
-    const entry = storeEntries.find(candidate => candidate.binding === binding);
     rows.push({
       workload: worker.workload,
       oldBinding: binding,
-      storeSecretName: entry?.secret_name ?? '—',
-      stsLookup: SHARED_SECRET_NAMES.includes(name)
-        ? `/shared/${name}`
-        : `/workloads/${worker.workload}/${name}`,
       policyEntry: name,
     });
   }
 
   // One-to-one: no two policy entries share a binding, and every production Secrets Store binding
-  // is either a row of this table or a declared identifier read.
+  // is a row of this table.
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
-  const identifierBindings = worker.identifierStoreBindings ?? [];
   for (const entry of storeEntries) {
     expect(
-      [...rows.map(row => row.oldBinding), ...identifierBindings],
+      rows.map(row => row.oldBinding),
       `${worker.workload}: ${entry.binding}`
     ).toContain(entry.binding);
-  }
-  for (const binding of identifierBindings) {
-    expect(
-      rows.map(row => row.oldBinding),
-      `${worker.workload}: ${binding}`
-    ).not.toContain(binding);
-    expect(
-      storeEntries.map(entry => entry.binding),
-      `${worker.workload}: ${binding}`
-    ).toContain(binding);
   }
   return rows;
 }
@@ -162,15 +127,8 @@ describe('the secrets copier table for batch D', () => {
     const sessionIngest = await proveWorker({
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
-      names: ['NEXTAUTH_SECRET', 'INTERNAL_API_SECRET', 'SESSION_SHARE_JWT_SECRET'],
-      reader: {
-        source: 'legacy',
-        read: async (env, name) => {
-          const value = env[sessionIngestBindings[name]];
-          if (value === undefined) throw new Error('No matching manifest binding');
-          return readSessionIngestSecret({ STS: sessionIngestSts({ [name]: value }) }, name);
-        },
-      },
+      names: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],
+      reader: { source: 'sts', read: readSessionIngestSecret },
     });
     const kiloChat = await proveWorker({
       workload: 'kilo-chat',
@@ -180,7 +138,6 @@ describe('the secrets copier table for batch D', () => {
         'GATEWAY_TOKEN_SECRET',
         'R2_ACCESS_KEY_ID',
         'R2_SECRET_ACCESS_KEY',
-        'INTERNAL_API_SECRET',
       ],
       reader: { source: 'sts', read: readKiloChatSecret },
     });
@@ -190,7 +147,6 @@ describe('the secrets copier table for batch D', () => {
       names: [
         'NEXTAUTH_SECRET',
         'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-        'BITBUCKET_CLIENT_ID',
         'BITBUCKET_CLIENT_SECRET',
         'GITHUB_APP_PRIVATE_KEY',
         'GITHUB_LITE_APP_PRIVATE_KEY',
@@ -207,9 +163,6 @@ describe('the secrets copier table for batch D', () => {
             name
           ),
       },
-      // A key id names a credential, it is not one; services/sts/policy/git-token-service.yaml
-      // lists it with the other public identifiers that stay on `env`.
-      identifierStoreBindings: ['BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'],
     });
 
     const rows = [...sessionIngest, ...kiloChat, ...gitTokenService];
@@ -219,7 +172,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 5 + 10);
+    expect(rows).toHaveLength(2 + 4 + 9);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

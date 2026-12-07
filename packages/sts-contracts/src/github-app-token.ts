@@ -1,0 +1,205 @@
+import { z } from 'zod';
+import {
+  CI_CALLER_DENIED_REASONS,
+  InvalidRequestSchema,
+  RetryAfterSchema,
+  UnavailableSchema,
+  ciIssueResultHttpStatus,
+} from './ci-route';
+
+/**
+ * GitHub App installation-token contracts: a GitHub Actions job posts to
+ * `STS_GITHUB_APP_TOKEN_HTTP_PATH` with its GitHub OIDC token (audience: the STS issuer) as the
+ * bearer and gets a short-lived installation token for the repositories and permissions its
+ * policy grants. STS signs the App JWT itself, so the App private key never leaves STS.
+ */
+
+export const STS_GITHUB_APP_TOKEN_HTTP_PATH = '/v1/ci/github-app-token';
+
+/** GitHub caps every installation token at one hour; STS hands back GitHub's own expiry. */
+export const GITHUB_APP_TOKEN_MAX_TTL_SECONDS = 60 * 60;
+
+/** Workload name STS uses when signing its own service token for `services/github-app-relay`. */
+export const STS_INTERNAL_WORKLOAD = 'sts';
+
+/** Response header set by `services/github-app-relay` on relay-originated refusals on `/sts-github-app`. */
+export const GITHUB_RELAY_ERROR_HEADER = 'x-kilo-relay-error';
+
+/**
+ * Response header stamped by `services/github-app-relay` on responses forwarded from GitHub on
+ * `/sts-github-app/*`. Any relayed response without this header (such as an older relay build's
+ * 403 `not_allowed` or a proxy error) fails closed to retryable 503 `relay_refused`.
+ */
+export const GITHUB_RELAY_UPSTREAM_HEADER = 'x-kilo-relay-upstream';
+export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
+
+/**
+ * Pinned Kilo Maintainer App identity and relay path prefix used when STS calls GitHub through
+ * `services/github-app-relay`.
+ */
+export const STS_GITHUB_APP_RELAY = {
+  prefix: '/sts-github-app',
+  owner: 'Kilo-Org',
+  appSlug: 'kilo-maintainer',
+  clientId: 'Iv23liaoCOSZgYYc58tR',
+  installationId: 109297838,
+  assertionLifetimeSeconds: 600,
+} as const;
+
+/** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */
+export const GithubRepositoryNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/);
+
+/**
+ * Every GitHub App permission STS may request on an installation token, by the name GitHub's API
+ * uses (https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).
+ * A name outside this list (a typo, a wildcard) is refused when the policy loads.
+ */
+export const GITHUB_APP_PERMISSION_NAMES = [
+  'actions',
+  'administration',
+  'artifact_metadata',
+  'attestations',
+  'checks',
+  'code_quality',
+  'codespaces',
+  'codespaces_lifecycle_admin',
+  'codespaces_metadata',
+  'contents',
+  'dependabot_secrets',
+  'deployments',
+  'discussions',
+  'emails',
+  'environments',
+  'followers',
+  'gpg_keys',
+  'interaction_limits',
+  'issues',
+  'keys',
+  'members',
+  'merge_queues',
+  'metadata',
+  'models',
+  'organization_administration',
+  'organization_custom_org_roles',
+  'organization_custom_properties',
+  'organization_custom_roles',
+  'organization_events',
+  'organization_hooks',
+  'organization_packages',
+  'organization_plan',
+  'organization_projects',
+  'organization_secrets',
+  'organization_self_hosted_runners',
+  'organization_user_blocking',
+  'packages',
+  'pages',
+  'profile',
+  'pull_requests',
+  'repository_custom_properties',
+  'repository_hooks',
+  'repository_projects',
+  'secret_scanning_alerts',
+  'secret_scanning_scan',
+  'secrets',
+  'security_events',
+  'security_scanning_alert_dismissal',
+  'single_file',
+  'starred',
+  'statuses',
+  'sub_issues',
+  'team_discussions',
+  'vulnerability_alerts',
+  'workflows',
+] as const;
+
+export type GithubAppPermissionName = (typeof GITHUB_APP_PERMISSION_NAMES)[number];
+
+export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
+export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
+
+/**
+ * One permission map: explicit names only, each `read` or `write`. GitHub grants `metadata: read`
+ * on every installation token and rejects `metadata: write`, so the read level is the only one
+ * that name may carry.
+ */
+export const GithubAppPermissionMapSchema = z
+  .partialRecord(z.enum(GITHUB_APP_PERMISSION_NAMES), z.enum(GITHUB_APP_PERMISSION_LEVELS))
+  .refine(permissions => Object.keys(permissions).length > 0, {
+    message: 'at least one permission',
+  })
+  .refine(permissions => Object.keys(permissions).length <= 32, {
+    message: 'at most 32 permissions',
+  })
+  .refine(permissions => permissions.metadata !== 'write', {
+    message: 'metadata is read-only',
+  });
+
+export type GithubAppPermissionMap = z.infer<typeof GithubAppPermissionMapSchema>;
+
+/**
+ * The mint body: nothing, so the policy's whole grant is used, or a subset of it. A repository or
+ * permission outside the policy's grant is refused, never widened; a permission may be narrowed
+ * from `write` to `read`.
+ */
+export const GithubAppTokenRequestSchema = z.strictObject({
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32).optional(),
+  permissions: GithubAppPermissionMapSchema.optional(),
+});
+export type GithubAppTokenRequest = z.infer<typeof GithubAppTokenRequestSchema>;
+
+/**
+ * Non-retryable: the caller holds no grant (`grant_not_allowed`), asked for more than it grants
+ * (`request_exceeds_grant`), or STS's own App setup is incomplete (`not_configured`: the private
+ * key or the App's installation is missing, or GitHub refused the key).
+ */
+export const GITHUB_APP_TOKEN_DENIED_REASONS = [
+  ...CI_CALLER_DENIED_REASONS,
+  'grant_not_allowed',
+  'request_exceeds_grant',
+  'not_configured',
+] as const;
+export type GithubAppTokenDeniedReason = (typeof GITHUB_APP_TOKEN_DENIED_REASONS)[number];
+
+/**
+ * Retryable after `retryAfterSeconds`: the workload made its policy's number of mint requests in
+ * the last hour (`rate_limited`), or its GitHub run attempt made `maxPerRun` of them (`run_limit`).
+ */
+export const GITHUB_APP_TOKEN_LIMITED_REASONS = ['rate_limited', 'run_limit'] as const;
+export type GithubAppTokenLimitedReason = (typeof GITHUB_APP_TOKEN_LIMITED_REASONS)[number];
+
+const IssuedGithubAppTokenSchema = z.strictObject({
+  status: z.literal('ok'),
+  /** The installation token; mask it in the job log and pass it to the action as `token`. */
+  token: z.string().min(1),
+  /** GitHub's own expiry, never more than one hour after the mint. */
+  expiresAt: z.iso.datetime(),
+});
+export type IssuedGithubAppToken = z.infer<typeof IssuedGithubAppTokenSchema>;
+
+export const GithubAppTokenResultSchema = z.discriminatedUnion('status', [
+  IssuedGithubAppTokenSchema,
+  z.strictObject({
+    status: z.literal('denied'),
+    reason: z.enum(GITHUB_APP_TOKEN_DENIED_REASONS),
+  }),
+  z.strictObject({
+    status: z.literal('limited'),
+    reason: z.enum(GITHUB_APP_TOKEN_LIMITED_REASONS),
+    retryAfterSeconds: RetryAfterSchema,
+  }),
+  InvalidRequestSchema,
+  UnavailableSchema,
+]);
+export type GithubAppTokenResult = z.infer<typeof GithubAppTokenResultSchema>;
+
+/**
+ * HTTP status of a mint answer: ok 200, invalid_request 400, denied 401 (identity) or 403,
+ * limited 429 and unavailable 503, both with `Retry-After`.
+ */
+export function githubAppTokenResultHttpStatus(
+  result: GithubAppTokenResult
+): 200 | 400 | 401 | 403 | 429 | 503 {
+  return ciIssueResultHttpStatus(result);
+}

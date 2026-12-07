@@ -1,5 +1,13 @@
+import {
+  closeDeviceSessionsBatch,
+  deviceCloseBatchBody,
+} from '@kilocode/worker-utils/device-session-close';
+import { STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
+import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
+import { z } from 'zod';
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
@@ -17,6 +25,7 @@ import {
 } from '@kilocode/worker-utils';
 import {
   authenticateBearer,
+  DeviceSessionCheckError,
   type BearerAuthEnv,
   type BearerAuthStage,
   eventServiceUserGate,
@@ -28,7 +37,7 @@ import { type TicketMintRequest } from './do/connection-ticket-do';
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
 
-type Bindings = Env & Pick<BearerAuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_FEED'>;
+type Bindings = Env & { STS_ISSUER?: string } & Pick<BearerAuthEnv, 'UTS_FEED'>;
 
 const app = new Hono<{ Bindings: Bindings }>();
 const ACCEPTED_WEBSOCKET_PROTOCOL = 'kilo.events.v1';
@@ -50,7 +59,12 @@ function requestContext(c: {
 }
 
 type TicketMintStage = BearerAuthStage | 'do_mint';
-type TicketMintFailure = 'auth_failed' | 'mint_rejected' | 'mint_unavailable' | 'timeout';
+type TicketMintFailure =
+  | 'device_session_check_failed'
+  | 'auth_failed'
+  | 'mint_rejected'
+  | 'mint_unavailable'
+  | 'timeout';
 
 type TicketMintResult =
   | { outcome: 'ok'; ticket: string; userId: string }
@@ -107,15 +121,81 @@ app.use('*', async (c, next) => {
   await next();
 });
 
+const deviceSessionCloseRoute = {
+  label: 'device_session_close',
+  scope: STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-Secret',
+};
+const deviceSessionCloseReceiver = createInternalServiceReceiver({
+  receiver: 'event-service',
+  audience: STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE.audience,
+  resourcePath: '/internal',
+  routes: [deviceSessionCloseRoute],
+});
+const deviceSessionCloseSchema = z.union([
+  deviceCloseBatchBody,
+  z.object({
+    userId: z.string().min(1),
+    deviceSessionId: z.uuid().optional(),
+    userIds: z.never().optional(),
+  }),
+]);
+
+app.get(
+  deviceSessionCloseReceiver.metadataPath,
+  c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
+);
+
+app.post('/internal/device-session/revoke', async c => {
+  const ctx = requestContext(c);
+  const refusal = await deviceSessionCloseReceiver.admitSts(
+    c.req.raw,
+    c.env,
+    deviceSessionCloseRoute,
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+  if (refusal) return refusal;
+
+  const parsed = deviceSessionCloseSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    console.warn(
+      JSON.stringify({ event: 'device_session_close_invalid_request', receiver: 'event-service' })
+    );
+    return c.json({ error: 'Invalid request' }, 400);
+  }
+
+  if (parsed.data.userIds) {
+    return c.json(
+      await closeDeviceSessionsBatch('event-service', parsed.data.userIds, async userId =>
+        c.env.USER_SESSION_DO.get(c.env.USER_SESSION_DO.idFromName(userId)).closeAllSockets()
+      )
+    );
+  }
+  const { userId, deviceSessionId } = parsed.data;
+  try {
+    const stub = c.env.USER_SESSION_DO.get(c.env.USER_SESSION_DO.idFromName(userId));
+    if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);
+    else await stub.closeAllSockets();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'device_session_close_failed',
+        receiver: 'event-service',
+        mode: deviceSessionId ? 'device' : 'all',
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
+    );
+    return c.json({ error: 'Service temporarily unavailable' }, 503);
+  }
+  return c.body(null, 204);
+});
+
 app.get('/health', c => c.json({ ok: true }));
 
-// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  eventServiceUserGate.metadata({
-    mode: c.env.USER_BEARER_ACCEPT,
-    environment: c.env.WORKER_ENV,
-    feed: c.env.UTS_FEED,
-  })
+  eventServiceUserGate.metadata({ environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED })
 );
 
 function acceptsWebSocketProtocol(header: string | undefined): boolean {
@@ -142,10 +222,15 @@ type ConnectionTicketMint =
   | { kind: 'rejected' }
   | { kind: 'unavailable' };
 
-async function mintConnectionTicket(env: Env, userId: string): Promise<ConnectionTicketMint> {
+async function mintConnectionTicket(
+  env: Env,
+  userId: string,
+  deviceSessionId?: string
+): Promise<ConnectionTicketMint> {
   const id = env.CONNECTION_TICKET_DO.newUniqueId();
   const body = {
     userId,
+    ...(deviceSessionId ? { deviceSessionId } : {}),
     secret: crypto.randomUUID(),
     expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
   } satisfies TicketMintRequest;
@@ -160,12 +245,15 @@ async function mintConnectionTicket(env: Env, userId: string): Promise<Connectio
   }
 }
 
-async function consumeConnectionTicket(env: Env, ticket: string): Promise<string | null> {
+async function consumeConnectionTicket(
+  env: Env,
+  ticket: string
+): Promise<{ userId: string; deviceSessionId?: string } | null> {
   const [objectId, secret, ...rest] = ticket.split('.');
   if (!objectId || !secret || rest.length > 0) return null;
   try {
     const stub = env.CONNECTION_TICKET_DO.get(env.CONNECTION_TICKET_DO.idFromString(objectId));
-    return (await stub.consume(secret))?.userId ?? null;
+    return (await stub.consume(secret)) ?? null;
   } catch {
     return null;
   }
@@ -206,7 +294,7 @@ async function authenticateAndMintTicket(
       }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId);
+      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId);
       if (minted.kind === 'unavailable') {
         return { outcome: 'mint_unavailable', stage: progress.stage } satisfies TicketMintResult;
       }
@@ -225,6 +313,8 @@ async function authenticateAndMintTicket(
       return { outcome: 'timeout', stage: progress.stage };
     }
     const stage = progress.stage;
+    if (err instanceof DeviceSessionCheckError)
+      return { outcome: 'device_session_check_failed', stage };
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }
@@ -266,7 +356,11 @@ app.post('/connect-ticket', async c => {
     // reconnect-and-retry path owns it. A rejected mint stays 500 — the
     // Durable Object did answer, and it answered with an error.
     const status =
-      result.outcome === 'timeout' || result.outcome === 'mint_unavailable' ? 503 : 500;
+      result.outcome === 'timeout' ||
+      result.outcome === 'mint_unavailable' ||
+      result.outcome === 'device_session_check_failed'
+        ? 503
+        : 500;
     logRequestDuration({
       route: '/connect-ticket',
       method: c.req.method,
@@ -306,10 +400,40 @@ app.get('/connect', async c => {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  const userId = await consumeConnectionTicket(c.env, query.data.ticket);
-  if (!userId) {
+  const consumed = await consumeConnectionTicket(c.env, query.data.ticket);
+  if (!consumed) {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const { userId, deviceSessionId } = consumed;
+  if (deviceSessionId) {
+    let active: boolean;
+    try {
+      active = await findActiveDeviceSession(
+        c.env.HYPERDRIVE.connectionString,
+        deviceSessionId,
+        userId
+      );
+    } catch {
+      console.error(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+        })
+      );
+      return c.json({ error: 'Service temporarily unavailable' }, 503);
+    }
+    if (!active) {
+      console.warn(
+        JSON.stringify({
+          event: 'device_session_revoked',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+        })
+      );
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
   }
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
@@ -318,13 +442,18 @@ app.get('/connect', async c => {
   const stub = c.env.USER_SESSION_DO.get(doId);
   const shouldEchoProtocol = acceptsWebSocketProtocol(c.req.header('Sec-WebSocket-Protocol'));
 
+  const upstreamUrl = new URL(c.req.raw.url);
+  upstreamUrl.searchParams.delete('deviceSessionId');
+  if (deviceSessionId) {
+    upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
+  }
   const upstreamHeaders = new Headers(c.req.raw.headers);
   if (shouldEchoProtocol) {
     upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
   } else {
     upstreamHeaders.delete('Sec-WebSocket-Protocol');
   }
-  const upstreamRequest = new Request(c.req.raw.url, {
+  const upstreamRequest = new Request(upstreamUrl.toString(), {
     method: c.req.raw.method,
     headers: upstreamHeaders,
   });

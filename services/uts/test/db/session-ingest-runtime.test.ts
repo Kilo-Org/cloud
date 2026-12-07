@@ -7,11 +7,11 @@ import {
   type RuntimeTokenStore,
   identityStoreRuntimeTokens,
 } from '../../src/session-ingest-runtime/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
 
 /**
- * The runtime Session Ingest parents (migration 0046): a parent kind registers and ends its lease
- * as the owner, and the app login mints only through `uts.mint_session_ingest_runtime_token`.
+ * The owner registers and ends runtime parent leases. The app login independently authorizes
+ * each mint against the live parent and membership.
  */
 
 let db: TestDatabase;
@@ -58,10 +58,13 @@ type Parent = {
   expiresInSeconds?: number;
 };
 
-async function register(parent: Parent): Promise<boolean> {
-  const result = await owner.query<{ ok: boolean }>(
-    `SELECT uts.register_session_ingest_runtime_parent($1, $2, 'development', $3, $4, $5,
-       now() + make_interval(secs => $6)) AS ok`,
+/** The owner registers a parent row, as the store's caller does. */
+async function insertParent(parent: Parent): Promise<void> {
+  await owner.query(
+    `INSERT INTO uts.session_ingest_runtime_parents
+       (id, kind, environment, account_id, org_id, root_session_id, expires_at)
+     VALUES ($2, $1, 'development', $3, $4, $5, now() + make_interval(secs => $6))
+     ON CONFLICT (id) DO NOTHING`,
     [
       parent.kind ?? 'bot_lease',
       parent.id,
@@ -71,7 +74,6 @@ async function register(parent: Parent): Promise<boolean> {
       parent.expiresInSeconds ?? 3600,
     ]
   );
-  return result.rows[0].ok;
 }
 
 async function livePersonalParent(): Promise<Parent> {
@@ -81,7 +83,7 @@ async function livePersonalParent(): Promise<Parent> {
     orgId: null,
     root: rootSession(),
   };
-  expect(await register(parent)).toBe(true);
+  await insertParent(parent);
   return parent;
 }
 
@@ -96,37 +98,6 @@ function input(parent: Parent, overrides: Partial<RuntimeTokenInput> = {}): Runt
     ...overrides,
   };
 }
-
-describe('uts.register_session_ingest_runtime_parent', () => {
-  it('accepts a replay of the same binding and refuses another binding for the id', async () => {
-    const parent = await livePersonalParent();
-    expect(await register(parent)).toBe(true);
-    expect(await register({ ...parent, root: rootSession() })).toBe(false);
-    expect(await register({ ...parent, orgId: ORG })).toBe(false);
-    expect(await register({ ...parent, kind: 'worktree_runtime' })).toBe(false);
-    expect(await register({ ...parent, accountId: await insertAccount() })).toBe(false);
-    // The first binding still mints.
-    expect((await mint(input(parent))).outcome).toBe('issued');
-  });
-
-  it('is the owner role only', async () => {
-    const parent = { id: randomUUID(), accountId: await insertAccount(), root: rootSession() };
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `SELECT uts.register_session_ingest_runtime_parent('bot_lease', $1, 'development', $2,
-             NULL, $3, now() + interval '1 hour')`,
-          [parent.id, parent.accountId, parent.root]
-        )
-      )
-    ).toBe('42501');
-    expect(
-      await sqlStateOf(() =>
-        app.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id])
-      )
-    ).toBe('42501');
-  });
-});
 
 describe('uts.mint_session_ingest_runtime_token', () => {
   it('issues a token bound to the parent, capped at the requested lifetime', async () => {
@@ -147,7 +118,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       root: rootSession(),
       expiresInSeconds: 90,
     };
-    expect(await register(parent)).toBe(true);
+    await insertParent(parent);
     const result = await mint(input(parent));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
     const parentExpiry = await owner.query<{ epoch: number }>(
@@ -179,10 +150,12 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     });
 
     const ended = await livePersonalParent();
-    await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [ended.id]);
+    await owner.query(
+      `UPDATE uts.session_ingest_runtime_parents SET ended_at = now()
+       WHERE id = $1 AND ended_at IS NULL`,
+      [ended.id]
+    );
     expect(await mint(input(ended))).toEqual({ outcome: 'parent_ended' });
-    // An ended parent never registers again under the same id.
-    expect(await register(ended)).toBe(false);
 
     const expired = await livePersonalParent();
     await owner.query(
@@ -192,18 +165,6 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       [expired.id]
     );
     expect(await mint(input(expired))).toEqual({ outcome: 'parent_ended' });
-  });
-
-  it('records the ended parent on the revocation feed once', async () => {
-    const parent = await livePersonalParent();
-    await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]);
-    await owner.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]);
-    const rows = await owner.query<{ kind: string; ok: boolean }>(
-      `SELECT kind::text, feed_expires_at >= now() + interval '1 hour' AS ok
-       FROM uts.revocations WHERE subject_id = $1`,
-      [parent.id]
-    );
-    expect(rows.rows).toEqual([{ kind: 'runtime_lease', ok: true }]);
   });
 
   it('refuses a blocked or later revoked account', async () => {
@@ -230,7 +191,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       orgId: ORG,
       root: rootSession(),
     };
-    expect(await register(parent)).toBe(true);
+    await insertParent(parent);
     expect((await mint(input(parent))).outcome).toBe('issued');
     expect(await mint(input(parent, { orgId: null }))).toEqual({ outcome: 'binding_mismatch' });
     await owner.query(
@@ -241,6 +202,65 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });
   });
 
+  it.each(['parent', 'membership', 'account'] as const)(
+    'answers %s authority that changes under a queued mint',
+    async authority => {
+      const parent = {
+        id: randomUUID(),
+        accountId: await insertAccount(ORG),
+        orgId: ORG,
+        root: rootSession(),
+      };
+      await insertParent(parent);
+      expect(
+        await sqlStateOf(() =>
+          app.query('UPDATE uts.session_ingest_runtime_parents SET id = id WHERE id = $1', [
+            parent.id,
+          ])
+        )
+      ).toBe('42501');
+      const observer = await db.connectAsOwner();
+      await owner.query('BEGIN');
+      try {
+        const {
+          rows: [{ pid }],
+        } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        if (authority === 'parent') {
+          await owner.query(
+            `UPDATE uts.session_ingest_runtime_parents SET ended_at = now()
+             WHERE id = $1 AND ended_at IS NULL`,
+            [parent.id]
+          );
+        } else if (authority === 'membership') {
+          await owner.query(
+            `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
+            WHERE org_id = $1 AND account_id = $2`,
+            [ORG, parent.accountId]
+          );
+        } else {
+          await owner.query(
+            `UPDATE uts.accounts SET status = 'blocked', blocked_at = now()
+            WHERE id = $1`,
+            [parent.accountId]
+          );
+        }
+        // The mint waits for the uncommitted change, then answers against the committed state.
+        const request = input(parent);
+        const current = mint(request);
+        await waitForLockWaiters(observer, pid, 1);
+        await owner.query('COMMIT');
+        const expected = {
+          parent: 'parent_ended',
+          membership: 'membership_denied',
+          account: 'account_inactive',
+        }[authority];
+        expect(await current).toEqual({ outcome: expected });
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+    }
+  );
+
   it('keeps an expired parent as the tombstone of its id', async () => {
     const parent = await livePersonalParent();
     await owner.query(
@@ -250,13 +270,12 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       [parent.id]
     );
     expect(await mint(input(parent))).toEqual({ outcome: 'parent_ended' });
-    for (const rebound of [
-      { root: rootSession() },
-      { orgId: ORG },
-      { accountId: await insertAccount() },
-    ]) {
-      expect(await register({ ...parent, ...rebound })).toBe(false);
-    }
+    await insertParent({ ...parent, root: rootSession(), accountId: await insertAccount() });
+    const kept = await owner.query<{ root_session_id: string; account_id: string }>(
+      'SELECT root_session_id, account_id FROM uts.session_ingest_runtime_parents WHERE id = $1',
+      [parent.id]
+    );
+    expect(kept.rows).toEqual([{ root_session_id: parent.root, account_id: parent.accountId }]);
     expect(await mint(input(parent))).toEqual({ outcome: 'parent_ended' });
   });
 });

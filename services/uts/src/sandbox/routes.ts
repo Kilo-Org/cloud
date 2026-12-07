@@ -25,7 +25,7 @@ import type { SandboxGrantAccess } from './store';
  * step calls, and the broker mint the sandbox's credential broker calls.
  *
  * Both routes take `POST` with an STS token for audience `uts` and their own scope, from the
- * `cloud-agent-next` workload, and answer 404 while `UTS_SANDBOX_GRANT_ROUTES` is not `on`.
+ * `cloud-agent-next` workload.
  */
 export type SandboxRouteDeps = {
   config: UtsConfig;
@@ -37,9 +37,6 @@ export type SandboxRouteDeps = {
   /** Epoch milliseconds. */
   now: () => number;
 };
-
-/** The env switch, read once by the Worker's handler. */
-export type SandboxRoutes = { status: 'off' } | { status: 'on'; deps: SandboxRouteDeps };
 
 /**
  * The clock skew allowed between this Worker and the identity store. The request start is moved
@@ -234,12 +231,11 @@ async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Resp
 export async function handleSandboxRequest(
   request: Request,
   pathname: string,
-  routes: SandboxRoutes
+  deps: SandboxRouteDeps
 ): Promise<Response | null> {
   if (pathname !== UTS_SANDBOX_GRANT_PATH && pathname !== UTS_SANDBOX_TOKEN_PATH) return null;
-  if (routes.status === 'off') return jsonResponse({ error: 'not_found' }, 404);
   if (pathname === UTS_SANDBOX_GRANT_PATH && request.method === 'DELETE') {
-    return await answerEnd(request, routes.deps);
+    return await answerEnd(request, deps);
   }
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, {
@@ -247,6 +243,6 @@ export async function handleSandboxRequest(
     });
   }
   return pathname === UTS_SANDBOX_GRANT_PATH
-    ? await answerIssue(request, routes.deps)
-    : await answerMint(request, routes.deps);
+    ? await answerIssue(request, deps)
+    : await answerMint(request, deps);
 }

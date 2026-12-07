@@ -9,7 +9,20 @@ policy="$operator_home/$policy_suffix"
 checkout_policy="$checkout_home/$policy_suffix"
 name="uts-migration-gate-${fixture##*.}"
 local_name="$name-local"
-image=postgres:17.12
+if [[ -n "${UTS_PG_IMAGE:-}" ]]; then
+  image="$UTS_PG_IMAGE"
+elif [[ -n "${UTS_PG_CONTAINER:-}" ]]; then
+  image=$(docker container inspect --format '{{.Config.Image}}' "$UTS_PG_CONTAINER")
+elif docker image inspect postgres:17.12 >/dev/null 2>&1; then
+  image=postgres:17.12
+else
+  pinned_image=$(awk '/^pinned_image=/{gsub(/^pinned_image="|"/, ""); print; exit}' scripts/local-db.sh)
+  if [[ -n "$pinned_image" ]] && docker image inspect "$pinned_image" >/dev/null 2>&1; then
+    image="$pinned_image"
+  else
+    image=postgres:17.12
+  fi
+fi
 project=abcdefghijklmnopqrst
 other_project=tsrqponmlkjihgfedcba
 host="db.$project.supabase.co"
@@ -106,12 +119,19 @@ refuses() {
   printf 'PASS %s\n' "$label"
 }
 
-LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2 >"$fixture/names"
+{
+  LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2
+  jq -r '.entries[1:][] | "drizzle/\(.tag).sql"' drizzle/meta/_journal.json
+} >"$fixture/names"
 expected=$(paste -sd, "$fixture/names")
 sed 's/^/pending /' "$fixture/names" >"$fixture/pending"
 sed 's/^/applied /' "$fixture/names" >"$fixture/applied"
 while IFS= read -r migration; do
-  digest=$(sha256sum "migrations/$migration")
+  if [[ $migration == drizzle/* ]]; then
+    digest=$(sha256sum "$migration")
+  else
+    digest=$(sha256sum "migrations/$migration")
+  fi
   printf '%s|%s\n' "$migration" "${digest%% *}"
 done <"$fixture/names" >"$fixture/expected-ledger"
 awk -F'|' '{ print "applied " $1 " " $2 }' "$fixture/expected-ledger" >"$fixture/status-applied"
@@ -198,8 +218,38 @@ query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "
 diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 echo 'PASS launcher dry run leaves the existing ledger unchanged'
 
-# An apply bound to a window and to main: refused with the ledger unchanged when the lock stays
-# held past the deadline, when the deadline has passed, or when main is not this checkout.
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner GRANT EXECUTE ON FUNCTIONS TO uts_app' >/dev/null
+refuses 'global owner function defaults drift before the legacy suffix' \
+  'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+  gate "--expect=$suffix" --apply
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE EXECUTE ON FUNCTIONS FROM uts_app' >/dev/null
+echo 'PASS drifted global function defaults stop the whole pending legacy suffix'
+
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner GRANT SELECT ON TABLES TO uts_app' >/dev/null
+refuses 'global owner table defaults drift before the legacy suffix' \
+  'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+  gate "--expect=$suffix" --apply
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE SELECT ON TABLES FROM uts_app' >/dev/null
+
+for schema in uts uts_read; do
+  query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema GRANT EXECUTE ON FUNCTIONS TO uts_app" >/dev/null
+  refuses "$schema owner function defaults drift before the legacy suffix" \
+    'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+    gate "--expect=$suffix" --apply
+  query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+  diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+  query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema REVOKE EXECUTE ON FUNCTIONS FROM uts_app" >/dev/null
+done
+echo 'PASS drifted per-schema function defaults stop the whole pending legacy suffix'
+
+# An apply bound to a window and to the freshness of main: refused with the ledger unchanged when
+# the lock stays held past the deadline, when the deadline has passed, when a file it would apply
+# changed on main, or when main inserted a migration before one of them. A newer migration on main
+# is allowed and waits for its own run.
 utc_in() {
   date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
 }
@@ -227,16 +277,50 @@ refuses 'deadline passed before the write' 'The migration window has ended; noth
 prefix_ledger_unchanged
 git init -q --bare "$fixture/main.git"
 git rev-parse --path-format=absolute --git-path objects >"$fixture/main.git/objects/info/alternates"
-moved=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
-  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m moved 'HEAD^{tree}')
-git -C "$fixture/main.git" update-ref refs/heads/main "$moved"
-refuses 'main moved past the checkout' 'main has moved since this dispatch; nothing was applied.' \
+migrations_dir=services/uts/migrations
+first_pending=$(head -n 1 "$fixture/suffix-names")
+# A pending file whose bytes main replaced is refused, with the ledger unchanged.
+changed_blob=$(printf '%s\n' '-- changed while pending' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/changed-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/changed-index" git update-index --cacheinfo 100644,"$changed_blob","$migrations_dir/$first_pending"
+changed=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m changed \
+  "$(GIT_INDEX_FILE="$fixture/changed-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$changed"
+refuses 'main changed a pending migration' \
+  'main has changed the migrations since this commit; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
+prefix_ledger_unchanged
+# A migration main inserted before one this run applies would have to run first: refused.
+inserted_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/inserted-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/inserted-index" git update-index --add --cacheinfo 100644,"$inserted_blob","$migrations_dir/0037_inserted.sql"
+inserted=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m inserted \
+  "$(GIT_INDEX_FILE="$fixture/inserted-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$inserted"
+refuses 'main inserted a migration before this run applies' \
+  'main has changed the migrations since this commit; nothing was applied.' \
   "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
 prefix_ledger_unchanged
 refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
 echo 'PASS a bounded apply is refused with the ledger unchanged'
 
-git -C "$fixture/main.git" update-ref refs/heads/main "$(git rev-parse HEAD)"
+# A Drizzle migration appended to main waits for its own run.
+drizzle_dir=services/uts/drizzle
+journal="$drizzle_dir/meta/_journal.json"
+printf -v late_tag '%04d_late' "$(jq '.entries | length' drizzle/meta/_journal.json)"
+late_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+late_journal=$(jq --arg tag "$late_tag" '
+  .entries += [(.entries[-1] | .idx += 1 | .when += 1 | .tag = $tag)]
+' drizzle/meta/_journal.json | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/late-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/late-index" git update-index --add --cacheinfo 100644,"$late_blob","$drizzle_dir/$late_tag.sql"
+GIT_INDEX_FILE="$fixture/late-index" git update-index --cacheinfo 100644,"$late_journal","$journal"
+late=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m late \
+  "$(GIT_INDEX_FILE="$fixture/late-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$late"
 gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" \
   >"$fixture/stdout"
 diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"
@@ -244,7 +328,7 @@ query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "
 diff -u "$fixture/expected-ledger" "$fixture/ledger"
 gate --status >"$fixture/stdout"
 diff -u "$fixture/status-applied" "$fixture/stdout"
-echo 'PASS launcher exact suffix apply and TLS ledger readback'
+echo 'PASS launcher applies the exact suffix when main appends a later Drizzle migration'
 
 refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
 gate --expect= --apply >"$fixture/stdout"
@@ -278,7 +362,7 @@ write_target "$project" "$fixture/server.crt" "$policy"
 fixture_user=$pooler_user refuses 'pooler without a pinned pooler host' "$policy_error" /dev/null \
   run_gate "$pooler:5432" "$fixture/server.crt" --status
 
-UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 bash scripts/local-db.sh up >/dev/null
+UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 UTS_PG_IMAGE="$image" bash scripts/local-db.sh up >/dev/null
 local_address=$(docker port "$local_name" 5432/tcp)
 [[ $local_address == 127.0.0.1:* ]]
 local_cli() {

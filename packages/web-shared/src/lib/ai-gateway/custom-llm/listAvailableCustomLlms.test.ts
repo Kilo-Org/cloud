@@ -11,7 +11,7 @@ import {
 import { convertCustomLlmToCatalogModel, listAvailableCustomLlms } from './listAvailableCustomLlms';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
-  getCustomPricingConfig: jest.fn(async () => ({ free_models: [] })),
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
 }));
 
 const ORG_ID = '00000000-0000-4000-8000-0000000000c2';

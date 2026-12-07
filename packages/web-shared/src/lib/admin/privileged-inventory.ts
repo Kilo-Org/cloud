@@ -103,6 +103,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   gatewayModelLists: platform,
   github: platform,
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   kiloclawInstances: platform,
@@ -116,6 +117,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   modelTraffic: platform,
   ossSponsorship: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   preferredProviderOrder: platform,
+  byokOnlyProviders: platform,
   requestLoggingOptIns: platform,
   salesDemo: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   serviceFeeRollback: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
@@ -794,17 +796,18 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
-    id: 'internal.botUsers.ensureCiBot',
+    id: 'internal.botUsers.provisionCiBots',
     file: 'apps/web/src/lib/bot-users/bot-user-service.ts',
     actionClass: 'sensitive_write',
     surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          "if(botType==='ci'&&(!botUser.is_bot||botUser.is_admin||isBlockedBotUser(botUser)||botUser.google_user_email!==generateBotUserEmail(organizationId,botType)))",
-        use: 'target_metadata',
-      },
-    ],
+    reads: [{ snippet: 'if(user.is_admin||user.is_super_admin)', use: 'target_metadata' }],
+  },
+  {
+    id: 'internal.botUsers.ensureInternalBot',
+    file: 'apps/web/src/routers/admin/internal-bot-users-router.ts',
+    actionClass: 'sensitive_write',
+    surface: 'trpc',
+    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
     id: 'internal.admin.actionAudit',
@@ -1084,16 +1087,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         guard: 'requireOrganizationStaffAuthority',
       },
       {
-        // Owner authority for staff below owner: the awaited owner-role check
-        // admits them only through the organization's staff admission.
-        snippet:
-          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner'],actorRoles))==='owner')",
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-        through: {
-          call: 'ensureOrganizationAccess',
-          file: 'packages/web-shared/src/routers/organizations/utils.ts',
-        },
+        // Owner authority for staff below owner: the owner-role admission keeps
+        // its own kind, so only a real membership is an ordinary owner.
+        snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
+        use: 'prefilter',
       },
     ],
   },
@@ -1488,18 +1485,20 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.addNote': 'kilo_user_id',
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
+  'admin.utsAccount.retireUtsOnlyAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
-  'admin.internalBotUsers.ensureCiBot': 'organizationId',
+  'admin.internalBotUsers.provisionCiBots': null,
+  'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
-  'organizations.sso.clearSsoDomain': 'organizationId',
+  'organizations.sso.addSsoDomain': 'organizationId',
   'organizations.sso.createConfig': 'organizationId',
   'organizations.sso.deleteConfig': 'organizationId',
   'organizations.sso.generateAdminPortalLink': 'organizationId',
-  'organizations.sso.updateSsoDomain': 'organizationId',
+  'organizations.sso.removeSsoDomain': 'organizationId',
   'organizations.updatePlan': 'organizationId',
   'organizations.updateSeatsRequired': 'organizationId',
 };
@@ -1523,6 +1522,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
+  bot: 'none',
 };
 
 /**

@@ -167,7 +167,11 @@ enum HomeWidgetUts {
     guard bytes.count <= 32_768, let status = (response as? HTTPURLResponse)?.statusCode,
           let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
     if status == 400, let error = body["error"] as? String,
-       ["invalid_grant", "invalid_scope"].contains(error) { throw Failure.refused }
+       ["invalid_grant", "invalid_scope"].contains(error) {
+      // A local deadline already passed is ordinary expiry; otherwise the issuer revoked it.
+      if let deadline = grant["refreshExpiresAt"] as? Double, deadline <= now { throw Failure.expired }
+      throw Failure.refused
+    }
     guard status == 200, body["refresh_token"] == nil, body["refresh_token_expires_in"] == nil,
           let token = body["access_token"] as? String, body["scope"] as? String == scope,
           body["token_type"] as? String == "Bearer",
@@ -182,8 +186,15 @@ enum HomeWidgetUts {
           claims["sub"] as? String == grant["userId"] as? String,
           claims["org"] as? String == config["organizationId"] as? String,
           claims["act"] == nil, claims["req"] == nil, claims["bot_user"] == nil,
+          let grantExp = (claims["grant_exp"] as? NSNumber)?.doubleValue, grantExp * 1000 > now,
+          let grantRev = (claims["grant_rev"] as? NSNumber)?.doubleValue, grantRev > 0,
           let exp = claims["exp"] as? Double, exp * 1000 > now else { throw Failure.invalidResponse }
-    return grant.merging(["token": token, "accessExpiresAt": min(now + ttl * 1000, exp * 1000)]) { _, value in value }
+    let refreshExpiresAt = min(grant["refreshExpiresAt"] as? Double ?? grantExp * 1000, grantExp * 1000)
+    return grant.merging([
+      "token": token, "accessExpiresAt": min(now + ttl * 1000, exp * 1000),
+      "refreshExpiresAt": refreshExpiresAt,
+      "refreshLimited": refreshExpiresAt - now < 7 * 86_400_000,
+    ]) { _, value in value }
   }
 
   private static func claimsOf(_ token: String) -> [String: Any]? {

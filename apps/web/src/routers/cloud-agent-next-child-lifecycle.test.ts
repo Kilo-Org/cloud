@@ -221,6 +221,27 @@ describe('terminal client failure relay', () => {
   });
 });
 
+describe('sandbox status stream failure relay', () => {
+  it('accepts a fixed code only and logs exactly that code', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const report = callerFor().cloudAgentNext.reportSandboxStatusStreamFailure;
+    try {
+      await expect(report({ code: 'unknown' } as never)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(
+        report({ code: 'handshake_exhausted', detail: 'extra' } as never)
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(report({ code: 'handshake_exhausted' })).resolves.toBeUndefined();
+      expect(
+        warn.mock.calls.filter(([event]) => event === 'cloud_agent_sandbox_status_stream_failure')
+      ).toEqual([['cloud_agent_sandbox_status_stream_failure', { code: 'handshake_exhausted' }]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('cloudAgentNext child lifecycle web adapters', () => {
   beforeEach(() => {
     jest.clearAllMocks();

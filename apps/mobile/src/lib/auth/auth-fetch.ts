@@ -17,6 +17,8 @@ import {
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
 
+const stringCodeErrorSchema = z.object({ code: z.string() });
+
 const retryableAssertionBodySchema = z.looseObject({
   admission: z.object({
     platform: z.literal('ios'),
@@ -256,4 +258,8 @@ export async function postAuth(
     return retried.failure;
   }
   return retried;
+}
+
+export function hasStringCode(error: unknown): error is { code: string } {
+  return stringCodeErrorSchema.safeParse(error).success;
 }

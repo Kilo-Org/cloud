@@ -11,6 +11,10 @@ import {
   isPeerSignOutNotice,
   retryAfterSeconds,
 } from '@/lib/auth/browser-sign-out';
+import {
+  BROWSER_SESSION_CHECK_HEADER,
+  type BrowserSessionCheckReason,
+} from '@/lib/auth/browser-session-check';
 
 const SESSION_PATH = '/api/auth/uts/session';
 const QUERY_KEY = ['browser-session'] as const;
@@ -98,7 +102,9 @@ export type BrowserSessionCheck =
  */
 export async function checkBrowserSession(
   previous: BrowserSessionCheck | undefined,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  /** Marks the check so the server can count this caller's outcome. */
+  reason?: BrowserSessionCheckReason
 ): Promise<BrowserSessionCheck> {
   const unavailable = (seconds: number | null): BrowserSessionCheck => ({
     kind: 'unavailable',
@@ -107,7 +113,10 @@ export async function checkBrowserSession(
   });
   let response: Response;
   try {
-    response = await fetchImpl(SESSION_PATH, { cache: 'no-store' });
+    response = await fetchImpl(SESSION_PATH, {
+      cache: 'no-store',
+      ...(reason === undefined ? {} : { headers: { [BROWSER_SESSION_CHECK_HEADER]: reason } }),
+    });
   } catch {
     return unavailable(null);
   }

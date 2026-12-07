@@ -6,12 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  createUtsUserGate,
-  userBearerAcceptance,
-  userBearerFamily,
-  type UtsUserRoute,
-} from '@kilocode/worker-uts-auth';
+import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { requestContext } from '../request-context.js';
@@ -98,8 +93,6 @@ function isHostedCliToken(token: string): boolean {
 }
 
 export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
-  const mode = c.env.USER_BEARER_ACCEPT;
-  if (!userBearerAcceptance(mode)?.uts) return;
   const authorization = c.req.header('authorization');
   if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) return;
   const token = extractBearerToken(authorization);
@@ -115,7 +108,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   }
   const ctx = requestContext(c);
   try {
-    const feedEnv = { mode, environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED };
+    const feedEnv = { environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED };
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
     const decision =
       requestOrg === undefined
@@ -178,7 +171,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         bindStream(
           response,
           decision.claims.exp * 1000,
-          async () => (await gate.checkAdmitted(record, feedEnv, waitUntil)).ok
+          async () => (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok
         ),
     };
   } catch {

@@ -29,15 +29,10 @@ export function useSessionChangesData(sessionId: string) {
   const { utsUserId } = useAuth();
   const personalDiffAvailable = utsUserId !== undefined;
 
-  const sessionQuery = useQuery({
-    ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
-    enabled: !personalDiffAvailable,
-  });
-  const session = personalDiffAvailable ? undefined : sessionQuery.data;
-  const cloudAgentSessionId = parseCloudAgentSessionId(session?.cloud_agent_session_id);
-  const organizationId = parseOrganizationScope(session?.organization_id);
-  const readOnly =
-    personalDiffAvailable || (sessionQuery.isSuccess && cloudAgentSessionId === null);
+  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
+  const cloudAgentSessionId = parseCloudAgentSessionId(sessionQuery.data?.cloud_agent_session_id);
+  const organizationId = parseOrganizationScope(sessionQuery.data?.organization_id);
+  const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
 
   const cloudSessionKey = [
     'session-changes',
@@ -84,7 +79,18 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const legacyDiffQuery = useQuery(personalSessionDiffQuery(utsUserId, sessionId));
+  // A signed-in app holds `session-ingest:sessions.diff`, so the read-only change view reads
+  // Session Ingest directly. A session with a Cloud Agent keeps its worktree capture, and a
+  // build without a UTS identity keeps the Web procedure it has always called.
+  const directDiffQuery = useQuery({
+    ...personalSessionDiffQuery(utsUserId, sessionId),
+    enabled: readOnly && personalDiffAvailable,
+  });
+  const webDiffQuery = useQuery({
+    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    enabled: readOnly && !personalDiffAvailable,
+  });
+  const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
 
   const refreshMutation = useMutation({
     mutationFn: () => {

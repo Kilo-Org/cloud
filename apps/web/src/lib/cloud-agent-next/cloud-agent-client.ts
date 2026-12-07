@@ -13,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import 'server-only';
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
+import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
@@ -20,6 +21,8 @@ import * as z from 'zod';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
+import { isValidModelId } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -44,6 +47,7 @@ import {
   cloudAgentTrpcHeaders,
 } from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
@@ -316,6 +320,7 @@ export type DeleteWorktreeOutput = z.infer<typeof deleteWorktreeOutputSchema>;
 /** Input for initiating from a prepared session */
 export type InitiateFromPreparedSessionInput = {
   cloudAgentSessionId: string;
+  discordRunStream?: true;
 };
 
 /** Input for sendMessage procedure (V2 - uses cloudAgentSessionId) */
@@ -381,6 +386,7 @@ export type InitiateSessionOutput = {
   executionId: string;
   status: 'started';
   streamUrl: string;
+  discordRunStreamReference?: string;
   messageId: string;
   delivery: 'sent' | 'queued';
 };
@@ -581,10 +587,12 @@ function isDeleteSessionFailureVisible(error: unknown): boolean {
 
 /**
  * Re-throws a Cloud Agent error as a TRPCError for the web tRPC response.
- * Billing errors keep their billing status. A worker 4xx error keeps its tRPC
- * code and message, as does the known unconfirmed-admission response.
+ * Billing errors keep their billing status. Worker 4xx errors and allowlisted
+ * 503 responses keep their tRPC code and message.
  */
 export function rethrowCloudAgentError(error: unknown): never {
+  const unavailable = sessionReadUnavailableError(error);
+  if (unavailable) throw unavailable;
   if (error instanceof CloudAgentBillingError) {
     throw new TRPCError({
       code:
@@ -624,6 +632,51 @@ export function rethrowCloudAgentInterruptError(error: unknown): never {
     throw new TRPCError({ code: 'CONFLICT', message, cause: error });
   }
   throw error;
+}
+
+/**
+ * A stored-secret refusal answers a valid request: it tells the user to use the
+ * secrets in the compute environment that stores them. prepareSession shows it
+ * to the user, so it is not a failure to report.
+ */
+function isNetworkSecretStoreRejection(err: unknown): boolean {
+  return (
+    err instanceof TRPCClientError &&
+    readCloudAgentErrorFields(err).code === 'BAD_REQUEST' &&
+    isNetworkSecretStoreRejectionMessage(err.message)
+  );
+}
+
+/**
+ * A model ID that the worker's `modelIdSchema` refuses is a value the caller
+ * resolved from a stale or free-text source. Refuse it here with a sentence the
+ * user can act on, instead of forwarding it to the worker for a raw schema
+ * error.
+ *
+ * The definite status is what `releaseRefusedSend` reads to return the
+ * attachment rows this dispatch linked: the worker's own 400 carried
+ * `data.httpStatus`, and this local refusal must answer the same way.
+ */
+const INVALID_MODEL_MESSAGE = 'That model is not valid. Choose a model from the list.';
+
+export class InvalidModelIdError extends TRPCError {
+  readonly httpStatus = 400;
+
+  constructor() {
+    super({ code: 'BAD_REQUEST', message: INVALID_MODEL_MESSAGE });
+  }
+}
+
+function assertModelId(model: string): void {
+  if (isValidModelId(model)) return;
+  console.log(
+    JSON.stringify({
+      type: 'cloud_agent_prepare_refused',
+      endpoint: 'prepareSession',
+      reason: 'invalid_model_id',
+    })
+  );
+  throw new InvalidModelIdError();
 }
 
 /**
@@ -676,12 +729,31 @@ function normalizeCloudAgentProtocolError(error: unknown): unknown {
  * Minimal TRPC client interface for cloud-agent-next API
  * Note: This uses only V2 procedures (WebSocket streaming)
  */
+type ChatWakeup = {
+  id: string;
+  dueAt: number;
+  prompt: string;
+  mode: 'stay-awake' | 'sleep';
+  state: 'pending' | 'fired' | 'cancelled' | 'failed';
+  failure: string | null;
+};
+
 type CloudAgentNextTRPCClient = {
+  getWakeup: { query: (input: { sessionId: string }) => Promise<ChatWakeup | null> };
+  cancelWakeup: {
+    mutate: (input: {
+      sessionId: string;
+      id: string;
+    }) => Promise<{ ok: true; wakeup: ChatWakeup } | { ok: false; error: string }>;
+  };
   health: {
     query: () => Promise<HealthOutput>;
   };
   deleteSession: {
-    mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
+    mutate: (input: { sessionId: string; kiloSessionId?: string }) => Promise<{
+      success: boolean;
+      message?: string;
+    }>;
   };
   removeWorkspaceSnapshot: {
     mutate: (input: { sessionId: string }) => Promise<{ success: true }>;
@@ -690,7 +762,12 @@ type CloudAgentNextTRPCClient = {
     query: (input: { sessionId: string }) => Promise<{ capturedAt: number | null } | null>;
   };
   deleteHostedWorkspaceSession: {
-    mutate: (input: { workspaceId: string; sessionId: string; operationKey: string }) => Promise<{
+    mutate: (input: {
+      workspaceId: string;
+      sessionId: string;
+      kiloSessionId?: string;
+      operationKey: string;
+    }) => Promise<{
       success: true;
       workspaceId: string;
       sessionId: string;
@@ -845,6 +922,18 @@ type CloudAgentNextTRPCClient = {
 };
 
 /**
+ * The Worker's answer when it keeps no runtime state for a session. This is a
+ * normal absence for a removed or legacy session, not a failed read.
+ */
+function isMissingWorkerSession(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
+    error.message === 'Session not found'
+  );
+}
+
+/**
  * Options for configuring the cloud agent client
  */
 export type CloudAgentNextClientOptions = {
@@ -855,6 +944,11 @@ export type CloudAgentNextClientOptions = {
   delegatedAuthority?: boolean;
   forwardedUtsBearer?: boolean;
   sidebarParentAdmission?: { origin: string; token: string };
+  /**
+   * The organization a UTS-scoped worktree chat create names. Sent only on `createWorktreeChat`,
+   * as the header the Worker's admission reads, so the token's organization must equal it.
+   */
+  worktreeChatOrganizationId?: string;
 };
 
 /**
@@ -890,6 +984,9 @@ export class CloudAgentNextClient {
             Authorization: `Bearer ${authToken}`,
             ...(typeof op.context?.organizationId === 'string'
               ? { 'x-kilocode-organizationid': op.context.organizationId }
+              : {}),
+            ...(op.path === 'createWorktreeChat' && options.worktreeChatOrganizationId !== undefined
+              ? { 'x-kilocode-organizationid': options.worktreeChatOrganizationId }
               : {}),
             ...(op.path === 'prepareSession' && admission !== undefined
               ? { [SIDEBAR_PARENT_ADMISSION_HEADER]: admission.token }
@@ -951,9 +1048,9 @@ export class CloudAgentNextClient {
   /**
    * Delete a session from the cloud agent.
    */
-  async deleteSession(sessionId: string): Promise<{ success: boolean }> {
+  async deleteSession(sessionId: string, kiloSessionId?: string): Promise<{ success: boolean }> {
     try {
-      const result = await this.client.deleteSession.mutate({ sessionId });
+      const result = await this.client.deleteSession.mutate({ sessionId, kiloSessionId });
       return { success: result.success };
     } catch (error) {
       // The calling surfaces show these failures to the user; anything else is
@@ -976,6 +1073,18 @@ export class CloudAgentNextClient {
    * environment snapshot or the base image. This discards workspace changes
    * made since the snapshot was captured.
    */
+  async getWakeup(sessionId: string) {
+    return this.request('getWakeup', () => this.client.getWakeup.query({ sessionId }), {
+      sessionId,
+    });
+  }
+
+  async cancelWakeup(sessionId: string, id: string) {
+    return this.request('cancelWakeup', () => this.client.cancelWakeup.mutate({ sessionId, id }), {
+      sessionId,
+    });
+  }
+
   async removeWorkspaceSnapshot(sessionId: string): Promise<{ success: true }> {
     return this.request(
       'removeWorkspaceSnapshot',
@@ -1001,6 +1110,7 @@ export class CloudAgentNextClient {
   async deleteHostedWorkspaceSession(input: {
     workspaceId: string;
     sessionId: string;
+    kiloSessionId?: string;
     operationKey: string;
   }): Promise<{
     success: true;
@@ -1106,16 +1216,47 @@ export class CloudAgentNextClient {
   ): Promise<GetSessionOutput> {
     return this.request(
       'getSession',
-      () =>
-        this.client.getSession.query(
-          {
-            cloudAgentSessionId,
-            ...(organizationId === undefined ? {} : { organizationId }),
-            ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-          },
-          organizationId === undefined ? undefined : { context: { organizationId } }
-        ),
+      () => this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId),
       { cloudAgentSessionId }
+    );
+  }
+
+  /**
+   * Read session state when the caller treats a session the Worker no longer
+   * keeps as a value. The exact absence returns null without a Sentry report;
+   * every other failure stays reportable.
+   */
+  async getSessionIfPresent(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput | null> {
+    try {
+      return await this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId);
+    } catch (error) {
+      if (isMissingWorkerSession(error)) {
+        return null;
+      }
+      captureException(error, {
+        tags: { source: 'cloud-agent-next-client', endpoint: 'getSession' },
+        extra: { cloudAgentSessionId },
+      });
+      throw error;
+    }
+  }
+
+  private querySession(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput> {
+    return this.client.getSession.query(
+      {
+        cloudAgentSessionId,
+        ...(organizationId === undefined ? {} : { organizationId }),
+        ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+      },
+      organizationId === undefined ? undefined : { context: { organizationId } }
     );
   }
 
@@ -1272,9 +1413,13 @@ export class CloudAgentNextClient {
     cloudAgentSessionId: string,
     organizationId?: string
   ): Promise<ListWorkspaceArtifactsOutput> {
-    return listWorkspaceArtifactsOutputSchema.parse(
-      await this.client.listWorkspaceArtifacts.query({ cloudAgentSessionId, organizationId })
-    );
+    try {
+      return listWorkspaceArtifactsOutputSchema.parse(
+        await this.client.listWorkspaceArtifacts.query({ cloudAgentSessionId, organizationId })
+      );
+    } catch (error) {
+      throw sessionReadUnavailableError(error) ?? error;
+    }
   }
 
   async getWorkspaceArtifactDownloadUrl(
@@ -1341,6 +1486,7 @@ export class CloudAgentNextClient {
    * Prepare a new cloud agent session.
    */
   async prepareSession(input: PrepareSessionInput): Promise<PrepareSessionOutput> {
+    assertModelId(input.model);
     console.log('[CloudAgentNextClient.prepareSession] Starting request', {
       githubRepo: input.githubRepo,
       gitUrl: input.gitUrl,
@@ -1381,18 +1527,20 @@ export class CloudAgentNextClient {
         throw new InsufficientCreditsError();
       }
 
-      captureException(normalizedError, {
-        tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
-        extra: {
-          kilocodeOrganizationId: input.kilocodeOrganizationId,
-          cloneFromKiloSessionId: input.cloneFromKiloSessionId,
-          operationKey: input.operationKey,
-          createdOnPlatform: input.createdOnPlatform,
-          clientProvenance: input.clientProvenance,
-          model: input.model,
-          mode: input.mode,
-        },
-      });
+      if (!isNetworkSecretStoreRejection(normalizedError)) {
+        captureException(normalizedError, {
+          tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+          extra: {
+            kilocodeOrganizationId: input.kilocodeOrganizationId,
+            cloneFromKiloSessionId: input.cloneFromKiloSessionId,
+            operationKey: input.operationKey,
+            createdOnPlatform: input.createdOnPlatform,
+            clientProvenance: input.clientProvenance,
+            model: input.model,
+            mode: input.mode,
+          },
+        });
+      }
       throw normalizedError;
     }
   }
@@ -1453,6 +1601,23 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialFailure = retryableServiceCredentialFailure(normalizedError);
+      if (credentialFailure !== undefined) {
+        // The mint failed before the Worker was asked, so a retry is safe. The
+        // sender logged the closed reason; this line keeps failed sends
+        // countable without opening an issue for a known transient outage. The
+        // cause is kept so the server Sentry filter can recognise the failure.
+        console.warn('[cloud-agent] Send could not mint its service credential', {
+          event: 'cloud_agent_send_credential_unavailable',
+          endpoint: 'sendMessage',
+          reason: credentialFailure.reason,
+        });
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cloud Agent is temporarily unavailable. Try again.',
+          cause: normalizedError,
+        });
+      }
 
       if (isInsufficientCreditsError(normalizedError)) {
         throw new InsufficientCreditsError();
@@ -1480,6 +1645,8 @@ export class CloudAgentNextClient {
         await this.client.getMessageResult.query(input)
       );
     } catch (error) {
+      const unavailable = sessionReadUnavailableError(error);
+      if (unavailable) throw unavailable;
       if (
         error instanceof TRPCClientError &&
         (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND') &&

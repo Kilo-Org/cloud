@@ -711,6 +711,17 @@ describe('adminUserDeletionQueueRouter', () => {
         savedByEmail: admin.google_user_email,
       });
 
+      const credentialViews = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.actor_id, admin.id),
+            eq(admin_action_audit_logs.action, 'user_deletion.substack_credential.view')
+          )
+        );
+      expect(credentialViews.length).toBeGreaterThan(0);
+
       const previousSavedAt = '2025-01-01T00:00:00.000Z';
       await db
         .update(user_deletion_provider_credentials)

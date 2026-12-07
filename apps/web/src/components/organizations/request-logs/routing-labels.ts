@@ -279,7 +279,9 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
-      return 'No ChatGPT connection is available.';
+      return step.reason === 'disabled'
+        ? 'The ChatGPT connection is turned off or must be reconnected.'
+        : 'No ChatGPT connection is available.';
   }
 }
 

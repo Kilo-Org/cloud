@@ -22,19 +22,34 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
+  return { ...actual, readDb: new Proxy(actual.readDb, {}) };
+});
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof UserLookup>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
+  return { findUserById: jest.fn(actual.findUserById) };
+});
+
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
   type User,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
+import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -645,39 +660,75 @@ describe('account and SSO policy', () => {
     expect(uts.touches()).toBe(1);
   });
 
-  test('a domain that requires SSO admits only the verified SSO organization', async () => {
+  test('a domain that requires SSO admits only the WorkOS organization the authority sync bound', async () => {
     const owner = await insertTestUser();
     const domain = `sso-${randomUUID().slice(0, 8)}.example`;
     const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
     const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
+    // As in production: the SSO backfill records the WorkOS binding; no directory sync ever set
+    // `external_org_id`, and a stale one must not decide the session.
     await db
       .update(organizations)
-      .set({ sso_domain: domain, external_org_id: workOsOrganization })
+      .set({ external_org_id: 'org_directory_mapping' })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
+    const binding = { stream: 'organization', subject: organization.id.toLowerCase() };
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
+    const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };
+    try {
+      // No binding yet: the decision refuses rather than trusting the session.
+      expect(await callbackThroughUts(member.id, sso)).toMatchObject({
+        kind: 'failed',
+        code: 'sso_organization_mismatch',
+      });
+      await db.insert(uts_web_authority_versions).values({
+        ...binding,
+        source_version: 1,
+        workos_organization_id: workOsOrganization,
+      });
+      expect(await callbackThroughUts(member.id)).toMatchObject({
+        kind: 'failed',
+        reason: 'account_refused',
+        code: 'sso_required',
+        userId: member.id,
+      });
+      expect(
+        await callbackThroughUts(member.id, {
+          amr: ['sso'],
+          sso_connection: 'conn_1',
+          sso_organization: 'org_directory_mapping',
+        })
+      ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
 
-    expect(await callbackThroughUts(member.id)).toMatchObject({
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'sso_required',
-      userId: member.id,
-    });
-    expect(
-      await callbackThroughUts(member.id, {
-        amr: ['sso'],
-        sso_connection: 'conn_other',
-        sso_organization: 'org_other',
-      })
-    ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
-
-    const cookie = await signInThroughUts(member, {
-      amr: ['sso'],
-      sso_connection: 'conn_1',
-      sso_organization: workOsOrganization,
-    });
-    requestWith(cookie);
-    const result = await getUserFromAuth({ adminOnly: false });
-    expect(result.user?.id).toBe(member.id);
-    expect(result.ssoSourceOrganizationId).toBe(organization.id);
+      const cookie = await signInThroughUts(member, sso);
+      requestWith(cookie);
+      const result = await getUserFromAuth({ adminOnly: false });
+      expect(result.user?.id).toBe(member.id);
+      expect(result.ssoSourceOrganizationId).toBe(organization.id);
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(
+          and(
+            eq(uts_web_authority_versions.stream, binding.stream),
+            eq(uts_web_authority_versions.subject, binding.subject)
+          )
+        );
+    }
   });
+});
+
+test('a verified UTS session retries a replica account miss without a second issuer read', async () => {
+  const user = await insertTestUser();
+  requestWith(await signInThroughUts(user));
+  const lookup = jest.mocked(UserLookup.findUserById);
+  lookup.mockClear().mockResolvedValueOnce(undefined);
+  const before = uts.calls.length;
+  const auth = await getUserFromAuth({ adminOnly: false });
+  expect(auth.user?.id).toBe(user.id);
+  expect(lookup.mock.calls).toEqual([
+    [user.id, readDb],
+    [user.id, db],
+  ]);
+  expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
 });

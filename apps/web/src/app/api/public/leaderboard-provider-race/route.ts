@@ -17,18 +17,20 @@ type WeeklyModelUsageRow = {
   tokens: number;
 };
 
-const HOURS_PER_WEEK = 7 * 24;
+const DAYS_PER_WEEK = 7;
 
 /**
  * Tokens per UTC week (Monday start) and served and requested model, from
  * LIVE_PROVIDER_RACE_START up to the current week, which is left out until it
- * is over. A week is complete once all its hours are recorded in
- * `usage_hourly_hours`, so a week with a missing hour is left out rather than
- * shown short. The dimension ids are summed first and only the grouped rows
- * are joined to `usage_model`.
+ * is over. A week is complete once all its days are recorded in
+ * `usage_daily_days`, so a week with a missing day, such as one the daily
+ * rollup has not built yet, is left out rather than shown short. The weeks
+ * before LIVE_PROVIDER_RACE_START come from HISTORICAL_PROVIDER_RACE instead.
+ * The dimension ids are summed first and only the grouped rows are joined to
+ * `usage_model`.
  */
-const LIVE_START_HOUR = sql`(${LIVE_PROVIDER_RACE_START}::date::timestamp at time zone 'UTC')`;
-const CURRENT_WEEK_START_HOUR = sql`(date_trunc('week', now() at time zone 'UTC') at time zone 'UTC')`;
+const LIVE_START_DAY = sql`${LIVE_PROVIDER_RACE_START}::date`;
+const CURRENT_WEEK_START_DAY = sql`date_trunc('week', now() at time zone 'UTC')::date`;
 
 const LIVE_WEEKLY_MODEL_USAGE_QUERY = sql`
 select
@@ -38,22 +40,22 @@ select
     , weekly.tokens::float8 as tokens
 from (
   select
-      date_trunc('week', hourly.hour at time zone 'UTC') as week_start
-      , hourly.model_id
-      , hourly.requested_model_id
-      , sum(hourly.input_tokens + hourly.output_tokens) as tokens
-  from usage_hourly as hourly
+      date_trunc('week', daily.day)::date as week_start
+      , daily.model_id
+      , daily.requested_model_id
+      , sum(daily.input_tokens + daily.output_tokens) as tokens
+  from usage_daily as daily
   where
-      hourly.hour >= ${LIVE_START_HOUR}
-      and hourly.hour < ${CURRENT_WEEK_START_HOUR}
-      and date_trunc('week', hourly.hour at time zone 'UTC') in (
-          select date_trunc('week', hours.hour at time zone 'UTC')
-          from usage_hourly_hours as hours
+      daily.day >= ${LIVE_START_DAY}
+      and daily.day < ${CURRENT_WEEK_START_DAY}
+      and date_trunc('week', daily.day)::date in (
+          select date_trunc('week', days.day)::date
+          from usage_daily_days as days
           where
-              hours.hour >= ${LIVE_START_HOUR}
-              and hours.hour < ${CURRENT_WEEK_START_HOUR}
+              days.day >= ${LIVE_START_DAY}
+              and days.day < ${CURRENT_WEEK_START_DAY}
           group by 1
-          having count(*) = ${HOURS_PER_WEEK}
+          having count(*) = ${DAYS_PER_WEEK}
       )
   group by 1, 2, 3
 ) as weekly

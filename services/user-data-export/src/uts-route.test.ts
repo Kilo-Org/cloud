@@ -29,10 +29,9 @@ const WEB_CLIENT = 'kilo-web';
 /** The CLI: a real first-party client the shipped registry does not allow on these routes. */
 const CLI_CLIENT = 'kilo-cli';
 
-function exportEnv(fixture: UtsFixture, mode: string | undefined): ExportEnv {
+function exportEnv(fixture: UtsFixture): ExportEnv {
   return {
     STS: testSts({ INTERNAL_API_SECRET: INTERNAL_KEY, NEXTAUTH_SECRET }),
-    ...(mode !== undefined && { USER_BEARER_ACCEPT: mode }),
     WORKER_ENV: fixture.environment,
     UTS_FEED: fixture.feed,
   } as unknown as ExportEnv;
@@ -78,20 +77,18 @@ function withBrokenSignature(token: string): string {
 }
 
 /**
- * `mode` is required, never defaulted: `undefined` must reach the env as an unset
- * `USER_BEARER_ACCEPT`. The default gate is built exactly as `userDataExportGate` is (the shipped
- * scope registry and resource origins, nothing injected), fresh because each fixture has its own
- * keys. Tokens default to the web BFF's dispatch token with a live session.
+ * The default gate is built exactly as `userDataExportGate` is (the shipped scope registry and
+ * resource origins, nothing injected), fresh because each fixture has its own keys. Tokens default
+ * to the web BFF's dispatch token with a live session.
  */
 async function setup(
-  mode: string | undefined,
   gate: UtsUserGate<UserDataExportUtsRouteName> = createUtsUserGate({
     audience: USER_DATA_EXPORT_AUDIENCE,
     routes: USER_DATA_EXPORT_UTS_ROUTES,
   })
 ) {
   const fixture = await createUtsFixture();
-  const env = exportEnv(fixture, mode);
+  const env = exportEnv(fixture);
   const now = Math.floor(Date.now() / 1000);
   const mint = (claims: Partial<Parameters<UtsFixture['mint']>[0]> = {}) =>
     fixture.mint({
@@ -137,12 +134,8 @@ describe('user-data-export UTS routes', () => {
 });
 
 describe('user-data-export authentication', () => {
-  it('in the default mode sends every bearer to the legacy check and reads no feed', async () => {
-    const { fixture, env, mint, authenticate } = await setup(undefined);
-    expect('USER_BEARER_ACCEPT' in env).toBe(false);
-    await expect(authenticate(request(DISPATCH, await mint()))).resolves.toEqual({
-      status: 'unauthorized',
-    });
+  it('sends a legacy assertion to the legacy check and reads no feed', async () => {
+    const { fixture, authenticate } = await setup();
     await expect(authenticate(request(DISPATCH, await legacyAssertion()))).resolves.toEqual({
       status: 'authenticated',
       userId: 'legacy-user',
@@ -152,7 +145,7 @@ describe('user-data-export authentication', () => {
 
   // The one test on the module's own gate: its verifier keeps the first fixture's keys.
   it('admits the web BFF on both routes through the shipped gate and refuses the CLI', async () => {
-    const { mint, authenticate } = await setup('legacy-and-uts', userDataExportGate);
+    const { mint, authenticate } = await setup(userDataExportGate);
     for (const [path, scope] of [
       [DISPATCH, DISPATCH_SCOPE],
       [DOWNLOAD, DOWNLOAD_SCOPE],
@@ -176,7 +169,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('admits a UTS token for the route scope and keeps the legacy assertion', async () => {
-    const { mint, authenticate } = await setup('legacy-and-uts');
+    const { mint, authenticate } = await setup();
     const token = await mint();
     await expect(authenticate(request(DISPATCH, token))).resolves.toEqual({
       status: 'authenticated',
@@ -190,7 +183,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('checks the internal API key first, whatever the bearer', async () => {
-    const { fixture, mint, authenticate } = await setup('legacy-and-uts');
+    const { fixture, mint, authenticate } = await setup();
     const token = await mint();
     await expect(authenticate(request(DISPATCH, token, null))).resolves.toEqual({
       status: 'unauthorized',
@@ -202,7 +195,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('refuses a UTS token that lives longer than the 5-minute assertion', async () => {
-    const { mint, authenticate, now } = await setup('legacy-and-uts');
+    const { mint, authenticate, now } = await setup();
     // The shipped registry caps both scopes at 300 s, so the gate refuses first.
     expectRefused(
       await authenticate(request(DISPATCH, await mint({ exp: now + 301 }))),
@@ -216,7 +209,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('never retries a refused UTS token as a legacy assertion', async () => {
-    const { fixture, mint, authenticate, now } = await setup('legacy-and-uts');
+    const { fixture, mint, authenticate, now } = await setup();
     const cases = [
       { token: await mint({ scope: DOWNLOAD_SCOPE }), status: 403 },
       { token: await mint({ aud: 'kilo-api', scope: 'kilo-api:profile.read' }), status: 403 },
@@ -243,7 +236,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('answers 503 with Retry-After while the feed is unavailable', async () => {
-    const { fixture, mint, authenticate } = await setup('legacy-and-uts');
+    const { fixture, mint, authenticate } = await setup();
     fixture.setAvailable(false);
     const result = await authenticate(request(DISPATCH, await mint()));
     expect(result.status).toBe('refused');
@@ -251,15 +244,5 @@ describe('user-data-export authentication', () => {
       expect(result.response.status).toBe(503);
       expect(result.response.headers.get('retry-after')).not.toBeNull();
     }
-  });
-
-  it('refuses a legacy assertion in uts-only mode and every bearer under an unknown mode', async () => {
-    const legacy = await setup('uts-only');
-    const refusedLegacy = await legacy.authenticate(request(DISPATCH, await legacyAssertion()));
-    expect(refusedLegacy.status).toBe('refused');
-    const unknown = await setup('legacy-and-sts');
-    const refusedUnknown = await unknown.authenticate(request(DISPATCH, await legacyAssertion()));
-    expect(refusedUnknown.status).toBe('refused');
-    if (refusedUnknown.status === 'refused') expect(refusedUnknown.response.status).toBe(500);
   });
 });

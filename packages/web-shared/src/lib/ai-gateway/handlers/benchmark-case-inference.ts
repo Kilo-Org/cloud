@@ -11,11 +11,7 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, STS_ISSUERS } from '@kilocode/sts-contracts';
-import { createVerifier, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { waitUntil } from '@vercel/functions';
-import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
+import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
@@ -26,26 +22,17 @@ import {
   type BenchmarkAssignmentVerification,
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import { productionStsRoute } from './production-sts-route';
 
-const { audience, scope } = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE;
-const issuer = STS_ISSUERS.production;
-const routePath = `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
-const resource = `https://ai-gateway.kilo.ai${routePath}`;
-const metadataUrl = `https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource${routePath}`;
-const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
-let verifier: Verifier<false> | undefined;
+const route = productionStsRoute({
+  scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
+  path: `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`,
+  acceptModeVariable: 'BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT',
+});
+const { scope, metadataUrl } = route;
 
 export function handleBenchmarkCaseInferenceMetadata(): Response {
-  const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
-  if (!mode?.sts || process.env.VERCEL_ENV !== 'production') {
-    return new Response(null, { status: 404 });
-  }
-  return Response.json({
-    resource,
-    authorization_servers: [issuer],
-    bearer_methods_supported: ['header'],
-    scopes_supported: [scope],
-  });
+  return route.metadata();
 }
 
 const API_PATH: Record<BenchmarkInferenceApi, string> = {
@@ -132,7 +119,7 @@ async function authenticateCaseInference(
       { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
     ),
   });
-  const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
+  const mode = route.credentialAcceptance();
   if (mode === null) {
     console.error(
       JSON.stringify({
@@ -166,7 +153,7 @@ async function authenticateCaseInference(
     if (!mode.sts) return refused();
     return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
   }
-  if (mode.legacy && (!mode.sts || !authorization || !JWS_BEARER.test(authorization))) {
+  if (mode.legacy && (!mode.sts || !authorization || !route.isJwsBearer(authorization))) {
     try {
       const secret = await readInternalApiSecret();
       if (!secret) {
@@ -187,16 +174,18 @@ async function authenticateCaseInference(
       return unavailable();
     }
   }
-  if (process.env.VERCEL_ENV !== 'production') return unavailable();
-  verifier ??= createVerifier({
-    audience,
-    environment: 'production',
-    sts: { issuer, jwks: httpJwksSource(issuer) },
-    resourceMetadataUrl: metadataUrl,
-  });
-  const result = await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
+  const result = await route.verify(authorization);
+  if (result === null) return unavailable();
   if (!result.ok) {
-    if (result.status >= 500) return unavailable();
+    if (result.status >= 500) {
+      // Keep the verifier's retry guidance: its 503 names the backoff the caller must honour.
+      const response = benchmarkRefusalResponse('admission_unavailable', true);
+      for (const name of ['retry-after', 'cache-control'] as const) {
+        const value = result.headers[name];
+        if (value !== undefined) response.headers.set(name, value);
+      }
+      return { ok: false, response };
+    }
     const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
     return refused(status, result.headers);
   }
@@ -244,14 +233,6 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   const benchmark: BenchmarkCaseContext = { assignment, state: { admitted: false } };
   const response = await handleLlmProxyRequest(rebuilt, { benchmark });
   return stampBenchmarkHeaders(response, assignment, benchmark.state.admitted);
-}
-
-/** Kept so the route's own auth test and any facade share one comparison. */
-export async function internalSecretMatches(presented: string | null): Promise<boolean> {
-  // A request without a credential is refused without reading the expected value; a failed read
-  // is the same refusal.
-  const expected = presented ? await readInternalApiSecret().catch(() => '') : '';
-  return Boolean(expected && presented && timingSafeEqual(presented, expected));
 }
 
 export { verifyBenchmarkAssignment };

@@ -22,13 +22,13 @@ import {
 import {
   eq,
   and,
+  or,
   asc,
   desc,
   count,
   ne,
   inArray,
   notInArray,
-  or,
   sql,
   gte,
   lte,
@@ -37,9 +37,13 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
-import type { ReviewGuidelineImport } from '@kilocode/db/schema-types';
+import type {
+  CodeReviewThreadResolutionBinding,
+  ReviewGuidelineImport,
+} from '@kilocode/db/schema-types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { sanitizePostgresString } from '@kilocode/web-shared/lib/sanitize-jsonb';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import {
   CreateReviewParamsSchema,
   CodeReviewStatusSchema,
@@ -414,6 +418,212 @@ export async function createCodeReview(params: CreateReviewParams): Promise<stri
   }
 }
 
+/**
+ * Unique indexes an automatic webhook review insert can conflict with. The
+ * identity index is one review per commit; the active-publisher index is one
+ * publishing review per pull request, regardless of commit.
+ */
+const WEBHOOK_REVIEW_IDENTITY_CONSTRAINT =
+  'UQ_code_reviews_webhook_integration_repo_pr_sha_identity';
+const ACTIVE_PUBLISHER_CONSTRAINT = 'UQ_code_reviews_active_publisher_instance';
+
+export type CodeReviewInsertConflict = 'same-head' | 'active-publisher';
+
+/**
+ * Names the unique conflict a review insert raised, or null for any other
+ * failure. The constraint name is the only reliable discriminator: the
+ * same-head index also covers reviews that finished long ago, and every other
+ * error must keep its own diagnosis.
+ */
+export function codeReviewInsertConflict(error: unknown): CodeReviewInsertConflict | null {
+  const constraint = getUniqueViolationConstraint(error);
+  if (constraint === WEBHOOK_REVIEW_IDENTITY_CONSTRAINT) return 'same-head';
+  if (constraint === ACTIVE_PUBLISHER_CONSTRAINT) return 'active-publisher';
+  return null;
+}
+
+/**
+ * An automatic webhook review could not be inserted because another review is
+ * publishing for the same pull request at a different commit. This is an
+ * expected delivery race, not a failure: the caller confirms the incoming
+ * commit with the provider, then cancels the observed review and retries.
+ */
+export class CodeReviewActivePublisherConflictError extends Error {
+  constructor() {
+    super('Another review is publishing for this pull request');
+    this.name = 'CodeReviewActivePublisherConflictError';
+  }
+}
+
+/**
+ * Creates a review unless one already exists for the same webhook identity, then
+ * returns the review that already exists instead of failing the caller with a
+ * unique violation.
+ *
+ * A webhook delivery can repeat, or race with a parallel delivery at the same
+ * head SHA. The insert decides the winner, so two callers that both read no
+ * review still resolve to one row. The ledger row is admitted after commit, and
+ * only for the caller that created the review.
+ *
+ * A conflict on the active-publisher index is not a duplicate: another commit is
+ * publishing for this pull request. It is raised as
+ * {@link CodeReviewActivePublisherConflictError} so the caller can confirm the
+ * incoming commit with the provider before it cancels anything.
+ */
+export async function createCodeReviewIfAbsent(
+  scope: ReviewScope,
+  params: CreateReviewParams
+): Promise<{ reviewId: string; created: boolean }> {
+  try {
+    CreateReviewParamsSchema.parse(params);
+    await assertCouncilCreationAllowed({
+      owner: params.owner,
+      reviewType: params.reviewType,
+    });
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(codeReviewInsertValues(params))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    // Best-effort ledger admission (P1-A-07c): the review row already committed,
+    // so a ledger write failure must not fail review creation.
+    await admitCodeReviewLedgerRow({
+      reviewId: review.id,
+      userId: params.owner.userId,
+      orgId: params.owner.type === 'org' ? params.owner.id : null,
+      triggerSource: params.triggerSource ?? null,
+    });
+
+    return { reviewId: review.id, created: true };
+  } catch (error) {
+    const conflict = codeReviewInsertConflict(error);
+    if (conflict === 'same-head' && params.platformIntegrationId) {
+      const existing = await findConflictWinnerWithDatabase(db, scope, {
+        platformIntegrationId: params.platformIntegrationId,
+        repoFullName: params.repoFullName,
+        prNumber: params.prNumber,
+        headSha: params.headSha,
+      });
+      if (existing) return { reviewId: existing.id, created: false };
+    }
+    if (conflict === 'active-publisher') {
+      throw new CodeReviewActivePublisherConflictError();
+    }
+    logExceptInTest('code_review_create_failed', {
+      event: 'code_review_create_failed',
+      operation: 'createCodeReviewIfAbsent',
+      platform: params.platform,
+      repoFullName: params.repoFullName,
+      prNumber: params.prNumber,
+      headSha: params.headSha,
+    });
+    captureException(error, {
+      tags: { operation: 'createCodeReviewIfAbsent' },
+      extra: { params: createCodeReviewErrorMetadata(params) },
+    });
+    throw error;
+  }
+}
+
+/**
+ * The review at the incoming commit in this scope, including a manual review
+ * that publishes through the provider. A manual review at the same commit
+ * already covers this delivery, so it must not be cancelled or duplicated.
+ */
+export async function findSameHeadReviewForWebhook(
+  scope: ReviewScope,
+  params: Pick<CreateReviewParams, 'repoFullName' | 'prNumber' | 'headSha'> & {
+    platformIntegrationId: string;
+  }
+): Promise<CloudAgentCodeReview | null> {
+  try {
+    return await findConflictWinnerWithDatabase(db, scope, params);
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'findSameHeadReviewForWebhook' },
+      extra: { scope, params },
+    });
+    throw error;
+  }
+}
+
+export type SupersedeActivePublisherResult =
+  | { kind: 'created'; reviewId: string; cancelled: CancelledReviewRow[] }
+  | { kind: 'reused'; reviewId: string };
+
+/**
+ * Cancels the observed publishing review at another commit and retries the
+ * insert, both in one transaction. A retry that conflicts again rolls the
+ * cancellation back, so the caller's contention answer leaves the other review
+ * untouched. Ledger settlement, worker cancellation and check-run cleanup
+ * belong to the caller and run after commit.
+ */
+export async function supersedeActivePublisherAndCreateReview(input: {
+  scope: ReviewScope;
+  params: CreateReviewParams;
+  blockerId: string;
+}): Promise<SupersedeActivePublisherResult> {
+  const { scope, params, blockerId } = input;
+  try {
+    CreateReviewParamsSchema.parse(params);
+    await assertCouncilCreationAllowed({
+      owner: params.owner,
+      reviewType: params.reviewType,
+    });
+    const result = await db.transaction(async tx => {
+      const cancelled = await cancelSupersededReviewByIdInTransaction(
+        tx,
+        scope,
+        blockerId,
+        params.headSha
+      );
+      const [review] = await tx
+        .insert(cloud_agent_code_reviews)
+        .values(codeReviewInsertValues(params))
+        .returning({ id: cloud_agent_code_reviews.id });
+      return { reviewId: review.id, cancelled };
+    });
+
+    // The review row and the cancellation committed together; a ledger failure
+    // must not report the review as failed.
+    await admitCodeReviewLedgerRow({
+      reviewId: result.reviewId,
+      userId: params.owner.userId,
+      orgId: params.owner.type === 'org' ? params.owner.id : null,
+      triggerSource: params.triggerSource ?? null,
+    });
+
+    return { kind: 'created', ...result };
+  } catch (error) {
+    const conflict = codeReviewInsertConflict(error);
+    if (conflict === 'same-head' && params.platformIntegrationId) {
+      const existing = await findConflictWinnerWithDatabase(db, scope, {
+        platformIntegrationId: params.platformIntegrationId,
+        repoFullName: params.repoFullName,
+        prNumber: params.prNumber,
+        headSha: params.headSha,
+      });
+      if (existing) return { kind: 'reused', reviewId: existing.id };
+    }
+    if (conflict === 'active-publisher') {
+      throw new CodeReviewActivePublisherConflictError();
+    }
+    logExceptInTest('code_review_create_failed', {
+      event: 'code_review_create_failed',
+      operation: 'supersedeActivePublisherAndCreateReview',
+      platform: params.platform,
+      repoFullName: params.repoFullName,
+      prNumber: params.prNumber,
+      headSha: params.headSha,
+    });
+    captureException(error, {
+      tags: { operation: 'supersedeActivePublisherAndCreateReview' },
+      extra: { params: createCodeReviewErrorMetadata(params) },
+    });
+    throw error;
+  }
+}
+
 export async function createVerifiedGitLabWebhookReview(
   params: CreateReviewParams & {
     gitLabInstanceUrl: string;
@@ -659,7 +869,8 @@ export async function getLatestCodeReviewAttempt(
 
 export async function getCodeReviewAttemptForReview(
   codeReviewId: string,
-  attemptId: string
+  attemptId: string,
+  captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt | null> {
   try {
     const [attempt] = await db
@@ -676,7 +887,7 @@ export async function getCodeReviewAttemptForReview(
     return attempt ?? null;
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'getCodeReviewAttemptForReview' },
+      tags: { operation: captureOperation ?? 'getCodeReviewAttemptForReview' },
       extra: { codeReviewId, attemptId },
     });
     throw error;
@@ -931,13 +1142,15 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
 }
 
 export async function updateCodeReviewAttemptForCallback(
-  params: AttemptCallbackFields
+  params: AttemptCallbackFields,
+  captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt> {
   try {
     if (params.attemptId) {
       const explicitAttempt = await getCodeReviewAttemptForReview(
         params.codeReviewId,
-        params.attemptId
+        params.attemptId,
+        captureOperation
       );
       if (!explicitAttempt) {
         throw new Error(
@@ -1029,8 +1242,13 @@ export async function updateCodeReviewAttemptForCallback(
     });
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'updateCodeReviewAttemptForCallback' },
-      extra: { params },
+      tags: { operation: captureOperation ?? 'updateCodeReviewAttemptForCallback' },
+      extra: {
+        codeReviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        status: params.status,
+        terminalReason: params.terminalReason,
+      },
     });
     throw error;
   }
@@ -1168,6 +1386,43 @@ export async function ensureCurrentCodeReviewAttemptFromReview(
   return (await getCodeReviewAttemptForReview(review.id, attempt.id)) ?? attempt;
 }
 
+/**
+ * Persist the dispatch-time fixed-thread resolution binding on one attempt.
+ *
+ * Compare-and-set on a null column: the first dispatch of an attempt owns the
+ * binding, and a redispatch keeps it. The completion callback reads it from the
+ * attempt, never from the review row, whose head SHA can be repointed.
+ */
+export async function bindThreadResolutionToAttempt(params: {
+  codeReviewId: string;
+  attemptId: string;
+  binding: CodeReviewThreadResolutionBinding;
+}): Promise<boolean> {
+  try {
+    const [bound] = await db
+      .update(cloud_agent_code_review_attempts)
+      .set({
+        thread_resolution: params.binding,
+        updated_at: new Date().toISOString(),
+      })
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.id, params.attemptId),
+          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
+          isNull(cloud_agent_code_review_attempts.thread_resolution)
+        )
+      )
+      .returning({ id: cloud_agent_code_review_attempts.id });
+    return !!bound;
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'bindThreadResolutionToAttempt' },
+      extra: { reviewId: params.codeReviewId, attemptId: params.attemptId },
+    });
+    throw error;
+  }
+}
+
 const PUBLICATION_STATUS_VALUES = new Set<string>(Object.values(CodeReviewPublicationStatus));
 
 export async function getCodeReviewAttemptPublicationStatus(
@@ -1248,12 +1503,14 @@ export async function claimCodeReviewAttemptPublicationOutcome(params: {
   }
 }
 
+export type RecordPublicationStatusResult = 'recorded' | 'already_recorded' | 'write_failed';
+
 export async function recordCodeReviewAttemptPublicationStatus(
   attemptId: string,
   status: CodeReviewPublicationStatus
-): Promise<void> {
+): Promise<RecordPublicationStatusResult> {
   try {
-    await db
+    const recorded = await db
       .update(cloud_agent_code_review_attempts)
       .set({
         publication_status: status,
@@ -1264,7 +1521,13 @@ export async function recordCodeReviewAttemptPublicationStatus(
           eq(cloud_agent_code_review_attempts.id, attemptId),
           isNull(cloud_agent_code_review_attempts.publication_status)
         )
-      );
+      )
+      .returning({ id: cloud_agent_code_review_attempts.id });
+
+    if (recorded.length > 0) return 'recorded';
+
+    const stored = await getCodeReviewAttemptPublicationStatus(attemptId);
+    return stored !== null ? 'already_recorded' : 'write_failed';
   } catch (error) {
     logExceptInTest('[code-review] Failed to record attempt publication status', {
       attemptId,
@@ -1275,6 +1538,7 @@ export async function recordCodeReviewAttemptPublicationStatus(
       tags: { operation: 'recordCodeReviewAttemptPublicationStatus' },
       extra: { attemptId, status },
     });
+    return 'write_failed';
   }
 }
 
@@ -1523,7 +1787,8 @@ export async function updateCodeReviewStatusIfNonTerminal(
   reviewId: string,
   status: CodeReviewStatus,
   updates: CodeReviewStatusUpdates = {},
-  dispatchReservationId?: string
+  dispatchReservationId?: string,
+  captureOperation?: string
 ): Promise<boolean> {
   try {
     const updateData = buildCodeReviewStatusUpdateData(status, updates);
@@ -1545,8 +1810,12 @@ export async function updateCodeReviewStatusIfNonTerminal(
     return updated.length > 0;
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'updateCodeReviewStatusIfNonTerminal' },
-      extra: { reviewId, status, updates },
+      tags: { operation: captureOperation ?? 'updateCodeReviewStatusIfNonTerminal' },
+      extra: {
+        reviewId,
+        status,
+        terminalReason: updates.terminalReason,
+      },
     });
     throw error;
   }
@@ -1554,7 +1823,8 @@ export async function updateCodeReviewStatusIfNonTerminal(
 
 export async function releaseQueuedReviewClaim(
   reviewId: string,
-  dispatchReservationId: string
+  dispatchReservationId: string,
+  captureOperation?: string
 ): Promise<boolean> {
   try {
     const released = await db
@@ -1577,7 +1847,7 @@ export async function releaseQueuedReviewClaim(
     return released.length > 0;
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'releaseQueuedReviewClaim' },
+      tags: { operation: captureOperation ?? 'releaseQueuedReviewClaim' },
       extra: { reviewId, dispatchReservationId },
     });
     throw error;
@@ -1721,83 +1991,8 @@ function buildCodeReviewUsageUpdateData(
 }
 
 /**
- * Records usage on a code review once per metered column.
- *
- * Each metered column is written only while it is still empty, so a call that
- * repeats or arrives after another writer recorded usage leaves the stored
- * values unchanged and fills only totals that are still missing. The model is
- * recorded with the first usage write and is never replaced here. A call
- * without metered values records nothing.
- *
- * Only {@link backfillCodeReviewUsage} may replace recorded usage; it runs from
- * the terminal status callback with the billing totals, which are the source of
- * truth for token usage.
- *
- * Returns whether the row changed.
- */
-export async function settleCodeReviewUsage(
-  reviewId: string,
-  usage: CodeReviewUsage
-): Promise<boolean> {
-  const unsettledColumns: SQL[] = [];
-  if (usage.totalTokensIn !== undefined) {
-    unsettledColumns.push(isNull(cloud_agent_code_reviews.total_tokens_in));
-  }
-  if (usage.totalTokensOut !== undefined) {
-    unsettledColumns.push(isNull(cloud_agent_code_reviews.total_tokens_out));
-  }
-  if (usage.totalCostMusd !== undefined) {
-    unsettledColumns.push(isNull(cloud_agent_code_reviews.total_cost_musd));
-  }
-  if (unsettledColumns.length === 0) {
-    return false;
-  }
-
-  try {
-    const updated = await db
-      .update(cloud_agent_code_reviews)
-      .set({
-        ...(usage.model !== undefined
-          ? { model: sql`COALESCE(${cloud_agent_code_reviews.model}, ${usage.model})` }
-          : {}),
-        ...(usage.totalTokensIn !== undefined
-          ? {
-              total_tokens_in: sql`COALESCE(${cloud_agent_code_reviews.total_tokens_in}, ${usage.totalTokensIn})`,
-            }
-          : {}),
-        ...(usage.totalTokensOut !== undefined
-          ? {
-              total_tokens_out: sql`COALESCE(${cloud_agent_code_reviews.total_tokens_out}, ${usage.totalTokensOut})`,
-            }
-          : {}),
-        ...(usage.totalCostMusd !== undefined
-          ? {
-              total_cost_musd: sql`COALESCE(${cloud_agent_code_reviews.total_cost_musd}, ${usage.totalCostMusd})`,
-            }
-          : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .where(and(eq(cloud_agent_code_reviews.id, reviewId), or(...unsettledColumns)))
-      .returning({ id: cloud_agent_code_reviews.id });
-
-    return updated.length > 0;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'settleCodeReviewUsage' },
-      extra: { reviewId, usage },
-    });
-    throw error;
-  }
-}
-
-/**
- * Overwrites the usage columns of a code review with the authoritative billing
- * totals, without touching status or timestamps.
- *
- * The terminal status callback calls this after it aggregates the review's
- * billing rows, so it deliberately ignores the compare-and-set of
- * {@link settleCodeReviewUsage}: billing totals replace whatever an earlier
- * writer recorded. Do not call it from a callback that can repeat.
+ * Writes the authoritative billing totals without changing review status.
+ * Called after the terminal status callback aggregates the review's billing rows.
  */
 export async function backfillCodeReviewUsage(
   reviewId: string,
@@ -2212,12 +2407,30 @@ export async function cancelCodeReview(reviewId: string): Promise<boolean> {
 }
 
 /**
+ * What a retry reset did: the compare-and-set row count, or a refusal because
+ * another provider-publishing review already holds the pull request's one
+ * active slot (`UQ_code_reviews_active_publisher_instance`).
+ */
+export type ResetCodeReviewForRetryResult =
+  | { outcome: 'reset'; count: number }
+  | { outcome: 'active_publisher_conflict' };
+
+const ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT = 'UQ_code_reviews_active_publisher_instance';
+
+/**
  * Resets a failed code review for retry
  * Clears status back to 'pending' and removes error/session data.
  * Refuses reviews whose terminal reason is 'superseded': a superseded review was
  * replaced by a newer push, so re-running it would resurrect stale work.
+ *
+ * A reset moves the row into the partial unique index that admits one active
+ * provider-publishing review per pull request. When another review already
+ * holds that slot, the write is refused instead of raising the database error:
+ * the caller reports the pull request as already in progress.
  */
-export async function resetCodeReviewForRetry(reviewId: string): Promise<number> {
+export async function resetCodeReviewForRetry(
+  reviewId: string
+): Promise<ResetCodeReviewForRetryResult> {
   try {
     // Status CAS: only reset reviews still in a retriggable terminal state. A concurrent
     // retrigger that already flipped the row to 'pending' (or any other state) matches zero
@@ -2255,8 +2468,11 @@ export async function resetCodeReviewForRetry(reviewId: string): Promise<number>
       )
       .returning({ id: cloud_agent_code_reviews.id });
 
-    return reset.length;
+    return { outcome: 'reset', count: reset.length };
   } catch (error) {
+    if (getUniqueViolationConstraint(error) === ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT) {
+      return { outcome: 'active_publisher_conflict' };
+    }
     captureException(error, {
       tags: { operation: 'resetCodeReviewForRetry' },
       extra: { reviewId },
@@ -2527,6 +2743,31 @@ async function cancelReviewsForPR(
   );
   return cancelCodeReviewsWithDatabase(database, {
     targetPredicate: sql`${targetPredicate}`,
+    terminalReason: 'superseded',
+    errorMessage: 'Superseded by new push',
+    clearDispatchReservation: false,
+  });
+}
+
+/**
+ * Cancels one observed active review at another commit, inside the caller's
+ * transaction. The scope predicates keep the cancellation inside the same
+ * owner, integration, repository and pull request, and the non-terminal status
+ * filter makes it a compare-and-set: a review that settled in the meantime is
+ * left untouched.
+ */
+function cancelSupersededReviewByIdInTransaction(
+  transaction: DrizzleTransaction,
+  scope: ReviewScope,
+  reviewId: string,
+  excludeSha: string
+): Promise<CancelledReviewRow[]> {
+  return cancelCodeReviewsWithDatabase(transaction, {
+    targetPredicate: sql`${and(
+      ...reviewScopeConditions(scope),
+      eq(cloud_agent_code_reviews.id, reviewId),
+      ne(cloud_agent_code_reviews.head_sha, excludeSha)
+    )}`,
     terminalReason: 'superseded',
     errorMessage: 'Superseded by new push',
     clearDispatchReservation: false,

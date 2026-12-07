@@ -44,8 +44,6 @@ import {
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
-  type DispatchPushInput,
-  type DispatchPushOutcome,
   type SendAgentSessionNotificationParams,
   type SendAgentSessionNotificationResult,
   type SendCloudAgentSessionNotificationParams,
@@ -84,7 +82,33 @@ import {
   type GuardRoute,
 } from './secrets';
 
-export { NotificationChannelDO } from './dos/NotificationChannelDO';
+import type { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+
+export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+
+/**
+ * The channel namespace a request routes to. Stage 1 keeps every call on the KV
+ * class (`NOTIFICATION_CHANNEL_BACKEND` unset or `legacy`): a gradual rollout
+ * leaves old isolates serving that name, and they do not implement the SQLite
+ * class. Stage 2 flips the var to `sqlite`; both classes are bound in both
+ * stages, so the flip is one variable change.
+ */
+type ChannelRouteEnv = {
+  NOTIFICATION_CHANNEL_BACKEND?: string;
+  NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
+  NOTIFICATION_CHANNEL_SQL_DO?: DurableObjectNamespace<NotificationChannelSqlDO>;
+};
+
+function getNotificationChannelStub(
+  env: ChannelRouteEnv,
+  userId: string
+): DurableObjectStub<NotificationChannelDO> {
+  const namespace: DurableObjectNamespace<NotificationChannelDO> =
+    env.NOTIFICATION_CHANNEL_BACKEND === 'sqlite' && env.NOTIFICATION_CHANNEL_SQL_DO !== undefined
+      ? env.NOTIFICATION_CHANNEL_SQL_DO
+      : env.NOTIFICATION_CHANNEL_DO;
+  return namespace.get(namespace.idFromName(userId));
+}
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 
@@ -123,8 +147,8 @@ app.use('/v1/*', authMiddleware);
 
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
-  const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
-  const buckets = await stub.listNonZeroBuckets();
+  const stub = getNotificationChannelStub(c.env, userId);
+  const buckets = await stub.listNonZeroBuckets(userId);
   const response = { buckets } satisfies ListBadgesResponse;
   return c.json(response);
 });
@@ -136,8 +160,8 @@ app.post('/v1/badges/mark-read', async c => {
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
-  const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
-  const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket);
+  const stub = getNotificationChannelStub(c.env, userId);
+  const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket, userId);
   const response = { badgeCount } satisfies MarkBadgeReadResponse;
   return c.json(response);
 });
@@ -149,7 +173,7 @@ async function hasValidInternalSecret(
     env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
-  route: Extract<GuardRoute, 'dispatch' | 'low_balance_dispatch' | 'glanceable_refresh'>
+  route: Extract<GuardRoute, 'dispatch' | 'glanceable_refresh'>
 ): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
   const labels = {
@@ -217,8 +241,9 @@ const WEB_ROUTES = {
  * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
  * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
  * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
- * different registered scope and caller. It is admitted for `kind: 'low_balance'` only, and
- * only when `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT` explicitly enables it.
+ * different registered scope and caller. It is an STS-only contract, enabled only by the exact
+ * value `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT=sts-only`, and it admits `kind: 'low_balance'`
+ * only: the Gateway holds no shared secret for this route.
  */
 const LOW_BALANCE_DISPATCH_ROUTE = {
   label: 'low_balance_dispatch',
@@ -234,43 +259,38 @@ const receiverConfig = {
   audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
   // The root metadata is for UTS user tokens. STS discovery has its own resource path.
   resourcePath: '/internal',
+  // A deployed production Worker requires STS without a selector: every value but `disabled`
+  // reads `sts-only`, so a stale switch can never re-admit the shared secret.
+  production: (env: InternalReceiverEnv) => env.STS_ENVIRONMENT === 'production',
 } as const;
 const internalReceiver = createInternalServiceReceiver({
   ...receiverConfig,
   routes: WEB_INTERNAL_ROUTES,
 });
-const gatewayDiscovery = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [LOW_BALANCE_DISPATCH_ROUTE],
-});
-const combinedDiscovery = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [...WEB_INTERNAL_ROUTES, LOW_BALANCE_DISPATCH_ROUTE],
-});
 
-// Only the exact Gateway overlay enables its contract. The Web mode still governs requests
+// Only the exact Gateway setting enables its contract, and the contract itself is STS-only: no
+// selector can admit the shared secret on this route. The Web mode still governs requests
 // without that scope hint, including legacy dispatch and all glanceable refreshes.
 function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv | null {
-  const mode = env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT;
-  if (mode !== 'legacy-and-sts') return null;
+  if (env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT !== 'sts-only') return null;
   return {
-    INTERNAL_CREDENTIAL_ACCEPT: mode,
+    WORKER_ENV: env.WORKER_ENV,
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_ISSUER,
     STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
   };
 }
 
 /**
- * The Web routes require STS in production without a selector; staging keeps the shared-secret
- * profile behind its own switch. The Gateway low-balance overlay keeps its independent switch.
+ * True when the Web routes admit STS. The receiver's production predicate pins a deployed Worker
+ * to `sts-only` whatever the switch says; staging keeps the shared-secret profile behind it.
  */
-function webReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv {
-  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
-  const admitsLegacy =
-    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
-  return env.STS_ENVIRONMENT === 'production' && admitsLegacy
-    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
-    : env;
+function webStsAdmitted(env: NotificationsReceiverEnv): boolean {
+  return (
+    internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+      production: env.STS_ENVIRONMENT === 'production',
+    })?.sts === true
+  );
 }
 
 async function internalAdmission(
@@ -279,14 +299,13 @@ async function internalAdmission(
     env: NotificationsReceiverEnv;
     executionCtx: SecretsExecutionContext;
   },
-  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES] | typeof LOW_BALANCE_DISPATCH_ROUTE,
-  receiverEnv: InternalReceiverEnv = c.env,
+  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES],
   bearerInspection?: BearerInspection,
   onStsVerified?: (workload: string) => void
 ): Promise<Response | null> {
   return internalReceiver.admit(
     c.req.raw,
-    receiverEnv,
+    c.env,
     route,
     async () => {
       if (!(await hasValidInternalSecret(c, route.label))) {
@@ -306,12 +325,17 @@ async function internalAdmission(
 app.get(internalReceiver.metadataPath, c => {
   const gatewayEnv = gatewayReceiverEnv(c.env);
   if (gatewayEnv === null) {
-    return internalReceiver.protectedResourceMetadata(webReceiverEnv(c.env)) ?? c.notFound();
+    return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
   }
-  const webSts =
-    internalCredentialAcceptance(webReceiverEnv(c.env).INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
-  const discovery = webSts ? combinedDiscovery : gatewayDiscovery;
-  return discovery.protectedResourceMetadata(gatewayEnv) ?? c.notFound();
+  const scopes = new Set<string>();
+  if (webStsAdmitted(c.env)) {
+    for (const route of WEB_INTERNAL_ROUTES) scopes.add(route.scope);
+  }
+  scopes.add(LOW_BALANCE_DISPATCH_ROUTE.scope);
+  return (
+    internalReceiver.stsProtectedResourceMetadata(gatewayEnv, { scopes: [...scopes] }) ??
+    c.notFound()
+  );
 });
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
@@ -321,18 +345,24 @@ app.post('/internal/v1/dispatch', async c => {
   const gatewayEnv = gatewayReceiverEnv(c.env);
   const inspection =
     gatewayEnv === null ? null : inspectBearerScope(c.req.header('authorization') ?? null);
-  const gateway = gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope;
+  // The scope hint only selects the verifier; admitSts still checks the exact scope and the
+  // exact `ai-gateway` workload.
+  const gatewayInspection =
+    gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope
+      ? inspection
+      : null;
   let gatewayWorkload: string | undefined;
-  const refusal = gateway
-    ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv, inspection, workload => {
-        gatewayWorkload = workload;
-      })
-    : await internalAdmission(
-        c,
-        WEB_ROUTES.dispatch,
-        webReceiverEnv(c.env),
-        inspection ?? undefined
-      );
+  // The Gateway contract is admitSts only: the legacy shared secret is never read on this path.
+  const refusal =
+    gatewayEnv !== null && gatewayInspection !== null
+      ? await internalReceiver.admitSts(c.req.raw, gatewayEnv, LOW_BALANCE_DISPATCH_ROUTE, {
+          waitUntil: promise => c.executionCtx.waitUntil(promise),
+          bearerInspection: gatewayInspection,
+          onStsVerified: workload => {
+            gatewayWorkload = workload;
+          },
+        })
+      : await internalAdmission(c, WEB_ROUTES.dispatch, inspection ?? undefined);
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
@@ -347,7 +377,7 @@ app.post('/internal/v1/dispatch', async c => {
 
   // The AI gateway's registered scope names one alert, not the dispatch route: its token
   // authorizes the organization low-balance push and nothing else.
-  if (gateway && parsed.data.kind !== 'low_balance') {
+  if (gatewayInspection !== null && parsed.data.kind !== 'low_balance') {
     console.warn(
       JSON.stringify({
         event: 'notifications_dispatch_kind_refused',
@@ -355,9 +385,26 @@ app.post('/internal/v1/dispatch', async c => {
         kind: parsed.data.kind,
       })
     );
+    // The token verified for one alert; the route this body needs is the Web contract, so the
+    // challenge names that scope. A Web edge that admits no STS token gets no scope hint.
+    const scope = webStsAdmitted(c.env) ? WEB_ROUTES.dispatch.scope : undefined;
+    const resourceMetadata =
+      gatewayEnv?.STS_RESOURCE_ORIGIN === undefined
+        ? undefined
+        : `${gatewayEnv.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
     return c.json(
-      { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
-      { status: 403, headers: { 'cache-control': 'no-store' } }
+      scope === undefined
+        ? { error: 'insufficient_scope' }
+        : { error: 'insufficient_scope', scope },
+      {
+        status: 403,
+        headers: {
+          'cache-control': 'no-store',
+          'www-authenticate': `Bearer error="insufficient_scope"${
+            scope === undefined ? '' : `, scope="${scope}"`
+          }${resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`}`,
+        },
+      }
     );
   }
   if (gatewayWorkload !== undefined) {
@@ -379,8 +426,7 @@ app.post('/internal/v1/dispatch', async c => {
     ? null
     : getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
-    getRecipientDOStub: (userId: string) =>
-      c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)),
+    getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
     readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
@@ -405,7 +451,7 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh, webReceiverEnv(c.env));
+  const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh);
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
@@ -415,14 +461,10 @@ app.post('/internal/v1/glanceable-refresh', async c => {
   }
 
   const { userId, organizationId } = parsed.data;
-  const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
+  const stub = getNotificationChannelStub(c.env, userId);
   await stub.refreshGlanceableSnapshot({ userId, organizationId });
   return c.json({ ok: true });
 });
-
-type RecipientDOStub = {
-  dispatchPush: (input: DispatchPushInput) => Promise<DispatchPushOutcome>;
-};
 
 /**
  * HTTP and RPC entrypoint for the notifications Worker.
@@ -457,10 +499,8 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async clearBadgeBucketForUser(
     input: ClearBadgeBucketForUserInput
   ): Promise<ClearBadgeBucketForUserOutput> {
-    const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-      this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
-    );
-    const badgeCount = await stub.markBucketRead(input.badgeBucket);
+    const stub = getNotificationChannelStub(this.env, input.userId);
+    const badgeCount = await stub.markBucketRead(input.badgeBucket, input.userId);
     return { badgeCount } satisfies ClearBadgeBucketForUserOutput;
   }
 
@@ -536,9 +576,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const approvalScopes = scopesOf(approvalChangedSessionIds ?? []);
 
     // Every entrypoint uses the same user DO. The snapshot route still rechecks membership.
-    const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-      this.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)
-    );
+    const stub = getNotificationChannelStub(this.env, userId);
     const results = await Promise.allSettled(
       [...scopes].map(organizationId =>
         stub.refreshGlanceableSnapshot({
@@ -636,12 +674,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
-      dispatchPush: async input => {
-        const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-          this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
-        ) as unknown as RecipientDOStub;
-        return stub.dispatchPush(input);
-      },
+      dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
 
@@ -700,12 +733,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
-      dispatchPush: async input => {
-        const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-          this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
-        ) as unknown as RecipientDOStub;
-        return stub.dispatchPush(input);
-      },
+      dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
 }

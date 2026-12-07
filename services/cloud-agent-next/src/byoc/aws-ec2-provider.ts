@@ -4,6 +4,7 @@ import {
   AWS_EC2_TAGS,
   awsEc2ImageIdSchema,
   type AwsEc2ByocConfiguration,
+  type AwsEc2InstanceType,
 } from '@kilocode/worker-utils/aws-ec2';
 import {
   awsStackProxyEgress,
@@ -47,16 +48,20 @@ export function createByocAwsEc2ProviderAdapter(input: {
   ctx?: SecretsExecutionContext;
   source: ByocSource;
   sandboxId: string;
+  /** The pinned sandbox size. A legacy configuration without one keeps the template default. */
+  instanceType?: AwsEc2InstanceType;
   storage: AwsEc2WorkspaceStorage;
   egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
-  const runtime = createAwsEc2RuntimeAccess(input.env);
+  const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
+  const instanceType = input.instanceType ?? AWS_EC2_INSTANCE_TYPE;
   const controller = createAwsEc2Lifecycle({
     sandboxId: input.sandboxId,
     storage: input.storage,
     configuration,
     runtime,
+    instanceType,
     egress: awsStackProxyEgress(input.env, input.egress),
   });
   async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
@@ -105,7 +110,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
         provider: 'aws',
         sandboxId: input.sandboxId,
         allocationId: parsed.allocationId,
-        instanceType: AWS_EC2_INSTANCE_TYPE,
+        instanceType,
         region: 'us-east-1',
       };
     },

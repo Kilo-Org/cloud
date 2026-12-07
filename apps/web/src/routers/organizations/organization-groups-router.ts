@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
@@ -25,6 +26,7 @@ import {
   setNamedOrganizationPolicyLink,
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -160,7 +162,7 @@ function modelOnlyGroup<Group extends { policies: OrganizationGroupPolicies }>({
 // MCP can forward a personal bearer, so human_bearer is not a browser session.
 function isPermissionPolicyAdminSession(ctx: TRPCContext) {
   return (
-    ctx.credential === 'session' &&
+    isBrowserSessionCredential(ctx.credential) &&
     !ctx.authViaToken &&
     !ctx.headersList?.has('authorization') &&
     !ctx.cloudAgentAuthority &&
@@ -267,6 +269,7 @@ export const organizationGroupsRouter = createTRPCRouter({
   }),
 
   list: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
@@ -290,14 +293,18 @@ export const organizationGroupsRouter = createTRPCRouter({
       };
     }),
 
-  get: organizationBillingProcedure.input(GroupIdInputSchema).query(async ({ input }) => {
-    const groups = await listOrganizationGroupsForManager(input.organizationId);
-    const group = groups.find(candidate => candidate.id === input.groupId);
-    if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
-    return { group: modelOnlyGroup(group) };
-  }),
+  get: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(GroupIdInputSchema)
+    .query(async ({ input }) => {
+      const groups = await listOrganizationGroupsForManager(input.organizationId);
+      const group = groups.find(candidate => candidate.id === input.groupId);
+      if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
+      return { group: modelOnlyGroup(group) };
+    }),
 
   create: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(CreateGroupInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await createOrganizationGroup({
@@ -328,6 +335,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   updateDetails: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateGroupDetailsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await updateOrganizationGroupDetails({
@@ -394,6 +402,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   delete: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(GroupIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       return await deleteOrganizationGroup({

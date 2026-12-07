@@ -2,13 +2,16 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   BALANCE_BYPASS,
   INTERNAL_PROCEDURES,
   createServiceTokenVerifier,
-  credentialAcceptance,
   decideBalanceBypass,
+  serviceTokenRefusalCause,
+  serviceTokenRefusalHeaders,
 } from './internal-service-auth.js';
 import {
   serviceToken,
@@ -168,13 +171,28 @@ describe('decideBalanceBypass without an action token', () => {
   });
 });
 
-describe('credentialAcceptance', () => {
+describe('internalCredentialAcceptance', () => {
   it('maps unset and empty to legacy-only and refuses values outside the closed set', () => {
-    expect(credentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
-    expect(credentialAcceptance('')).toEqual({ legacy: true, sts: false });
-    expect(credentialAcceptance('sts-only')).toEqual({ legacy: false, sts: true });
-    expect(credentialAcceptance('STS-ONLY')).toBeNull();
-    expect(credentialAcceptance('toString')).toBeNull();
+    expect(internalCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
+    expect(internalCredentialAcceptance('')).toEqual({ legacy: true, sts: false });
+    expect(internalCredentialAcceptance('sts-only')).toEqual({ legacy: false, sts: true });
+    expect(internalCredentialAcceptance('STS-ONLY')).toBeNull();
+    expect(internalCredentialAcceptance('toString')).toBeNull();
+  });
+
+  it('pins production to STS except for an explicit disable', () => {
+    expect(internalCredentialAcceptance('legacy-and-sts', { production: true })).toEqual({
+      legacy: false,
+      sts: true,
+    });
+    expect(internalCredentialAcceptance('legacy-only', { production: true })).toEqual({
+      legacy: false,
+      sts: true,
+    });
+    expect(internalCredentialAcceptance('disabled', { production: true })).toEqual({
+      legacy: false,
+      sts: false,
+    });
   });
 });
 
@@ -189,30 +207,78 @@ describe('contracts', () => {
           'security-auto-analysis',
           'cloudflare-webhook-agent-ingest',
         ],
+        localWorkloads: ['dev-stack'],
       },
       updateSession: {
         scope: 'cloud-agent-next:session.update',
         workloads: ['kilo-code-review-worker'],
+        localWorkloads: ['dev-stack'],
       },
       cleanupSession: { scope: 'cloud-agent-next:session.cleanup', workloads: ['web'] },
     });
     expect(BALANCE_BYPASS).toEqual({
       scope: 'cloud-agent-next:balance.bypass',
       workloads: ['web', 'kilo-code-review-worker'],
+      localWorkloads: ['dev-stack'],
     });
   });
 });
 
 describe('verifyServiceToken', () => {
   it('answers 503 when the key set is unavailable', async () => {
+    // A loopback issuer the file has not verified against yet, so this test builds its own
+    // verifier instead of reading the production key set another test already cached.
     stubKeySet(signer, { up: false });
     const verdict = await createServiceTokenVerifier()(
-      { STS_ENVIRONMENT: 'production' },
-      await bypassToken(),
+      { STS_ENVIRONMENT: 'staging', STS_ISSUER: LOCAL_STS_ISSUER },
+      await bypassToken({ iss: LOCAL_STS_ISSUER, env: 'staging' }),
       BALANCE_BYPASS,
       undefined
     );
     expect(verdict).toMatchObject({ ok: false, status: 503 });
+  });
+
+  it('challenges a workload outside the contract with its scope and metadata', async () => {
+    stubKeySet(signer);
+    const verdict = await createServiceTokenVerifier()(
+      { STS_ENVIRONMENT: 'production' },
+      await bypassToken({ workload: 'ai-gateway' }),
+      BALANCE_BYPASS,
+      undefined
+    );
+    expect(verdict).toMatchObject({ ok: false, status: 403, reason: 'workload_not_allowed' });
+    if (verdict.ok) throw new Error('expected a refusal');
+    expect(verdict.response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${BALANCE_BYPASS.scope}", resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal"`
+    );
+  });
+
+  it('admits a local security-auto-analysis token to prepareSession under the loopback issuer', async () => {
+    // A resource origin no earlier case used, so this receiver starts with an empty key-set cache.
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`
+        ? Response.json(signer.jwks)
+        : new Response('unavailable', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const env = {
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8794',
+    };
+    const verdict = await createServiceTokenVerifier()(
+      env,
+      await serviceToken(signer, {
+        iss: LOCAL_STS_ISSUER,
+        env: 'staging',
+        workload: 'security-auto-analysis',
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+      }),
+      INTERNAL_PROCEDURES.prepareSession,
+      undefined
+    );
+    expect(verdict).toEqual({ ok: true, workload: 'security-auto-analysis' });
   });
 });
 
@@ -333,5 +399,53 @@ describe('decideBalanceBypass', () => {
       kind: 'refused',
       reason: 'accept_mode',
     });
+  });
+
+  it('pins a production deployment to STS, whatever the selector says', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    expect(
+      await decideBalanceBypass({
+        site: 'balance',
+        request: new Request('https://cloud-agent-next.test/trpc/start', {
+          method: 'POST',
+          headers: { 'x-internal-api-key': SECRET },
+        }),
+        env: {
+          ENVIRONMENT: 'production',
+          INTERNAL_API_SECRET: SECRET,
+          INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+          STS_ENVIRONMENT: 'production',
+        } as Env,
+        executionCtx: undefined,
+        actionWorkload: undefined,
+        delegatedAuthority: false,
+        ...USER,
+      })
+    ).toEqual({ kind: 'refused', reason: 'missing_bypass_credential' });
+  });
+});
+
+describe('service token refusal headers', () => {
+  it('carries the challenge, retry hint and no-store directive through an error cause', () => {
+    const challenge = 'Bearer error="insufficient_scope", scope="cloud-agent-next:session:prepare"';
+    const response = new Response(null, {
+      status: 403,
+      headers: {
+        'www-authenticate': challenge,
+        'retry-after': '7',
+        'cache-control': 'no-store',
+      },
+    });
+    expect(serviceTokenRefusalHeaders(serviceTokenRefusalCause(response))).toEqual({
+      'www-authenticate': challenge,
+      'retry-after': '7',
+      'cache-control': 'no-store',
+    });
+  });
+
+  it('ignores an unrelated cause', () => {
+    expect(serviceTokenRefusalHeaders({ error: 'some_client_error', retryable: false })).toBeNull();
+    expect(serviceTokenRefusalHeaders(undefined)).toBeNull();
   });
 });

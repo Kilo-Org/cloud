@@ -99,7 +99,6 @@ describe('readNotificationsSecret', () => {
     ['NOTIFICATIONS_APNS_PRIVATE_KEY', 'APNS_PRIVATE_KEY'],
     ['NOTIFICATIONS_EXPO_ACCESS_TOKEN', 'EXPO_ACCESS_TOKEN'],
     ['NEXTAUTH_SECRET', 'NEXTAUTH_SECRET'],
-    ['INTERNAL_API_SECRET', 'INTERNAL_API_SECRET'],
   ];
 
   it.each(pairs)(
@@ -148,13 +147,22 @@ describe('readNotificationsSecret', () => {
     const { env, sts, storeReads } = bothSources('production');
 
     const noBinding = { ...env, STS: undefined };
-    const unbound = readNotificationsSecret(noBinding, 'INTERNAL_API_SECRET', lifetime());
+    const unbound = readNotificationsSecret(noBinding, 'NEXTAUTH_SECRET', lifetime());
     await expect(unbound).rejects.toThrow(/STS service binding is missing/);
     for (const workerEnv of [undefined, 'preview']) {
       const unsupported = { ...env, WORKER_ENV: workerEnv };
-      const refused = readNotificationsSecret(unsupported, 'INTERNAL_API_SECRET', lifetime());
+      const refused = readNotificationsSecret(unsupported, 'NEXTAUTH_SECRET', lifetime());
       await expect(refused).rejects.toThrow(/WORKER_ENV/);
     }
+    expect(storeReads()).toBe(0);
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses the legacy internal secret over STS without reading either source', async () => {
+    const { env, sts, storeReads } = bothSources('production');
+
+    const refused = readNotificationsSecret(env, 'INTERNAL_API_SECRET', lifetime());
+    await expect(refused).rejects.toMatchObject({ reason: 'not_granted' });
     expect(storeReads()).toBe(0);
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
@@ -165,8 +173,8 @@ describe('readNotificationsSecret', () => {
     expect(await readNotificationsSecret(env, 'NEXTAUTH_SECRET', lifetime())).toBe(
       BUNDLE.NEXTAUTH_SECRET
     );
-    expect(await readNotificationsSecret(env, 'INTERNAL_API_SECRET', lifetime())).toBe(
-      BUNDLE.INTERNAL_API_SECRET
+    expect(await readNotificationsSecret(env, 'NOTIFICATIONS_EXPO_ACCESS_TOKEN', lifetime())).toBe(
+      BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN
     );
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
@@ -298,7 +306,7 @@ describe('internal caller secret source', () => {
         body: '{}',
       })
     );
-    return { status: response.status, body: await response.json() };
+    return { status: response.status, body: await response.json().catch(() => null) };
   }
 
   it('checks the Secrets Store value in development', async () => {
@@ -315,28 +323,14 @@ describe('internal caller secret source', () => {
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
-  it('checks the bundle value in production, never the store value', async () => {
-    const { env, internal } = bothSources('production');
+  it('refuses the shared secret in production without reading either source', async () => {
+    const { env, internal, sts } = bothSources('production');
 
-    expect(await post(env, BUNDLE.INTERNAL_API_SECRET)).toEqual({
-      status: 400,
-      body: { error: 'Invalid body' },
-    });
-    expect(await post(env, STORE.INTERNAL_API_SECRET)).toEqual({
-      status: 401,
-      body: { error: 'Unauthorized' },
-    });
+    for (const secret of [STORE.INTERNAL_API_SECRET, BUNDLE.INTERNAL_API_SECRET]) {
+      expect(await post(env, secret)).toEqual({ status: 500, body: null });
+    }
     expect(internal.get).not.toHaveBeenCalled();
-  });
-
-  it('answers 401 in production for an empty bundle value', async () => {
-    const { env, internal } = bothSources('production', okBundle({ INTERNAL_API_SECRET: '' }));
-
-    expect(await post(env, STORE.INTERNAL_API_SECRET)).toEqual({
-      status: 401,
-      body: { error: 'Unauthorized' },
-    });
-    expect(internal.get).not.toHaveBeenCalled();
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });
 
@@ -536,29 +530,21 @@ describe('glanceable delivery secrets source', () => {
     expect(fixture.expo.get).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
   });
 
-  it.each([
-    ['development', STORE.INTERNAL_API_SECRET],
-    ['production', BUNDLE.INTERNAL_API_SECRET],
-  ])(
-    'calls the snapshot route in %s with the internal secret of its source',
-    async (workerEnv, expected) => {
-      const fixture = await glanceableEnv(workerEnv);
-      const requests = captureFetch();
-      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('calls the snapshot route in development with the Secrets Store internal secret', async () => {
+    const fixture = await glanceableEnv('development');
+    const requests = captureFetch();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      await glanceableDeliveryDeps(fixture.env as never, lifetime()).buildSnapshot(USER_ID, null);
+    await glanceableDeliveryDeps(fixture.env as never, lifetime()).buildSnapshot(USER_ID, null);
 
-      expect(requests).toHaveLength(1);
-      expect(requests[0].url).toBe(`${WEB_ORIGIN}/api/internal/glanceable-agents-snapshot`);
-      expect(requests[0].headers.get('x-internal-secret')).toBe(expected);
-      expect(fixture.internal.get).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
-    }
-  );
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe(`${WEB_ORIGIN}/api/internal/glanceable-agents-snapshot`);
+    expect(requests[0].headers.get('x-internal-secret')).toBe(STORE.INTERNAL_API_SECRET);
+    expect(fixture.internal.get).toHaveBeenCalledOnce();
+  });
 
-  it('skips the snapshot in production when the bundle lacks the internal secret', async () => {
-    const fixture = await glanceableEnv('production', {
-      NOTIFICATIONS_EXPO_ACCESS_TOKEN: BUNDLE.NOTIFICATIONS_EXPO_ACCESS_TOKEN,
-    });
+  it('refuses the snapshot in production at another origin without reading the secret', async () => {
+    const fixture = await glanceableEnv('production');
     const requests = captureFetch();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -567,7 +553,32 @@ describe('glanceable delivery secrets source', () => {
     ).toBeNull();
     expect(requests).toEqual([]);
     expect(warn).toHaveBeenCalledWith(
-      'INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery'
+      'Glanceable snapshot credential unavailable; skipping aggregate delivery',
+      { reason: 'origin_mismatch' }
+    );
+    expect(fixture.internal.get).not.toHaveBeenCalled();
+  });
+
+  it('skips the snapshot in production without an STS token, whatever the switch says', async () => {
+    const fixture = await glanceableEnv('production');
+    const requests = captureFetch();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await glanceableDeliveryDeps(
+        {
+          ...fixture.env,
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+          GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'legacy',
+          STS: undefined,
+        } as never,
+        lifetime()
+      ).buildSnapshot(USER_ID, null)
+    ).toBeNull();
+    expect(requests).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      'Glanceable snapshot credential unavailable; skipping aggregate delivery',
+      { reason: 'sts_binding_missing' }
     );
     expect(fixture.internal.get).not.toHaveBeenCalled();
   });

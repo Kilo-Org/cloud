@@ -19,27 +19,9 @@ import { CONTEXT_CONTROL_INLINE_MIN_DP, ContextControl } from '@/components/cont
 import { ScreenHeader } from '@/components/screen-header';
 import { UpNextSection } from '@/components/todos/up-next-section';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
-import { Text } from '@/components/ui/text';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS, SCREEN_SECTION_GAP_CLASS } from '@/lib/layout';
 import { useSideInsetStyle } from '@/lib/screen-insets';
-
-export function HostedHome() {
-  const { t } = useTranslation();
-  return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader
-        title={buildTimedGreeting()}
-        showBackButton={false}
-        inlineActions={<ContextControl />}
-      />
-      <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
-        <Text>{t('home.agentSessions')}</Text>
-        <Text>{t('agentChat.modelSelector.unavailable')}</Text>
-      </TabScreenScrollView>
-    </View>
-  );
-}
 
 export function HomeScreen() {
   const { t } = useTranslation();

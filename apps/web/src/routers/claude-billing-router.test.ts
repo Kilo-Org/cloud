@@ -138,6 +138,26 @@ describe('claudeBillingRouter.sharePersonal', () => {
     });
   });
 
+  it('shares from a UTS browser session', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude router uts', user.id, 0);
+    await seedConnectedPersonal(user.id);
+    const utsCaller = createCaller({
+      user,
+      credential: 'uts_session',
+      authViaToken: false,
+      webSessionId: 'router-test-uts-session',
+      webSessionPepper: user.web_session_pepper,
+      browserSessionFamily: 'uts',
+      headersList: new Headers(),
+    });
+
+    await expect(utsCaller.sharePersonal({ organizationId: org.id })).resolves.toMatchObject({
+      state: 'connected',
+      canSharePersonal: false,
+    });
+  });
+
   it('forbids sharing over a bearer token outside a browser session', async () => {
     const user = await insertTestUser();
     const org = await createTestOrganization('Claude router bearer', user.id, 0);

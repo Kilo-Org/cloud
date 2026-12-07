@@ -10,16 +10,34 @@ const PRODUCTION_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const STAGING_HYPERDRIVE = 'c9c9b6b68684471ba0fcc69fff3673cf';
 
+// Both channels are bound in both rollout stages: the routed name stays on the
+// KV class until the backend var flips, so a gradual deploy never sends a
+// request to a class an old isolate does not implement.
 const CHANNEL_DO = {
-  bindings: [{ name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' }],
+  bindings: [
+    { name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
+    { name: 'NOTIFICATION_CHANNEL_SQL_DO', class_name: 'NotificationChannelSqlDO' },
+    { name: 'LEGACY_NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
+  ],
 };
-const MIGRATIONS = [{ tag: 'v1', new_classes: ['NotificationChannelDO'] }];
+// v1 must stay: the KV class still holds the storage every deployed badge lives in.
+const MIGRATIONS = [
+  { tag: 'v1', new_classes: ['NotificationChannelDO'] },
+  { tag: 'v2', new_sqlite_classes: ['NotificationChannelSqlDO'] },
+];
+const COMPATIBILITY = {
+  date: '2026-06-03',
+  // `unhandled_rejection_after_microtask_checkpoint` is the default from
+  // 2026-03-03 on, and workerd refuses the listing there.
+  flags: ['nodejs_compat'],
+};
 
 type Effective = ReturnType<typeof unstable_readConfig>;
 
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
 const BINDING_KINDS = [
   'ai',
+  'analytics',
   'analytics_engine_datasets',
   'assets',
   'browser',
@@ -29,11 +47,14 @@ const BINDING_KINDS = [
   'durable_objects',
   'hyperdrive',
   'images',
+  'k2',
   'kv_namespaces',
   'mtls_certificates',
+  'oidc_tokens',
   'pipelines',
   'queues',
   'r2_buckets',
+  'realtimekit',
   'secrets_store_secrets',
   'send_email',
   'services',
@@ -49,9 +70,14 @@ function boundKinds(effective: Effective): string[] {
     const value: unknown = effective[kind];
     if (value === undefined || value === null) return false;
     if (Array.isArray(value)) return value.length > 0;
+    if (kind === 'analytics')
+      return effective.analytics !== undefined && effective.analytics.binding.length > 0;
     if (kind === 'durable_objects') return effective.durable_objects.bindings.length > 0;
     if (kind === 'queues') {
-      return effective.queues.producers.length > 0 || (effective.queues.consumers ?? []).length > 0;
+      return (
+        (effective.queues.producers ?? []).length > 0 ||
+        (effective.queues.consumers ?? []).length > 0
+      );
     }
     return typeof value === 'object' ? Object.keys(value).length > 0 : true;
   });
@@ -64,6 +90,8 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.name).toBe('notifications');
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.definedEnvironments).toEqual(['staging']);
+    expect(production.compatibility_date).toBe(COMPATIBILITY.date);
+    expect(production.compatibility_flags).toEqual(COMPATIBILITY.flags);
     expect(production.routes).toEqual([
       { pattern: 'notifications.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
     ]);
@@ -73,24 +101,24 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
     expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
+      NOTIFICATION_CHANNEL_BACKEND: 'legacy',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(boundKinds(production)).toEqual([
       'analytics_engine_datasets',
       'durable_objects',
       'hyperdrive',
       'queues',
-      'secrets_store_secrets',
       'services',
     ]);
     // The item-9 counter dataset: exactly one, shared with usage-ingest, read back by o11y.
@@ -132,38 +160,20 @@ describe('notifications wrangler.jsonc', () => {
         props: { caller: 'notifications' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'APNS_PRIVATE_KEY',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'APNS_PRIVATE_KEY_PROD',
-      },
-      {
-        binding: 'EXPO_ACCESS_TOKEN',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'EXPO_ACCESS_TOKEN',
-      },
-      {
-        binding: 'NEXTAUTH_SECRET',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
-  it('closes staging: its own database and object only, push off, no signer, route or schedule', () => {
+  it('closes staging: its own objects only, push off, no signer, route or schedule', () => {
     const staging = unstable_readConfig({ config, env: 'staging' });
 
     expect(staging.name).toBe('notifications-staging');
     expect(staging.targetEnvironment).toBe('staging');
+    expect(staging.compatibility_date).toBe(COMPATIBILITY.date);
+    expect(staging.compatibility_flags).toEqual(COMPATIBILITY.flags);
     expect(staging.vars).toEqual({
       WORKER_ENV: 'staging',
       NOTIFICATIONS_PUSH_ENABLED: 'false',
+      NOTIFICATION_CHANNEL_BACKEND: 'legacy',
     });
     // The current `workers.dev` and preview URL settings, pinned so a deploy
     // neither re-enables nor adds ingress; no route and no custom domain.

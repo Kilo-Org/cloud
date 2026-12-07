@@ -39,6 +39,8 @@ import {
   findKiloWebhook,
   hasMRNoteWithMarker,
   GitLabAuthenticationError,
+  GitLabCommitStatusPermissionError,
+  setCommitStatus,
   GitLabProjectAccessTokenPermissionError,
   GitLabWebhookPermissionError,
   getMRDiffRefs,
@@ -1400,6 +1402,66 @@ describe('findKiloWebhook', () => {
       expect.anything()
     );
   });
+
+  it('falls back to the legacy bare URL when the scoped URL is absent', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ id: 5, url: bareUrl }],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook?.id).toBe(5);
+  });
+
+  it('does not return a hook scoped to another integration', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ id: 5, url: `${bareUrl}?integration=other&project=123` }],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook).toBeNull();
+  });
+
+  it('prefers the scoped hook over the legacy bare URL', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { id: 5, url: bareUrl },
+        { id: 6, url: `${bareUrl}?integration=abc&project=123` },
+      ],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook?.id).toBe(6);
+  });
 });
 
 describe('findKiloProjectAccessToken', () => {
@@ -2741,5 +2803,85 @@ describe('merge request note reads', () => {
     await expect(fetchMRInlineComments('prat-token', 'group/project', 10)).rejects.toThrow(
       'GitLab pagination limit exceeded: MR discussion listing returned more than 100 pages'
     );
+  });
+});
+
+describe('setCommitStatus', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+  // A value that can only come from the mocked response body. No log line and
+  // no thrown error may carry provider response text.
+  const PRIVATE_MARKER = 'synthetic-private-marker-4f1c2a';
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  it('classifies a denied status without copying the provider response', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: async () => `{"message":"${PRIVATE_MARKER}"}`,
+      headers: { get: () => null },
+    });
+
+    const error = await setCommitStatus('test-token', 123, SHA, 'success').catch(
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(GitLabCommitStatusPermissionError);
+    expect(error).toMatchObject({
+      projectId: 123,
+      sha: SHA,
+      state: 'success',
+      statusCode: 403,
+      requestPath: `/api/v4/projects/123/statuses/${SHA}`,
+      reason: 'permission_denied',
+    });
+    expect((error as Error).message).toContain(`POST /api/v4/projects/123/statuses/${SHA}`);
+    expect((error as Error).message).toContain('403');
+    expect((error as Error).message).not.toContain(PRIVATE_MARKER);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 403,
+        reason: 'permission_denied',
+        projectId: 123,
+        sha: SHA.substring(0, 8),
+        state: 'success',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
+  });
+
+  it('keeps other failures safe while still naming the request', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      text: async () => `{"message":"${PRIVATE_MARKER}"}`,
+      headers: { get: () => null },
+    });
+
+    const error = await setCommitStatus('test-token', 'group/project', SHA, 'pending').catch(
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(GitLabCommitStatusPermissionError);
+    expect((error as Error).message).toEqual(
+      `GitLab set commit status failed: POST /api/v4/projects/group%2Fproject/statuses/${SHA} returned 500`
+    );
+    expect((error as Error).message).not.toContain(PRIVATE_MARKER);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 500,
+        reason: 'request_failed',
+        projectId: 'group/project',
+        sha: SHA.substring(0, 8),
+        state: 'pending',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
   });
 });

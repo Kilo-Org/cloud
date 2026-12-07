@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { readAutoRoutingSecret, type AutoRoutingSecretName } from './secrets';
 
 const NAMES: AutoRoutingSecretName[] = [
@@ -28,8 +29,9 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
 function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' })) {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
-  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+  const getBundle = vi.fn<StsBinding['getBundle']>(async () => bundle);
+  const mintTokens = vi.fn<StsBinding['mintTokens']>();
+  return { binding: { getBundle, mintTokens } satisfies StsBinding, getBundle };
 }
 
 describe('readAutoRoutingSecret', () => {

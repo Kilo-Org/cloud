@@ -954,8 +954,12 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.config.delete',
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'internal_bot_user.create',
   'internal_bot_user.ensure_ci_bot',
+  'internal_bot_user.provision_ci_bots',
+  'internal_bot_user.ensure_internal_bot',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -969,6 +973,7 @@ export const AdminActionAuditAction = z.enum([
   'user.domain_block',
   'user.blocked_at.backfill',
   'user.uts_account.import',
+  'user.uts_account.retire',
   'user.api_token_pepper.backfill',
   'organization.credit_expiration.force_check',
   'organization.dev_credits.consume',
@@ -1126,6 +1131,10 @@ export const AdminActionAuditAction = z.enum([
   'organization.member.admin_add',
   'organization.sso.domain.set',
   'organization.sso.domain.clear',
+  'organization.sso.domain.add',
+  'organization.sso.domain.remove',
+  'maintenance.create',
+  'maintenance.cancel',
   'coding_plan.inventory.upload_keys',
   'coding_plan.inventory.reduce',
   'coding_plan.inventory.replace_credential',
@@ -1162,6 +1171,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.enkrypt_limits.set',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
+  'byok_only_providers.set',
   'model_eval.promotions.sync',
   'model_eval.promotion.repull',
   'security_advisor.check.upsert',
@@ -1171,7 +1181,18 @@ export const AdminActionAuditAction = z.enum([
   'security_advisor.content.upsert',
   'security_advisor.content.delete',
   'organization.bitbucket.code_review.trigger',
+  'code_index.delete',
   'code_index.delete_before_date',
+  'organization.elevated_write',
+  'organization.owner_authority.elevate',
+  'github_app.pending_installation.cancel',
+  'kiloclaw.cli_run.output.view',
+  'kiloclaw.file_tree.view',
+  'kiloclaw.file.view',
+  'user.stytch_fingerprints.view',
+  'user.invoices.view',
+  'code_review.export_data.view',
+  'user_deletion.substack_credential.view',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -1303,6 +1324,21 @@ export const KiloClawScheduledActionNotificationKind = z.enum(['notice', 'cancel
 export type KiloClawScheduledActionNotificationKind = z.infer<
   typeof KiloClawScheduledActionNotificationKind
 >;
+
+// --- Maintenance window enums ---
+
+// 'scheduled' is live; the cron marks a window 'completed' once it has ended.
+export const MaintenanceWindowStatus = z.enum(['scheduled', 'cancelled', 'completed']);
+export type MaintenanceWindowStatus = z.infer<typeof MaintenanceWindowStatus>;
+
+// 'enterprise' limits notice emails to organizations on the enterprise plan.
+export const MaintenanceWindowAudience = z.enum(['all', 'enterprise']);
+export type MaintenanceWindowAudience = z.infer<typeof MaintenanceWindowAudience>;
+
+// 'notice' is the heads-up sent when the lead-time window opens; 'cancellation'
+// follows a notice when an admin cancels the window.
+export const MaintenanceWindowNotificationKind = z.enum(['notice', 'cancellation']);
+export type MaintenanceWindowNotificationKind = z.infer<typeof MaintenanceWindowNotificationKind>;
 
 // --- ContributorChampion enums ---
 
@@ -2151,6 +2187,9 @@ export const AuditLogAction = z.enum([
   'organization.user.revoke_invite', // ✅
   'organization.settings.change', // ✅
   'organization.settings.auto_change', // ✅ (system-initiated; null actor)
+  'organization.billing.update_customer',
+  'organization.billing.add_tax_id',
+  'organization.billing.remove_tax_id',
   'organization.purchase_credits', // ✅
   'organization.promo_credit_granted', // ✅
   'organization.member.remove', // ✅
@@ -2160,6 +2199,8 @@ export const AuditLogAction = z.enum([
   'organization.sso.auto_provision', // ✅
   'organization.sso.set_domain', // ✅
   'organization.sso.remove_domain', // ✅
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'organization.domain_claim.create',
   'organization.domain_claim.verify',
   'organization.domain_claim.lose_verification',
@@ -2781,9 +2822,58 @@ export const CodeReviewAgentConfigSchema = z.object({
   gate_threshold: z.enum(GATE_THRESHOLDS).optional(),
   review_memory_enabled: z.boolean().optional(),
   review_analytics_enabled: z.boolean().optional(),
+  // Default-off: resolve Kilo's own inline review threads when a later automatic
+  // review confirms the reported problem is fixed at the reviewed head. Absent or
+  // non-boolean values mean off. Repository selection and branch exclusions are
+  // honored before a review binds resolution candidates, and the completion
+  // callback rechecks the live thread, head and opt-in before any write.
+  auto_resolve_fixed_threads: z.boolean().optional(),
 });
 
 export type CodeReviewAgentConfig = z.infer<typeof CodeReviewAgentConfigSchema>;
+
+/**
+ * One prior Kilo review thread a follow-up review may resolve. Thread and root
+ * identifiers are provider values stored server-side only; the model sees the
+ * root comment id, never the thread id or the mutation.
+ */
+export type CodeReviewThreadResolutionCandidate = {
+  /** Opaque provider thread id (GitHub review thread node id, GitLab discussion id). */
+  threadId: string;
+  /** Provider comment id of the thread root, the only target the model may name. */
+  rootCommentId: string;
+  path: string;
+  /** Anchor line at dispatch, shown to the model beside the comment id. */
+  line: number | null;
+  /** First line of the finding, bounded; provider text treated as untrusted data. */
+  issueExcerpt: string;
+  /** Root comment update time at dispatch; an edit invalidates the candidate. */
+  rootUpdatedAt: string;
+  /** Head of the review that created the root; fix evidence is compared from it. */
+  reviewedHeadSha: string;
+};
+
+/**
+ * Dispatch-time binding for automatic fixed-thread resolution. It is written to
+ * the review attempt and pins every identity the completion callback needs, so
+ * a moving pull-request ref or a retargeted review row cannot widen the target.
+ */
+export type CodeReviewThreadResolutionBinding = {
+  version: 1;
+  platform: 'github' | 'gitlab';
+  /** Review owner at dispatch, rechecked against the live review row. */
+  ownerType: 'user' | 'org';
+  ownerId: string;
+  integrationId: string;
+  providerRepositoryId: string;
+  repoFullName: string;
+  prNumber: number;
+  /** Head of the last completed Kilo review whose threads are candidates. */
+  previousHeadSha: string;
+  /** Head this attempt reviews, pinned when the payload is prepared. */
+  pinnedHeadSha: string;
+  candidates: CodeReviewThreadResolutionCandidate[];
+};
 
 export const ManualCodeReviewConfigSchema = z
   .object({
@@ -2994,7 +3084,8 @@ export const OpenRouterBaseModel = z.object({
   input_modalities: z.array(z.string()),
   output_modalities: z.array(z.string()),
   group: z.string(),
-  updated_at: z.string(),
+  // Null for the `~…-latest` aliases OpenRouter lists under providers.
+  updated_at: z.string().nullable(),
 });
 
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
@@ -3503,6 +3594,7 @@ export const ByokPrivateProviderReasoningFormatSchema = z.enum([
   ReasoningDetailsTransform.ReasoningContent,
   ReasoningDetailsTransform.Reasoning,
   ReasoningDetailsTransform.GeminiThought,
+  ReasoningDetailsTransform.MistralThinking,
 ]);
 
 export type ByokPrivateProviderReasoningFormat = z.infer<
@@ -3643,12 +3735,17 @@ export const ByokPrivateProviderRemoveFromBodySchema = z
   )
   .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
 
+export const BYOK_PRIVATE_MODEL_ID_MAX_LENGTH = 200;
+export const BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH = 500;
+export const BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH = 200;
+export const BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH = 100;
+
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
 export const ByokPrivateModelIdSchema = z
   .string()
   .trim()
   .min(1)
-  .max(200)
+  .max(BYOK_PRIVATE_MODEL_ID_MAX_LENGTH)
   .regex(/^[a-z0-9._/-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / _ -');
 
 // Refinements still run after Zod records a URL error, so an unparsable value passes here and is
@@ -3746,13 +3843,74 @@ const ByokPrivateModelOverridesSchema = z.object({
   reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 });
 
+type ByokPrivateModelOverrides = z.infer<typeof ByokPrivateModelOverridesSchema>;
+
+/** The settings of a private provider, which every model follows unless it overrides them. */
+type ByokPrivateProviderModelDefaults = Omit<
+  ByokPrivateModelOverrides,
+  'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'
+> & {
+  base_url: NonNullable<ByokPrivateModelOverrides['base_url']>;
+  api_kinds: NonNullable<ByokPrivateModelOverrides['api_kinds']>;
+  client_provider: NonNullable<ByokPrivateModelOverrides['client_provider']>;
+  reasoning_format: NonNullable<ByokPrivateModelOverrides['reasoning_format']>;
+};
+
+/**
+ * The settings requests for a private model use: the model's own where it sets them, otherwise the
+ * private provider's. A Vertex AI request format fixes the URL, the body and the response handling,
+ * so it has no reasoning format, prompt cache key or full request URL setting.
+ */
+export type ByokPrivateModelSettings = {
+  base_url: string;
+  api_kinds: CustomLlmApiKind[];
+  /** The API clients use, from the client provider. */
+  client_api_kind: CustomLlmApiKind;
+} & Pick<
+  ByokPrivateModelOverrides,
+  'extra_headers' | 'extra_body' | 'remove_from_body' | 'reasoning_effort_map'
+> &
+  (
+    | {
+        request_format: 'standard';
+        reasoning_format: ByokPrivateProviderReasoningFormat;
+        send_prompt_cache_key: boolean;
+        disable_url_suffix: boolean;
+      }
+    | { request_format: Exclude<ByokPrivateProviderRequestFormat, 'standard'> }
+  );
+
+export function resolveByokPrivateModelSettings(
+  definition: ByokPrivateProviderModelDefaults,
+  model: ByokPrivateModelOverrides
+): ByokPrivateModelSettings {
+  const common = {
+    base_url: model.base_url ?? definition.base_url,
+    api_kinds: model.api_kinds ?? definition.api_kinds,
+    client_api_kind: getCustomLlmClientApiKind(model.client_provider ?? definition.client_provider),
+    extra_headers: model.extra_headers ?? definition.extra_headers,
+    extra_body: model.extra_body ?? definition.extra_body,
+    remove_from_body: model.remove_from_body ?? definition.remove_from_body,
+    reasoning_effort_map: model.reasoning_effort_map ?? definition.reasoning_effort_map,
+  };
+  const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
+  if (requestFormat !== 'standard') return { ...common, request_format: requestFormat };
+  return {
+    ...common,
+    request_format: requestFormat,
+    reasoning_format: model.reasoning_format ?? definition.reasoning_format,
+    send_prompt_cache_key: model.send_prompt_cache_key ?? definition.send_prompt_cache_key ?? false,
+    disable_url_suffix: model.disable_url_suffix ?? definition.disable_url_suffix ?? false,
+  };
+}
+
 export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
   .extend({
     /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
     id: ByokPrivateModelIdSchema,
     /** The id the upstream knows the model by. */
-    internal_id: z.string().trim().min(1).max(500),
-    name: z.string().trim().min(1).max(200).optional(),
+    internal_id: z.string().trim().min(1).max(BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH),
+    name: z.string().trim().min(1).max(BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH).optional(),
     context_length: z.number().int().positive(),
     max_completion_tokens: z.number().int().positive(),
     /**
@@ -3783,7 +3941,7 @@ export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
 export const ByokPrivateProviderDefinitionSchema = z
   .object({
-    name: z.string().trim().min(1).max(100),
+    name: z.string().trim().min(1).max(BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
     base_url: ByokPrivateProviderBaseUrlSchema,
     request_format: ByokPrivateModelOverridesSchema.shape.request_format,
     /** Gateway APIs the upstream serves. */
@@ -3800,8 +3958,12 @@ export const ByokPrivateProviderDefinitionSchema = z
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {
+    const models = definition.models.map(model => ({
+      model,
+      settings: resolveByokPrivateModelSettings(definition, model),
+    }));
     const seen = new Set<string>();
-    for (const [index, model] of definition.models.entries()) {
+    for (const [index, { model, settings }] of models.entries()) {
       if (seen.has(model.id)) {
         ctx.addIssue({
           code: 'custom',
@@ -3810,10 +3972,11 @@ export const ByokPrivateProviderDefinitionSchema = z
         });
       }
       seen.add(model.id);
-      const apiKinds = model.api_kinds ?? definition.api_kinds;
-      const clientApiKind = getCustomLlmClientApiKind(
-        model.client_provider ?? definition.client_provider
-      );
+      const {
+        api_kinds: apiKinds,
+        client_api_kind: clientApiKind,
+        request_format: requestFormat,
+      } = settings;
       if (!apiKinds.includes(clientApiKind)) {
         ctx.addIssue({
           code: 'custom',
@@ -3821,7 +3984,6 @@ export const ByokPrivateProviderDefinitionSchema = z
           message: `The supported APIs must include ${clientApiKind}, the API clients use`,
         });
       }
-      const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
       if (requestFormat === 'standard') continue;
       const formatApiKind = BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[requestFormat];
       if (apiKinds.length !== 1 || apiKinds[0] !== formatApiKind) {
@@ -3853,22 +4015,26 @@ export const ByokPrivateProviderDefinitionSchema = z
         });
       }
     }
-  })
-  .superRefine((definition, ctx) => {
-    const requestFormat = definition.request_format ?? 'standard';
-    if (requestFormat !== 'standard' && definition.disable_url_suffix !== undefined) {
+    if (
+      definition.request_format !== undefined &&
+      definition.request_format !== 'standard' &&
+      definition.disable_url_suffix !== undefined
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['disable_url_suffix'],
-        message: `The ${requestFormat} request format does not use this setting`,
+        message: `The ${definition.request_format} request format does not use this setting`,
       });
     }
     let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
-    for (const [index, model] of definition.models.entries()) {
+    for (const [index, { model, settings: modelSettings }] of models.entries()) {
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
       // The base URL is the request URL of one API only.
-      const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
-      if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
+      if (
+        modelSettings.request_format === 'standard' &&
+        modelSettings.disable_url_suffix &&
+        modelSettings.api_kinds.length !== 1
+      ) {
         ctx.addIssue({
           code: 'custom',
           path:
@@ -4272,33 +4438,84 @@ export const PreferredProviderOrderConfigSchema = z.object({
 
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
 
-export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
+export const BYOK_ONLY_PROVIDERS_MAX_RULES = 100;
 
-/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
- * revert that PR to restore it. */
-export const CustomPricingConfigSchema = z.object({
-  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
-  free_models: z
+/**
+ * Providers Kilo never routes a model to on its own accounts, although they serve it: only a
+ * caller's own key for the provider serves it there. Matches a model ID that contains at least one
+ * `includes` substring and no `excludes` substring. `includePaidEnterprise` makes the rule apply
+ * to non-trial enterprise organizations as well as to every other caller.
+ */
+export const ByokOnlyProviderRuleSchema = z
+  .object({
+    includes: uniqueStringArray(PreferredProviderOrderSubstringSchema, 'substring').min(1),
+    excludes: uniqueStringArray(PreferredProviderOrderSubstringSchema, 'substring').optional(),
+    providers: uniqueStringArray(
+      z
+        .string()
+        .trim()
+        .regex(/^[a-z0-9.-]+$/, 'Provider ids may only contain lowercase letters, digits, . and -'),
+      'provider'
+    ).min(1),
+    includePaidEnterprise: z.boolean(),
+  })
+  .superRefine(({ includes, excludes }, ctx) => {
+    for (const [index, exclude] of (excludes ?? []).entries()) {
+      if (includes.includes(exclude)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `"${exclude}" is both included and excluded`,
+          path: ['excludes', index],
+        });
+      }
+    }
+  });
+
+export type ByokOnlyProviderRule = z.infer<typeof ByokOnlyProviderRuleSchema>;
+
+/** Every matching rule applies; their providers are combined. */
+export const ByokOnlyProvidersConfigSchema = z.object({
+  rules: z.array(ByokOnlyProviderRuleSchema).max(BYOK_ONLY_PROVIDERS_MAX_RULES),
+});
+
+export type ByokOnlyProvidersConfig = z.infer<typeof ByokOnlyProvidersConfigSchema>;
+
+export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
+export const CUSTOM_PRICING_MAX_EXPENSIVE_MODELS = 500;
+
+/** A list of exact model ids without duplicates. A latest alias is classified by the model it
+ * resolves to, so the list names that target model instead. */
+function customPricingModelListSchema(max: number, aliasClass: string) {
+  return z
     .array(GatewayModelIdSchema)
-    .max(CUSTOM_PRICING_MAX_FREE_MODELS)
+    .max(max)
     .superRefine((models, ctx) => {
       const seen = new Set<string>();
       for (const [index, model] of models.entries()) {
         if (seen.has(model)) {
           ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        // The gateway decides whether a latest alias is free by the model it resolves to.
         if (model.startsWith('~')) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are free when their target model is, so add the target model instead.`,
+            message: `"${model}" is a latest alias. Aliases are ${aliasClass} when their target model is, so add the target model instead.`,
             path: [index],
           });
         }
         seen.add(model);
       }
     })
-    .default([]),
+    .default([]);
+}
+
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
+export const CustomPricingConfigSchema = z.object({
+  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
+  free_models: customPricingModelListSchema(CUSTOM_PRICING_MAX_FREE_MODELS, 'free'),
+  /** Exact model ids whose catalog name gets a `($$$$)` marker warning that they are extremely
+   * expensive. Pricing and billing are unchanged. */
+  expensive_models: customPricingModelListSchema(CUSTOM_PRICING_MAX_EXPENSIVE_MODELS, 'expensive'),
 });
 
 export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;

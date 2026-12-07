@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration - stripped down for vitest-pool-workers
+  // Test configuration - stripped down for @cloudflare/vitest-plugin
   "name": "cloudflare-scim-sync-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-03",
@@ -27,9 +27,11 @@
 
   // `BACKEND_API_URL` and the WorkOS hostname are both stubbed at the `fetch`
   // boundary rather than served, so these origins are never dialed.
+  // `development` keeps `WEB_INTERNAL_AUTH` in charge: the production profile pins STS, which a
+  // test of the legacy arm cannot select.
   "vars": {
-    "ENVIRONMENT": "production",
-    "BACKEND_API_URL": "https://app.test",
+    "ENVIRONMENT": "development",
+    "BACKEND_API_URL": "https://app.kilo.ai",
     "SCIM_POLL_INTERVAL_SECONDS": "60",
     "WORKOS_EVENT_CURSOR": "",
     "WEB_INTERNAL_AUTH": "legacy",

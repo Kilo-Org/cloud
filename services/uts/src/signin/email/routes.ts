@@ -11,35 +11,59 @@ import {
   type SignInMethods,
   flowBinder,
   logSignInOutcome,
-  guidedMigrationPage,
-  legacyNewAccountId,
+  lazyImportRefusal,
   readForm,
   refusalPage,
   returnPathOf,
   signedInRedirect,
+  signUpRedirect,
   rateLimitedPage,
   upstreamFailurePage,
 } from '../flows';
-import { emailLinkLandingPage, escapeHtml, messagePage, page, unavailablePage } from '../pages';
+import {
+  EMAIL_ROUTE,
+  EMAIL_ROUTE_FIELD,
+  emailCheckPage,
+  emailLinkLandingPage,
+  escapeHtml,
+  messagePage,
+  page,
+  ssoChoicePage,
+  unavailablePage,
+} from '../pages';
 import { logMisconfigured, recipientAllowed } from '../providers/config';
 import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
 import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
-import { mailAddress } from './address';
+import { mailAddress, maskedAddress } from './address';
+import { emailHashes, newCode } from './codes';
+import type { RedeemedEmail, ResolvedEmailSignIn, SsoDispatch } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
+import { startSso } from '../sso/routes';
 
 /**
  * Email sign-in (design 5.1, 5.3): one email carries a link and, unless codes are stopped for the
  * address, a six-digit code; both live 10 minutes.
  *
- * * `POST /signin/email/start` (a form of the sign-in page) stores the email's hashes in one
- *   statement, then hands the message to the mail port, and shows the code entry. It takes only a
- *   plain addr-spec (`mailAddress`), so one mailbox has one spelling and one set of limits. With
+ * * `POST /signin/email/start` (the sign-in page's one address form) first counts one lookup in
+ *   its own window and asks the identity store how the address's domain takes SSO
+ *   (`ssoDispatchOf`) while SSO is on; a failed lookup answers 503 so the user can retry. A domain
+ *   whose org requires SSO starts SSO at once; a domain whose org does not require it gets the
+ *   email sign-in, and an `optional` org offers the choice between the two (`ssoChoicePage`,
+ *   src/signin/pages.ts): the page has no separate SSO form beside the email sign-in, and an
+ *   email-only account, or one whose identity provider is down, must keep a way in. Choosing the
+ *   email posts this route with `route=email`, which skips the lookup and keeps every check of the
+ *   email branch below. The lookup counts in its own window, so the start it leads to keeps its
+ *   own slot. SSO sends nothing and so needs no Turnstile check. Any other address gets the email:
+ *   the start counts one write in the shared window, stores the email's hashes in one statement,
+ *   then hands the message to the mail port, and shows the code entry. An address of a domain
+ *   whose org requires SSO but has no usable connection is refused (`sso_required`). It takes only
+ *   a plain addr-spec (`mailAddress`), so one mailbox has one spelling and one set of limits. With
  *   the Mailgun sender it first refuses a request whose Turnstile token does not pass, then an
- *   address the environment's recipient rule does not allow, so nothing is stored or sent for
- *   them, and nobody learns the allow-list without passing Turnstile.
+ *   address the environment's recipient rule does not allow, so nothing is stored or sent for them,
+ *   and nobody learns the allow-list without passing Turnstile.
  * * `POST /signin/email/code` checks the newest code sent to the address. The fifth wrong entry
  *   exhausts the code; the email's link still works, so wrong entries by someone else cannot lock
  *   the address's owner out (design 5.3). A client network (IPv4 /24, IPv6 /48) may enter 30
@@ -65,48 +89,7 @@ import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
  * cannot sign a visitor into an account it chose.
  */
 
-const CODE_DIGITS = 6;
 const CODE_FORMAT = /^\d{6}$/;
-
-/** A uniform six-digit code: rejection sampling over 32-bit values. */
-function newCode(): string {
-  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
-  for (;;) {
-    const [value] = crypto.getRandomValues(new Uint32Array(1));
-    if (value < limit) return String(value % 1_000_000).padStart(CODE_DIGITS, '0');
-  }
-}
-
-async function keyedHash(key: Uint8Array, label: string, value: string): Promise<Uint8Array> {
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    key,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  return new Uint8Array(
-    await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(`${label}:${value}`))
-  );
-}
-
-/** The keyed hashes of an address and of a code sent to it; a code's hash names its address. */
-export async function emailHashes(
-  key: Uint8Array,
-  email: string,
-  code: string
-): Promise<{ emailHash: Uint8Array; codeHash: Uint8Array }> {
-  return {
-    emailHash: await keyedHash(key, 'kilo-uts-email', email),
-    codeHash: await keyedHash(key, 'kilo-uts-email-code', `${email}:${code}`),
-  };
-}
-
-/** `a…@example.com`: enough for the owner to recognise the address, little for anyone else. */
-function maskedAddress(email: string): string {
-  const [local, domain] = email.split('@');
-  return `${local.slice(0, 1)}…@${domain}`;
-}
 
 /** The binder cookie of one sign-in email, named after its link hash, like a flow's. */
 function emailCookieName(linkHash: Uint8Array): string {
@@ -248,15 +231,41 @@ export async function handleEmailRequest(
     if (email === null) {
       return messagePage('Sign in to Kilo', 'Enter a valid email address.', 400, returnTo);
     }
+    const sso = methods.settings.sso;
+    // The email route (the check step and the recovery form) has decided already: no lookup.
+    if (sso.status === 'on' && form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE) {
+      // The lookup tells how the domain takes SSO, so every lookup, hit or miss, counts in the
+      // lookup window first: its own window, so the start it may lead to still has its own slot.
+      const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_domain_lookup');
+      if (ssoRetryAfter !== null) return rateLimitedPage(ssoRetryAfter, returnTo);
+      let dispatch: SsoDispatch;
+      try {
+        dispatch = await methods.store(store => store.ssoDispatchOf(email.split('@')[1]));
+      } catch (error) {
+        return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
+      }
+      // An org that enforces SSO optionally keeps the email beside it, so an account that signs in
+      // with its email only (or whose identity provider is down) is not pushed at WorkOS with no
+      // way back; the email form there still passes every check of this branch.
+      if (dispatch === 'optional') {
+        return ssoChoicePage({ email, returnTo, deviceCode: form.get('device_code') });
+      }
+      if (dispatch === 'sso') {
+        return await startSso(request, methods, sso, form, email, returnTo);
+      }
+    }
+    const checkPage = (siteKey: string, refused: boolean) =>
+      emailCheckPage({ email, returnTo, deviceCode: form.get('device_code'), siteKey, refused });
+    const token = form.get(TURNSTILE_RESPONSE_FIELD);
+    // No token (the widget had not finished, failed or never loaded): the check step, which
+    // stores and sends nothing, so it counts no write.
+    if (delivery.kind === 'mailgun' && !token) return checkPage(delivery.siteKey, false);
     // The start stores an email row and sends mail before anyone is signed in.
     const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');
     if (retryAfter !== null) return rateLimitedPage(retryAfter, returnTo);
     if (delivery.kind === 'mailgun') {
-      const checked = await delivery.turnstile(
-        form.get(TURNSTILE_RESPONSE_FIELD),
-        network.clientIp
-      );
-      if (checked === 'refused') return refusalPage('check_failed', returnTo);
+      const checked = await delivery.turnstile(token, network.clientIp);
+      if (checked === 'refused') return checkPage(delivery.siteKey, true);
       if (checked === 'retryable') return upstreamFailurePage(true, returnTo);
       if (checked === 'misconfigured') {
         logMisconfigured('email', ['UTS_TURNSTILE_SECRET_KEY']);
@@ -278,6 +287,7 @@ export async function handleEmailRequest(
     try {
       stored = await methods.store(async store =>
         store.startEmail({
+          environment,
           email,
           emailHash,
           linkHash,
@@ -287,7 +297,7 @@ export async function handleEmailRequest(
         })
       );
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_start') === 'retryable');
+      return unavailablePage(classifyFailure(error, 'email_start') === 'retryable', returnTo);
     }
     if (stored.outcome !== 'stored') {
       logSignInOutcome('email', null, stored.outcome);
@@ -335,18 +345,27 @@ export async function handleEmailRequest(
           codeHash,
           sessionTokenHash,
           network,
-          newAccountId: legacyNewAccountId(methods.config),
+          ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
         })
       );
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
     }
+    if (result.outcome === 'redeemed_email') {
+      const resolved = await completeRedeemedEmail(methods, result, 'email_code', {
+        environment,
+        network,
+        sessionTokenHash,
+      });
+      if (resolved instanceof Response) return resolved;
+      result = resolved;
+    }
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
-      return signedInRedirect(sessionToken, back.returnTo, back.cookies);
+      return signedInRedirect(sessionToken, back.returnTo, 'email', back.cookies);
     }
-    if (result.outcome === 'migration_required')
-      return await guidedMigrationPage(methods, result.returnTo);
+    if (result.outcome === 'account_missing')
+      return refusalPage('link_required', plainReturnPath(result.returnTo));
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
@@ -404,21 +423,36 @@ export async function handleEmailRequest(
         otherBrowser: form.get('other_browser') === 'confirmed',
         sessionTokenHash,
         network,
-        newAccountId: legacyNewAccountId(methods.config),
+        ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
       })
     );
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
   }
+  if (result.outcome === 'redeemed_email') {
+    const resolved = await completeRedeemedEmail(methods, result, 'email_link', {
+      environment,
+      network,
+      sessionTokenHash,
+    });
+    if (resolved instanceof Response) {
+      resolved.headers.append(
+        'Set-Cookie',
+        `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+      );
+      return resolved;
+    }
+    result = resolved;
+  }
   if (result.outcome === 'signed_in') {
     const back = await openReturnPath(hashKey, result.returnTo);
-    return signedInRedirect(sessionToken, back.returnTo, [
+    return signedInRedirect(sessionToken, back.returnTo, 'email', [
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
       ...back.cookies,
     ]);
   }
-  if (result.outcome === 'migration_required') {
-    const response = await guidedMigrationPage(methods, result.returnTo);
+  if (result.outcome === 'account_missing') {
+    const response = refusalPage('link_required', plainReturnPath(result.returnTo));
     response.headers.append(
       'Set-Cookie',
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
@@ -438,4 +472,62 @@ export async function handleEmailRequest(
     result.outcome,
     result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo)
   );
+}
+
+async function completeRedeemedEmail(
+  methods: SignInMethods,
+  proof: RedeemedEmail,
+  method: ResolvedEmailSignIn['method'],
+  session: Omit<ResolvedEmailSignIn, 'proof' | 'method' | 'expectedAccount'>
+) {
+  const resolve = methods.resolve;
+  if (resolve === undefined) throw new Error('Redeemed email has no resolver');
+  try {
+    let expectedAccount = await methods.store(store =>
+      store.localSignInOwner('email', proof.email)
+    );
+    if (expectedAccount === undefined) {
+      const resolved = await resolve({ provider: 'email', subject: proof.email });
+      if (resolved.outcome !== 'ready') {
+        // A verified mailbox with no account gets the create card, with no second Turnstile and
+        // no second email: the start that sent the code or link already passed the check.
+        if (resolved.outcome === 'missing' && methods.create !== undefined) {
+          const pending = await methods.store(store =>
+            store.beginSignUp({
+              environment: methods.config.environment,
+              provider: 'email',
+              subject: proof.email,
+              email: proof.email,
+              emailProven: true,
+              method,
+              turnstilePassed:
+                methods.email.status === 'on' && methods.email.delivery.kind === 'mailgun',
+              returnTo: proof.returnTo,
+              clientId: null,
+              hostedDomain: null,
+              name: null,
+              imageUrl: null,
+            })
+          );
+          return signUpRedirect(pending);
+        }
+        return lazyImportRefusal(
+          resolved.outcome,
+          proof.returnTo,
+          proof.email,
+          false,
+          'signup_unavailable'
+        );
+      }
+      expectedAccount = resolved.accountId;
+    }
+    return await methods.store(store =>
+      store.finishResolvedEmail({ ...session, proof, method, expectedAccount })
+    );
+  } catch (error) {
+    return unavailablePage(
+      classifyFailure(error, 'email_settlement') === 'retryable',
+      plainReturnPath(proof.returnTo)
+    );
+  }
 }

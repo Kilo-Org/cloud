@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
   getSessionShareExpiresAt,
@@ -500,6 +501,12 @@ export type IngestResult =
 /** How many of the newest message rows to inspect when pairing an idle transition with the assistant turn that just finished. */
 const COMPLETED_MESSAGE_SCAN_LIMIT = 50;
 
+/**
+ * Keys per `IN (...)` lookup. Durable Object SQLite binds at most 100 parameters per statement,
+ * and the orphan cleanup looks up a whole `INGEST_CHUNK_MAX_ITEMS` (128) batch at once.
+ */
+const SCALAR_LOOKUP_MAX_KEYS = 90;
+
 type PartExcerptRow = {
   id: number;
   ingested_at: number | null;
@@ -697,6 +704,24 @@ function isSameCloneStage(
 }
 
 export class SessionIngestDO extends DurableObject<Env> {
+  static {
+    // Every marked method reads SQLite rows and, for the transcript reads, R2 bodies. None writes
+    // storage, sets an alarm, or advances a cursor: a redelivered call returns the same answer.
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(
+      this.prototype.isEmpty,
+      this.prototype.isDeleted,
+      this.prototype.hasMessageItem,
+      this.prototype.inspectCloneStage,
+      this.prototype.exportCloneBatch,
+      this.prototype.readKiloSdkSessionSnapshot,
+      this.prototype.readKiloSdkMessages,
+      this.prototype.readLatestAssistantResult,
+      this.prototype.readSessionDiff
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private db: DrizzleSqliteDODatabase;
   private readonly activeR2Writes = new Set<Promise<unknown>>();
   private readonly replayStages = new Map<string, Set<Promise<unknown>>>();
@@ -785,12 +810,19 @@ export class SessionIngestDO extends DurableObject<Env> {
 
     if (!result.accepted && r2References) {
       const keys = Object.values(r2References);
-      const referenced = this.db
-        .select({ key: ingestItems.item_data_r2_key })
-        .from(ingestItems)
-        .where(inArray(ingestItems.item_data_r2_key, keys))
-        .all();
-      const live = new Set(referenced.map(row => row.key));
+      // Durable Object SQLite binds at most 100 parameters per statement, and one ingest RPC
+      // may carry up to INGEST_CHUNK_MAX_ITEMS (128) keys, so the lookup splits to stay under
+      // the ceiling; every chunk's hits have to land before a key counts as orphaned.
+      const live = new Set<string>();
+      for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
+        const chunk = keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS);
+        const referenced = this.db
+          .select({ key: ingestItems.item_data_r2_key })
+          .from(ingestItems)
+          .where(inArray(ingestItems.item_data_r2_key, chunk))
+          .all();
+        for (const row of referenced) if (row.key !== null) live.add(row.key);
+      }
       const orphaned = keys.filter(key => !live.has(key) && !this.replayableDiffRecord(key));
       if (orphaned.length > 0) {
         this.ctx.waitUntil(
@@ -2500,11 +2532,6 @@ export class SessionIngestDO extends DurableObject<Env> {
     );
   }
 
-  private isReplayableDiffObject(key: string): boolean {
-    const record = this.replayableDiffRecord(key);
-    return record !== undefined && !record.startsWith(RETIRED_PREFIX);
-  }
-
   markStagedUploadProcessed(uploadKey: string): void {
     const now = Date.now();
     this.db
@@ -2856,6 +2883,19 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (this.ctx.id.name && this.ctx.id.name !== doKey)
       throw new Error('Session identity conflict');
     await this.clearSessionData({ kiloUserId, sessionId });
+  }
+
+  /**
+   * Writes the deleted marker that fences ingest and same-ID creation without
+   * starting the physical cleanup. The delete route confirms it before it
+   * answers success; `clear` writes the same marker again before erasing.
+   */
+  async markDeleted(kiloUserId: string, sessionId: string): Promise<void> {
+    sessionIdSchema.parse(sessionId);
+    const doKey = `${kiloUserId}/${sessionId}`;
+    if (this.ctx.id.name && this.ctx.id.name !== doKey)
+      throw new Error('Session identity conflict');
+    writeIngestMetaValue(this.db, 'deleted', 'true');
   }
 
   private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
@@ -3367,8 +3407,10 @@ async function enqueueItemData(
   }
 }
 
-export function getSessionIngestDO(env: Env, params: { kiloUserId: string; sessionId: string }) {
-  const doKey = `${params.kiloUserId}/${params.sessionId}`;
-  const id = env.SESSION_INGEST_DO.idFromName(doKey);
-  return env.SESSION_INGEST_DO.get(id);
+export function getSessionIngestDO(
+  env: Env,
+  params: { kiloUserId: string; sessionId: string },
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+) {
+  return env.SESSION_INGEST_DO.getByName(`${params.kiloUserId}/${params.sessionId}`, options);
 }

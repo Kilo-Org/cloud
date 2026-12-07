@@ -101,6 +101,15 @@ const realFetch = globalThis.fetch;
 const issuer = 'http://127.0.0.1:9417';
 const liveIssuer = process.env.CONSENT_LOOPBACK_UTS === 'on';
 
+// The GitLab recovery lock falls back to its single-instance claim only when no Redis is
+// configured. Every request in this suite is served by the fetch stand-in below, so an ambient
+// CI Redis would route the lock's claim through it and answer the handler's retryable 503. Run
+// this file as a Redis-less deployment and restore the shard's values when it ends.
+const ambientUtsRedisUrl = process.env.UPSTASH_REDIS_REST_URL;
+const ambientKvRedisUrl = process.env.KV_REST_API_URL;
+delete process.env.UPSTASH_REDIS_REST_URL;
+delete process.env.KV_REST_API_URL;
+
 async function seedIssuerRoot(subject: string, root: { grant_id: string; target: string }) {
   if (!liveIssuer) return;
   const response = await realFetch(`${issuer}/fixture/root`, {
@@ -511,6 +520,10 @@ beforeAll(async () => {
 
 afterAll(() => {
   jest.restoreAllMocks();
+  if (ambientUtsRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+  else process.env.UPSTASH_REDIS_REST_URL = ambientUtsRedisUrl;
+  if (ambientKvRedisUrl === undefined) delete process.env.KV_REST_API_URL;
+  else process.env.KV_REST_API_URL = ambientKvRedisUrl;
 });
 
 it('admits only the work grant link workload with its link scope', async () => {
@@ -657,6 +670,29 @@ it('refuses a GitLab integration reconnected to another instance with the same p
       .set({ metadata: { gitlab_instance_url: 'https://other.example.test/company' } })
       .where(integration);
     await expectNotFound(gitlabQueued);
+  } finally {
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: gitlabInstance } })
+      .where(integration);
+  }
+});
+
+it('refuses every GitLab credential retirement target', async () => {
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  const grant = randomUUID();
+  try {
+    await db
+      .update(integrations)
+      .set({
+        metadata: { gitlab_instance_url: gitlabInstance, uts_forge_grant: { grant_id: grant } },
+      })
+      .where(integration);
+    await expectNotFound({ grant_id: grant, target: `gitlab-credential:${gitlabIntegrationId}` });
+    await expectNotFound({
+      grant_id: randomUUID(),
+      target: `gitlab-credential:${gitlabIntegrationId}`,
+    });
   } finally {
     await db
       .update(integrations)

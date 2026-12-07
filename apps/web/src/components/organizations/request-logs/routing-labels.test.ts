@@ -231,6 +231,19 @@ describe('private provider steps', () => {
   });
 });
 
+describe('describeStep for the ChatGPT connection', () => {
+  test.each([
+    ['disabled', 'The ChatGPT connection is turned off or must be reconnected.'],
+    ['unavailable', 'No ChatGPT connection is available.'],
+  ])('describes a skipped step with reason %s', (reason, detail) => {
+    expect(describeStep({ step: 'chatgpt', outcome: 'skipped', reason })).toEqual({
+      title: 'ChatGPT subscription',
+      detail,
+      tone: 'skipped',
+    });
+  });
+});
+
 describe('describeResult', () => {
   test('names the private provider and its payer', () => {
     expect(

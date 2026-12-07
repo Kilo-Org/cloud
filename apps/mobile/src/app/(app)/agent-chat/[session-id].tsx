@@ -146,7 +146,7 @@ export default function SessionDetailScreen() {
   // account's rows. Sign-in clears the prior hint before storing new credentials;
   // a fresh sign-in is not a restore, so the route must stay pending
   // (`identityPending`) until `user.getMe` answers.
-  const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored, owner.offlineUserId);
+  const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
   const sessionQuery = useQuery(
     {
       ...trpc.cliSessionsV2.get.queryOptions(

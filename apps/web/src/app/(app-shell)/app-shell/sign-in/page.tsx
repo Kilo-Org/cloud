@@ -2,12 +2,13 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
-  throwIfSessionCheckUnavailable,
-  utsBrowserSessionEnvironment,
+  hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -51,12 +52,29 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     );
   }
 
-  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
-  throwIfSessionCheckUnavailable(auth);
-  const { user } = auth;
-  if (user) redirect(callbackPath);
-
-  if (utsBrowserSessionEnvironment() === null) {
+  const headersList = await headers();
+  const cookieHeader = headersList.get('cookie');
+  // Without a session cookie the full auth answer is signed out, and its 401 log would fire for
+  // every anonymous arrival on a page whose normal state is anonymous.
+  if (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader)) {
+    const state = await getBrowserSessionState();
+    if (state.status === 'unavailable') {
+      return (
+        <div role="status" className="flex flex-col items-center gap-4 text-center">
+          <h1 className="text-2xl font-semibold">Could not check your sign-in</h1>
+          <p className="text-muted-foreground">
+            {state.retryAfterSeconds === null
+              ? 'Reload this page in a moment to try again.'
+              : `Reload this page in ${state.retryAfterSeconds} seconds to try again.`}
+          </p>
+        </div>
+      );
+    }
+    // A signed-in browser returns to the app; `?uts=1` is a reauth opt-in, not a new identity.
+    if (state.status === 'signed_in') redirect(callbackPath);
+  }
+  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
+  if (entry.surface === 'nextauth') {
     return (
       <div className="flex flex-col items-center">
         <SignInForm
@@ -74,7 +92,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     );
   }
 
-  const reconnect = hasNextAuthSessionCookie((await headers()).get('cookie'));
+  const reconnect = hasNextAuthSessionCookie(headersList.get('cookie'));
+  const hint = signInRoutingHintFromSearch(params);
 
   return (
     <div className="flex flex-col items-center gap-4 text-center">
@@ -84,6 +103,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
       <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
       <UtsSignInButton
         callbackPath={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
+        sso={hint?.sso ?? true}
+        domain={hint?.domain ?? null}
       >
         {reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}
       </UtsSignInButton>

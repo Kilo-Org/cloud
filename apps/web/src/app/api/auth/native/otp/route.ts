@@ -51,9 +51,8 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
  * The response diverges only where the client must act on the outcome: 400
  * INVALID_REQUEST when the body carries no valid email, 429 when the address
  * or the caller is rate limited, 403 with ssoOrganizationId (or 503 when the
- * domain's SSO is misconfigured) when the domain requires SSO, and, for an
- * eligible address whose email cannot be sent, 400 INVALID_EMAIL when
- * NeverBounce rejects the address or 500 EMAIL_DELIVERY_FAILED otherwise.
+ * domain's SSO is misconfigured) when the domain requires SSO, and 500
+ * EMAIL_DELIVERY_FAILED for an eligible address whose email cannot be sent.
  */
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
@@ -96,14 +95,13 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   const result = await sendSignInCodeEmail(codeEmail, code);
   if (!result.sent) {
     await deleteSignInCode(codeEmail, code);
-    const neverbounceRejected = result.reason === 'neverbounce_rejected';
     await enforceResponseFloor(startTime);
     return NextResponse.json(
       {
         success: false,
-        error: neverbounceRejected ? 'INVALID_EMAIL' : 'EMAIL_DELIVERY_FAILED',
+        error: 'EMAIL_DELIVERY_FAILED',
       },
-      { status: neverbounceRejected ? 400 : 500 }
+      { status: 500 }
     );
   }
 

@@ -16,6 +16,10 @@ const env = {
   STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
 };
 const resources = () => new GitHubTaskResources('synthetic-user-token', env);
+function pathOf(input: string | URL | Request): string {
+  const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+  return new URL(url).pathname;
+}
 const fetchMock = vi.fn();
 let responses: Map<string, unknown>;
 beforeEach(() => {
@@ -270,5 +274,132 @@ describe('trusted GitHub repository authority', () => {
     await expect(
       resources().scopeUserToken({ owner: 'acme', repositoryIds: [101] })
     ).rejects.toMatchObject({ reason: 'source_unavailable' });
+  });
+  it('caches scoped user tokens in TOKEN_CACHE and isolates by parent token, scope, and permissions', async () => {
+    const store = new Map<string, string>();
+    const tokenCache = {
+      get: vi.fn(async (key: string, type?: string) => {
+        const raw = store.get(key);
+        if (raw === undefined) return null;
+        return type === 'json' ? JSON.parse(raw) : raw;
+      }),
+      put: vi.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+    };
+    const cachedEnv = { ...env, TOKEN_CACHE: tokenCache as unknown as KVNamespace };
+    const first = await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+    const second = await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+    expect(first).toBe('synthetic-scoped-token');
+    expect(second).toBe('synthetic-scoped-token');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      access_token: 'user-token-a',
+      target: 'acme',
+      repository_ids: [101],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+
+    await new GitHubTaskResources('user-token-b', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+    await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101, 202],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+    await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+      permissions: { contents: 'read', pull_requests: 'read' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+  it('skips TOKEN_CACHE write when expires_at is already in the past', async () => {
+    const tokenCache = {
+      get: vi.fn(async () => null),
+      put: vi.fn(async () => {}),
+    };
+    responses.set('/applications/synthetic-client/token/scoped', {
+      token: 'synthetic-expired-scoped-token',
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+      installation: { repository_selection: 'selected' },
+    });
+    const cachedEnv = { ...env, TOKEN_CACHE: tokenCache as unknown as KVNamespace };
+    expect(
+      await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+        owner: 'acme',
+        repositoryIds: [101],
+      })
+    ).toBe('synthetic-expired-scoped-token');
+    expect(tokenCache.put).not.toHaveBeenCalled();
+  });
+
+  it('sends REST and GraphQL lookups through the egress and the scoped-token exchange direct', async () => {
+    responses.set('/graphql', {
+      data: { node: { __typename: 'Issue', repository: { databaseId: 101 } } },
+    });
+    const egressFetch = vi.fn(async (input: string | URL | Request) => {
+      const path = pathOf(input);
+      const value = responses.get(path);
+      return value === undefined ? new Response(null, { status: 404 }) : Response.json(value);
+    });
+    const authority = new GitHubTaskResources(
+      'synthetic-installation-token',
+      env,
+      undefined,
+      egressFetch
+    );
+
+    const scope = await authority.verify(grant, [
+      { kind: 'repository-subject-node', nodeId: 'node' },
+    ]);
+    await authority.scopeUserToken(scope);
+
+    expect(egressFetch.mock.calls.map(([input]) => pathOf(input))).toEqual([
+      '/repos/acme/repo',
+      '/graphql',
+    ]);
+    expect(fetchMock.mock.calls.map(([input]) => pathOf(input))).toEqual([
+      '/applications/synthetic-client/token/scoped',
+    ]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      access_token: 'synthetic-installation-token',
+      target: 'acme',
+      repository_ids: [101],
+    });
+  });
+
+  it('keeps every lookup direct without an egress fetch', async () => {
+    await resources().verify(grant, []);
+    expect(fetchMock.mock.calls.map(([input]) => pathOf(input))).toEqual(['/repos/acme/repo']);
+  });
+
+  it('never falls back to the direct path after an egress refusal', async () => {
+    const egressFetch = vi.fn(async () => {
+      throw new Error('egress refused');
+    });
+    const authority = new GitHubTaskResources(
+      'synthetic-installation-token',
+      env,
+      undefined,
+      egressFetch
+    );
+
+    await expect(authority.verify(grant, [])).rejects.toMatchObject({
+      reason: 'source_unavailable',
+    });
+    expect(egressFetch).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

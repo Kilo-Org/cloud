@@ -115,8 +115,14 @@ export const WorkGrantRevokeSchema = z.strictObject({
 export const WorkGrantRootRevokeSchema = WorkGrantRevokeSchema.extend({
   target: UtsWorkGrantRootTargetSchema,
 });
+export const UtsGitHubForgeRetirementTargetSchema = z.templateLiteral([
+  'github-user-authorization:',
+  z.uuid(),
+]);
 export const WebWorkGrantRevokeSchema = WorkGrantRevokeSchema.extend({
-  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema),
+  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema).or(
+    UtsGitHubForgeRetirementTargetSchema
+  ),
 });
 
 export const SecurityPrincipalRequestSchema = z.strictObject({

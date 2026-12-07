@@ -87,10 +87,13 @@ import { shouldStartAnalytics } from '@/lib/analytics-consent';
 import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog';
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
+import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
+import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
 import { useRestoreErrorHold } from '@/lib/hooks/use-restore-error-hold';
 import { useScreenTracking } from '@/lib/hooks/use-screen-tracking';
 import { useSystemSearchOpenListener } from '@/lib/hooks/use-system-search-open-listener';
@@ -125,6 +128,7 @@ import {
   setupNotificationPermissionGate,
   setupNotificationResponseHandler,
 } from '@/lib/notifications';
+import { restorePersistedCacheOnColdStart } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
 import { useTRPC } from '@/lib/trpc';
 import { readNotificationPreviewsIfLoaded } from '@/lib/hooks/agent-push-preference';
@@ -201,6 +205,7 @@ captureLaunchDeepLink();
 // by the mounted layout (useSystemSearchOpenListener below). Both feed the
 // pending deep-link slot the layout already consumes.
 captureSystemSearchLaunch();
+prefetchCurrentUser();
 preloadStartupFonts();
 
 function RootLayoutNav({
@@ -213,7 +218,6 @@ function RootLayoutNav({
   const {
     token,
     utsUserId,
-    offlineUtsUserId,
     isLoading: authLoading,
     isSigningOut,
     signOut,
@@ -221,7 +225,6 @@ function RootLayoutNav({
     retryRestore,
   } = useAuth();
   const hasSession = token != null || utsUserId != null;
-  const hasNetworkSession = hasSession && offlineUtsUserId === undefined;
   const { updateRequired } = useForceUpdate();
   const [fontsLoaded, fontsError] = useFonts({
     JetBrainsMono_500Medium,
@@ -274,15 +277,25 @@ function RootLayoutNav({
     isUnreachable: userIdUnreachable,
     isFetching: userIdFetching,
     refetch: refetchUserId,
-  } = useCurrentUserId({ enabled: hasNetworkSession });
-  const otherAccount =
-    hasNetworkSession && utsUserId != null && readUserId != null && readUserId !== utsUserId;
-  const userId = otherAccount || !hasNetworkSession ? undefined : readUserId;
-  const email = otherAccount || !hasNetworkSession ? undefined : readEmail;
-  // Local use can rely on the bound UTS account, never on a separate identity
-  // hint or an authorization refusal.
-  const offlineUserId =
-    offlineUtsUserId ?? (userId === undefined && userIdUnreachable ? (utsUserId ?? null) : null);
+  } = useCurrentUserId({ enabled: hasSession });
+  const otherAccount = utsUserId != null && readUserId != null && readUserId !== utsUserId;
+  const userId = otherAccount ? undefined : readUserId;
+  const email = otherAccount ? undefined : readEmail;
+  // A cold start that cannot reach the API has no confirmed account once the
+  // read cache holding the last confirmation has expired. The identity hint
+  // names the account the restored credentials belong to (see
+  // `useRestoredAccountId`), so the app opens on it and what runs on the device
+  // — a chat with an on-device model — works with no connection. An answer
+  // that refuses the credentials is not covered and still settles on the error.
+  const authenticatedOwner = useSyncExternalStore(
+    subscribeAuthenticatedOwner,
+    getAuthenticatedOwner
+  );
+  const restoredUserId = useRestoredAccountId(
+    authenticatedOwner.authEpoch,
+    authenticatedOwner.restored
+  );
+  const offlineUserId = userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);
@@ -301,7 +314,7 @@ function RootLayoutNav({
   useBlockedAccountFromAccountRead({
     error: userIdQueryError,
     userId,
-    enabled: hasNetworkSession,
+    enabled: hasSession,
     fetching: userIdFetching,
     // Every query refused while the account was blocked holds a cached
     // failure, so the reveal would show stale error cards until each surface
@@ -377,6 +390,10 @@ function RootLayoutNav({
   // Cold-start read-cache restore: best effort, never blocks startup. Starts
   // before the auth gate resolves so allowlisted queries can hydrate under
   // the splash; the authenticated mount abandons or rescopes it on identity.
+  useEffect(() => {
+    void restorePersistedCacheOnColdStart(queryClient);
+  }, []);
+
   // Restore a deep-link destination persisted before process death. Waits for
   // auth bootstrap to settle into a state where the account binding is known:
   // a persisted record is account-bound, and the token owner publishes the

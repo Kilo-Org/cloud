@@ -20,8 +20,18 @@ import {
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isUtsAccountImportScrubEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import type {
+  UtsAuthMethodObservation,
+  UtsAuthMethodProof,
+} from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -93,6 +103,7 @@ import {
   cloud_agent_environment_setup_runs,
   security_findings,
   security_finding_notifications,
+  maintenance_window_notifications,
   security_remediation_attempts,
   security_remediations,
   security_audit_log,
@@ -166,7 +177,6 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
-  uts_guided_subject_reservations,
   cli_session_retirements,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
@@ -201,7 +211,11 @@ import {
   generateOpenRouterUpstreamSafetyIdentifier,
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  getDeliveredEmailAddress,
+  getLowerDomainFromEmail,
+  normalizeEmail,
+} from '@kilocode/web-shared/lib/email-address';
 import {
   bouncerEnabledForDeployment,
   normalizeJa4,
@@ -271,10 +285,7 @@ async function checkNormalizedEmailUnique(
 
   if (!existing) return successResult();
 
-  console.warn('[auth] Signup rejected: normalized_email already in use', {
-    normalized_email: normalizedEmail,
-    existing_user_id: existing,
-  });
+  console.warn('[auth] Signup rejected: normalized_email already in use');
 
   return failureResult('EMAIL-ALREADY-USED');
 }
@@ -306,8 +317,10 @@ export type CreateOrUpdateUserOptions = {
    * email dedup, the deletion fence, Stripe provisioning and its compensating
    * delete, and the email-signup-disabled check — still runs.
    *
-   * The only caller is SCIM directory-sync provisioning, behind
-   * `INTERNAL_API_SECRET` (`apps/web/src/lib/scim/directory-sync.ts`). Do not
+   * The only caller is SCIM directory-sync provisioning
+   * (`apps/web/src/lib/scim/directory-sync.ts`). Production admits only an STS
+   * `web:scim.sync` token; outside production `SCIM_SYNC_RECEIVER_AUTH` still
+   * admits the shared secret (`apps/web/src/lib/internal-api-auth.ts`). Do not
    * set it on any path a user can reach.
    */
   skipSignupAdmission?: boolean;
@@ -317,8 +330,29 @@ export type CreateOrUpdateUserOptions = {
    * proof that costs a provider request is not spent on ordinary sign-ins.
    */
   resolveEmailProof?: () => Promise<boolean>;
-  attachNewAccount?: (user: User, tx: DrizzleTransaction) => Promise<void>;
+  newAccountOnly?: true;
+  /**
+   * The provider callback observation to store on the new method row, so the UTS mirror can
+   * carry the mailbox the credential proved. The SSO signup proof takes precedence.
+   */
+  utsImportProof?: UtsAuthMethodProof;
+  /**
+   * Rechecks the primary address's domain SSO policy inside the signup transaction, so a policy
+   * that becomes required between the caller's pre-check and the insert cannot create an account
+   * SSO forbids. Throws {@link SsoRequiredDomainError}; a misconfigured policy still creates
+   * nothing and answers `SIGNUP-UNAVAILABLE`.
+   */
+  forbidSsoRequiredDomain?: true;
+  ssoSignup?: { organizationId: string; domain: string; proof: UtsAuthMethodObservation };
 };
+
+/** A signup was refused because its primary domain became SSO-required inside the write. */
+export class SsoRequiredDomainError extends Error {
+  constructor() {
+    super('Signup domain requires SSO');
+    this.name = 'SsoRequiredDomainError';
+  }
+}
 
 /**
  * A user settlement error other than a signup step-up or a DIFFERENT-OAUTH
@@ -365,14 +399,12 @@ export type DeferredSignInEvent = {
   properties: Record<string, unknown>;
 };
 
-export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
-  const timer = createTimer();
-
+export async function findExistingUserByAuthProvider(
+  args: Pick<CreateOrUpdateUserArgs, 'provider' | 'provider_account_id'>
+): Promise<User | null> {
   // A passkey never owns a `user_auth_provider` row: the credential is bound to
   // the Kilo user id in `passkey_credentials`, and the redeemed sign-in ticket
   // already proved that id, so the provider account id *is* the user id.
-  // Resolve it directly and leave the account's hosted domain and display name
-  // untouched — the passkey path settles no user-account changes.
   if (args.provider === 'passkey') {
     return (await findUserById(args.provider_account_id)) ?? null;
   }
@@ -387,24 +419,69 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
 
   const existingUser = await findUserById(existing_kilo_user_id);
   assert(existingUser, `User not found for kiloUserId: ${existing_kilo_user_id}`);
+  return existingUser;
+}
 
-  if (existingUser.hosted_domain !== args.hosted_domain) {
-    //This really should only affect legacy users.
-    await db
-      .update(kilocode_users)
-      .set({ hosted_domain: args.hosted_domain })
-      .where(eq(kilocode_users.id, existingUser.id));
-    console.log(
-      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-    );
-    existingUser.hosted_domain = args.hosted_domain;
+export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
+  const timer = createTimer();
+
+  const existingUser = await findExistingUserByAuthProvider(args);
+  if (!existingUser || args.provider === 'passkey') {
+    return existingUser;
   }
 
-  // Sync display_name from OAuth on every sign-in
-  if (args.display_name) {
+  const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+  const imageUrlChanged =
+    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+  const backfilledFromPrimary = backfillSearchableDisplayName(
+    existingUser.google_user_name,
+    args.google_user_name,
+    existingUser.google_user_email
+  );
+  const backfilledName =
+    backfilledFromPrimary !== null &&
+    args.google_user_email &&
+    args.google_user_email.trim().toLowerCase() !==
+      existingUser.google_user_email.trim().toLowerCase()
+      ? backfillSearchableDisplayName(
+          existingUser.google_user_name,
+          backfilledFromPrimary,
+          args.google_user_email
+        )
+      : backfilledFromPrimary;
+  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
+    await db
+      .update(kilocode_users)
+      .set({
+        ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
+        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
+        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+      })
+      .where(eq(kilocode_users.id, existingUser.id));
+    if (hostedDomainChanged) {
+      //This really should only affect legacy users.
+      console.log(
+        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+      );
+      existingUser.hosted_domain = args.hosted_domain;
+    }
+    if (imageUrlChanged) {
+      existingUser.google_user_image_url = validatedImageUrl;
+    }
+    if (backfilledName !== null) {
+      existingUser.google_user_name = backfilledName;
+    }
+  }
+
+  // Sync display_name and validated avatar_url from OAuth on every sign-in
+  if (args.display_name || validatedImageUrl !== null) {
     await db
       .update(user_auth_provider)
-      .set({ display_name: args.display_name })
+      .set({
+        ...(args.display_name ? { display_name: args.display_name } : {}),
+        ...(validatedImageUrl !== null ? { avatar_url: validatedImageUrl } : {}),
+      })
       .where(
         and(
           eq(user_auth_provider.kilo_user_id, existingUser.id),
@@ -575,6 +652,127 @@ export async function accountHasVerifiedPrimaryAddress(userId: string): Promise<
   return providers.length === 0 || hasVerifiedPrimaryAddress(user.google_user_email, providers);
 }
 
+/** The settled state of a verified WorkOS identity on an existing account. */
+export type WorkosSettlement = {
+  outcome: 'settled';
+  user: User;
+  linkedAt: string;
+  replacedProviders: AuthProviderId[];
+};
+
+/** How a settlement treats the methods it replaces. */
+export type WorkosSettlementOptions = {
+  /** Stored on the method row this settlement writes. */
+  proof?: UtsAuthMethodProof;
+  /**
+   * Retires the replaced methods as standalone authority effects. A caller that delivers the full
+   * mirror snapshot next leaves retirement to that snapshot, so UTS adds the replacement before it
+   * removes anything and never quarantines the account for a missing method.
+   */
+  retireRemovedMethods: boolean;
+};
+
+/**
+ * Settles a verified WorkOS identity onto an existing account inside the caller's transaction.
+ * The link replaces the account's sign-in methods with the verified one, rotates its browser
+ * sessions, retires the methods it removed, and stores the import proof when one is supplied.
+ */
+export async function settleWorkosMethod(
+  tx: DrizzleTransaction,
+  user: User,
+  args: CreateOrUpdateUserArgs,
+  { proof, retireRemovedMethods }: WorkosSettlementOptions
+): Promise<WorkosSettlement> {
+  const removed = await tx
+    .delete(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, user.id))
+    .returning({
+      provider: user_auth_provider.provider,
+      provider_account_id: user_auth_provider.provider_account_id,
+    });
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+  const backfilledName = backfillSearchableDisplayName(
+    user.google_user_name,
+    args.google_user_name,
+    user.google_user_email
+  );
+  const [linked] = await tx
+    .insert(user_auth_provider)
+    .values({
+      kilo_user_id: user.id,
+      provider: args.provider,
+      provider_account_id: args.provider_account_id,
+      email: args.google_user_email,
+      avatar_url: validatedImageUrl ?? '',
+      display_name: args.display_name ?? null,
+      hosted_domain: args.hosted_domain,
+      ...(proof ? { uts_import_proof: proof } : {}),
+    })
+    .returning({ created_at: user_auth_provider.created_at });
+  const hostedDomainChanged = user.hosted_domain !== args.hosted_domain;
+  const [updatedUser] = await tx
+    .update(kilocode_users)
+    .set({
+      web_session_pepper: randomUUID(),
+      ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
+      ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
+      ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+    })
+    .where(eq(kilocode_users.id, user.id))
+    .returning();
+  if (!updatedUser || !linked) {
+    throw new Error('Failed to rotate web sessions for WorkOS user');
+  }
+  if (webAuthorityEnabled()) {
+    const actor = 'system:workos-relink';
+    await enqueueUserAuthority(
+      tx,
+      updatedUser.id,
+      { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
+      ...(retireRemovedMethods
+        ? removed
+            .filter(
+              row =>
+                row.provider !== args.provider ||
+                row.provider_account_id !== args.provider_account_id
+            )
+            .map(row => providerRemovalEvent(row, actor))
+        : [])
+    );
+  }
+  return {
+    outcome: 'settled',
+    user: updatedUser,
+    linkedAt: linked.created_at,
+    // The other sign-in methods the link removed, each named once in a stable order. A stale
+    // WorkOS row it replaces is the same method.
+    replacedProviders: [
+      ...new Set(removed.map(row => row.provider).filter(provider => provider !== 'workos')),
+    ].sort(),
+  };
+}
+
+/** Tells the account owner that an SSO sign-in replaced their previous sign-in methods. */
+export async function announceWorkosSettlement(
+  args: Pick<CreateOrUpdateUserArgs, 'google_user_email' | 'display_name'>,
+  settled: WorkosSettlement
+): Promise<void> {
+  await scheduleSecurityNotice(
+    settled.user,
+    {
+      type: 'sign_in_method_linked',
+      provider: 'workos',
+      linkedIdentity: {
+        email: args.google_user_email,
+        displayName: args.display_name ?? null,
+      },
+      linkedAt: new Date(settled.linkedAt),
+      change: { kind: 'sso_settled', replacedProviders: settled.replacedProviders },
+    },
+    await currentSecurityNoticeRequest()
+  );
+}
+
 export async function createOrUpdateUser(
   args: CreateOrUpdateUserArgs,
   turnstile_guid: UUID | undefined,
@@ -587,12 +785,12 @@ export async function createOrUpdateUser(
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
   if (
-    options.attachNewAccount &&
+    options.newAccountOnly &&
     (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
   ) {
     return failureResult('EMAIL-ALREADY-USED');
   }
-  const existingUser = options.attachNewAccount ? null : await findAndSyncExistingUser(args);
+  const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
     if (deferSignInAnalytics) {
       return successResult({
@@ -628,7 +826,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email
   const userByEmail = await findUserByEmail(args.google_user_email);
   if (userByEmail) {
-    if (options.attachNewAccount) return failureResult('EMAIL-ALREADY-USED');
+    if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -674,86 +872,37 @@ export async function createOrUpdateUser(
     if (shouldLink) {
       let linkedUser = userByEmail;
       if (args.provider === 'workos') {
+        if (isBlockedAccount(userByEmail)) {
+          return failureResult('BLOCKED');
+        }
         if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
         // A sign-in that settles onto the WorkOS row it already has is a
         // no-op re-link, which stays silent (.specs/account-linking.md).
         const isNewWorkosLink = !existingProviders.some(
           p => p.provider === 'workos' && p.provider_account_id === args.provider_account_id
         );
+        // The settlement locks the account row before it replaces its methods, matching the UTS
+        // resolve path, and re-checks the status and deletion fence on the locked row.
         const settled = await withWebAuthorityWriter(async tx => {
-          const removed = await tx
-            .delete(user_auth_provider)
-            .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
-            .returning({
-              provider: user_auth_provider.provider,
-              provider_account_id: user_auth_provider.provider_account_id,
-            });
-          const [linked] = await tx
-            .insert(user_auth_provider)
-            .values({
-              kilo_user_id: userByEmail.id,
-              provider: args.provider,
-              provider_account_id: args.provider_account_id,
-              email: args.google_user_email,
-              avatar_url: args.google_user_image_url,
-              display_name: args.display_name ?? null,
-              hosted_domain: args.hosted_domain,
-            })
-            .returning({ created_at: user_auth_provider.created_at });
-          const [updatedUser] = await tx
-            .update(kilocode_users)
-            .set({
-              web_session_pepper: randomUUID(),
-            })
+          const [locked] = await tx
+            .select()
+            .from(kilocode_users)
             .where(eq(kilocode_users.id, userByEmail.id))
-            .returning();
-          if (!updatedUser || !linked) {
-            throw new Error('Failed to rotate web sessions for WorkOS user');
-          }
-          if (webAuthorityEnabled()) {
-            const actor = 'system:workos-relink';
-            await enqueueUserAuthority(
-              tx,
-              updatedUser.id,
-              { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
-              ...removed
-                .filter(
-                  row =>
-                    row.provider !== args.provider ||
-                    row.provider_account_id !== args.provider_account_id
-                )
-                .map(row => providerRemovalEvent(row, actor))
-            );
-          }
-          return {
-            user: updatedUser,
-            linkedAt: linked.created_at,
-            // The other sign-in methods the link removed, each named once in a
-            // stable order. A stale WorkOS row it replaces is the same method.
-            replacedProviders: [
-              ...new Set(
-                removed.map(row => row.provider).filter(provider => provider !== 'workos')
-              ),
-            ].sort(),
-          };
+            .for('update');
+          if (!locked || isBlockedAccount(locked)) return { outcome: 'refused' } as const;
+          if (
+            !(await authPassesDeletionFence({
+              email: locked.google_user_email,
+              userId: locked.id,
+              executor: tx,
+            }))
+          )
+            return { outcome: 'refused' } as const;
+          return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
         });
+        if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
-        if (isNewWorkosLink) {
-          await scheduleSecurityNotice(
-            settled.user,
-            {
-              type: 'sign_in_method_linked',
-              provider: 'workos',
-              linkedIdentity: {
-                email: args.google_user_email,
-                displayName: args.display_name ?? null,
-              },
-              linkedAt: new Date(settled.linkedAt),
-              change: { kind: 'sso_settled', replacedProviders: settled.replacedProviders },
-            },
-            await currentSecurityNoticeRequest()
-          );
-        }
+        if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
         const linkResult = await linkAccountToExistingUser(userByEmail.id, args);
         if (!linkResult.success) {
@@ -924,6 +1073,13 @@ export async function createOrUpdateUser(
       method: args.provider,
     });
   }
+  if (webAccountCopyEnabled()) {
+    const exists = await webMirrorAccountOperator()?.emailExists(
+      getDeliveredEmailAddress(args.google_user_email)
+    );
+    if (exists === true) return failureResult('EMAIL-ALREADY-USED');
+    if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');
+  }
   const newUserId = turnstile_guid ?? randomUUID();
 
   // New user creation path — Stripe customer is created before the DB
@@ -943,11 +1099,12 @@ export async function createOrUpdateUser(
     throw error;
   });
 
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url) ?? '';
   const newUser = {
     id: newUserId,
     google_user_email: args.google_user_email,
     google_user_name: args.google_user_name,
-    google_user_image_url: args.google_user_image_url,
+    google_user_image_url: validatedImageUrl,
     hosted_domain: args.hosted_domain,
     is_admin: shouldAutoProvisionPlatformAdmin(
       args.google_user_email,
@@ -968,7 +1125,30 @@ export async function createOrUpdateUser(
   let txResult: TxResult;
   let caughtError: unknown;
   try {
-    txResult = await db.transaction(async tx => {
+    const writeSignup = async (tx: DrizzleTransaction): Promise<TxResult> => {
+      const sso = options.ssoSignup;
+      if (sso) {
+        const authority = await resolveSsoAuthorityForDomain(sso.domain, tx);
+        if (
+          authority.status !== 'required' ||
+          authority.sourceOrganizationId !== sso.organizationId
+        )
+          return failureResult('SYSTEM_ERROR');
+      }
+      if (options.forbidSsoRequiredDomain) {
+        const domain = getLowerDomainFromEmail(args.google_user_email);
+        if (!domain) return failureResult('SYSTEM_ERROR');
+        // The exact advisory lock every SSO domain writer takes, held through the insert.
+        await lockSsoDomainAuthorities(tx, [domain]);
+        let authority;
+        try {
+          authority = await resolveSsoAuthorityForDomain(domain, tx);
+        } catch {
+          return failureResult('SIGNUP-UNAVAILABLE');
+        }
+        if (authority.status === 'required') throw new SsoRequiredDomainError();
+        if (authority.status !== 'not_required') return failureResult('SIGNUP-UNAVAILABLE');
+      }
       const dedupResult = await checkNormalizedEmailUnique(
         args.google_user_email,
         newUser.normalized_email,
@@ -985,23 +1165,38 @@ export async function createOrUpdateUser(
         return failureResult('SYSTEM_ERROR');
       }
 
-      const [inserted] = await tx.insert(kilocode_users).values(newUser).returning();
+      const [inserted] = await tx
+        .insert(kilocode_users)
+        .values({ ...newUser, created_at: sql`now()` })
+        .returning();
       assert(inserted, 'Failed to save new user');
 
+      const importProof = sso ? sso.proof : options.utsImportProof;
       await tx.insert(user_auth_provider).values({
         kilo_user_id: inserted.id,
         provider: args.provider,
         provider_account_id: args.provider_account_id,
-        avatar_url: args.google_user_image_url,
+        avatar_url: validatedImageUrl,
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
+        created_at: sql`now()`,
+        ...(importProof ? { uts_import_proof: importProof } : {}),
       });
+      if (
+        sso &&
+        !(await addSsoUserToOrganization(sso.organizationId, inserted.id, { isNewUser: true, tx }))
+      )
+        tx.rollback();
 
-      await options.attachNewAccount?.(inserted, tx);
-
+      if (webAccountCopyEnabled() && args.provider !== 'fake-login') {
+        await advanceUserAuthorityVersion(tx, inserted.id);
+      }
       return successResult({ user: inserted });
-    });
+    };
+    txResult = webAccountCopyEnabled()
+      ? await withWebAuthorityWriter(writeSignup)
+      : await db.transaction(writeSignup);
   } catch (error) {
     caughtError = error;
     txResult = failureResult('SYSTEM_ERROR');
@@ -1015,7 +1210,7 @@ export async function createOrUpdateUser(
       outcome: caughtError ? 'failed' : 'rejected',
       reason: txResult.error,
     });
-    deleteStripeCustomer(stripeCustomer.id).catch(cleanupErr =>
+    await deleteStripeCustomer(stripeCustomer.id).catch(cleanupErr =>
       captureException(cleanupErr, {
         tags: { source: 'signup-stripe-cleanup' },
         extra: { stripeCustomerId: stripeCustomer.id },
@@ -1028,7 +1223,6 @@ export async function createOrUpdateUser(
   console.info('[auth] Signup creation outcome', {
     operationId,
     outcome: 'created',
-    userId: savedUser.id,
   });
 
   await recordSignupImpactTracking({
@@ -1101,7 +1295,7 @@ export async function linkAccountToExistingUser(
     provider: authProviderData.provider,
     provider_account_id: authProviderData.provider_account_id,
     email: authProviderData.google_user_email,
-    avatar_url: authProviderData.google_user_image_url,
+    avatar_url: validHttpsImageUrl(authProviderData.google_user_image_url) ?? '',
     display_name: authProviderData.display_name ?? null,
     hosted_domain: authProviderData.hosted_domain,
   });
@@ -1122,6 +1316,17 @@ export async function linkAccountToExistingUser(
     }
 
     return linkResult;
+  }
+
+  if (
+    authProviderData.hosted_domain !== null &&
+    existingUser.hosted_domain !== authProviderData.hosted_domain
+  ) {
+    await db
+      .update(kilocode_users)
+      .set({ hosted_domain: authProviderData.hosted_domain })
+      .where(eq(kilocode_users.id, existingUser.id));
+    existingUser.hosted_domain = authProviderData.hosted_domain;
   }
 
   await tryVerifyDiscordGuildMembership(
@@ -1263,7 +1468,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * What is kept:
  * - The kilocode_users row (anonymized)
  * - Stripe link (stripe_customer_id unchanged)
- * - credit_transactions, microdollar_usage, enkrypt_usage (billing records)
+ * - credit_transactions, microdollar_usage, enkrypt_usage_v2 (billing records)
  * - kilo_pass_subscriptions/issuances/issuance_items (financial)
  * - kilo_pass_welcome_promo_payment_fingerprint_claims (minimal retained payment anti-abuse evidence)
  * - stytch_fingerprints and provider safety identifiers (abuse detection)
@@ -1431,6 +1636,12 @@ export async function anonymizeCloudUserData(
     .delete(security_finding_notifications)
     .where(eq(security_finding_notifications.recipient_user_id, userId));
 
+  // Maintenance notice log rows are addressed by email; drop them before the
+  // address is anonymized below.
+  await tx
+    .delete(maintenance_window_notifications)
+    .where(eq(maintenance_window_notifications.recipient, originalEmail));
+
   // ── 0b. Operation ledger and analytics outbox ────────────────────────
   // Outbox rows are keyed by distinct_id: the user's email, or the user id
   // when the writer's email lookup failed. Delete both identities.
@@ -1448,7 +1659,7 @@ export async function anonymizeCloudUserData(
   // Bouncer usage-event payloads carry the account id, client ip, and JA4
   // digest. The usage-event drainer also rechecks the owner before sending.
   await tx.delete(bouncer_usage_event_outbox).where(eq(bouncer_usage_event_outbox.user_id, userId));
-  if (isUtsAccountImportScrubEnabled()) await scrubUtsAccountImport(tx, userId);
+  await scrubUtsAccountImport(tx, userId);
 
   // ── 1. Anonymize the user row ────────────────────────────────────────
   await tx
@@ -1523,10 +1734,6 @@ export async function anonymizeCloudUserData(
     .where(eq(platform_bot_grants.kilo_user_id, userId));
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
-  await tx
-    .update(uts_guided_subject_reservations)
-    .set({ kilo_user_id: null, attempt_id: null })
-    .where(eq(uts_guided_subject_reservations.kilo_user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
     SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),
@@ -2810,8 +3017,12 @@ export async function linkAuthProviderToUser(
   }
   if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
+  const sanitizedAuthProviderData = {
+    ...authProviderData,
+    avatar_url: validHttpsImageUrl(authProviderData.avatar_url) ?? '',
+  };
   const insert = (executor: typeof db | DrizzleTransaction) =>
-    executor.insert(user_auth_provider).values(authProviderData).returning();
+    executor.insert(user_auth_provider).values(sanitizedAuthProviderData).returning();
   const [newAuthProvider] = webAuthorityEnabled()
     ? await withWebAuthorityWriter(async tx => {
         const rows = await insert(tx);

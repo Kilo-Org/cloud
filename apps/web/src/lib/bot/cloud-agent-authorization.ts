@@ -11,8 +11,7 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { lookupBotGrant, type BotPlatform } from '@/lib/bot-grants';
 import {
@@ -24,21 +23,18 @@ import {
 const audience = 'cloud-agent-next';
 const sessions = {
   slack: {
-    selector: 'SLACK_BOT_CLOUD_AGENT_TOKEN_ISSUER',
     launch: 'cloud-agent-next:slack.session.launch',
     continue: 'cloud-agent-next:slack.session.continue',
   },
   github: {
-    selector: 'GITHUB_BOT_CLOUD_AGENT_TOKEN_ISSUER',
     launch: 'cloud-agent-next:github-bot.session.launch',
     continue: 'cloud-agent-next:github-bot.session.continue',
   },
   discord: {
-    selector: 'DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER',
     launch: 'cloud-agent-next:discord.session.launch',
     continue: 'cloud-agent-next:discord.session.continue',
   },
-} as const satisfies Record<BotPlatform, { selector: string; launch: string; continue: string }>;
+} as const satisfies Record<BotPlatform, { launch: string; continue: string }>;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 const refreshMarginSeconds = 15;
 
@@ -57,8 +53,25 @@ function unavailable(): Error {
  * A launch token is minted once and presented unchanged to both prepare and
  * initiate: the receiver derives the workspace from its signed token ID, so
  * reminting between the two calls would start a different session.
- * Returns null while the platform selector is unset (legacy sender).
+ * Returns null for a platform without a Cloud Agent bot grant (Linear), which
+ * keeps the workflow-token sender.
  */
+type BotCloudAgentTokenInput = {
+  integrationId: string;
+  providerAccountId: string | undefined;
+  subject: string;
+  organizationId: string | null;
+  operation: 'launch' | 'continue';
+};
+
+/** A platform with a Cloud Agent bot grant always mints one. */
+export async function botCloudAgentToken(
+  input: BotCloudAgentTokenInput & { platform: 'slack' | 'github' | 'discord' }
+): Promise<string>;
+/** Any other platform keeps the workflow-token sender, so the mint returns null. */
+export async function botCloudAgentToken(
+  input: BotCloudAgentTokenInput & { platform: string }
+): Promise<string | null>;
 export async function botCloudAgentToken(input: {
   platform: string;
   integrationId: string;
@@ -70,11 +83,7 @@ export async function botCloudAgentToken(input: {
   const { platform, integrationId, providerAccountId, subject, organizationId, operation } = input;
   if (platform !== 'slack' && platform !== 'github' && platform !== 'discord') return null;
   const config = sessions[platform];
-  // Read the selector directly: `getEnvVariable` collapses an explicitly
-  // configured empty value and an absent one, but only absence keeps legacy.
-  const mode = process.env[config.selector];
-  if (mode === undefined) return null;
-  if (mode !== 'uts' || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
+  if ((process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }
   const environment = utsDeploymentEnvironment();
@@ -82,13 +91,6 @@ export async function botCloudAgentToken(input: {
   const resource = resourceOriginOf(environment, audience) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
-  const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
-  if (
-    localSts !== undefined &&
-    !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts)
-  ) {
-    throw unavailable();
-  }
   if (!providerAccountId) throw new BotCloudAgentReconnectRequired();
   const scope = config[operation];
   const target = `installation:${integrationId}`;
@@ -101,9 +103,7 @@ export async function botCloudAgentToken(input: {
     );
     if (!grantId) throw new BotCloudAgentReconnectRequired();
     const caller = await untilAborted(
-      localSts === undefined
-        ? stsServiceToken('production', exchangeRequest)
-        : stsServiceTokenFrom(localSts, exchangeRequest),
+      stsCallerToken(environment, exchangeRequest),
       signal,
       unavailable
     );

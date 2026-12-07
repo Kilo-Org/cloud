@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   platform: { OS: 'ios' as string },
-  adoptPushStartedActivity: vi.fn(),
   iosSink: {
     publish: vi.fn(),
     endImmediate: vi.fn(),
     startOrUpdate: vi.fn(),
   },
+  sweepStrayActivities: vi.fn(),
   appStateListeners: new Set<(state: string) => void>(),
   addUserInteractionListener: vi.fn((_listener: (event: unknown) => void) => ({
     remove: vi.fn(),
@@ -38,9 +38,11 @@ vi.mock('./interaction', () => ({
 }));
 vi.mock('./ios-sink', () => ({
   iosSink: mocks.iosSink,
+  sweepStrayActivities: mocks.sweepStrayActivities,
 }));
 vi.mock('./adopt-activity', () => ({
-  adoptPushStartedActivity: mocks.adoptPushStartedActivity,
+  adoptPushStartedActivity: vi.fn(),
+  restoreStoredSessionCards: vi.fn(),
 }));
 vi.mock('./session-follow', () => ({
   endAllSessionCards: vi.fn(),
@@ -149,34 +151,20 @@ describe('glanceable-ios register', () => {
     expect(mocks.handleGlanceableInteraction).toHaveBeenCalledWith(press);
   });
 
-  it('rechecks stored Live Activities when the app returns to the foreground', async () => {
+  it('sweeps stray activities when the app returns to the foreground', async () => {
     mocks.platform.OS = 'ios';
     vi.resetModules();
     await import('./register');
-    mocks.adoptPushStartedActivity.mockClear();
 
     expect(mocks.appStateListeners.size).toBe(1);
     for (const listener of mocks.appStateListeners) {
       listener('background');
     }
-    expect(mocks.adoptPushStartedActivity).not.toHaveBeenCalled();
+    expect(mocks.sweepStrayActivities).not.toHaveBeenCalled();
 
     for (const listener of mocks.appStateListeners) {
       listener('active');
     }
-    expect(mocks.adoptPushStartedActivity).toHaveBeenCalledTimes(1);
-  });
-
-  it('retries adoption when the managed account is confirmed without another foreground', async () => {
-    mocks.platform.OS = 'ios';
-    // Registration runs on import, so the imports must share the reset module graph.
-    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
-    const { setManagedAuthOwner } = await import('@/lib/auth/managed-owner');
-    await import('./register');
-    mocks.adoptPushStartedActivity.mockClear();
-
-    setManagedAuthOwner({ kind: 'account', userId: 'managed-user', epoch: currentAuthEpoch() });
-
-    expect(mocks.adoptPushStartedActivity).toHaveBeenCalledTimes(1);
+    expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
   });
 });

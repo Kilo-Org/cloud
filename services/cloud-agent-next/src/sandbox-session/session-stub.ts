@@ -9,8 +9,10 @@ export type SessionStub = DurableObjectStub<SandboxSessionV2>;
 export function getSandboxSessionStub(
   env: SessionStubEnv,
   ownerId: string,
-  sessionId: string
+  sessionId: string,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): SessionStub {
   assertControlSessionId(sessionId);
-  return env.SANDBOX_SESSION.get(env.SANDBOX_SESSION.idFromName(sessionDoName(ownerId, sessionId)));
+  const id = env.SANDBOX_SESSION.idFromName(sessionDoName(ownerId, sessionId));
+  return options ? env.SANDBOX_SESSION.get(id, options) : env.SANDBOX_SESSION.get(id);
 }

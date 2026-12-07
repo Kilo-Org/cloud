@@ -4,6 +4,3 @@
 # not run. `@override` keeps a WORKER_ENV in .env.local from being copied here.
 # @override
 WORKER_ENV=development
-
-# @override
-USER_BEARER_ACCEPT=legacy-only

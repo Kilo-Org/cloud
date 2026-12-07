@@ -1,12 +1,16 @@
+import { type SandboxGrantDenial, type SandboxTokenDenial } from '@kilocode/uts-contracts';
+import { and, eq, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
 import {
-  SANDBOX_GRANT_DENIALS,
-  SANDBOX_TOKEN_DENIALS,
-  type SandboxGrantDenial,
-  type SandboxTokenDenial,
-} from '@kilocode/uts-contracts';
-import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+  IdentityStoreError,
+  type IdentityStore,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
+import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
+import { lockMembership, lockSubject } from '../subjects/authority-locks';
 
 export type SandboxGrantInput = {
   accountId: string;
@@ -54,95 +58,268 @@ export type SandboxGrantAccess = <Result>(
   work: (store: SandboxGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-const IssueRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum(['issued', 'existing']),
-    grant_id: z.uuid(),
-    expires_at: z.number().int().positive(),
-  }),
-  z.object({
-    outcome: z.enum([...SANDBOX_GRANT_DENIALS, 'scope_denied']),
-    grant_id: z.null(),
-    expires_at: z.null(),
-  }),
-]);
+const Scope = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
-const TokenRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    token_id: z.uuid(),
-    account_id: z.string(),
-    org_id: z.uuid().nullable(),
-    grant_id: z.uuid(),
-    issued_at: z.number().int().positive(),
-    expires_at: z.number().int().positive(),
-  }),
-  z.object({
-    outcome: z.enum([...SANDBOX_TOKEN_DENIALS, 'reset_pending']),
-    token_id: z.null(),
-    account_id: z.null(),
-    org_id: z.null(),
-    grant_id: z.null(),
-    issued_at: z.null(),
-    expires_at: z.null(),
-  }),
-]);
+function scopeAllowed(scope: string, role: string | null): boolean {
+  return (
+    scope === 'kilo-api:profile.read' ||
+    scope === 'kilo-gateway:inference' ||
+    (scope === 'ai-attribution:identity.read' && (role === 'owner' || role === 'member'))
+  );
+}
+
+function invalidInput(): never {
+  throw new IdentityStoreError('permanent', {
+    sqlState: '22023',
+    table: undefined,
+    constraint: undefined,
+    systemCode: undefined,
+  });
+}
 
 export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantStore {
   return {
-    async issue(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.issue_sandbox_grant($1, $2, $3, $4, $5, $6, $7, $8)',
-          values: [
-            input.accountId,
-            input.orgId,
-            input.sessionId,
-            input.authorizationId,
-            input.allocationId,
-            [...input.scopes],
-            input.ttlSeconds,
-            input.requestedAt,
-          ],
-        },
-        IssueRowSchema
-      );
-      if (row === null) throw new Error('uts.issue_sandbox_grant returned no row');
-      return row.outcome === 'issued' || row.outcome === 'existing'
-        ? { outcome: row.outcome, grantId: row.grant_id, expiresAt: row.expires_at }
-        : { outcome: row.outcome };
+    issue(input) {
+      return store.transaction<SandboxGrantResult>(async tx => {
+        if (
+          !Number.isInteger(input.ttlSeconds) ||
+          input.ttlSeconds < 60 ||
+          input.ttlSeconds > 86400 ||
+          input.scopes.length < 1 ||
+          input.scopes.length > 64 ||
+          input.scopes.some(
+            (scope, i) => !Scope.test(scope) || (i > 0 && input.scopes[i - 1] >= scope)
+          ) ||
+          !/^.+:(0|[1-9][0-9]*)$/s.test(input.sessionId) ||
+          [input.sessionId, input.authorizationId, input.allocationId].some(id => {
+            const length = [...id].length;
+            return length < 1 || length > 256;
+          })
+        )
+          invalidInput();
+        const {
+          rows: [clock],
+        } = await tx.execute<{ started: string }>(
+          sql`select statement_timestamp()::text as started`
+        );
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0))`
+        );
+        const [retired] = await tx
+          .select({ key: retiredSandboxSessions.sandboxSessionId })
+          .from(retiredSandboxSessions)
+          .where(eq(retiredSandboxSessions.sandboxSessionId, input.sessionId));
+        if (retired !== undefined) return { outcome: 'session_conflict' };
+        await lockSubject(tx, input.accountId);
+        const [account] = await tx
+          .select({
+            status: accounts.status,
+            reset: sql<boolean>`${accounts.revokedBefore} >= least(${input.requestedAt.toISOString()}::timestamptz, now())`,
+          })
+          .from(accounts)
+          .where(eq(accounts.id, input.accountId));
+        const membership =
+          input.orgId === null
+            ? undefined
+            : (await lockMembership(tx, input.orgId, input.accountId, 'share'))[0];
+        if (account?.status !== 'active') return { outcome: 'account_inactive' };
+        if (account.reset) return { outcome: 'subject_reset' };
+        if (input.orgId !== null && membership?.status !== 'active')
+          return { outcome: 'membership_denied' };
+        if (input.scopes.some(scope => !scopeAllowed(scope, membership?.role ?? null)))
+          return { outcome: 'scope_denied' };
+
+        const expiresAt = sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`;
+        const [created] = await tx
+          .insert(sandboxGrants)
+          .values({
+            accountId: input.accountId,
+            sandboxSessionId: input.sessionId,
+            authorizationId: input.authorizationId,
+            allocationId: input.allocationId,
+            allowedScopes: [...input.scopes],
+            orgId: input.orgId,
+            expiresAt: sql`date_trunc('second', ${clock.started}::timestamptz) + make_interval(secs => ${input.ttlSeconds}::integer)`,
+          })
+          .onConflictDoNothing({ target: sandboxGrants.sandboxSessionId })
+          .returning({ grantId: sandboxGrants.id, expiresAt });
+        if (created !== undefined) return { outcome: 'issued', ...created };
+
+        const [existing] = await tx
+          .select({ grantId: sandboxGrants.id, expiresAt })
+          .from(sandboxGrants)
+          .where(
+            and(
+              eq(sandboxGrants.sandboxSessionId, input.sessionId),
+              eq(sandboxGrants.status, 'active'),
+              sql`${sandboxGrants.expiresAt} > clock_timestamp()`,
+              eq(sandboxGrants.accountId, input.accountId),
+              eq(sandboxGrants.authorizationId, input.authorizationId),
+              eq(sandboxGrants.allocationId, input.allocationId),
+              sql`${sandboxGrants.orgId} is not distinct from ${input.orgId}::uuid`,
+              eq(sandboxGrants.allowedScopes, [...input.scopes])
+            )
+          );
+        return existing === undefined
+          ? { outcome: 'session_conflict' }
+          : { outcome: 'existing', ...existing };
+      });
     },
-    async mint(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.mint_sandbox_token($1, $2)',
-          values: [input.grantId, input.scope],
-        },
-        TokenRowSchema
-      );
-      if (row === null) throw new Error('uts.mint_sandbox_token returned no row');
-      return row.outcome === 'issued'
-        ? {
-            outcome: 'issued',
-            tokenId: row.token_id,
-            accountId: row.account_id,
-            orgId: row.org_id,
-            grantId: row.grant_id,
-            issuedAt: row.issued_at,
-            expiresAt: row.expires_at,
+    mint(input) {
+      return store.transaction<SandboxTokenResult>(async tx => {
+        if (!Scope.test(input.scope)) invalidInput();
+        const key = eq(sandboxGrants.id, input.grantId);
+        const [owner] = await tx
+          .select({ accountId: sandboxGrants.accountId })
+          .from(sandboxGrants)
+          .where(key);
+        if (owner === undefined) return { outcome: 'unknown_grant' };
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${owner.accountId}, 0))`
+        );
+        const [grant] = await tx
+          .select({
+            id: sandboxGrants.id,
+            accountId: sandboxGrants.accountId,
+            allowedScopes: sandboxGrants.allowedScopes,
+            orgId: sandboxGrants.orgId,
+            status: sandboxGrants.status,
+          })
+          .from(sandboxGrants)
+          .where(key)
+          .for('share');
+        if (grant === undefined) return { outcome: 'unknown_grant' };
+        if (grant.status !== 'active') return { outcome: 'grant_ended' };
+        const [live] = await tx
+          .select({ expired: sql<boolean>`${sandboxGrants.expiresAt} <= clock_timestamp()` })
+          .from(sandboxGrants)
+          .where(key);
+        if (live?.expired !== false) return { outcome: 'grant_ended' };
+        if (!grant.allowedScopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
+
+        const [account] = await tx
+          .select({ status: accounts.status, cutoff: accounts.revokedBefore })
+          .from(accounts)
+          .where(eq(accounts.id, grant.accountId));
+        if (account?.status !== 'active') return { outcome: 'account_inactive' };
+        let role: string | null = null;
+        if (grant.orgId !== null) {
+          const [membership] = await tx
+            .select({ role: orgMemberships.role })
+            .from(orgMemberships)
+            .where(
+              and(
+                eq(orgMemberships.orgId, grant.orgId),
+                eq(orgMemberships.accountId, grant.accountId),
+                eq(orgMemberships.status, 'active')
+              )
+            );
+          if (membership === undefined) return { outcome: 'membership_denied' };
+          role = membership.role;
+        }
+        if (!scopeAllowed(input.scope, role)) return { outcome: 'scope_not_granted' };
+
+        const timing = tx
+          .select({
+            issuedAt: sql<number>`floor(extract(epoch from clock_timestamp()))::integer`.as(
+              'issued_at'
+            ),
+            leaseExpiresAt:
+              sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`.as(
+                'lease_expires_at'
+              ),
+          })
+          .from(sandboxGrants)
+          .where(key)
+          .as('timing');
+        const [times] = await tx
+          .select({
+            issuedAt: timing.issuedAt,
+            expiresAt: sql<number>`least(${timing.issuedAt} + 300, ${timing.leaseExpiresAt})`,
+            resetPending: sql<boolean>`coalesce(to_timestamp(${timing.issuedAt}) <= ${account.cutoff}::timestamptz, false)`,
+          })
+          .from(timing);
+        if (times === undefined) throw new Error('Locked sandbox grant disappeared');
+        if (times.resetPending) return { outcome: 'reset_pending' };
+        if (times.expiresAt <= times.issuedAt) return { outcome: 'grant_ended' };
+        return {
+          outcome: 'issued',
+          tokenId: crypto.randomUUID(),
+          grantId: grant.id,
+          accountId: grant.accountId,
+          orgId: grant.orgId,
+          issuedAt: times.issuedAt,
+          expiresAt: times.expiresAt,
+        };
+      });
+    },
+    end(input) {
+      return store.transaction<FeedEntry[] | null>(async tx => {
+        const {
+          rows: [clock],
+        } = await tx.execute<{ started: string }>(
+          sql`select statement_timestamp()::text as started`
+        );
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0))`
+        );
+        const [retired] = await tx
+          .select({
+            authorizationId: retiredSandboxSessions.authorizationId,
+            allocationId: retiredSandboxSessions.allocationId,
+          })
+          .from(retiredSandboxSessions)
+          .where(eq(retiredSandboxSessions.sandboxSessionId, input.sessionId));
+        if (
+          retired !== undefined &&
+          (retired.authorizationId !== input.authorizationId ||
+            retired.allocationId !== input.allocationId)
+        )
+          return null;
+
+        const [grant] = await tx
+          .select({
+            id: sandboxGrants.id,
+            authorizationId: sandboxGrants.authorizationId,
+            allocationId: sandboxGrants.allocationId,
+            status: sandboxGrants.status,
+          })
+          .from(sandboxGrants)
+          .where(eq(sandboxGrants.sandboxSessionId, input.sessionId))
+          .for('update');
+        if (
+          grant !== undefined &&
+          (grant.authorizationId !== input.authorizationId ||
+            grant.allocationId !== input.allocationId)
+        )
+          return null;
+
+        await tx.execute(sql`insert into ${retiredSandboxSessions}
+          (sandbox_session_id, authorization_id, allocation_id)
+          values (${input.sessionId}, ${input.authorizationId}, ${input.allocationId})
+          on conflict do nothing`);
+        if (grant === undefined) return [];
+        if (grant.status === 'active') {
+          const [ended] = await tx
+            .update(sandboxGrants)
+            .set({ status: 'ended', endedAt: clock.started })
+            .where(and(eq(sandboxGrants.id, grant.id), eq(sandboxGrants.status, 'active')))
+            .returning({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId });
+          if (ended !== undefined) {
+            await writeAuditEvent(tx, {
+              environment: input.environment,
+              type: 'ai.kilo.uts.grant.revoked',
+              classUid: 3002,
+              activityId: 2,
+              outcome: 'success',
+              accountId: ended.accountId,
+              actor: { kind: 'system', id: 'uts' },
+              attributes: { grantId: grant.id, reason: 'sandbox_ended', org: ended.orgId },
+            });
           }
-        : { outcome: row.outcome };
-    },
-    async end(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
-          values: [input.environment, input.sessionId, input.authorizationId, input.allocationId],
-        },
-        z.object({ entries: StatementFeedEntriesSchema.nullable() })
-      );
-      if (row === null) throw new Error('uts.end_sandbox_grant returned no row');
-      return row.entries;
+        }
+        return liveFeedEntries(tx, 'sandbox_grant', grant.id);
+      });
     },
   };
 }

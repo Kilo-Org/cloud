@@ -5,7 +5,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { ValidatedSessionAccess } from '../types.js';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
@@ -23,7 +22,6 @@ import {
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   workspaceSpawnContextSchema,
@@ -164,46 +162,31 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
-      const binding = c.get('codeReviewBindingBypass') === true;
-      const bypass = binding
-        ? null
-        : await decideBalanceBypass({
-            site: 'balance',
-            procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
-            request: c.req.raw,
-            env: c.env,
-            executionCtx: requestContext(c),
-            userId: c.get('userId'),
-            authToken: c.get('authToken'),
-            delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
-          });
-      if (bypass?.kind === 'legacy' && !bypass.admitted) {
+      const bypass = await decideBalanceBypass({
+        site: 'balance',
+        procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
+        request: c.req.raw,
+        env: c.env,
+        executionCtx: requestContext(c),
+        userId: c.get('userId'),
+        authToken: c.get('authToken'),
+        delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+      });
+      if (bypass.kind === 'legacy' && !bypass.admitted) {
         logger
           .withFields({ procedure: procedureLabel })
           .warn('Rejected client-supplied balance bypass header');
         return buildTrpcErrorResponse(400, 'Balance bypass is not supported', procedureLabel);
       }
-      // A binding bypass without an action never overrides delegated parent billing.
-      const bindingBypass =
-        binding &&
-        c.get('userId') &&
-        c.get('authToken') &&
-        c.get('cloudAgentAuthority') === undefined;
-      if (bindingBypass || (bypass !== null && bypass.kind !== 'refused')) {
-        if (bypass === null) {
-          observeCodeReviewBinding('balance_bypass');
-        } else {
-          observeInternalAuth(
-            'cloud-agent-next',
-            'balance_bypass',
-            bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
-            callerLabel(
-              bypass.kind === 'sts'
-                ? bypass.workload
-                : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
-            )
-          );
-        }
+      if (bypass.kind !== 'refused') {
+        observeInternalAuth(
+          'cloud-agent-next',
+          'balance_bypass',
+          bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
+          callerLabel(
+            bypass.kind === 'sts' ? bypass.workload : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+          )
+        );
         logger
           .withFields({ procedure: procedureLabel })
           .info('Skipping balance check per internal request');
@@ -283,13 +266,15 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       let token = authToken;
       if (authority !== undefined) {
         try {
-          token = workspaceSpawnContextSchema.pick({ token: true }).parse(
-            await withDORetry(
-              () => getWorkspaceStub(c.env, userId, authority.parentSessionId),
-              stub => stub.getSpawnContext(authority),
-              'getSpawnContext'
-            )
-          ).token;
+          token = workspaceSpawnContextSchema
+            .pick({ token: true })
+            .parse(
+              await Promise.resolve(
+                getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(
+                  authority
+                )
+              )
+            ).token;
         } catch (error) {
           const denied =
             error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);

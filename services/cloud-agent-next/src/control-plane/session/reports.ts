@@ -42,6 +42,18 @@ export type ControlPlaneReportFacts = {
   gateResult?: 'pass' | 'fail';
 };
 
+/**
+ * Subtypes added after the public failure contract froze. The callback and public
+ * projection keep their specific message but name a legacy subtype, so an older
+ * strict reader still accepts the record and its classifier keeps the right category.
+ */
+const PUBLIC_LEGACY_WORKSPACE_SUBTYPES: Partial<
+  Record<WorkspaceFailureSubtype, WorkspaceFailureSubtype>
+> = {
+  commit_read_timeout: 'workspace_setup_unknown',
+  git_ip_allow_list_blocked: 'git_authentication_failed',
+};
+
 /** The message state vocabulary maps onto the report `run.status` (spec §10). */
 const REPORT_STATUS: Record<SessionMessage['state'], CloudAgentRunStateReport['run']['status']> = {
   queued: 'queued',
@@ -105,15 +117,17 @@ export function projectSettledMessageFailure(
     assistantFailureReason: facts.assistantReason,
     providerOwnership: facts.providerOwnership,
   });
+  const publicSubtype =
+    projected?.subtype === undefined
+      ? undefined
+      : PUBLIC_LEGACY_WORKSPACE_SUBTYPES[projected.subtype];
   return {
     ...projected,
     // Callback targets and public polling are not version-locked with this
     // Worker. The projected message keeps the specific cause, but the public
     // subtype stays the legacy value an older reader already accepts, so a
     // strict pre-upgrade reader still reads the whole failure record.
-    ...(projected?.subtype === 'commit_read_timeout'
-      ? { subtype: 'workspace_setup_unknown' as const }
-      : {}),
+    ...(publicSubtype === undefined ? {} : { subtype: publicSubtype }),
     stage: classification.stage,
     code: classification.code,
   };

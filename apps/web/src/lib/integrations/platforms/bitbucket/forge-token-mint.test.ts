@@ -79,6 +79,7 @@ beforeEach(() => {
   minted = { token: tokenWith(), sessionDeadline: DEADLINE };
   const client: KiloWebClient = {
     signRecoveryRequest: jest.fn(),
+    inspectCode: jest.fn(),
     exchangeCode: jest.fn(),
     readSession: jest.fn(),
     touchSession: jest.fn(),

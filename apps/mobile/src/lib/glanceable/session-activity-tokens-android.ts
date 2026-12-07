@@ -11,8 +11,12 @@ import {
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
 } from './session-token-identity';
-import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens } from './unregister-session';
+import { enqueueTokenMutation } from './token-mutation-queue';
+import {
+  deleteActivityTokens,
+  noteObservedRegistration,
+  readUnregisterAuthToken,
+} from './unregister-session';
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -151,7 +155,6 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
     // An unfollow queued its delete after this attempt started: registering now
     // would bring the row back.
     if (
-      activityUpsertsPaused(scope.authEpoch) ||
       !isCurrent(scope) ||
       pending.get(scope.sessionId) !== scope ||
       tokensBySession.get(scope.sessionId) === token
@@ -167,13 +170,14 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
       { userId: scope.userId, organizationId: scope.organizationId },
       token
     );
-    await trpcClient.user.registerActivityToken.mutate({
+    const answer = await trpcClient.user.registerActivityToken.mutate({
       token,
       kind: 'android_session_ongoing',
       platform: 'android',
       organizationId: scope.organizationId,
       sessionId: scope.sessionId,
     });
+    noteObservedRegistration(token, scope.sessionId, answer.registration);
     // A release during the call already queued the row's delete behind this
     // upsert; claiming the row now would make a later re-follow skip its own
     // upsert and leave the session with no row.
@@ -262,12 +266,20 @@ async function deleteSessionRow(
   generation: number
 ): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
-  const authEpoch = currentAuthEpoch();
   await enqueueTokenMutation(async () => {
-    if (generations.get(sessionId) !== generation || !isCurrentAuthEpoch(authEpoch)) {
+    if (generations.get(sessionId) !== generation) {
       return;
     }
-    remaining = await deleteActivityTokens(tokens, [androidSessionActivityTokens], sessionId);
+    const authToken = await readUnregisterAuthToken();
+    if (authToken === null) {
+      return;
+    }
+    remaining = await deleteActivityTokens(
+      [...tokens],
+      authToken,
+      [androidSessionActivityTokens],
+      sessionId
+    );
   });
   return remaining;
 }
@@ -326,14 +338,6 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
       releasesInFlight.delete(sessionId);
     }
     pruneGeneration(sessionId);
-  }
-}
-
-export function forgetRetiredAndroidActivityTokens(retired: ReadonlySet<string>): void {
-  for (const [sessionId, token] of tokensBySession) {
-    if (retired.has(token)) {
-      tokensBySession.delete(sessionId);
-    }
   }
 }
 

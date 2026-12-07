@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -325,34 +324,31 @@ export async function handleDirectIngestRequest(
             ? true
             : undefined
         : undefined;
-    ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
-      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-      async stub =>
-        request.expectedOrganizationId !== undefined
-          ? stub.ingestScoped(
+    const stub = getSessionIngestDO(env, { kiloUserId, sessionId });
+    // Ingest writes, so no native retry can redeliver it: one attempt.
+    ingestResult =
+      request.expectedOrganizationId === undefined
+        ? personalUpload
+          ? await stub.ingest(
               validation.items,
               kiloUserId,
               sessionId,
               ingestVersion,
               ingestedAt,
-              request.expectedOrganizationId,
               undefined,
               personalUpload
             )
-          : personalUpload
-            ? stub.ingest(
-                validation.items,
-                kiloUserId,
-                sessionId,
-                ingestVersion,
-                ingestedAt,
-                undefined,
-                personalUpload
-              )
-            : stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt),
-      'SessionIngestDO.ingest.direct',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+          : await stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt)
+        : await stub.ingestScoped(
+            validation.items,
+            kiloUserId,
+            sessionId,
+            ingestVersion,
+            ingestedAt,
+            request.expectedOrganizationId,
+            undefined,
+            personalUpload
+          );
   } catch (error) {
     return fallbackAfterDirectFailure(
       request,

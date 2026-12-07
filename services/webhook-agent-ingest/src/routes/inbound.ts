@@ -1,15 +1,11 @@
 import { Hono, type Context } from 'hono';
 import type { HonoContext } from '../index';
-import type { TriggerDO } from '../dos/TriggerDO';
 import { MAX_PAYLOAD_SIZE } from '../util/constants';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { withDORetry } from '../util/do-retry';
-import { compareWebhookSecret, type StoredWebhookAuth } from '../util/webhook-auth';
+import { compareWebhookSecret } from '../util/webhook-auth';
 import { decodeUserIdFromPath } from '@kilocode/worker-utils/user-id-encoding';
-
-type CaptureResult = Awaited<ReturnType<TriggerDO['captureRequest']>>;
 
 const inbound = new Hono<HonoContext>();
 
@@ -48,14 +44,10 @@ async function handleWebhookCapture(
     return c.json(resError('Payload too large'), 413);
   }
 
-  const stubFactory = () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
+  const stub = c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
 
   try {
-    const authConfig = await withDORetry<DurableObjectStub<TriggerDO>, StoredWebhookAuth | null>(
-      stubFactory,
-      stub => stub.getAuthConfig(),
-      'getAuthConfig'
-    );
+    const authConfig = await stub.getAuthConfig();
 
     if (authConfig) {
       const providedSecret = c.req.header(authConfig.header);
@@ -109,20 +101,15 @@ async function handleWebhookCapture(
   const queryString = url.search ? url.search.slice(1) : null;
 
   try {
-    const result = await withDORetry<DurableObjectStub<TriggerDO>, CaptureResult>(
-      stubFactory,
-      stub =>
-        stub.captureRequest({
-          method: c.req.method,
-          path: c.req.path,
-          queryString,
-          headers,
-          body,
-          contentType: c.req.header('Content-Type') ?? null,
-          sourceIp: c.req.header('CF-Connecting-IP') ?? null,
-        }),
-      'captureRequest'
-    );
+    const result = await stub.captureRequest({
+      method: c.req.method,
+      path: c.req.path,
+      queryString,
+      headers,
+      body,
+      contentType: c.req.header('Content-Type') ?? null,
+      sourceIp: c.req.header('CF-Connecting-IP') ?? null,
+    });
 
     if (!result.success && result.error === 'RUN_IN_PROGRESS') {
       // 2xx so senders do not retry a delivery that was deliberately skipped.

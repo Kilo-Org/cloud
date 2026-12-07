@@ -24,8 +24,7 @@ type Expected = {
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
   directWorkflow?: true;
-  callers?: string[];
-  dynamic?: { grant: string }[];
+  dynamic?: Record<string, unknown>[];
   secrets: string[];
 };
 
@@ -36,17 +35,17 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
-    secrets: ['KILOCODE_AUR_KEY', 'KILOCODE_MAINTAINER_APP_KEY'],
-  },
-  {
-    workload: 'ci-kilocode-release-smoke',
-    environment: 'release',
-    ref: MAIN,
-    workflows: ['smoke-test.yml'],
-    events: ['workflow_dispatch'],
-    callers: ['smoke-test.yml', 'publish.yml'],
-    dynamic: [{ grant: 'kilo-bench-read' }],
-    secrets: [],
+    secrets: ['KILOCODE_AUR_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 6,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-release-jetbrains',
@@ -65,15 +64,28 @@ const EXPECTED: Expected[] = [
     workload: 'ci-kilocode-app-key',
     environment: 'automation',
     ref: MAIN,
-    workflows: [
-      'nix-hashes.yml',
-      'prepare-jetbrains-release.yml',
-      'docs-sync.yml',
-      'v2-port-tracker.yml',
-    ],
+    workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml', 'docs-sync.yml'],
     events: ['push', 'workflow_dispatch'],
     jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write', metadata: 'read', pull_requests: 'write' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { metadata: 'read' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-app-key-v2',
@@ -81,7 +93,16 @@ const EXPECTED: Expected[] = [
     ref: V2,
     workflows: ['kilo-v2.yml'],
     events: ['push'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 12,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-scan-notify',
@@ -89,7 +110,16 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['security-findings-notify.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY', 'KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
+    secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { secret_scanning_alerts: 'read' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-community',
@@ -97,10 +127,15 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['community-sweep.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: [
-      'KILOCODE_MAINTAINER_APP_KEY',
-      'KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN',
-      'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK',
+    secrets: ['KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN', 'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { members: 'read' },
+        maxPerHour: 4,
+      },
     ],
   },
   {
@@ -131,6 +166,15 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['v2-port-tracker.yml'],
     events: ['push', 'workflow_dispatch'],
+    directWorkflow: true,
+    secrets: [],
+  },
+  {
+    workload: 'ci-kilocode-publish-version',
+    environment: 'release-draft',
+    ref: MAIN,
+    workflows: ['publish.yml'],
+    events: ['workflow_dispatch'],
     directWorkflow: true,
     secrets: [],
   },
@@ -203,8 +247,8 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         workload: expected.workload,
         environments: ['production'],
         secrets: expected.secrets,
-        audiences: expected.directWorkflow || expected.callers ? ['uts'] : [],
-        scopes: expected.directWorkflow || expected.callers ? ['uts:bot-token.mint'] : [],
+        audiences: expected.directWorkflow ? ['uts'] : [],
+        scopes: expected.directWorkflow ? ['uts:bot-token.mint'] : [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/kilocode',
@@ -218,9 +262,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         },
       });
       expect(policy.dynamic, expected.workload).toEqual(expected.dynamic ?? []);
-      expect(policy.identity.callerWorkflowRefs).toEqual(
-        expected.callers?.map(file => pinned(file, expected.ref))
-      );
       expect(policy.environmentGrants, expected.workload).toEqual({});
       expect(policy.identity.jobWorkflowEvents, expected.workload).toEqual(
         expected.jobWorkflowEvents === undefined
@@ -358,68 +399,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
-  it.each([
-    { repository: 'Kilo-Org/other' },
-    { repositoryId: '1' },
-    { repositoryOwnerId: '1' },
-    { environment: 'release-keys' },
-    { refs: [MAIN, V2] },
-    { jobWorkflowRefs: [pinned('smoke-test.yml'), pinned('other.yml')] },
-    { callerWorkflowRefs: undefined },
-    { callerWorkflowRefs: [pinned('smoke-test.yml'), pinned('publish.yml'), pinned('other.yml')] },
-    { events: ['workflow_dispatch', 'push'] },
-    { jobWorkflowEvents: { [pinned('smoke-test.yml')]: ['push'] } },
-    { directWorkflow: true },
-  ])('binds benchmark checkout to the release smoke identity: %j', change => {
-    const policy = policyIndex.get('production', 'ci-kilocode-release-smoke');
-    if (!policy) throw new Error('release smoke policy missing');
-    expect(() =>
-      loadPolicies({
-        'ci-kilocode-release-smoke.yaml': JSON.stringify({
-          ...policy,
-          identity: { ...policy.identity, ...change },
-        }),
-      })
-    ).toThrow(/kilo-bench-read requires the exact production release smoke identity/);
-  });
-
-  it('admits only standalone dispatch or the publish caller for the release smoke job', async () => {
-    const { verify } = await fixture('production');
-    const base = {
-      ...claims('release', 'smoke-test.yml', 'workflow_dispatch'),
-      sub: 'repo:Kilo-Org/kilocode:environment:release',
-    };
-    const direct: Record<string, string> = { ...base };
-    delete direct.job_workflow_ref;
-    expect(await verify(direct)).toMatchObject({
-      status: 'verified',
-      workload: 'ci-kilocode-release-smoke',
-    });
-    expect(await verify({ ...base, workflow_ref: pinned('publish.yml') })).toMatchObject({
-      status: 'verified',
-      workload: 'ci-kilocode-release-smoke',
-    });
-    const changes: Record<string, string>[] = [
-      { workflow_ref: '' },
-      { workflow_ref: pinned('other.yml') },
-      { workflow_ref: pinned('publish.yml', V2) },
-      { workflow_ref: pinned('publish.yml'), job_workflow_ref: pinned('other.yml') },
-      { repository_id: '999999999' },
-      { repository_owner_id: '1' },
-      { sub: 'repo:Kilo-Org/other:environment:release' },
-    ];
-    for (const change of changes) {
-      expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({
-        status: 'denied',
-      });
-    }
-    expect(await verify({ ...direct, workflow_ref: pinned('publish.yml') })).toMatchObject({
-      status: 'denied',
-    });
-    const staging = await fixture('staging');
-    expect(await staging.verify(base)).toMatchObject({ status: 'denied' });
-  });
-
   it('refuses docs-sync without the exact job workflow, repository, owner and subject', async () => {
     const { verify } = await fixture('production');
     const base = {
@@ -454,7 +433,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('separates the Landing mint identity from the existing bundle identity', async () => {
+  it('separates the Landing mint identity from the retired review bundle', async () => {
     const { verify } = await fixture('production');
     const workflow = 'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main';
     const body = {
@@ -476,14 +455,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     expect(
       await verify({ ...direct, sub: 'repo:Kilo-Org/kilocode-landing:environment:review-bot' })
     ).toMatchObject({ status: 'denied' });
-    expect(
-      await verify({
-        ...body,
-        sub: `${subject}production`,
-        environment: 'production',
-        job_workflow_ref: workflow,
-      })
-    ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-landing-review' });
     expect(policyIndex.get('production', 'ci-kilocode-landing-review-bot')).toMatchObject({
       audiences: ['uts'],
       scopes: ['uts:bot-token.mint'],
@@ -493,8 +464,21 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('refuses publish.yml from the release environment, which is not the trusted one', async () => {
+  it('resolves publish.yml only in the dedicated release-draft environment', async () => {
     const { verify } = await fixture('production');
+    // The release jobs keep `release-keys`; the version job that creates the draft release runs
+    // in its own `release-draft` environment and receives only the UTS bot-mint scope.
+    for (const sub of [
+      `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release-draft`,
+      'repo:Kilo-Org/kilocode:environment:release-draft',
+    ]) {
+      expect(
+        await verify({ ...claims('release-draft', 'publish.yml', 'workflow_dispatch'), sub }),
+        sub
+      ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-publish-version' });
+    }
+    // `release` also holds `publish` and `oidc-check` with `id-token: write`; STS matches the
+    // workflow file and environment, never the job, so their tokens must not receive the mint.
     for (const sub of [
       `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release`,
       'repo:Kilo-Org/kilocode:environment:release',
@@ -504,8 +488,12 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         sub,
       });
       expect(outcome, sub).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
-      expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-release' });
+      expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-publish-version' });
     }
+    expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-release',
+    });
   });
 
   it('refuses another repository, another owner, and subjects naming another repository', async () => {
@@ -579,7 +567,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         { event_name: 'push' },
         { job_workflow_ref: pinned('ci.yml') },
         { environment: 'automation' },
-        { environment: 'release', sub: 'repo:Kilo-Org/kilocode:environment:release' },
+        {
+          environment: 'release-v2',
+          sub: 'repo:Kilo-Org/kilocode:environment:release-v2',
+        },
       ];
       for (const change of changes) {
         expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({
@@ -638,9 +629,17 @@ secrets: [APP_SECRET]
     const JOB = pinned('kilo-v2.yml', V2);
     const v2Claims = claims('automation', 'kilo-v2.yml', 'push', V2);
 
-    it('issues only KILOCODE_MAINTAINER_APP_KEY to the progress-commit job, with either subject', async () => {
-      expect(policyIndex.get('production', 'ci-kilocode-app-key-v2')?.secrets).toEqual([
-        'KILOCODE_MAINTAINER_APP_KEY',
+    it('grants only its installation token, with either subject', async () => {
+      const policy = policyIndex.get('production', 'ci-kilocode-app-key-v2');
+      expect(policy?.secrets).toEqual([]);
+      expect(policy?.dynamic).toEqual([
+        {
+          grant: 'github-app-token',
+          installation: 'kilo-maintainer',
+          repositories: ['Kilo-Org/kilocode'],
+          permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+          maxPerHour: 12,
+        },
       ]);
       const { verify } = await fixture('production');
       for (const sub of [v2Claims.sub, 'repo:Kilo-Org/kilocode:environment:automation']) {
@@ -660,7 +659,6 @@ secrets: [APP_SECRET]
           pinned('nix-hashes.yml'),
           pinned('prepare-jetbrains-release.yml'),
           pinned('docs-sync.yml'),
-          pinned('v2-port-tracker.yml'),
         ],
         events: ['push', 'workflow_dispatch'],
       });

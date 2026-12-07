@@ -33,20 +33,3 @@ export function unmappedAddress(address: string): string {
   if (a + b + c + d + e !== 0 || mapped !== 0xffff) return address;
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
 }
-
-/**
- * Who counts as one client for a per-client limit: the exact IPv4 address, or the IPv6 /64 written
- * as its leading hextets, since one IPv6 subscriber holds a /64 or more and can pick a new address
- * in it for each request. An IPv4-mapped address counts as its IPv4 address. Null for a value that
- * is not an address.
- */
-export function clientLimitKey(address: unknown): string | null {
-  const parsed = ClientAddressSchema.safeParse(address);
-  if (!parsed.success) return null;
-  const plain = unmappedAddress(parsed.data);
-  if (!plain.includes(':')) return plain;
-  return `${ipv6Hextets(plain)
-    .slice(0, 4)
-    .map(group => group.toString(16))
-    .join(':')}::/64`;
-}

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
-import { ManagedPersonalAgents, NativeRemoteEntryScreen } from './native-remote-entry-screen';
+import { NativeRemoteEntryScreen } from './native-remote-entry-screen';
 
 const mocks = vi.hoisted(() => ({
   token: 'native-token' as string | undefined,
@@ -14,26 +14,18 @@ const mocks = vi.hoisted(() => ({
   client: vi.fn(function NativeClient() {
     return {};
   }),
-  demo: vi.fn((_props: { onViewChanges?: (id: string) => void }) => null),
-  navigate: vi.fn(),
-  unavailable: vi.fn(() => null),
+  demo: vi.fn(() => null),
   redirect: vi.fn(() => null),
+  push: vi.fn(),
   credential: vi.fn(),
   fixture: undefined as string | undefined,
   param: undefined as string | undefined,
-  hosted: false,
-}));
-vi.mock('@/lib/auth/uts-session-sync', () => ({
-  sessionSyncResourceOrigin: () => 'https://session-sync.kiloapps.io',
-}));
-vi.mock('@/components/hosted-feature-unavailable', () => ({
-  HostedFeatureUnavailable: mocks.unavailable,
 }));
 vi.mock('@kilocode/cloud-agent-sdk', () => ({ NativeSyncClient: mocks.client }));
 vi.mock('expo-router', () => ({
   Redirect: mocks.redirect,
   useLocalSearchParams: () => ({ nativeRemoteFixture: mocks.param }),
-  useRouter: () => ({ push: mocks.navigate }),
+  useRouter: () => ({ push: mocks.push }),
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
@@ -76,7 +68,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('__DEV__', true);
   mocks.token = 'native-token';
-  mocks.utsUserId = undefined;
   mocks.authEpoch = 1;
   mocks.isSigningOut = false;
   mocks.organizationId = null;
@@ -84,17 +75,16 @@ beforeEach(() => {
   mocks.url = 'http://localhost:8817';
   mocks.fixture = undefined;
   mocks.param = undefined;
-  mocks.hosted = false;
 });
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
-function mount(Screen = NativeRemoteEntryScreen): ReactTestRenderer {
+function mount(): ReactTestRenderer {
   const created: ReactTestRenderer[] = [];
   act(() => {
-    created.push(TestRenderer.create(createElement(Screen)));
+    created.push(TestRenderer.create(createElement(NativeRemoteEntryScreen)));
   });
   const [renderer] = created;
   if (!renderer) {
@@ -102,37 +92,6 @@ function mount(Screen = NativeRemoteEntryScreen): ReactTestRenderer {
   }
   return renderer;
 }
-
-it('opens Changes for the selected personal session from managed Agents in a release build', () => {
-  vi.stubGlobal('__DEV__', false);
-  mocks.token = undefined;
-  mocks.url = undefined;
-  mocks.utsUserId = 'fixture-user';
-  const renderer = mount(ManagedPersonalAgents);
-  const open = mocks.demo.mock.lastCall?.[0].onViewChanges;
-  if (!open) {
-    throw new Error('The transcript does not expose Changes');
-  }
-  act(() => {
-    open('ses-fixture');
-  });
-  expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({
-    pathname: '/(app)/session-changes/[session-id]',
-    params: { 'session-id': 'ses-fixture' },
-  });
-  expect(mocks.client).toHaveBeenCalledWith(
-    expect.objectContaining({ baseUrl: 'https://session-sync.kiloapps.io' })
-  );
-  mocks.organizationId = 'other-org';
-  act(() => {
-    renderer.update(createElement(ManagedPersonalAgents));
-  });
-  expect(renderer.root.findAllByType(mocks.demo)).toHaveLength(0);
-  expect(mocks.unavailable).toHaveBeenCalled();
-  act(() => {
-    renderer.unmount();
-  });
-});
 
 const REFUSALS = {
   production: () => {
@@ -161,7 +120,7 @@ describe('native remote entry', () => {
     });
   });
 
-  it('waits for restored scope and forwards the selected organization without replacing credentials', () => {
+  it('waits for restored scope and refuses an organization session instead of replacing credentials', () => {
     mocks.isLoaded = false;
     const renderer = mount();
     expect(mocks.client).not.toHaveBeenCalled();
@@ -170,10 +129,10 @@ describe('native remote entry', () => {
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
     });
-    expect(mocks.demo).toHaveBeenLastCalledWith(
-      expect.objectContaining({ organizationID: 'org-owned' }),
-      undefined
-    );
+    // The hosted credential is personal: an organization grant is refused
+    // rather than exchanged for this session's personal token.
+    expect(mocks.demo).not.toHaveBeenCalled();
+    expect(mocks.redirect).toHaveBeenCalled();
     mocks.organizationId = null;
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
@@ -188,19 +147,7 @@ describe('native remote entry', () => {
     });
   });
 
-  it('preserves organization relay for the incumbent in a hosted-enabled app', () => {
-    mocks.hosted = true;
-    mocks.organizationId = 'org-owned';
-    mount();
-    expect(mocks.demo).toHaveBeenLastCalledWith(
-      expect.objectContaining({ organizationID: 'org-owned' }),
-      undefined
-    );
-    expect(mocks.redirect).not.toHaveBeenCalled();
-  });
-
-  it('accepts the hosted session without a legacy token and refuses an organization-bound relay', () => {
-    mocks.hosted = true;
+  it('accepts the UTS session without a bearer token and refuses an organization-bound relay', () => {
     mocks.token = undefined;
     mocks.utsUserId = 'owned-fixture';
     const renderer = mount();
@@ -209,7 +156,7 @@ describe('native remote entry', () => {
       expect.objectContaining({ organizationID: undefined }),
       undefined
     );
-    // The hosted grant is personal; the organization-bound exchange needs its own grant.
+    // The UTS grant is personal; the organization-bound exchange needs its own grant.
     mocks.organizationId = 'org-owned';
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));

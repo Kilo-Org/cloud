@@ -17,7 +17,10 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import { STS_SESSION_INGEST_ACCOUNT_ERASURE } from '@kilocode/sts-contracts';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+} from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import {
   cloudAgentSessionIdSchema,
@@ -48,10 +51,10 @@ import {
   parentOrganizationMembershipsTable,
   personalOrInheritedOrganizationCondition,
   zodJsonValidator,
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
@@ -61,7 +64,11 @@ import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  type SessionEventExecutionContext,
+} from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import {
@@ -114,6 +121,8 @@ const accountErasureReceiver = createInternalServiceReceiver({
   audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
   routes: [accountErasureRoute],
   resourcePath: '/internal/account-erasure',
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
 });
 const erasureTarget = z.strictObject({
   requestId: z.uuid(),
@@ -124,7 +133,6 @@ const erasureTarget = z.strictObject({
 export const api = new Hono<ApiContext>();
 
 type SessionEvent = Parameters<typeof notifyUserSessionEvent>[2];
-type SessionEventExecutionContext = NonNullable<Parameters<typeof notifyUserSessionEvent>[3]>;
 
 function getOptionalExecutionContext(
   c: Context<ApiContext>
@@ -329,16 +337,198 @@ function notifyDeletedSessionRows(
   }
 }
 
+// The delete rows are committed before cleanup starts. Before the caller is
+// told the delete succeeded, two guarantees stay on the response path: the
+// access cache must stop serving the session, and the ingest object must hold
+// its deleted marker so a same-ID registration cannot pass the creation
+// probes. Both are confirmed concurrently and bounded well inside the web
+// budget. Physical cleanup is handed to the request's waitUntil under a wider
+// bound, and `clear` writes the same marker again. Each call keeps its own
+// transient-error retry inside its bound.
+export const SESSION_DELETE_CONFIRM_BUDGET_MS = 4_000;
+export const SESSION_DELETE_CLEANUP_BUDGET_MS = 10_000;
+
+type SessionCleanupObject = 'access_cache' | 'ingest' | 'ingest_marker' | 'user_connection';
+type SessionCleanupFailureCode = 'deadline_exceeded' | 'do_error';
+type SessionCleanupFailure = { object: SessionCleanupObject; code: SessionCleanupFailureCode };
+
+const SESSION_DELETE_PENDING_CODE: Record<
+  'access_cache' | 'ingest_marker',
+  Record<SessionCleanupFailureCode, string>
+> = {
+  access_cache: { deadline_exceeded: 'eviction_budget_exceeded', do_error: 'eviction_failed' },
+  ingest_marker: { deadline_exceeded: 'marker_budget_exceeded', do_error: 'marker_failed' },
+};
+
+function sessionCleanupFailure(
+  object: SessionCleanupObject,
+  error: unknown
+): SessionCleanupFailure {
+  return {
+    object,
+    code: isDurableObjectRetryDeadline(error) ? 'deadline_exceeded' : 'do_error',
+  };
+}
+
+function collectSessionCleanupFailures(
+  tasks: ReadonlyArray<readonly [SessionCleanupObject, Promise<unknown>]>,
+  results: readonly PromiseSettledResult<unknown>[]
+): SessionCleanupFailure[] {
+  return results.flatMap((result, index) => {
+    const task = tasks[index];
+    return result.status === 'rejected' && task
+      ? [sessionCleanupFailure(task[0], result.reason)]
+      : [];
+  });
+}
+
+function reportSessionCleanupFailures(
+  sessionCount: number,
+  failures: readonly SessionCleanupFailure[]
+): void {
+  if (failures.length === 0) return;
+  const grouped = new Map<string, SessionCleanupFailure & { count: number }>();
+  for (const failure of failures) {
+    const key = `${failure.object}:${failure.code}`;
+    const entry = grouped.get(key);
+    if (entry) entry.count += 1;
+    else grouped.set(key, { ...failure, count: 1 });
+  }
+  console.error(
+    JSON.stringify({
+      type: 'session_delete_cleanup_failed',
+      sessionCount,
+      failedCount: failures.length,
+      failures: [...grouped.values()],
+    })
+  );
+}
+
+function reportSessionCleanupPending(
+  sessionCount: number,
+  failures: readonly SessionCleanupFailure[]
+): void {
+  const codes = new Set(
+    failures.flatMap(failure =>
+      failure.object === 'access_cache' || failure.object === 'ingest_marker'
+        ? [SESSION_DELETE_PENDING_CODE[failure.object][failure.code]]
+        : []
+    )
+  );
+  for (const code of codes) {
+    console.warn(JSON.stringify({ type: 'session_delete_cleanup_pending', code, sessionCount }));
+  }
+}
+
+/**
+ * Confirms the deleted marker in every session's ingest object and evicts the
+ * access-cache entry for every deleted session before the delete answers.
+ * A failed eviction is retried by the waitUntil handoff; `clear` writes the
+ * marker again for every session.
+ */
+async function confirmDeletedSessionState(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[]
+): Promise<{ confirmed: boolean; evictionIncomplete: boolean }> {
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_CONFIRM_BUDGET_MS };
+  const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
+  for (const sessionId of orderedSessionIds) {
+    // Both calls mutate, so native retries never redeliver them: the scope only
+    // refuses to start after the deadline and abandons a late answer.
+    tasks.push([
+      'access_cache',
+      withCallScope(scope, () => getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)),
+    ]);
+    tasks.push([
+      'ingest_marker',
+      withCallScope(scope, () =>
+        getSessionIngestDO(c.env, { kiloUserId, sessionId }).markDeleted(kiloUserId, sessionId)
+      ),
+    ]);
+  }
+  const results = await Promise.allSettled(tasks.map(([, run]) => run));
+  const failures = collectSessionCleanupFailures(tasks, results);
+  reportSessionCleanupFailures(orderedSessionIds.length, failures);
+  reportSessionCleanupPending(orderedSessionIds.length, failures);
+  return {
+    confirmed: failures.length === 0,
+    evictionIncomplete: failures.some(failure => failure.object === 'access_cache'),
+  };
+}
+
+/**
+ * Clears ingest content and live-connection state for every deleted session,
+ * plus any access-cache eviction that missed its response-path budget.
+ *
+ * `allSettled` keeps the handed-off promise alive until every clear settles or
+ * its deadline aborts it: one early failure must not end the handoff while the
+ * other clears still run.
+ */
 async function finishSessionTreeDeletion(
   c: Context<ApiContext>,
   kiloUserId: string,
   orderedSessionIds: string[],
-  deletedRows: SessionDeletedRow[]
+  deletedRows: SessionDeletedRow[],
+  evictionIncomplete: boolean
 ) {
   notifyDeletedSessionRows(c, kiloUserId, orderedSessionIds, deletedRows);
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_CLEANUP_BUDGET_MS };
+  const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
   for (const sessionId of orderedSessionIds) {
-    await clearSessionLocalState(c.env, kiloUserId, sessionId);
+    if (evictionIncomplete) {
+      tasks.push([
+        'access_cache',
+        withCallScope(scope, () =>
+          getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)
+        ),
+      ]);
+    }
+    tasks.push([
+      'ingest',
+      withCallScope(scope, () =>
+        getSessionIngestDO(c.env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId })
+      ),
+    ]);
+    tasks.push([
+      'user_connection',
+      withCallScope(scope, () =>
+        getUserConnectionDO(c.env, { kiloUserId }).clearSession(sessionId)
+      ),
+    ]);
   }
+  const results = await Promise.allSettled(tasks.map(([, run]) => run));
+  reportSessionCleanupFailures(
+    orderedSessionIds.length,
+    collectSessionCleanupFailures(tasks, results)
+  );
+}
+
+/**
+ * Runs the remaining cleanup outside the delete response when the runtime
+ * offers an execution context. A caller without one still gets a complete
+ * cleanup.
+ */
+async function handOffSessionTreeDeletion(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[],
+  deletedRows: SessionDeletedRow[],
+  evictionIncomplete: boolean
+): Promise<void> {
+  const cleanup = finishSessionTreeDeletion(
+    c,
+    kiloUserId,
+    orderedSessionIds,
+    deletedRows,
+    evictionIncomplete
+  );
+  const executionContext = getOptionalExecutionContext(c);
+  if (executionContext) {
+    executionContext.waitUntil(cleanup);
+    return;
+  }
+  await cleanup;
 }
 
 async function deleteOwnedLeafSession(
@@ -524,24 +714,15 @@ async function deleteOwnedLeafSession(
 
 accountErasureApi.get(accountErasureReceiver.metadataPath, c => {
   if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
-  return (
-    accountErasureReceiver.protectedResourceMetadata({
-      ...c.env,
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-    }) ?? c.notFound()
-  );
+  return accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
 });
 accountErasureApi.post(
   '/internal/account-erasure/delete-leaf',
   async (c, next) => {
     if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
-    const refusal = await accountErasureReceiver.admit(
-      c.req.raw,
-      { ...c.env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
-      accountErasureRoute,
-      async () => c.notFound(),
-      { waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise) }
-    );
+    const refusal = await accountErasureReceiver.admitSts(c.req.raw, c.env, accountErasureRoute, {
+      waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise),
+    });
     if (refusal) return refusal;
     return next();
   },
@@ -591,13 +772,18 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
 
   // Old clear and worktree deletion tombstones can exist without a SQL
   // retirement. Refuse them before inserting a placeholder.
-  const probeTombstone = () =>
-    withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: body.sessionId }),
-      async stub => stub.isDeleted(),
-      'SessionIngestDO.isDeleted',
-      { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 2_000 } }
+  // Each probe gets its own 2-second budget: the second probe runs after the
+  // insert and must not inherit a deadline spent inside the Postgres transaction.
+  const probeTombstone = () => {
+    const deadlineAt = Date.now() + 2_000;
+    return withCallScope({ deadlineAt }, () =>
+      getSessionIngestDO(
+        c.env,
+        { kiloUserId, sessionId: body.sessionId },
+        { retry: stubRetryForDeadline(deadlineAt) }
+      ).isDeleted()
     );
+  };
 
   const result = await db
     .transaction(async tx => {
@@ -700,16 +886,11 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
 
   if (createdRow) {
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(c.env, { kiloUserId }),
-        sessionCache =>
-          sessionCache.putValidated({
-            sessionId: body.sessionId,
-            organizationId: runtime?.organizationId ?? null,
-            cloudAgentSessionScopeId: null,
-          }),
-        'SessionAccessCacheDO.putValidated'
-      );
+      await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated({
+        sessionId: body.sessionId,
+        organizationId: runtime?.organizationId ?? null,
+        cloudAgentSessionScopeId: null,
+      });
     } catch (error) {
       console.error('Failed to warm session access cache after create', {
         kiloUserId,
@@ -917,8 +1098,17 @@ api.delete('/session/:sessionId', async c => {
     );
   }
   enterStage('durable_object_cleanup');
-  await finishSessionTreeDeletion(c, kiloUserId, deleted.orderedSessionIds, deleted.deletedRows);
-  return c.json({ success: true }, 200);
+  const confirmation = await confirmDeletedSessionState(c, kiloUserId, deleted.orderedSessionIds);
+  await handOffSessionTreeDeletion(
+    c,
+    kiloUserId,
+    deleted.orderedSessionIds,
+    deleted.deletedRows,
+    confirmation.evictionIncomplete
+  );
+  return confirmation.confirmed
+    ? c.json({ success: true }, 200)
+    : c.json({ success: true, cleanupPending: true }, 200);
 });
 
 api.post('/session/:sessionId/ingest', async c => {
@@ -1044,11 +1234,15 @@ api.get('/session/:sessionId/diff', async c => {
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const rawDiff = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-    () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-    stub => (managedDiff ? stub.readPersonalSessionDiff() : stub.readSessionDiff()),
-    'SessionIngestDO.readSessionDiff'
-  );
+  const rawDiff: unknown = managedDiff
+    ? await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).readPersonalSessionDiff()
+    : await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).readSessionDiff();
   if (
     managedDiff &&
     (rawDiff === null || !(await isPersonalDiffSession(c.env, kiloUserId, parsed.data)))
@@ -1071,10 +1265,9 @@ api.get('/session/:sessionId/diff', async c => {
  * Deadline for the best-effort session-metadata read on the initial page.
  *
  * The read runs alongside the history read and the page is complete without
- * its result, so it may never extend the page. It is a `withDORetry` scope
- * rather than `withinBudget` because a retry scope also stops the remaining
- * attempts and aborts the in-flight one; abandoning only our wait would leave
- * the retry loop running for seconds after the page has already answered.
+ * its result, so it may never extend the page. It is a `withCallScope` bound
+ * rather than `withinBudget` because the bound also caps the stub's native
+ * retry window and abandons an answer the page can no longer use.
  * Comfortably above this read's normal cost and above the history read's own
  * p95, and far below the budget the control plane allows the page.
  */
@@ -1262,20 +1455,17 @@ api.get('/session/:sessionId/messages', async c => {
   // means a stalled RPC cannot hold the page open, and the rejection is
   // absorbed here so a failed metadata read can never fail the page — or
   // surface as an unhandled rejection when the history read throws first.
+  const sessionInfoDeadlineAt = Date.now() + SESSION_METADATA_READ_DEADLINE_MS;
   const sessionInfoPromise =
     inputParse.data.before === undefined
-      ? withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-          () =>
-            getSessionIngestDO(c.env, {
-              kiloUserId,
-              sessionId: inputParse.data.kiloSessionId,
-            }),
-          stub => stub.readKiloSdkSessionSnapshot(),
-          'SessionIngestDO.readKiloSdkSessionSnapshot',
-          {
-            ...DEFAULT_DO_RETRY_CONFIG,
-            scope: { deadlineAt: Date.now() + SESSION_METADATA_READ_DEADLINE_MS },
-          }
+      ? withCallScope(
+          { deadlineAt: sessionInfoDeadlineAt },
+          async () =>
+            await getSessionIngestDO(
+              c.env,
+              { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+              { retry: stubRetryForDeadline(sessionInfoDeadlineAt) }
+            ).readKiloSdkSessionSnapshot()
         ).catch((error: unknown) => {
           console.warn(
             `Failed to fetch session snapshot for session ${inputParse.data.kiloSessionId}:`,
@@ -1292,22 +1482,17 @@ api.get('/session/:sessionId/messages', async c => {
 
   const readOnce = async (): Promise<SessionHistoryRead | 'transient'> => {
     try {
-      const rawHistory = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-        () =>
-          getSessionIngestDO(c.env, {
-            kiloUserId,
-            sessionId: inputParse.data.kiloSessionId,
-          }),
-        stub =>
-          stub.readKiloSdkMessages({
+      const rawHistory: unknown = await withCallScope(
+        { deadlineAt: readDeadlineAt },
+        async () =>
+          await getSessionIngestDO(
+            c.env,
+            { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+            { retry: stubRetryForDeadline(readDeadlineAt) }
+          ).readKiloSdkMessages({
             limit: inputParse.data.limit,
             before: inputParse.data.before,
-          }),
-        'SessionIngestDO.readKiloSdkMessages',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          scope: { deadlineAt: readDeadlineAt },
-        }
+          })
       );
       return classifyHistoryRead(rawHistory);
     } catch (error) {
@@ -1369,7 +1554,7 @@ api.get('/session/:sessionId/messages', async c => {
   // Best-effort: a snapshot read failure must not fail the message page; the
   // live session events still carry goal updates.
   let sessionMetadata: Record<string, unknown> | null = null;
-  const rawSessionInfo = await sessionInfoPromise;
+  const rawSessionInfo: unknown = await sessionInfoPromise;
   if (typeof rawSessionInfo === 'object' && rawSessionInfo !== null) {
     const info =
       'kind' in rawSessionInfo && rawSessionInfo.kind === 'value' && 'info' in rawSessionInfo
@@ -1421,23 +1606,25 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
 
   const publicId = crypto.randomUUID();
-  const removeSnapshot = () =>
-    withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(publicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(() => undefined);
+  const removeSnapshot = async () => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        publicId
+      );
+    } catch {
+      // Best-effort cleanup of the uncommitted snapshot.
+    }
+  };
 
   // Freeze the public info and mint the capability before mutating the row so
   // a snapshot or signing failure leaves the previous generation untouched.
   let sharedAt = Date.now();
   try {
     if (!shareOptions.data.include_new_messages) {
-      sharedAt = await withDORetry(
-        () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-        stub => stub.captureShareInfo(publicId, shareOptions.data.duration),
-        'SessionIngestDO.captureShareInfo'
-      );
+      sharedAt = await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).captureShareInfo(publicId, shareOptions.data.duration);
     }
   } catch (error) {
     await removeSnapshot();
@@ -1534,11 +1721,13 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
   const previousPublicId = sharedSession.publicId;
   if (previousPublicId) {
-    await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(previousPublicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(() => undefined);
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch {
+      // Best-effort cleanup of the retired share snapshot.
+    }
   }
 
   /* The capability it just wrote, not only the token: the app compares it with
@@ -1597,16 +1786,16 @@ api.post('/session/:sessionId/unshare', async c => {
   }
   const previousPublicId = previous.publicId;
   if (previousPublicId) {
-    await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(previousPublicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(error => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch (error) {
       console.warn('Failed to clear share snapshot after unshare', {
         sessionId: parsed.data,
         error: error instanceof Error ? error.message : String(error),
       });
-    });
+    }
   }
 
   return c.json({ success: true }, 200);
@@ -1642,10 +1831,7 @@ api.post(
     const declaredOrganizationId = bodyParse.data.organization_id;
     // A cutover or scoped rename must name the tenant it committed under; an older sender that
     // omits it is refused before any admission, never defaulted to the current row.
-    if (
-      (c.get('userBearer') === 'uts' || renameArm(c.env) !== 'off') &&
-      declaredOrganizationId === undefined
-    ) {
+    if (c.get('userBearer') === 'uts' && declaredOrganizationId === undefined) {
       return c.json({ success: false, error: 'tenant_required' }, 400);
     }
 
@@ -1670,7 +1856,7 @@ api.post(
     }
 
     const stub = getUserConnectionDO(c.env, { kiloUserId });
-    if (renameArm(c.env) !== 'off') {
+    if (renameArm(c.env) === 'ready') {
       // The tenant used for admission comes from the primary SQL row; authorization is then
       // resolved for exactly that tenant, and the Durable Object holds the same decision under
       // its lock through the pending write and the send. A cached organization answer can never
@@ -1691,7 +1877,12 @@ api.post(
       if (tenant === undefined) {
         return c.json({ success: false, error: 'session_not_found' }, 404);
       }
-      if (declaredOrganizationId !== tenant.organizationId) {
+      // Only a sender that names its tenant is held to it; a legacy title-only payload keeps
+      // working, and the row's tenant is the one admission and delivery use.
+      if (
+        declaredOrganizationId !== undefined &&
+        declaredOrganizationId !== tenant.organizationId
+      ) {
         return c.json({ success: false, error: 'tenant_changed' }, 409);
       }
       const accessible = await resolveAccessibleKiloSession(c.env, {
@@ -1736,8 +1927,21 @@ api.post(
     if (!accessibleSession) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
-    return c.json({ delivered }, 200);
+    // A newly admitted legacy rename records the tenant it was verified under, so an offline CLI
+    // catch-up can replay it under that tenant. The DO re-checks the committed title and owner
+    // under its lock; an old unmarked record stays deferred.
+    const result =
+      accessibleSession.organizationId === null
+        ? await stub.notifyPersonalSessionRenamed(kiloUserId, parsed.data, bodyParse.data.title)
+        : await stub.notifyOrganizationSessionRenamed(
+            kiloUserId,
+            accessibleSession.organizationId,
+            parsed.data,
+            bodyParse.data.title
+          );
+    return result === null
+      ? c.json({ success: false, error: 'session_not_found' }, 404)
+      : c.json(result, 200);
   }
 );
 
@@ -1952,6 +2156,8 @@ api.get('/user/cli', async c => {
   const connectionId = c.req.query('connectionId');
   if (connectionId !== undefined) url.searchParams.set('connectionId', connectionId);
   url.searchParams.set('kiloUserId', kiloUserId);
+  const deviceSessionId = c.get('device_session_id');
+  if (deviceSessionId) url.searchParams.set('deviceSessionId', deviceSessionId);
   const headers = new Headers({ Upgrade: 'websocket' });
   const grant = c.get('cliRelayGrant');
   if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
@@ -1972,6 +2178,8 @@ api.get('/user/web', async c => {
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
+  const deviceSessionId = c.get('device_session_id');
+  if (deviceSessionId) wsUrl.searchParams.set('deviceSessionId', deviceSessionId);
   // Set only from the consumed ticket; the DO request carries no client query.
   if (c.get('webSubscriptionOnly') === true) wsUrl.searchParams.set('subscriptionOnly', 'true');
   // The grant a UTS-minted ticket names, already re-checked against the live feed at
@@ -2022,63 +2230,54 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
   );
   const mintId = crypto.randomUUID();
   type MintAttemptTiming = { attempt: number; dispatchedAtMs: number; settledAtMs: number | null };
-  const attempts: MintAttemptTiming[] = [];
+  // The mint writes, so it runs exactly once: one attempt, recorded for the log.
+  const attempt: MintAttemptTiming = { attempt: 1, dispatchedAtMs: 0, settledAtMs: null };
   const timing = (observedAtMs = Date.now()) => ({
     mintId,
-    attempts: attempts.map(attempt => ({ ...attempt })),
+    attempts: [attempt],
     observedAtMs,
   });
   const startedAtMs = Date.now();
 
   try {
-    await withDORetry(
-      getStub,
-      async stub => {
-        const attempt: MintAttemptTiming = {
-          attempt: attempts.length + 1,
-          dispatchedAtMs: Date.now(),
-          settledAtMs: null,
-        };
-        attempts.push(attempt);
-        try {
-          await stub.mint(
-            {
-              tenant: 'account',
-              userId: kiloUserId,
-              expiresAt,
-              secret,
-              ...(utsSession
-                ? {
-                    session: {
-                      sub: kiloUserId,
-                      sid: utsSession.sid,
-                      issuedAt: utsSession.issuedAt,
-                      expiresAt: utsSession.expiresAt,
-                    },
-                  }
-                : {}),
-            },
-            { mintId, attempt: attempt.attempt }
-          );
-        } finally {
-          attempt.settledAtMs = Date.now();
-        }
-      },
-      'ConnectionTicketDO.mint',
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS },
+    // `mint` writes a one-use ticket, so no native retry can redeliver it: one
+    // attempt inside the budget. The attempt record says when it was dispatched
+    // and settled.
+    await withCallScope({ deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS }, async () => {
+      attempt.dispatchedAtMs = Date.now();
+      try {
+        await getStub().mint(
+          {
+            tenant: 'account',
+            userId: kiloUserId,
+            ...(c.get('device_session_id') ? { deviceSessionId: c.get('device_session_id') } : {}),
+            expiresAt,
+            secret,
+            ...(utsSession
+              ? {
+                  session: {
+                    sub: kiloUserId,
+                    sid: utsSession.sid,
+                    issuedAt: utsSession.issuedAt,
+                    expiresAt: utsSession.expiresAt,
+                  },
+                }
+              : {}),
+          },
+          { mintId, attempt: attempt.attempt }
+        );
+      } finally {
+        attempt.settledAtMs = Date.now();
       }
-    );
+    });
   } catch (error) {
     const deadlineExceeded = isDurableObjectRetryDeadline(error);
     const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
-    // The mint may not have run, so a retry can still succeed. It may also have
-    // committed: the retry scope re-checks its deadline after the operation
-    // resolves, so an attempt that committed can still be reported here as a
-    // timeout. That is safe because `createConnectionTicket` picks one object id
-    // and one secret before the retry, so every attempt re-mints the same
-    // ticket slot, and this response never returns that secret: an orphaned
+    // The mint may not have run, so a later request can still succeed. It may
+    // also have committed: a call whose deadline passed is reported here as a
+    // timeout even when it settled. That is safe because `createConnectionTicket`
+    // picks one object id and one secret per request, the mint writes that one
+    // ticket slot, and this response never returns its secret: an orphaned
     // ticket is unreachable and expires with its own TTL.
     console.warn({
       event: retryable ? 'web_ticket_mint_unavailable' : 'web_ticket_mint_rejected',

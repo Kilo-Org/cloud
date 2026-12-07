@@ -9,3 +9,6 @@ export const MCP_DELEGATED_READ_PATHS = {
 export function isMcpDelegatedReadPath(path: string): boolean {
   return Object.hasOwn(MCP_DELEGATED_READ_PATHS, path);
 }
+
+export const MCP_ORG_PENDING_INTERACTIONS_PATH =
+  'organizations.cloudAgentNext.getPendingInteractions';

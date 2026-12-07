@@ -37,10 +37,12 @@ export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedR
 // Repository checks tie this prop to the deployed name; it is not a platform attestation.
 const CallerPropsSchema = z.strictObject({ caller: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/) });
 const PRODUCTION_READERS: Record<string, true> = {
+  'auto-routing': true,
   'cloud-agent-next': true,
   'event-service': true,
   'git-token-service': true,
   'kilo-chat': true,
+  'latency-ingest': true,
   'kilo-mcp': true,
   notifications: true,
   'session-ingest': true,

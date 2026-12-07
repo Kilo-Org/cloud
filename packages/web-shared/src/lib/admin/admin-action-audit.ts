@@ -24,6 +24,7 @@ import {
   targetIdFromInput,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -378,15 +379,16 @@ export function organizationActionTarget(organizationId: string): AdminActionTar
  * Like {@link recordAdminAction}, the audit never fails the write: if the
  * membership lookup fails, the write is recorded with `heldRoles: null`.
  * Reads stay as `kilo_admin_elevation` log lines; use this only for writes.
+ *
+ * When no bypass is used, this writes nothing and also leaves an enclosing
+ * {@link runOrganizationMutationAudit} scope to record the staff admission
+ * that produced the call.
  */
 export async function runElevatedOrganizationWrite<TResult>(
   ctx: AdminActionContext & { user: { is_admin: boolean } },
   write: ElevatedOrganizationWrite<TResult>,
   run: () => Promise<TResult>
 ): Promise<TResult> {
-  // Counts as the audit of an enclosing scope even when nothing is written: an
-  // admin acting within a role they hold is an ordinary member.
-  noteAdminAuditRecordCall();
   // Its own scope, so metadata `run` adds never reaches an enclosing scope.
   const state: AdminAuditScopeState = {
     actions: [write.action],
@@ -398,8 +400,17 @@ export async function runElevatedOrganizationWrite<TResult>(
     inputParsingStarted: false,
     outcome: null,
   };
+  // Decided before `run` starts, so a write that changes the admin's own
+  // membership (e.g. self-removal) is judged by the roles it started with.
   const heldRoles = await bypassedOrganizationHeldRoles(ctx, write);
-  if (heldRoles === undefined) return adminAuditScope.run(state, run);
+  // No bypass: an admin acting within a role they hold, or an ordinary user,
+  // writes nothing here unless `lateHeldRoles` reports that a locked in-run
+  // authorization check later elevated via staff authority.
+  if (heldRoles === undefined && !write.lateHeldRoles) return adminAuditScope.run(state, run);
+
+  // This write is the audit of the enclosing scope, so an outer wrapper must
+  // not also record the same staff admission.
+  if (heldRoles !== undefined) noteAdminAuditRecordCall();
 
   let outcome: AdminAuditOutcome | undefined;
   try {
@@ -416,14 +427,21 @@ export async function runElevatedOrganizationWrite<TResult>(
     outcome = { outcome: 'failure', errorCode: adminAuditErrorCode(error) };
     throw error;
   } finally {
-    if (outcome) {
+    const lateRoles = heldRoles === undefined ? write.lateHeldRoles?.() : undefined;
+    const effectiveHeldRoles = heldRoles !== undefined ? heldRoles : lateRoles;
+    if (effectiveHeldRoles !== undefined && outcome) {
+      if (heldRoles === undefined) noteAdminAuditRecordCall();
       await writeAdminActions(ctx, [
         {
           ...outcome,
           action: write.action,
           target: organizationActionTarget(write.organizationId),
           message: write.message,
-          metadata: { ...write.metadata, ...state.metadata, heldRoles },
+          metadata: {
+            ...write.metadata,
+            ...state.metadata,
+            heldRoles: effectiveHeldRoles,
+          },
         },
       ]);
     }
@@ -438,7 +456,88 @@ export type ElevatedOrganizationWrite<TResult> = {
   message: string;
   metadata?: Record<string, unknown>;
   outcomeOf?: (result: TResult) => AdminAuditOutcome;
+  /**
+   * Optional callback evaluated in `finally` when the pre-write role check did
+   * not observe a bypass (for example, when a locked in-transaction recheck
+   * later admits staff after a concurrent demotion). Returns the roles held at
+   * that admission (`null` if unavailable), or `undefined` when no late bypass
+   * occurred.
+   */
+  lateHeldRoles?: () => readonly OrganizationRole[] | null | undefined;
 };
+
+export type OrganizationMutationAudit = {
+  organizationId: string;
+  /** The tRPC procedure path, named in the recorded message. */
+  path: string;
+  /** The non-member access the staff branch admitted. */
+  access: Exclude<OrganizationAccess, { kind: 'member' }>;
+};
+
+export type OrganizationMutationResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: { readonly code: string } };
+
+/**
+ * Runs one organization mutation a Kilo admin or support grant made without an
+ * organization role, and records `organization.elevated_write` when the
+ * handler did not record its own write (see {@link runElevatedOrganizationWrite}).
+ *
+ * The caller must check `organizationAccess.kind !== 'member'` first: a real
+ * member never enters this scope, so the ordinary path costs nothing. An inner
+ * elevated write that records its own row marks itself with
+ * {@link noteAdminAuditRecordCall}, so that write is the only row and no
+ * duplicate is stored. An inner write that records nothing, because the admin
+ * holds a qualifying role or the caller is a support grant, leaves the row to
+ * this scope, which still owns the staff admission.
+ *
+ * Both a `{ ok: false }` result from tRPC's `next()` and a thrown error are a
+ * failure with a stable code, as in the admin guard.
+ */
+export async function runOrganizationMutationAudit<TResult extends OrganizationMutationResult>(
+  ctx: AdminActionContext,
+  audit: OrganizationMutationAudit,
+  run: () => Promise<TResult>
+): Promise<TResult> {
+  const state: AdminAuditScopeState = {
+    actions: ['organization.elevated_write'],
+    target: { kind: 'unset' },
+    metadata: {},
+    recordCalls: 0,
+    actor: null,
+    failureAction: null,
+    inputParsingStarted: false,
+    outcome: null,
+  };
+
+  let outcome: AdminAuditOutcome | undefined;
+  try {
+    const result = await adminAuditScope.run(state, run);
+    outcome =
+      state.outcome ??
+      (result.ok ? { outcome: 'success' } : { outcome: 'failure', errorCode: result.error.code });
+    return result;
+  } catch (error) {
+    outcome = { outcome: 'failure', errorCode: adminAuditErrorCode(error) };
+    throw error;
+  } finally {
+    if (state.recordCalls === 0 && outcome) {
+      await writeAdminActions(ctx, [
+        {
+          ...outcome,
+          action: 'organization.elevated_write',
+          target: organizationActionTarget(audit.organizationId),
+          message: `${audit.path} (staff-elevated organization write)`,
+          metadata: {
+            path: audit.path,
+            accessKind: audit.access.kind,
+            ...(audit.access.kind === 'support' ? { grantId: audit.access.grantId } : {}),
+          },
+        },
+      ]);
+    }
+  }
+}
 
 /**
  * The roles an admin about to bypass an organization guard holds there: null

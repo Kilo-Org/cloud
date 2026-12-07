@@ -39,8 +39,12 @@ const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
 const APPLE_AUDIENCE = 'https://appleid.apple.com';
-/** GitHub's REST API refuses a request without a user agent. */
-const GITHUB_USER_AGENT = 'kilo-uts';
+/**
+ * Every outbound call names UTS: a Workers `fetch` sends no `User-Agent`, and GitHub's REST API and
+ * Anaconda's Cloudflare edge refuse a request without one (Anaconda answers 403 "Attention
+ * Required" before its token endpoint sees the request).
+ */
+const USER_AGENT = 'kilo-uts';
 
 export type FlowValues = { state: string; challenge: string; nonce: string };
 
@@ -86,31 +90,106 @@ export function workosAuthorizationUrl(
 }
 
 /**
- * Why the provider side failed. `retryable`: the provider did not answer, or answered 5xx, so the
- * same sign-in can succeed later. `refused`: the provider refused the code or sent an identity that
- * failed its checks; the user starts again.
+ * Why the provider side failed. `retryable`: the provider did not answer, answered 5xx, or asked
+ * the caller to slow down (429, or a 403 whose rate-limit budget is spent), so the same sign-in
+ * can succeed later (a 503 page with its retry delay). `denied`: the provider answered the
+ * exchange with a 4xx, or with an OAuth error code, so the code expired or was reused, or the
+ * provider refused the user's authorization; the user starts again (a 400 page). `refused`: the
+ * provider's answer failed its checks, or our client authentication is wrong (an identity that
+ * does not verify, a body that does not parse, a redirect, a 401), so the upstream is broken
+ * rather than the sign-in (a 502 page).
  */
-export type ProviderFailure = { kind: 'retryable' | 'refused'; reason: string };
+export type ProviderFailure = {
+  kind: 'retryable' | 'denied' | 'refused';
+  reason: string;
+  /** Seconds a retryable answer asked for; absent lets the page use its own default of two. */
+  retryAfterSeconds?: number;
+};
 
 export type IdentityResult =
   | { status: 'ok'; identity: ProviderIdentity }
   | { status: 'failed'; failure: ProviderFailure };
 
-class ProviderError extends Error {
+export class ProviderError extends Error {
   override name = 'ProviderError';
   readonly failure: ProviderFailure;
-  constructor(kind: ProviderFailure['kind'], reason: string) {
+  constructor(kind: ProviderFailure['kind'], reason: string, retryAfterSeconds?: number) {
     super(reason);
-    this.failure = { kind, reason };
+    this.failure = {
+      kind,
+      reason,
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    };
   }
 }
 
-/** One outbound call; a network failure, a timeout or a 5xx is retryable. */
-async function call(url: string, init: RequestInit, step: string): Promise<unknown> {
+/**
+ * The provider's OAuth error code (RFC 6749 section 5.2), or Anaconda's `{ error: { code } }`.
+ * Only a short token-shaped code leaves, never the description: a body can echo request values.
+ */
+const OAuthErrorSchema = z.looseObject({
+  error: z.union([z.string(), z.looseObject({ code: z.string() })]),
+});
+const OAUTH_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function oauthErrorCode(body: unknown): string | null {
+  const parsed = OAuthErrorSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { error } = parsed.data;
+  const code = typeof error === 'string' ? error : error.code;
+  return OAUTH_ERROR_CODE.test(code) ? code : null;
+}
+
+/** The provider's bounded `message` text, or null; it classifies an answer, never a log line. */
+function providerMessage(body: unknown): string | null {
+  const parsed = z.looseObject({ message: z.string() }).safeParse(body);
+  return parsed.success ? parsed.data.message.slice(0, 512) : null;
+}
+
+type CallInit = { method?: 'POST'; headers: Record<string, string>; body?: string };
+
+/** The longest delay a sign-in page asks a browser to wait. */
+const MAX_RETRY_AFTER_SECONDS = 300;
+
+/** GitHub names no delay for its secondary throttling and asks for a minute's wait. */
+const SECONDARY_RATE_LIMIT_RETRY_SECONDS = 60;
+const SECONDARY_RATE_LIMIT = /secondary rate limit/i;
+
+/** Seconds a `Retry-After` header names: a plain number, or an HTTP date (RFC 9110). */
+function retryAfterHeaderSeconds(header: string): number | undefined {
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const date = Date.parse(header);
+  return Number.isFinite(date) ? (date - Date.now()) / 1000 : undefined;
+}
+
+/** Seconds until GitHub's `x-ratelimit-reset`, when the answer names one. */
+function resetDelay(response: Response): number | undefined {
+  const header = response.headers.get('x-ratelimit-reset');
+  const reset = header === null ? Number.NaN : Number(header);
+  return Number.isFinite(reset) ? reset - Date.now() / 1000 : undefined;
+}
+
+/** One delay clamped to the 1..300 seconds a sign-in page may ask for. */
+function clampedDelay(seconds: number | undefined): number | undefined {
+  if (seconds === undefined || !Number.isFinite(seconds)) return undefined;
+  return Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS);
+}
+
+/**
+ * One outbound call; a network failure, a timeout, a 5xx, a 429 or a throttling 403 is retryable,
+ * carrying the answer's own delay. The failure reason is `<step>_<status>`, followed by `_<code>`
+ * when the body carries an OAuth error code. A redirect (never followed), a 401 and a
+ * client-authentication error are refusals: our configuration or a broken upstream, never the
+ * user's sign-in. Any other OAuth error code (even with status 200, as GitHub answers a refused
+ * code) and any other 4xx are denials: the provider refused the sign-in.
+ */
+async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, {
       ...init,
+      headers: { ...init.headers, 'User-Agent': USER_AGENT },
       redirect: 'manual',
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     });
@@ -118,8 +197,38 @@ async function call(url: string, init: RequestInit, step: string): Promise<unkno
     throw new ProviderError('retryable', `${step}_unreachable`);
   }
   const body: unknown = await response.json().catch(() => null);
-  if (response.status >= 500) throw new ProviderError('retryable', `${step}_${response.status}`);
-  if (!response.ok) throw new ProviderError('refused', `${step}_${response.status}`);
+  const code = oauthErrorCode(body);
+  const reason =
+    code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
+  // A redirect is never followed: the upstream breaks its contract whatever the body says.
+  if (response.status >= 300 && response.status < 400) throw new ProviderError('refused', reason);
+  const retryHeader = response.headers.get('Retry-After');
+  const headerDelay = retryHeader === null ? undefined : retryAfterHeaderSeconds(retryHeader);
+  // A 403 is a rate limit only when the budget is spent or the answer names a Retry-After:
+  // GitHub sends x-ratelimit-reset on every ordinary answer, so it classifies nothing by itself.
+  // Its secondary throttling names no header at all and says so in the body's message.
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const throttled = remaining === '0' || headerDelay !== undefined;
+  const secondary =
+    response.status === 403 && !throttled && SECONDARY_RATE_LIMIT.test(providerMessage(body) ?? '');
+  if (response.status >= 500)
+    throw new ProviderError('retryable', reason, clampedDelay(headerDelay));
+  if (response.status === 429 || (response.status === 403 && (throttled || secondary))) {
+    const delay = secondary
+      ? SECONDARY_RATE_LIMIT_RETRY_SECONDS
+      : clampedDelay(headerDelay ?? resetDelay(response));
+    throw new ProviderError('retryable', reason, delay);
+  }
+  if (
+    response.status === 401 ||
+    code === 'invalid_client' ||
+    code === 'unauthorized_client' ||
+    code === 'incorrect_client_credentials' ||
+    code === 'redirect_uri_mismatch'
+  )
+    throw new ProviderError('refused', reason);
+  if (code !== null || response.status >= 400) throw new ProviderError('denied', reason);
+  if (!response.ok) throw new ProviderError('refused', reason);
   return body;
 }
 
@@ -242,7 +351,7 @@ function keySet(jwksUri: string): JWTVerifyGetKey {
   return keys;
 }
 
-const IdTokenClaimsSchema = z.looseObject({
+export const IdTokenClaimsSchema = z.looseObject({
   sub: z.string().min(1).max(512),
   iss: z.string(),
   nonce: z.string().optional(),
@@ -251,15 +360,23 @@ const IdTokenClaimsSchema = z.looseObject({
   hd: z.string().min(1).optional(),
 });
 
-async function verifyIdToken(
+/**
+ * The display facts a provider shows, read apart from the identity claims: an over-long value
+ * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
+ * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
+ */
+const ProfileNameSchema = z.string().min(1).max(256);
+const ProfilePictureSchema = z.string().min(1).max(2048);
+
+export async function verifyIdToken(
   spec: OidcSpec,
-  clientId: string,
+  audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
   try {
     const { payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
       issuer: [...spec.endpoints.issuers],
-      audience: clientId,
+      audience: typeof audience === 'string' ? audience : [...audience],
       algorithms: [...spec.idTokenAlgorithms],
       requiredClaims:
         spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
@@ -316,6 +433,14 @@ async function oidcIdentity(
     claims.nonce === undefined ? spec.idTokenNonce === 'if_present' : claims.nonce === nonce;
   if (!nonceHolds) throw new ProviderError('refused', 'id_token_nonce');
   const email = normalizeEmail(claims.email);
+  // Google's hosted domain, only where Google proved the address: the claim is Google's alone.
+  const hostedDomain =
+    spec.emailProof === 'google' && claims.hd !== undefined && claims.hd.length <= 253
+      ? claims.hd
+      : undefined;
+  // Read apart: an over-long picture never drops a valid name, and the reverse.
+  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,
     issuer: claims.iss,
@@ -323,6 +448,12 @@ async function oidcIdentity(
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,
     workosOrganizationId: null,
+    profile: {
+      clientId: credentials.clientId,
+      ...(displayName === undefined ? {} : { name: displayName }),
+      ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
+      ...(hostedDomain === undefined ? {} : { hostedDomain }),
+    },
   };
 }
 
@@ -339,7 +470,7 @@ async function githubIdentity(
   redirectUri: string,
   verifier: string
 ): Promise<ProviderIdentity> {
-  // GitHub answers a refused code with 200 and an `error` member, which this parse refuses.
+  // GitHub answers a refused code with 200 and an `error` member, which `call` refuses.
   const { access_token: accessToken } = parse(
     AccessTokenSchema,
     await tokenRequest(spec.endpoints.token, spec, credentials, {
@@ -353,7 +484,6 @@ async function githubIdentity(
   const headers = {
     Accept: 'application/vnd.github+json',
     Authorization: `Bearer ${accessToken}`,
-    'User-Agent': GITHUB_USER_AGENT,
     'X-GitHub-Api-Version': '2022-11-28',
   };
   const [user, emails] = await Promise.all([
@@ -368,6 +498,7 @@ async function githubIdentity(
     emailProven: email !== null && primary?.verified === true,
     workosConnectionId: null,
     workosOrganizationId: null,
+    profile: { clientId: credentials.clientId },
   };
 }
 
@@ -410,6 +541,7 @@ async function discordIdentity(
     emailProven: email !== null && user.verified === true,
     workosConnectionId: null,
     workosOrganizationId: null,
+    profile: { clientId: credentials.clientId },
   };
 }
 

@@ -93,17 +93,18 @@ describe('assert-expo-config', () => {
     expect(output).toContain('profile: development');
   });
 
-  it('requires both schemes, with the Kilo link scheme first', () => {
+  it('requires both schemes, with Kilo links first', () => {
+    const both = writeVariant(config => {
+      config.scheme = ['kiloapp', 'com.kilocode.kiloapp'];
+    });
     const reversed = writeVariant(config => {
       config.scheme = ['com.kilocode.kiloapp', 'kiloapp'];
     });
-    const legacyOnly = writeVariant(config => {
+    const onlyLegacy = writeVariant(config => {
       config.scheme = 'kiloapp';
     });
-    expect(run(['--config', fixturePath]).status).toBe(0);
-    expect(run(['--config', legacyOnly]).status).toBe(1);
-    expect(run(['--config', legacyOnly]).output).toContain('both schemes');
-    expect(run(['--config', reversed]).status).toBe(1);
+    expect(run(['--config', both]).status).toBe(0);
+    expect(run(['--config', onlyLegacy]).status).toBe(1);
     expect(run(['--config', reversed]).output).toContain('with Kilo links first');
   });
 

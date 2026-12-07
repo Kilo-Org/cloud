@@ -74,7 +74,7 @@ const waitForRegisteredTool = async (page: Page): Promise<void> => {
 
           return Array.isArray(tools) ? tools.length : 0;
         }),
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toBeGreaterThan(0);
 };

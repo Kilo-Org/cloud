@@ -1,8 +1,9 @@
+/* eslint-disable max-lines -- one cohesive grant-ownership suite: restore, refusal, retirement and revocation share the same store mocks */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { CLOUD_AGENT_SESSIONS_READ_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
@@ -19,13 +20,13 @@ const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   requestUtsTokens: vi.fn(),
   revokeMobileGrant: vi.fn(),
-  deleteWidgetSigner: vi.fn<(key: string) => Promise<void>>(),
 }));
+const widgetKeyMock = vi.hoisted(() => ({ deleteUtsWidgetKey: vi.fn() }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
+vi.mock('./uts-widget-key', () => widgetKeyMock);
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
 vi.mock('expo-crypto', () => ({}));
-vi.mock('./uts-widget-key', () => ({ deleteUtsWidgetKey: deps.deleteWidgetSigner }));
 vi.mock('./secure-store-value', () => ({
   writeStoredValue: vi.fn(async (key: string, value: string) => {
     await Promise.resolve();
@@ -60,7 +61,7 @@ const STAGES = {
   production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
 } as const;
 
-function issued(scope: string, environment: keyof typeof STAGES = 'development') {
+function issued(scope: string, environment: keyof typeof STAGES = 'development', org?: string) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     sub: subject.userId,
@@ -70,6 +71,7 @@ function issued(scope: string, environment: keyof typeof STAGES = 'development')
     client_id: 'kilo-mobile',
     aud: 'kilo-api',
     scope,
+    ...(org === undefined ? {} : { org }),
     jti: '00000000-0000-4000-8000-000000000002',
     iat: now,
     exp: now + 600,
@@ -97,7 +99,7 @@ beforeEach(() => {
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
-  deps.deleteWidgetSigner.mockReset().mockResolvedValue(undefined);
+  widgetKeyMock.deleteUtsWidgetKey.mockReset().mockResolvedValue(undefined);
 });
 
 describe('mobile UTS grant ownership', () => {
@@ -106,7 +108,7 @@ describe('mobile UTS grant ownership', () => {
     await persistMobileGrant(newSession(), new AbortController().signal);
     expect([...deps.store.keys()]).toEqual([grantKey]);
     const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
-    expect(restored).toMatchObject({ kind: 'grant', session: { subject } });
+    expect(restored?.subject).toEqual(subject);
     const form = new URLSearchParams({
       scope: PROFILE_SCOPE,
       resource: 'urn:kilo:service:kilo-api',
@@ -114,6 +116,29 @@ describe('mobile UTS grant ownership', () => {
       refresh_token: refreshToken,
     });
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
+  });
+
+  it('mints a personal scoped token and never names an organization on refresh', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockResolvedValue(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE));
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
+    ).resolves.toBeTypeOf('string');
+    expect(deps.requestUtsTokens).toHaveBeenLastCalledWith(
+      key,
+      new URLSearchParams({
+        scope: CLOUD_AGENT_SESSIONS_READ_SCOPE,
+        resource: 'urn:kilo:service:kilo-api',
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      })
+    );
+    // A second mint of the same scope serves the cached token.
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
+    ).resolves.toBeTypeOf('string');
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
   });
 
   it('only renews the selected resource and shares concurrent renewals of that scope', async () => {
@@ -159,6 +184,32 @@ describe('mobile UTS grant ownership', () => {
     remove();
   });
 
+  it('durably retires a refused grant from a headless renewal with no refusal handler mounted', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+
+    // No provider reported the refusal: the stored record and identity hint are retired anyway.
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    expect(deps.store.has('active-user-id')).toBe(false);
+    // A later offline launch reads the retired record, never the removed hint, and stays signed out.
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
   it('does not let a refused restore clear a replacement owner at the same epoch', async () => {
     const epoch = currentAuthEpoch();
     const original = newSession();
@@ -181,17 +232,63 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toBe('replacement');
   });
 
+  it('durably retires a refused grant and its identity hint before reporting the session ended', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    expect(deps.store.has('active-user-id')).toBe(false);
+
+    // A later offline launch reads the retired record, never the removed hint, and stays signed out.
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
+  it('retries a durable revoking record on a signed-out launch and keeps it until both parts settle', async () => {
+    const nativeKey = 'native:development:00000000-0000-4000-8000-000000000002';
+    deps.store.set(grantKey, JSON.stringify({ kind: 'revoking', key: nativeKey, refreshToken }));
+    widgetKeyMock.deleteUtsWidgetKey.mockRejectedValueOnce(new Error('keychain locked'));
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    // The local key is still held, so the record waits for the next signed-out launch.
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalled();
+    });
+    expect(deps.store.get(grantKey)).toContain('"kind":"revoking"');
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey.mock.calls).toEqual([[nativeKey], [nativeKey]]);
+    });
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {
     const session = newSession();
     await persistMobileGrant(session, new AbortController().signal);
     publishMobileGrant(session, currentAuthEpoch());
     deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
     await retireMobileGrant();
-    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toEqual({
-      kind: 'retired',
-    });
+    expect(await restoreMobileGrant(currentAuthEpoch(), () => true)).toBeNull();
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
-    expect(deps.store.get(grantKey)).not.toContain(key);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
     await persistMobileGrant(
       { ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` },
       new AbortController().signal
@@ -200,25 +297,21 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
   });
 
-  it('clears the native widget signer after sign-out even if the first detach fails', async () => {
-    const epoch = currentAuthEpoch();
-    const nativeKey = 'native:development:00000000-0000-4000-8000-000000000000';
-    const session = { ...newSession(), key: nativeKey };
-    await persistMobileGrant(session, new AbortController().signal);
-    publishMobileGrant(session, epoch);
-    deps.deleteWidgetSigner.mockRejectedValueOnce(new Error('locked'));
+  it('revokes the parent grant even when native widget key retirement fails', async () => {
+    const nativeKey = 'native:development:00000000-0000-4000-8000-000000000002';
+    deps.store.set(grantKey, JSON.stringify({ kind: 'grant', key: nativeKey, refreshToken }));
+    widgetKeyMock.deleteUtsWidgetKey.mockRejectedValueOnce(new Error('keychain locked'));
 
     await retireMobileGrant();
-    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(session.refreshToken);
-    expect(deps.deleteWidgetSigner).toHaveBeenCalledExactlyOnceWith(nativeKey);
 
-    await expect(restoreMobileGrant(epoch, () => true)).resolves.toEqual({ kind: 'retired' });
-    expect(deps.deleteWidgetSigner).toHaveBeenCalledTimes(2);
-    expect(deps.deleteWidgetSigner).toHaveBeenLastCalledWith(nativeKey);
-    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+    expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(nativeKey);
+    // The key failure must not skip the revoke: both parts settle before the record clears.
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    // The key is still there, so the durable `revoking` record waits for the next attempt.
+    expect(deps.store.get(grantKey)).toContain('"kind":"revoking"');
   });
 
-  it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {
+  it('leaves the session in place when the grant cannot mint one scope', async () => {
     const epoch = currentAuthEpoch();
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
     const remove = setMobileGrantRefusedHandler(refused);
@@ -227,11 +320,12 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'invalid_scope',
     });
-    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
-    // The owner is gone, so the exchange arm refuses rather than reusing a token.
-    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
-      code: 'resource_not_available',
-    });
+    // A scope the grant does not include is not an ended account session: only a refused grant is.
+    expect(refused).not.toHaveBeenCalled();
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(PROFILE_SCOPE));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
     remove();
   });
 
@@ -260,10 +354,8 @@ describe('mobile UTS grant ownership', () => {
       deps.requestUtsTokens.mockResolvedValue(issued(PROFILE_SCOPE, environment));
       const fresh = await import('./uts-session');
       const restored = await fresh.restoreMobileGrant(0, () => true);
-      expect(restored).toMatchObject({ kind: 'grant', session: { subject } });
-      expect(restored.kind === 'grant' && restored.session.tokens.get(PROFILE_SCOPE)?.value).toBe(
-        'scoped-token'
-      );
+      expect(restored?.subject).toEqual(subject);
+      expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toBe('scoped-token');
       expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
         key,
         new URLSearchParams({

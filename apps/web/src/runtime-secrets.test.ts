@@ -26,7 +26,7 @@ it('keeps environment credential bytes on a plain preview target', async () => {
   const bytes = '  fixture\r\nvalue  ';
   installWebRuntimeSecrets();
 
-  await expect(readServerSecret('MODELS_HEALTH_SECRET', bytes)).resolves.toBe(bytes);
+  await expect(readServerSecret('STRIPE_WEBHOOK_SECRET', bytes)).resolves.toBe(bytes);
   await expect(readServerSecret('DATA_EXPORT_POSTGRES_URL', bytes)).resolves.toBe(bytes);
   expect(mockReadSts).not.toHaveBeenCalled();
 });
@@ -44,20 +44,35 @@ it('installs once per isolate', () => {
   expect(globalThis.__kilocodeServerSecretRead).toBe(installed);
 });
 
-it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])(
-  'selects %s on the exact production target',
-  name => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-    });
-    installWebRuntimeSecrets();
+it.each([
+  'NEXTAUTH_SECRET',
+  'DATA_EXPORT_POSTGRES_URL',
+  'STRIPE_WEBHOOK_SECRET',
+  'R2_ACCESS_KEY_ID',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
+])('selects %s on the exact production target', name => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
 
-    expect(serverSecretFromSts(name)).toBe(true);
-    expect(serverSecretFromSts('UNENROLLED_TEST_SECRET')).toBe(false);
-  }
-);
+  expect(serverSecretFromSts(name)).toBe(true);
+  expect(serverSecretFromSts('UNENROLLED_TEST_SECRET')).toBe(false);
+});
+
+it('leaves the catalog mint secret on the environment on the exact production target', () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('MCP_CATALOG_TOKEN_SECRET')).toBe(false);
+});
 
 it('reads a selected Web secret without falling back when STS denies it', async () => {
   jest.replaceProperty(process, 'env', {
@@ -66,12 +81,12 @@ it('reads a selected Web secret without falling back when STS denies it', async 
     VERCEL_TARGET_ENV: 'production',
   });
   installWebRuntimeSecrets();
-  const read = () => readServerSecret('MODELS_HEALTH_SECRET', 'legacy-fixture');
+  const read = () => readServerSecret('STRIPE_WEBHOOK_SECRET', 'legacy-fixture');
   const denied = new Error('credential unavailable');
   mockReadSts.mockResolvedValueOnce('selected-fixture').mockRejectedValueOnce(denied);
   await expect(read()).resolves.toBe('selected-fixture');
   await expect(read()).rejects.toBe(denied);
-  expect(mockReadSts).toHaveBeenLastCalledWith('MODELS_HEALTH_SECRET');
+  expect(mockReadSts).toHaveBeenLastCalledWith('STRIPE_WEBHOOK_SECRET');
 });
 
 it('keeps every enrolled name on the environment in staging', async () => {
@@ -248,8 +263,8 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
     'apps/web/src/lib/impact/index.ts: IMPACT_AUTH_TOKEN': true,
     'apps/web/src/lib/model-stats/enkrypt-status.ts: ENKRYPT_API_KEY': true,
     'apps/web/src/lib/providers/metadata-cache/refresh-metadata-cache.ts: OPENAI_CHATGPT_API_KEY': true,
-    'packages/web-shared/src/lib/ai-gateway/o11y/api-metrics.server.ts: O11Y_KILO_GATEWAY_CLIENT_SECRET': true,
     'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY': true,
+    'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID': true,
     // The database bootstrap parses the rollback URL only in env and local script modes.
     'apps/web/src/lib/data-export/db.ts: DATA_EXPORT_POSTGRES_URL': true,
     // The rollback arm supports the existing alternate environment names.

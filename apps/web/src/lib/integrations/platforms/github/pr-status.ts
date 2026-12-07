@@ -1,7 +1,9 @@
 import 'server-only';
 
-import { Octokit } from '@octokit/rest';
+import type { Octokit } from '@octokit/rest';
 import { z } from 'zod';
+import { gitHubEgressFetchForInstallation } from './egress';
+import { createGitHubOctokit } from './octokit';
 import {
   generateGitHubInstallationToken,
   graphQlEnvelopeSchema,
@@ -391,9 +393,10 @@ export async function fetchPullRequestObservations(
     throw rateError ?? error;
   }
 
-  const octokit = new Octokit({
+  const octokit = createGitHubOctokit({
     auth: token.token,
-    request: { signal },
+    signal,
+    egress: await gitHubEgressFetchForInstallation(input.installationId),
   });
 
   const { owner, repo, number } = input;

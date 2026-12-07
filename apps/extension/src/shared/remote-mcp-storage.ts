@@ -1,5 +1,6 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
+import { scopedStoreKey } from './account-scope';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
@@ -14,8 +15,8 @@ export const REMOTE_MCP_STORAGE_KEY = 'local:kiloRemoteMcpServers';
 type MaybePromise<Value> = Promise<Value> | Value;
 
 export interface RemoteMcpStorageArea {
-  getItem(key: typeof REMOTE_MCP_STORAGE_KEY): MaybePromise<unknown>;
-  setItem(key: typeof REMOTE_MCP_STORAGE_KEY, value: RemoteMcpStore): MaybePromise<void>;
+  getItem(key: `local:${string}`): MaybePromise<unknown>;
+  setItem(key: `local:${string}`, value: RemoteMcpStore): MaybePromise<void>;
 }
 
 export type RemoteMcpServerDraft = Pick<
@@ -186,13 +187,13 @@ export const normalizeRemoteMcpStore = (value: unknown): RemoteMcpStore => {
 export const loadRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea
 ): Promise<RemoteMcpStore> =>
-  normalizeRemoteMcpStore(await storageArea.getItem(REMOTE_MCP_STORAGE_KEY));
+  normalizeRemoteMcpStore(await storageArea.getItem(scopedStoreKey(REMOTE_MCP_STORAGE_KEY)));
 
 export const saveRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea,
   store: RemoteMcpStore
 ): Promise<void> => {
-  await storageArea.setItem(REMOTE_MCP_STORAGE_KEY, normalizeRemoteMcpStore(store));
+  await storageArea.setItem(scopedStoreKey(REMOTE_MCP_STORAGE_KEY), normalizeRemoteMcpStore(store));
 };
 
 const storeUpdateChain = createSerialAsyncChain();

@@ -23,6 +23,7 @@ const auth: GetCloudAgentAuthForRepoSuccess = {
   installationId: '123',
   accountLogin: 'acme',
   appType: 'standard',
+  ownedByOrganizationId: null,
   gitAuthor: { name: 'Person', email: 'person@example.test' },
 };
 const env = {

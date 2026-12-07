@@ -7,7 +7,7 @@
  *   whose attestation objects and assertions have Apple's exact structure.
  * * Google: a local server for the service account's token exchange (it checks the RS256
  *   assertion against the run's service-account key) and for `decodeIntegrityToken` (it answers
- *   registered test tokens and code-bound Android emulator proofs).
+ *   only the integrity tokens the run registered, and counts every decode).
  *
  * Checks:
  * 1. A complete config serves `kilo-mobile`; a new App Attest key is attested and stored, and an
@@ -29,8 +29,6 @@
  *   UTS_E2E_PORT       first of the run's ports (default 9490): the mint Worker and its inspector,
  *                      the refusing mint Worker and its inspector at +2 and +3, the Google
  *                      stand-in at +4
- *   UTS_DEV_ANDROID_ATTESTATION=true  serve the fixture until stopped, with no automated probes;
- *                      use UTS_E2E_PORT=8800 for the mobile development issuer
  *
  * The run drops and recreates the database `uts_attest_e2e`, applies the migrations, writes its
  * logs under a new temporary directory, prints a PASS or FAIL line per check, and stops its Workers
@@ -67,7 +65,6 @@ import {
 } from './attest-standins';
 import { openE2eStore } from './e2e-store';
 
-const SERVE_ANDROID = process.env.UTS_DEV_ANDROID_ATTESTATION === 'true';
 const PORT = z.coerce
   .number()
   .int()
@@ -130,8 +127,6 @@ function startMint(
       'dev',
       '-c',
       'wrangler.dev.jsonc',
-      '--ip',
-      '127.0.0.1',
       '--port',
       String(port),
       '--inspector-port',
@@ -268,15 +263,8 @@ function startGoogle(publicKey: CryptoKey, clientEmail: string) {
         const integrityToken = z
           .object({ integrityToken: z.string() })
           .parse(JSON.parse(text)).integrityToken;
-        if (!SERVE_ANDROID) decodes.push(integrityToken);
-        const fixtureHash = /^uts-dev-android\.([0-9a-f]{64})$/.exec(integrityToken)?.[1];
-        const verdict = fixtureHash
-          ? playVerdict({
-              requestHash: fixtureHash,
-              packageName: PACKAGE,
-              certificateDigest: DIGEST.toString('base64url'),
-            })
-          : verdicts.get(integrityToken);
+        decodes.push(integrityToken);
+        const verdict = verdicts.get(integrityToken);
         if (verdict === undefined) {
           send(400, { error: { status: 'INVALID_ARGUMENT' } });
           return;
@@ -446,18 +434,8 @@ async function main(): Promise<void> {
   const { UTS_LOCAL_SECRETS: _withheld, ...incomplete } = complete;
 
   const mint = startMint('mint', PORT, complete, store.urls);
-  await waitForHttp(`${MINT}/.well-known/oauth-authorization-server`, mint);
-  if (SERVE_ANDROID) {
-    log('Android attestation fixture ready', { issuer, port: PORT, account: ACCOUNT });
-    if (mint.child.exitCode === null && mint.child.signalCode === null) {
-      const exited = Promise.withResolvers<void>();
-      mint.child.once('exit', () => exited.resolve());
-      await exited.promise;
-    }
-    if (signalled) return;
-    throw new Error('the local mint Worker exited');
-  }
   const refusing = startMint('mint-refusing', PORT + 2, incomplete, store.urls);
+  await waitForHttp(`${MINT}/.well-known/oauth-authorization-server`, mint);
   await waitForHttp(`${REFUSING}/.well-known/oauth-authorization-server`, refusing);
   const startId = (
     await admin.query<{ id: string }>(
@@ -569,12 +547,7 @@ async function main(): Promise<void> {
     );
     return { attestation_type: 'play_integrity', attestation: token };
   };
-  const androidHash = await playRequestHashOf(sixth.code);
-  const sixthPlay = {
-    attestation_type: 'play_integrity',
-    attestation: `uts-dev-android.${androidHash}`,
-  };
-  secrets.push(sixthPlay.attestation);
+  const sixthPlay = await play(sixth.code);
   const android = await exchange(sixth, sixthPlay);
   log('Android Play Integrity', { status: android.status, error: android.error });
   check(android.status === 200, 'a valid Play Integrity verdict is admitted');

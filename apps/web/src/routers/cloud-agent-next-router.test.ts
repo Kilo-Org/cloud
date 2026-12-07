@@ -43,6 +43,7 @@ import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
+import type * as PreviewOpenUrlModule from '@/lib/cloud-agent/preview-open-url';
 import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
 import type * as ReleaseRefusedSendModule from '@/lib/cloud-agent-next/release-refused-send';
@@ -302,11 +303,47 @@ jest.mock('@/lib/cloud-agent/stream-ticket', () => {
   return { ...actual, signPreviewTicket: mockSignPreviewTicket };
 });
 
+// The router tests assert ownership checks and the signed ticket claims; the UTS browser
+// admission inside `issuePreviewOpen` is covered by its own suites, so here it mints through
+// the signed-ticket helper the assertions verify.
+jest.mock('@/lib/cloud-agent/preview-open-url', () => {
+  const actual = jest.requireActual<typeof PreviewOpenUrlModule>(
+    '@/lib/cloud-agent/preview-open-url'
+  );
+  const streamTicket = jest.requireActual<typeof StreamTicketModule>(
+    '@/lib/cloud-agent/stream-ticket'
+  );
+  mockSignPreviewTicket.mockImplementation(streamTicket.signPreviewTicket);
+  return {
+    ...actual,
+    issuePreviewOpen: async (
+      entry: Parameters<typeof actual.issuePreviewOpen>[0],
+      path?: string
+    ) => {
+      const { ticket, expiresAt } = await mockSignPreviewTicket(entry);
+      return { url: actual.buildPreviewOpenUrl(ticket, path), expiresAt };
+    },
+  };
+});
+
 jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   const actual = jest.requireActual<typeof UtsEntryTicketModule>(
     '@/lib/cloud-agent/uts-entry-ticket'
   );
-  mockMintTerminalTicket.mockImplementation(actual.mintTerminalTicket);
+  // The router tests assert ticket plumbing, not the UTS browser mint (covered by its own
+  // suites), so the mock signs through the shared ticket helper instead of a browser session.
+  const { signStreamTicket } = jest.requireActual<typeof StreamTicketModule>(
+    '@/lib/cloud-agent/stream-ticket'
+  );
+  mockMintTerminalTicket.mockImplementation(async params =>
+    signStreamTicket({
+      purpose: 'terminal',
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
+      ptyId: params.ptyId,
+    })
+  );
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
@@ -650,6 +687,30 @@ describe('cloudAgentNextRouter session read failures', () => {
     await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
+  });
+
+  it('relays the safe session-summary failure as an HTTP 503', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const message = 'Session summary is temporarily unavailable';
+    mockGetSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+    const url = new URL('http://localhost/api/trpc/getSession');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+    expect(response.status).toBe(503);
+    expect(body.error.message).toBe(message);
+    expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
   });
 
   it('keeps an unclassified Worker failure an internal error', async () => {
@@ -2429,6 +2490,17 @@ describe('cloudAgentNextRouter Worker error codes', () => {
     expect(mockSendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves the prepared message-result 503 without retrying initiation', async () => {
+    const message = 'Message result is temporarily unavailable';
+    const error = workerError('SERVICE_UNAVAILABLE', 503, message);
+    const thrown = await callWithWorkerError('initiateFromPreparedSession', error).catch(
+      (e: unknown) => e
+    );
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(503);
+    expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
+  });
+
   describe.each(procedures)('%s', procedure => {
     it.each([
       ['BAD_REQUEST', 400, 'Session sandbox cleanup is scheduled'],
@@ -2485,6 +2557,11 @@ describe('cloudAgentNextRouter.createWorktreeChat', () => {
       headersList,
       sourceKiloSessionId,
       operationKey: uuid,
+      browser: {
+        scopedUtsBrowserSession: undefined,
+        webSessionId: undefined,
+        webSessionPepper: undefined,
+      },
     });
   });
 

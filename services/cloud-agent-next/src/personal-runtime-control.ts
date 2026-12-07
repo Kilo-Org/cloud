@@ -58,11 +58,7 @@ export async function admitPersonalRuntimeControl(
 
   const decision = await gate.decide(
     bearer,
-    {
-      mode: c.env.USER_BEARER_ACCEPT,
-      environment: c.env.ENVIRONMENT,
-      feed: c.env.UTS_FEED,
-    },
+    { environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED },
     operation,
     promise => ctx?.waitUntil(promise)
   );

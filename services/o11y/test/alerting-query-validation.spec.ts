@@ -121,7 +121,6 @@ describe('baseline route validation', () => {
       ...STS_ENV,
       O11Y_CF_ACCOUNT_ID: 'test-account-id',
       STS: stsBundle({
-        O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-admin-token',
         CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       }),
     } as unknown as Env;

@@ -15,7 +15,6 @@ interface __BaseEnv_CloudflareEnv {
 	STS_URL: "https://sts-staging.kiloapps.io" | "https://sts.kiloapps.io";
 	STS_ENVIRONMENT: "staging" | "production";
 	WEB_STS_CANARY_URL: "https://staging-app.kilo.ai/api/internal/sts-canary" | "https://app.kilo.ai/api/internal/sts-canary";
-	USAGE_WRITER_AUTH: "sts";
 	STS: Service /* entrypoint SecretsBroker from sts-staging */ | Service /* entrypoint SecretsBroker from sts */;
 	INTERNAL_AUTH_COUNTER?: AnalyticsEngineDataset;
 }
@@ -38,8 +37,7 @@ declare namespace Cloudflare {
 		STS_URL: "https://sts-staging.kiloapps.io";
 		STS_ENVIRONMENT: "staging";
 		WEB_STS_CANARY_URL: "https://staging-app.kilo.ai/api/internal/sts-canary";
-		USAGE_WRITER_AUTH: "sts";
-		STS: Service /* entrypoint SecretsBroker from sts-staging */;
+			STS: Service /* entrypoint SecretsBroker from sts-staging */;
 	}
 	interface Env extends __BaseEnv_CloudflareEnv {}
 }
@@ -48,5 +46,5 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "USAGE_INGEST_PARALLELISM" | "USAGE_WRITER_URL" | "USAGE_INGEST_HEDGE_MODE" | "USAGE_INGEST_HEDGE_DELAY_MS" | "USAGE_INGEST_HEDGE_PERCENT" | "STS_CANARY_ENABLED" | "STS_URL" | "STS_ENVIRONMENT" | "WEB_STS_CANARY_URL" | "USAGE_WRITER_AUTH">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "USAGE_INGEST_PARALLELISM" | "USAGE_WRITER_URL" | "USAGE_INGEST_HEDGE_MODE" | "USAGE_INGEST_HEDGE_DELAY_MS" | "USAGE_INGEST_HEDGE_PERCENT" | "STS_CANARY_ENABLED" | "STS_URL" | "STS_ENVIRONMENT" | "WEB_STS_CANARY_URL">> {}
 }

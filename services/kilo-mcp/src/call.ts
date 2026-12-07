@@ -1,5 +1,10 @@
 import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-schema';
-import { mcpInvokeProcedureV1, mcpInvokeTenantMatches } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  mcpInvokeProcedureV1,
+  mcpInvokeTenantMatches,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
@@ -16,7 +21,7 @@ import {
   type ForwardedAuth,
   type ProtectedRequestsApi,
 } from './types';
-import { isMcpDelegatedReadPath } from './uts/paths';
+import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
@@ -380,12 +385,26 @@ export async function fetchCatalogCall(options: {
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
-    const procedure = auth.canInvoke ? mcpInvokeProcedureV1(row.path) : undefined;
-    const allowed = auth.canInvoke
-      ? procedure !== undefined &&
-        procedure.kind === row.kind &&
-        mcpInvokeTenantMatches(procedure.tenant, auth.organizationId ?? null, input)
-      : row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
+    const org = auth.organizationId ?? null;
+    let allowed: boolean;
+    switch (auth.catalogScope) {
+      case KILO_MCP_CATALOG_INVOKE_SCOPE: {
+        const procedure = mcpInvokeProcedureV1(row.path);
+        allowed =
+          procedure !== undefined &&
+          procedure.kind === row.kind &&
+          mcpInvokeTenantMatches(procedure.tenant, org, input);
+        break;
+      }
+      case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
+        allowed =
+          row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
+          row.kind === 'query' &&
+          mcpInvokeTenantMatches('organizationId', org, input);
+        break;
+      default:
+        allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
+    }
     if (!allowed || isGuardedRow(row)) {
       throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
     }
@@ -402,7 +421,9 @@ export async function fetchCatalogCall(options: {
     Accept: 'application/json',
     Authorization:
       auth.credential === 'uts'
-        ? await auth.kiloApiAuthorization(auth.canInvoke ? path : undefined)
+        ? await auth.kiloApiAuthorization(
+            auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE ? path : undefined
+          )
         : auth.authorization,
   };
   if (auth.organizationId) {

@@ -39,7 +39,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
     credential: 'opaque',
   }),
 }));
-jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: () => mockSso() }));
+jest.mock('@/lib/organizations/workos-authority', () => ({ lookupRequiredSso: () => mockSso() }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
   getResourceDelegationAuthority: (...args: unknown[]) => mockDelegation(...args),
 }));
@@ -57,6 +57,7 @@ beforeEach(() => {
     },
   });
   mockSso.mockResolvedValue({ id: 'org_live', connectionIds: ['conn_live'] });
+  mockDelegation.mockResolvedValue(undefined);
   fetchSpy = jest
     .spyOn(globalThis, 'fetch')
     .mockResolvedValue(Response.json({ result: { data: {} } }));
@@ -109,8 +110,9 @@ it('sends the repository preference and exact signed tenant on one non-redirecti
 });
 
 it('rejects a different live provider organization or a removed connection before any mint', async () => {
+  // `null` is the canonical "not required" answer and proceeds; a required policy that names
+  // another organization or no live connection refuses before any mint.
   for (const sso of [
-    null,
     { id: 'other_org', connectionIds: ['conn_live'] },
     { id: 'org_live', connectionIds: [] },
   ]) {

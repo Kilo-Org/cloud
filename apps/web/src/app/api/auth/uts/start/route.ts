@@ -1,12 +1,22 @@
 import type { NextRequest } from 'next/server';
+import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
 import {
   browserSessionResponse,
   browserSessionSetup,
   isAppOriginRequest,
   isAppOriginSubmission,
+  isSpeculativeRequest,
+  safeReturnPath,
   startBrowserRecovery,
   startBrowserSignIn,
+  type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  hasNextAuthSessionCookie,
+  hasUtsBrowserCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -19,34 +29,150 @@ import {
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+const START_PATH = '/api/auth/uts/start';
+
+/** The one value of a query parameter; absent and repeated are both null. */
+function single(params: URLSearchParams, name: string): string | null {
+  const values = params.getAll(name);
+  return values.length === 1 ? values[0] : null;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** The one validated routing hint of this request, or null. Repeated names are dropped. */
+function requestedHint(params: URLSearchParams) {
+  const sso = single(params, 'sso');
+  const domain = single(params, 'domain');
+  return signInRoutingHint({
+    ...(sso === null ? {} : { sso }),
+    ...(domain === null ? {} : { domain }),
+  });
+}
+
+/**
+ * The state-free answer to an arrival the start route cannot admit: a cross-site or headerless
+ * navigation. It writes no cookie, opens no transaction and makes no issuer call; its button is a
+ * same-origin form submission, so the fresh start is admitted by `Origin` alone. Only the safe
+ * callback path and the normalized SSO hint survive into the action.
+ */
+function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Response {
+  const action = new URLSearchParams();
+  const returnTo = single(params, 'callbackPath');
+  if (returnTo !== null && safeReturnPath(returnTo) !== null) action.set('callbackPath', returnTo);
+  const hint = requestedHint(params);
+  if (hint?.sso) action.set('sso', 'true');
+  if (hint?.domain) action.set('domain', hint.domain);
+  if (single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP) {
+    action.set(UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP);
+  }
+  const query = action.toString();
+  const formAction = `${setup.appOrigin}${START_PATH}${query === '' ? '' : `?${query}`}`;
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<meta name="robots" content="noindex">` +
+      `<title>Sign in to Kilo</title></head>` +
+      `<body><main><h1>Sign in to Kilo.</h1><p>Finish signing in from this page.</p>` +
+      `<form method="post" action="${escapeHtml(formAction)}">` +
+      `<button type="submit">Continue to Kilo</button></form></main></body></html>`,
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        // `same-origin` keeps the form POST's `Origin` at the app origin; `no-referrer` makes
+        // Chromium send `Origin: null`, which the login-CSRF gate refuses.
+        'Referrer-Policy': 'same-origin',
+      },
+    }
+  );
+}
+
+async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
+  return reauth.length === 0
+    ? browserSessionResponse({ status: 404 })
+    : browserSessionResponse({
+        status: 503,
+        text: 'A new sign-in is unavailable. Your current session has not ended.',
+      });
+}
+
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` does
- * not select the UTS browser sign-in (the NextAuth sign-in serves there, as before). Only a
- * navigation the app started (or a typed URL) on the origin of the registered callback may start
- * one, since the transaction cookie must come back to that callback. `callbackPath` names the app
- * page to return to; anything that is not a page path returns to `/`. No prior Web session is
- * required: UTS is the browser sign-in.
+ * 303 to the environment's UTS authorization endpoint. Only a navigation the app started (or a typed URL)
+ * on the origin of the registered callback may start one, since the transaction cookie must come
+ * back to that callback. A cross-site or headerless arrival gets a state-free Continue page and
+ * makes its fresh start as a same-origin submission. `callbackPath` names the app page to return
+ * to; anything that is not a page path returns to `/`. The SSO routing hint is validated once here
+ * and carried to UTS as context, never as authority.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
-  if (setup === null) {
-    return reauth.length === 0
-      ? browserSessionResponse({ status: 404 })
-      : browserSessionResponse({
-          status: 503,
-          text: 'A new sign-in is unavailable. Your current session has not ended.',
-        });
-  }
-  if (
-    !isAppOriginRequest(setup, request, new URL(request.url)) ||
-    !isSameOriginNavigation(request)
-  ) {
+  if (setup === null) return setupUnavailable(reauth);
+  if (!isAppOriginRequest(setup, request, new URL(request.url))) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
+  if (isSpeculativeRequest(request)) return browserSessionResponse({ status: 204 });
+  if (!isSameOriginNavigation(request)) {
+    // A reauth or recovery credential is never echoed through a cross-site page: fail closed.
+    if (reauth.length > 0) {
+      return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+    }
+    return continuePage(setup, request.nextUrl.searchParams);
+  }
+  return startSignIn(request, setup);
+}
+
+/** The Continue page's fresh start: a same-origin form submission, validated by `Origin`. */
+export async function POST(request: NextRequest): Promise<Response> {
+  const reauth = request.nextUrl.searchParams.getAll('reauth');
+  const setup = browserSessionSetup();
+  if (setup === null) return setupUnavailable(reauth);
+  if (!isAppOriginSubmission(setup, request)) {
+    return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+  }
+  return startSignIn(request, setup);
+}
+
+async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Promise<Response> {
+  const params = request.nextUrl.searchParams;
+  const reauth = params.getAll('reauth');
+  const hint = requestedHint(params) ?? undefined;
+  const mode =
+    single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP ? 'signup' : undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  // An ordinary start must not replace a live session, and must not mint a transaction when
+  // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or UTS
+  // session answers exactly as the app itself would. Without any session cookie the answer is
+  // signed out, and the app's auth must not log a failure for every anonymous start.
+  let endedSession = false;
+  const liveRedirect = () => {
+    const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
+    return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+  };
+  if (
+    reauth.length === 0 &&
+    (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader))
+  ) {
+    const state = await getBrowserSessionState();
+    if (state.status === 'signed_in') return liveRedirect();
+    if (state.status === 'ended') endedSession = true;
+    if (state.status === 'unavailable') {
+      return browserSessionResponse({
+        status: 503,
+        text: 'Could not check your sign-in. Reload this page to try again.',
+      });
+    }
+  }
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
   try {
@@ -86,23 +212,25 @@ export async function GET(request: NextRequest): Promise<Response> {
         setCookies: [...expiryCookies, await createBrowserBinding(secure)],
       });
     }
-    if (selected.kind === 'missing_credential') {
-      return browserSessionResponse({
-        status: 409,
-        text: 'The prior browser session cannot yet be retired.',
-        setCookies: expiryCookies,
-      });
-    }
     const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
+    const missingCredential = selected.kind === 'missing_credential';
     if (
       authority !== undefined &&
-      (recover ? isAppOriginSubmission(setup, request) : !browserReservationIsLive(authority))
+      (recover
+        ? isAppOriginSubmission(setup, request)
+        : missingCredential || endedSession || !browserReservationIsLive(authority))
     ) {
-      const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
+      const returnTo = params.getAll('callbackPath');
       const pending =
         reauth.length === 0
-          ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null)
-          : await startBrowserRecovery(setup, returnTo.length === 1 ? returnTo[0] : null);
+          ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null, hint, null, mode)
+          : await startBrowserRecovery(
+              setup,
+              returnTo.length === 1 ? returnTo[0] : null,
+              hint,
+              null,
+              mode
+            );
       if (pending === null) {
         return browserSessionResponse({
           status: 503,

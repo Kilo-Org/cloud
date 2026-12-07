@@ -21,6 +21,31 @@ import { createWriterCredentials, type WriterCredential } from './writer-auth';
 const INVOCATION_BUDGET_MS = 840_000;
 const MIN_LAUNCH_REMAINING_MS = 180_000;
 
+const LLM_WRITER_PATH = '/api/internal/usage/record';
+
+/**
+ * The writer origin of each deployed environment, exactly as `wrangler.jsonc` declares it. A
+ * writer URL on another origin is a configuration error: the queue sends a bearer and a usage
+ * body, so the destination is pinned before any credential is minted.
+ */
+const CANONICAL_WRITER_ORIGINS: Readonly<Record<string, string>> = {
+  production: 'https://app.kilo.ai',
+  staging: 'https://staging-app.kilo.ai',
+};
+
+/** The explicit local-development writer: a loopback host, never a deployed destination. */
+const LOOPBACK_WRITER_HOSTS: Readonly<Record<string, true>> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '[::1]': true,
+};
+
+/** The three writer endpoints of one batch, all siblings of the validated origin. */
+type WriterEndpoints = { llm: string; enkrypt: string; exa: string };
+
+/** One batch's validated destination and the credential reader bound to its binding. */
+type BatchWriter = { endpoints: WriterEndpoints; credential: () => Promise<WriterCredential> };
+
 // Select a stable baseline without consuming the randomness used by retry policy.
 function sampleDelivery(messageId: string, attempts: number): boolean {
   let hash = 0;
@@ -41,13 +66,18 @@ export function handleQueue(
   env: Env,
   ctx?: ExecutionContext
 ): Promise<void> {
-  return processQueue(batch, env, createWriterCredentials(env, ctx), Date.now(), performance.now());
+  // One validation per batch, before any message can mint: an invalid destination fails every
+  // delivery, and the batch never presents a credential to it.
+  const endpoints = writerEndpoints(env);
+  const writer: BatchWriter | null =
+    endpoints === null ? null : { endpoints, credential: createWriterCredentials(env, ctx) };
+  return processQueue(batch, env, writer, Date.now(), performance.now());
 }
 
 async function processQueue(
   batch: MessageBatch<unknown>,
   env: Env,
-  writerCredential: () => Promise<WriterCredential>,
+  writer: BatchWriter | null,
   entryAtMs: number,
   startedAtMs: number
 ): Promise<void> {
@@ -68,7 +98,7 @@ async function processQueue(
         const result = await processMessage(
           message,
           env,
-          writerCredential,
+          writer,
           batch,
           diagnostics,
           batchId,
@@ -110,20 +140,51 @@ async function processQueue(
   if (unexpectedErrors.length > 0) throw unexpectedErrors[0];
 }
 
-const LLM_WRITER_PATH = '/api/internal/usage/record';
-
 /**
- * Non-LLM writers live next to the LLM writer, so their URL replaces the documented path suffix
- * of `USAGE_WRITER_URL`. Any other shape is treated as missing config.
+ * The batch's writer endpoints: `USAGE_WRITER_URL` must be the canonical LLM record URL of this
+ * deployment's environment, or an explicit loopback URL for local development. Any other URL is
+ * missing configuration, so no credential is minted and the record is retried, never sent
+ * elsewhere. The Enkrypt and Exa writers are siblings of that validated origin.
  */
-function writerUrlFor(path: string, llmWriterUrl: string | undefined): string | undefined {
-  if (!llmWriterUrl?.endsWith(LLM_WRITER_PATH)) return undefined;
-  return llmWriterUrl.slice(0, -LLM_WRITER_PATH.length) + path;
+function writerEndpoints(env: Env): WriterEndpoints | null {
+  const configured = env.USAGE_WRITER_URL;
+  if (configured === undefined) return null;
+  let url: URL;
+  try {
+    url = new URL(configured);
+  } catch {
+    return null;
+  }
+  if (
+    url.pathname !== LLM_WRITER_PATH ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
+    return null;
+  }
+  const canonical =
+    env.STS_ENVIRONMENT === 'production' || env.STS_ENVIRONMENT === 'staging'
+      ? CANONICAL_WRITER_ORIGINS[env.STS_ENVIRONMENT]
+      : undefined;
+  const loopback =
+    env.STS_ENVIRONMENT !== 'production' &&
+    url.protocol === 'http:' &&
+    url.port !== '' &&
+    Object.hasOwn(LOOPBACK_WRITER_HOSTS, url.hostname);
+  if (url.origin !== canonical && !loopback) return null;
+  return {
+    llm: `${url.origin}${LLM_WRITER_PATH}`,
+    enkrypt: `${url.origin}${ENKRYPT_USAGE_WRITE_PATH}`,
+    exa: `${url.origin}${EXA_USAGE_WRITE_PATH}`,
+  };
 }
 
 function recordQueuedUsage(
   usage: Exclude<QueuedUsage, { kind: 'invalid' }>,
   env: Env,
+  writer: WriterEndpoints,
   credential: Exclude<WriterCredential, { unavailable: unknown }>
 ): Promise<LlmUsageWriteOutcome | EnkryptUsageWriteOutcome | ExaUsageWriteOutcome> {
   const config = {
@@ -132,18 +193,12 @@ function recordQueuedUsage(
     source: 'queue' as const,
   };
   if (usage.kind === 'llm') {
-    return recordLlmUsage(usage.usage, { url: env.USAGE_WRITER_URL, ...config });
+    return recordLlmUsage(usage.usage, { url: writer.llm, ...config });
   }
   if (usage.kind === 'exa_usage') {
-    return recordExaUsage(usage.record, {
-      url: writerUrlFor(EXA_USAGE_WRITE_PATH, env.USAGE_WRITER_URL),
-      ...config,
-    });
+    return recordExaUsage(usage.record, { url: writer.exa, ...config });
   }
-  return recordEnkryptUsage(usage.record, {
-    url: writerUrlFor(ENKRYPT_USAGE_WRITE_PATH, env.USAGE_WRITER_URL),
-    ...config,
-  });
+  return recordEnkryptUsage(usage.record, { url: writer.enkrypt, ...config });
 }
 
 /** LLM logs keep their existing fields; only tagged messages add `usage_kind`. */
@@ -158,7 +213,7 @@ function usageIdentity(parsed: QueuedUsage, llmFields: (usage: LlmUsageQueueMess
 async function processMessage(
   message: Message<unknown>,
   env: Env,
-  writerCredential: () => Promise<WriterCredential>,
+  writer: BatchWriter | null,
   batch: MessageBatch<unknown>,
   diagnostics: Diagnostics,
   batchId: string,
@@ -196,27 +251,30 @@ async function processMessage(
           | 'invalid_event'
           | 'unsupported_kind'
           | 'invocation_budget'
-          | 'writer_auth_misconfigured'
+          | 'missing_config'
           | 'writer_token_unavailable';
       };
   let writerDurationMs: number | undefined;
   if (parsed.kind === 'invalid') {
     outcome = { kind: 'unavailable', reason: parsed.reason };
+  } else if (writer === null) {
+    // The batch's destination failed validation, so no credential is minted for it.
+    outcome = { kind: 'unavailable', reason: 'missing_config' };
   } else if (performance.now() > lastLaunchAtMs) {
     // Leave room for the full existing HTTP timeout; never abandon an in-flight write.
     outcome = { kind: 'unavailable', reason: 'invocation_budget' };
   } else {
-    const credential = await writerCredential();
+    const credential = await writer.credential();
     if ('unavailable' in credential) {
       outcome = { kind: 'unavailable', reason: credential.unavailable };
     } else {
-      // One clock read starts the writer duration and, after an STS mint, decides whether the
-      // mint spent the launch budget. The legacy secret keeps only the check above.
+      // One clock read starts the writer duration and, after the STS mint, decides whether the
+      // mint spent the launch budget.
       const writerStartedAt = performance.now();
-      if ('serviceToken' in credential && writerStartedAt > lastLaunchAtMs) {
+      if (writerStartedAt > lastLaunchAtMs) {
         outcome = { kind: 'unavailable', reason: 'invocation_budget' };
       } else {
-        outcome = await recordQueuedUsage(parsed, env, credential);
+        outcome = await recordQueuedUsage(parsed, env, writer.endpoints, credential);
         if (outcome.kind !== 'unavailable' || outcome.reason !== 'missing_config') {
           writerDurationMs = Math.round(performance.now() - writerStartedAt);
         }

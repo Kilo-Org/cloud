@@ -42,8 +42,6 @@
     "USER_TENANT_BYTES": "107374182400",
     "ORGANIZATION_TENANT_SESSIONS": "200000",
     "ORGANIZATION_TENANT_BYTES": "2199023255552",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "services": [
     {
@@ -53,8 +51,9 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-sync.yaml grants NEXTAUTH_SECRET, SESSION_SYNC_SECRET and INTERNAL_API_SECRET.
-    // The Secrets Store bindings remain available for rollback.
+    // session-sync.yaml grants NEXTAUTH_SECRET and SESSION_SYNC_SECRET. The erasure route stopped
+    // reading INTERNAL_API_SECRET (#13653); its Secrets Store binding stays as a retired
+    // production binding until Layer-3 cleanup.
     {
       "binding": "STS",
       "service": "sts",
@@ -112,23 +111,6 @@
     {
       "binding": "HYPERDRIVE",
       "id": "2dd5d842a72e432c96b83f8757585ddc",
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "SESSION_SYNC_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "SESSION_SYNC_SECRET_PROD",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "durable_objects": {

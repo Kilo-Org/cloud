@@ -13,4 +13,3 @@ identity:
     - Kilo-Org/kilo-desktop/.github/workflows/publish_sentry_sts.yml@refs/heads/main
   events: [workflow_dispatch]
 secrets: [DESKTOP_SENTRY_AUTH_TOKEN]
-localOnlySecrets: [DESKTOP_SENTRY_AUTH_TOKEN]

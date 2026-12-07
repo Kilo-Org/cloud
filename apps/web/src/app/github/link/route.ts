@@ -8,7 +8,6 @@ import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app
 import { getPlatformIntegrationById } from '@/lib/bot/platform-helpers';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { botGrantEnrollmentEnabled } from '@/lib/bot-grants';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_CALLBACK_PATH = '/api/integrations/github/callback';
@@ -74,8 +73,7 @@ async function link(request: NextRequest) {
     return errorPage('Access Denied', 'You are not the owner of this GitHub integration.', 403);
   }
 
-  const enroll = botGrantEnrollmentEnabled();
-  if (enroll && request.method === 'GET') {
+  if (request.method === 'GET') {
     return new Response(
       `<!doctype html><title>Link Kilo to GitHub</title><h1>Link Kilo to GitHub</h1>
       <p>Allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this GitHub installation, until you unlink or lose access.</p>
@@ -105,7 +103,7 @@ async function link(request: NextRequest) {
     appType,
     integration.id
   );
-  if (enroll) await rememberGitHubBotConsent(state, integration.owned_by_organization_id);
+  await rememberGitHubBotConsent(state, integration.owned_by_organization_id);
   authorizeUrl.searchParams.set('state', state);
   authorizeUrl.searchParams.set('scope', 'read:user');
 
@@ -117,7 +115,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!botGrantEnrollmentEnabled() || request.headers.get('origin') !== new URL(APP_URL).origin) {
+  if (request.headers.get('origin') !== new URL(APP_URL).origin) {
     return new Response(null, { status: 403 });
   }
   return link(request);

@@ -25,7 +25,12 @@ const PLACEHOLDER_DOMAINS = [
   'example.test',
   'test.local',
   'admin.example.com',
+  // Reserved non-deliverable TLD used for anonymized deleted-user addresses.
+  'deleted.invalid',
 ];
+// Google service accounts are non-human identifiers that never receive mail,
+// so infrastructure code may name them directly.
+const NON_DELIVERABLE_DOMAINS = ['.iam.gserviceaccount.com'];
 const EXCLUDED_PATH_PARTS = new Set(['tests', 'scripts']);
 const MAILGUN_ACCESS_PATTERNS = [
   /from ['"]mailgun\.js['"]/,
@@ -78,6 +83,7 @@ function listNonTestSourceFiles(dir: string): string[] {
 function isAllowedEmail(email: string): boolean {
   const normalized = email.toLowerCase();
   if (ALLOWED_EMAILS.has(normalized)) return true;
+  if (NON_DELIVERABLE_DOMAINS.some(domain => normalized.endsWith(domain))) return true;
   return PLACEHOLDER_DOMAINS.some(
     domain => normalized.endsWith(`@${domain}`) || normalized.endsWith(`.${domain}`)
   );

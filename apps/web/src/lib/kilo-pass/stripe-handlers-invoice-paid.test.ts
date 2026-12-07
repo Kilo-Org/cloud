@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import '@/tests/setup/mock-device-session-realtime';
+import { beforeEach, describe, expect, test, jest } from '@jest/globals';
 
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -1439,6 +1440,7 @@ describe('handleKiloPassInvoicePaid', () => {
     });
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
+      UTS_BROWSER_SESSIONS: 'off',
       UTS_WEB_AUTHORITY_OUTBOX: 'off',
       UTS_WEB_AUTHORITY_SCRUB: 'off',
     });

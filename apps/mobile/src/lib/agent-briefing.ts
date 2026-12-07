@@ -30,9 +30,9 @@ export type BriefingPreferences = inferRouterOutputs<MobileRouter>['agentBriefin
 export const BRIEFING_PATH = '/(app)/agent-briefing' as const;
 
 export function useBriefingAccess() {
-  const { token, isSigningOut } = useAuth();
+  const { hasSession, isSigningOut } = useAuth();
   const memberships = useOrganizationsList();
-  const enabled = token != null && !isSigningOut;
+  const enabled = hasSession && !isSigningOut;
   const organizationIds = briefingAccessDenied(memberships.error)
     ? []
     : readableBriefingOrganizationIds(memberships.data ?? []);

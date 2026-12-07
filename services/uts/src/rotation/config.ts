@@ -57,6 +57,12 @@ export const HYPERDRIVE_CONFIG_IDS: Readonly<
   },
 };
 
+// The single import login is provisioned separately and is not switched by the rotation job.
+export const IMPORT_HYPERDRIVE_CONFIG_IDS = {
+  production: '2aae2941dad84879ba75a7a03057c718',
+  staging: '2b1c37643b6e46089d30464b5cd8c9b2',
+} as const;
+
 /**
  * The origin each pool's config must hold before the job sends it a password: the primary's direct
  * endpoint for app and pat, the replica's for reader. The job refuses to `ALTER` through, or `PATCH`,

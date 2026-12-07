@@ -210,8 +210,6 @@ export async function dispatchStoreCreditWebTipEmails(
             )
           );
         summary.providerNotConfigured += 1;
-      } else {
-        summary.skipped += 1;
       }
     } catch (error) {
       summary.errors += 1;

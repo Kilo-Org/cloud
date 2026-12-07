@@ -96,6 +96,19 @@ beforeEach(() => {
 });
 
 describe('resolveEnvironmentBuildTarget', () => {
+  it('keeps the EC2 builder at its current size for a new sandbox tier', async () => {
+    resolveSaved.mockResolvedValue('aws-ec2-4g');
+    fetchAwsConnection.mockResolvedValue({ credentialId: CREDENTIAL_ID, setupStatus: 'ready' });
+    resolveEc2Configuration.mockResolvedValue({
+      installation: INSTALLATION,
+      imageId: 'ami-0123456789abcdef0',
+    });
+    await expect(target()).resolves.toMatchObject({
+      ok: true,
+      target: { provider: 'aws-ec2', instance: 'aws-ec2-8g' },
+    });
+  });
+
   it('routes a saved EC2 allocation to the EC2 builder and pins its connection and storage layout', async () => {
     resolveSaved.mockResolvedValue('aws-ec2-8g');
     fetchAwsConnection.mockResolvedValue({ credentialId: CREDENTIAL_ID, setupStatus: 'ready' });

@@ -7,13 +7,12 @@ import {
   uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
 import {
-  UTS_INTERNAL_AUDIENCE,
   UTS_SUBJECT_OPERATIONS,
   UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
   UTS_WEB_HEARTBEAT_MAX_WINDOW_MS,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAuthorityTransportConfig } from './web-authority-transport';
 import { sendUtsAuthorityHeartbeat } from './account-operator';
 import {
   armWebAuthoritySenderFence,
@@ -31,11 +30,9 @@ const databaseClockMarginMs = 1_000;
 const heartbeatWindowMs = UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
 
 async function checkSenderScopes() {
-  await Promise.all(
-    [...subjectScopes].map(scope =>
-      stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope })
-    )
-  );
+  const config = webAuthorityTransportConfig();
+  if (!config) throw new Error('No configured Web authority destination');
+  await Promise.all([...subjectScopes].map(config.mint));
 }
 
 export async function renewWebAuthorityReadiness(

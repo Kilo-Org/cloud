@@ -1,9 +1,16 @@
+import {
+  accumulateUnconfirmedDeviceClosures,
+  emptyUnconfirmedDeviceClosures,
+  type UnconfirmedDeviceClosures,
+} from '@/lib/auth/device-session-realtime';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
+import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
+import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueUserAuthorities,
   webAuthorityEnabled,
@@ -11,11 +18,21 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export type BulkBlockResponse = CustomResult<
-  { updatedCount: number; alreadyBlockedCount: number; skippedCount: number },
+  {
+    updatedCount: number;
+    alreadyBlockedCount: number;
+    skippedCount: number;
+    unconfirmedClosures: UnconfirmedDeviceClosures;
+  },
   {
     error: string;
     foundIds: string[];
-    batchFailure?: { code: 'batch_outcome_unknown'; committedCount: number; batchSize: number };
+    batchFailure?: {
+      code: 'batch_outcome_unknown';
+      committedCount: number;
+      batchSize: number;
+      unconfirmedClosures: UnconfirmedDeviceClosures;
+    };
   }
 >;
 
@@ -66,16 +83,19 @@ export async function bulkBlockUsers(
   const blockedAt = new Date().toISOString();
   let skippedCount = 0;
   let updatedCount = 0;
+  const unconfirmedClosures = emptyUnconfirmedDeviceClosures();
   for (let i = 0; i < valid.length; i += ACCOUNT_BLOCK_BATCH_SIZE) {
     const batch = valid.slice(i, i + ACCOUNT_BLOCK_BATCH_SIZE);
     let updatedIds: string[];
     try {
-      updatedIds = await blockUsers({
+      const result = await blockUsersAndCloseSockets({
         where: inArray(kilocode_users.id, batch),
         reason,
         blockedByKiloUserId,
         blockedAt,
       });
+      updatedIds = result.blockedIds;
+      accumulateUnconfirmedDeviceClosures(unconfirmedClosures, result.unconfirmedClosures);
     } catch {
       return {
         success: false,
@@ -85,6 +105,7 @@ export async function bulkBlockUsers(
           code: 'batch_outcome_unknown',
           committedCount: updatedCount,
           batchSize: batch.length,
+          unconfirmedClosures,
         },
       };
     }
@@ -93,7 +114,7 @@ export async function bulkBlockUsers(
 
     skippedCount += batch.length - updatedIds.length;
   }
-  return successResult({ updatedCount, alreadyBlockedCount, skippedCount });
+  return successResult({ updatedCount, alreadyBlockedCount, skippedCount, unconfirmedClosures });
 }
 
 export async function unblockBulkBlockedUsers(
@@ -117,6 +138,9 @@ export async function unblockBulkBlockedUsers(
         and(
           eq(kilocode_users.blocked_reason, blocked_reason.trim()),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
+          webAccountCopyEnabled()
+            ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
+            : undefined,
           blockedByCondition
         )
       )

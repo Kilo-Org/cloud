@@ -1,5 +1,7 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   RuntimeDelegationDeadlineSchema,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UtsProcedureTargetSchema,
@@ -217,13 +219,6 @@ export async function handleTokenExchange(
   if (environmentRules.length === 0) {
     return invalidClient('the STS token does not allow this exchange');
   }
-  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
-  if (
-    exchange.runtime === undefined &&
-    environmentRules.every(rule => rule.source === 'access_token' && rule.renewable)
-  ) {
-    return oauthError('unsupported_grant_type', 400);
-  }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 
@@ -273,6 +268,9 @@ export async function handleTokenExchange(
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
     return oauthError('invalid_target', 400, 'resource must be the exact resource of the scope');
   }
+  if (policy.source === 'access_token' && policy.renewable && exchange.runtime === undefined) {
+    return oauthError('unsupported_grant_type', 400);
+  }
   // Only a subject-token exchange takes the MCP call target; a work-grant source reads its own.
   let procedure: McpInvokeProcedure | undefined;
   if (policy.source === 'access_token') {
@@ -287,9 +285,6 @@ export async function handleTokenExchange(
     if (target !== null && procedure === undefined) {
       return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
     }
-  }
-  if (policy.source === 'access_token' && policy.renewable && exchange.runtime === undefined) {
-    return oauthError('unsupported_grant_type', 400);
   }
 
   // 3. The subject token.
@@ -354,6 +349,18 @@ export async function handleTokenExchange(
     return oauthError('invalid_scope', 400, 'the subject token does not delegate this scope');
   }
   const client = identifyClient(claims.client_id);
+  if (
+    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    (claims.scope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+      client.kind !== 'third_party' ||
+      claims.org === undefined)
+  ) {
+    return oauthError(
+      'invalid_grant',
+      400,
+      'an organization pending-interactions consent is required'
+    );
+  }
   if (
     client.kind === 'unknown' ||
     clientScopeRefusal(

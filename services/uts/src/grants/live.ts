@@ -6,25 +6,21 @@ import {
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { jsonResponse } from '../responses';
 import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
  * delivery registration's grant is live, for the notifications Worker before it sends and the web
- * app before a registration replaces another account's row. One call of `uts.live_mobile_grants`
- * on the primary (migration `*_live_mobile_grants.sql`) answers the exact pairs asked; a store
- * that cannot answer fails the route (503/500), never an empty answer. Nothing caches it.
+ * app before a registration replaces another account's row. The primary answers the exact pairs
+ * asked; a store that cannot answer fails the route (503/500), never an empty answer.
  */
 
 /** The live subset of `pairs`. */
 export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantPair[]>;
-
-const LiveRowSchema = z.object({ account_id: z.string(), grant_id: z.string() });
-
-const LIVE_STATEMENT = 'SELECT account_id, grant_id FROM uts.live_mobile_grants($1, $2)';
 
 /** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;
@@ -49,16 +45,35 @@ export function identityStoreGrantsLive(
     withIdentityStore(
       connectionString,
       context,
-      async store => {
-        const rows = await store.rows(
-          {
-            text: LIVE_STATEMENT,
-            values: [pairs.map(pair => pair.user_id), pairs.map(pair => pair.sid)],
-          },
-          LiveRowSchema
-        );
-        return rows.map(row => ({ user_id: row.account_id, sid: row.grant_id }));
-      },
+      store =>
+        store.drizzle(async db => {
+          const accountIds = sql.param(pairs.map(pair => pair.user_id));
+          const grantIds = sql.param(pairs.map(pair => pair.sid));
+          return db
+            .selectDistinct({ user_id: refreshGrants.accountId, sid: refreshGrants.id })
+            .from(
+              sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`
+            )
+            .innerJoin(
+              refreshGrants,
+              and(
+                eq(refreshGrants.id, sql`pair.grant_id`),
+                eq(refreshGrants.accountId, sql`pair.account_id`)
+              )
+            )
+            .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+            .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+            .where(
+              and(
+                eq(refreshGrants.clientId, 'kilo-mobile'),
+                eq(refreshGrants.status, 'active'),
+                eq(deviceSessions.status, 'active'),
+                eq(accounts.status, 'active'),
+                gt(refreshGrants.idleExpiresAt, sql`now()`),
+                gt(refreshGrants.expiresAt, sql`now()`)
+              )
+            );
+        }),
       { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
     );
 }
@@ -119,12 +134,13 @@ export async function handleGrantsLiveRequest(
   const parsed = GrantsLiveRequestSchema.safeParse(body);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
   let live: GrantPair[];
+  const deadline = Promise.withResolvers<typeof TIMED_OUT>();
+  const timer = setTimeout(() => deadline.resolve(TIMED_OUT), GRANTS_LIVE_DEADLINE_MS);
   try {
-    const deadline = scheduler
-      .wait(GRANTS_LIVE_DEADLINE_MS)
-      .then((): typeof TIMED_OUT => TIMED_OUT);
-    const answer = await Promise.race([deps.read(parsed.data.pairs), deadline]);
+    const pending = deps.read(parsed.data.pairs);
+    const answer = await Promise.race([pending, deadline.promise]);
     if (answer === TIMED_OUT) {
+      void pending.catch(() => undefined);
       console.error(JSON.stringify({ event: 'uts.grants_live.timed_out' }));
       return unavailable(RETRY_AFTER_SECONDS);
     }
@@ -142,6 +158,8 @@ export async function handleGrantsLiveRequest(
     return error.failure === 'retryable'
       ? unavailable(RETRY_AFTER_SECONDS)
       : jsonResponse({ error: 'server_error' }, 500);
+  } finally {
+    clearTimeout(timer);
   }
   return jsonResponse(GrantsLiveAnswerSchema.parse({ live }), 200);
 }

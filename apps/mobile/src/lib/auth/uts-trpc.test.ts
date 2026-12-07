@@ -1,20 +1,26 @@
-import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event-service';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { createTRPCClient } from '@trpc/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
-import { DELIVERY_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { createMobileUtsTrpcLink } from './uts-trpc';
 
-const deps = vi.hoisted(() => ({ fetch: vi.fn(), mobileAccessToken: vi.fn() }));
-vi.mock('expo/fetch', () => ({ fetch: deps.fetch }));
+const deps = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  mobileAccessToken: vi.fn(),
+  getStoredValue: vi.fn(),
+}));
 vi.mock('./uts-session', () => ({ mobileAccessToken: deps.mobileAccessToken }));
+vi.mock('./secure-store', () => ({ getItemAsync: deps.getStoredValue }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 
 it('never batches different scopes or dispatches unsupported tRPC procedures', async () => {
-  const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
+  });
+  deps.getStoredValue.mockResolvedValue(null);
   deps.fetch.mockImplementation(async () => {
     await Promise.resolve();
     return Response.json([{ result: { data: {} } }]);
@@ -78,95 +84,71 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
   expect(deps.fetch).not.toHaveBeenCalled();
 });
 
-it('sends activity retirement only with the live delivery scope', async () => {
-  const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
-  deps.fetch.mockClear().mockImplementation(async () => {
-    await Promise.resolve();
-    return Response.json([{ result: { data: { success: true } } }]);
+it('mints a personal token for an organization procedure', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
-  deps.mobileAccessToken.mockClear().mockResolvedValue('delivery-scope');
+  deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
+  deps.mobileAccessToken.mockResolvedValue('personal-credential');
   const epoch = currentAuthEpoch();
-  await expect(
-    client.user.unregisterActivityToken.mutate(
-      { token: 'device-activity' },
-      { context: { mobileAuthEpoch: epoch } }
-    )
-  ).resolves.toEqual({ success: true });
-  expect(deps.mobileAccessToken).toHaveBeenCalledExactlyOnceWith(
-    DELIVERY_SCOPE,
+
+  await client.organizations.cloudAgentNext.getSession.query(
+    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' },
+    { context: { mobileAuthEpoch: epoch } }
+  );
+
+  expect(deps.getStoredValue).not.toHaveBeenCalled();
+  expect(deps.mobileAccessToken).toHaveBeenCalledWith(
+    'kilo-api:cloud-agent.sessions.read',
     'http://localhost:3000',
     epoch
   );
-  expect(deps.fetch).toHaveBeenCalledExactlyOnceWith(
-    'http://localhost:3000/api/trpc/user.unregisterActivityToken?batch=1',
-    expect.objectContaining({
-      headers: expect.objectContaining({ Authorization: 'Bearer delivery-scope' }),
-      credentials: 'omit',
-    })
+});
+
+it('mints a personal token for a policy procedure in an organization router', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
+  });
+  deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
+  deps.mobileAccessToken.mockResolvedValue('personal-credential');
+  deps.getStoredValue.mockResolvedValue('organization-1');
+  const epoch = currentAuthEpoch();
+
+  await client.organizations.cloudAgentNext.getSandboxStatus.query(
+    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' },
+    { context: { mobileAuthEpoch: epoch } }
+  );
+
+  expect(deps.getStoredValue).not.toHaveBeenCalled();
+  expect(deps.mobileAccessToken).toHaveBeenCalledWith(
+    'kilo-api:cloud-agent.sessions.read',
+    'http://localhost:3000',
+    epoch
   );
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-});
-
-/**
- * A request that only settles when its transport signal aborts. Resolves with
- * that transport signal once the request has been reached.
- */
-function stallUntilAborted(): Promise<AbortSignal> {
-  let resolveSignal: (signal: AbortSignal) => void = () => undefined;
-  const reached = new Promise<AbortSignal>(resolve => {
-    resolveSignal = resolve;
+it('mints a personal token when no organization is selected', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
-  deps.fetch.mockImplementation((_input: unknown, init: { signal: AbortSignal }) => {
-    resolveSignal(init.signal);
-    return new Promise((_resolve, reject) => {
-      init.signal.addEventListener('abort', () => {
-        const reason =
-          init.signal.reason instanceof Error ? init.signal.reason : new Error('transport aborted');
-        reject(reason);
-      });
-    });
-  });
-  return reached;
-}
+  deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
+  deps.mobileAccessToken.mockResolvedValue('personal-credential');
+  deps.getStoredValue.mockResolvedValue(null);
+  const epoch = currentAuthEpoch();
 
-it('ends a stalled hosted read at the control-plane deadline', async () => {
-  vi.useFakeTimers();
-  const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
-  deps.mobileAccessToken.mockResolvedValue('profile-credential');
-  const context = { mobileAuthEpoch: currentAuthEpoch() };
+  await client.organizations.cloudAgentNext.answerPermission.mutate(
+    {
+      organizationId: 'organization-1',
+      sessionId: 'session-1',
+      permissionId: 'p',
+      response: 'once',
+    },
+    { context: { mobileAuthEpoch: epoch } }
+  );
 
-  const reached = stallUntilAborted();
-  const outcome = expect(client.user.getMe.query(undefined, { context })).rejects.toMatchObject({
-    cause: expect.any(RequestDeadlineError),
-  });
-  // The client schedules the request on a timer; fire it without spending the
-  // deadline so the stalled transport is still the only thing in flight.
-  await vi.advanceTimersByTimeAsync(1);
-  const transportSignal = await reached;
-  expect(transportSignal.aborted).toBe(false);
-
-  await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS + 1);
-
-  await outcome;
-  expect(transportSignal.aborted).toBe(true);
-});
-
-it('keeps the caller cancellation on a hosted read', async () => {
-  const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
-  deps.mobileAccessToken.mockResolvedValue('profile-credential');
-  const context = { mobileAuthEpoch: currentAuthEpoch() };
-  const controller = new AbortController();
-
-  const reached = stallUntilAborted();
-  const outcome = expect(
-    client.user.getMe.query(undefined, { context, signal: controller.signal })
-  ).rejects.toThrow();
-  const transportSignal = await reached;
-  controller.abort(new Error('caller stopped waiting'));
-
-  await outcome;
-  expect(transportSignal.aborted).toBe(true);
+  expect(deps.mobileAccessToken).toHaveBeenCalledWith(
+    'kilo-api:cloud-agent.sessions.write',
+    'http://localhost:3000',
+    epoch
+  );
 });

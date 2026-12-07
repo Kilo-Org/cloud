@@ -19,7 +19,6 @@ import {
   browserReservationIsLive,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { signPreviewTicket } from './stream-ticket';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 const PREVIEW_OPEN_PATH = '/preview/open';
@@ -52,16 +51,10 @@ export function buildPreviewOpenUrl(ticket: string, path?: string): string {
 type PreviewEntry = PreviewTarget & { userId: string; organizationId?: string; port: number };
 
 export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
-  const issuer = process.env.CLOUD_AGENT_PREVIEW_ENTRY_ISSUER || 'legacy';
-  if (issuer === 'legacy') {
-    const { ticket, expiresAt } = await signPreviewTicket(entry);
-    return { url: buildPreviewOpenUrl(ticket, path), expiresAt };
-  }
   const unavailable = new TRPCError({
     code: 'SERVICE_UNAVAILABLE',
     message: 'Preview entry is unavailable',
   });
-  if (issuer !== 'uts') throw unavailable;
   const target = PreviewTicketTargetSchema.safeParse({
     targetId: entry.worktreeId ?? entry.cloudAgentSessionId,
     port: entry.port,

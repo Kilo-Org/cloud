@@ -1,7 +1,11 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
-import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import {
   AuthorityAnswerSchema,
   OperationActorSchema,
@@ -11,23 +15,22 @@ import {
   SubjectSchema,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_ENDPOINTS,
-  UTS_INTERNAL_AUDIENCE,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAuthorityTransportConfig } from './web-authority-transport';
+import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
   webAuthorityEnabled,
   webAuthorityPayloads,
   ssoAuthorityIntentSchema,
-} from './web-authority-outbox';
+} from './web-authority-events';
 import { z } from 'zod';
 
-const batchSize = 16;
+export const WEB_AUTHORITY_BATCH_SIZE = 16;
 const claimedRow = z.object({
   operation_id: z.uuid(),
   subject: z.string(),
@@ -44,13 +47,15 @@ type Delivery =
       state: 'retry';
       retryAfter?: number;
       confirmedSsoDomainConflict?: true;
+      confirmedSsoConnectionConflict?: true;
       confirmedMailboxConflict?: true;
     };
+type WebAuthoritySender = (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery>;
 export type WebAuthorityScope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
 type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
-type SsoLookup = (organization: string) => Promise<WorkosAuthority | null>;
+export type SsoLookup = (organization: string) => Promise<WorkosAuthority | null>;
 const ssoBody = SsoOrganizationSyncRequestSchema.omit({
   operation_id: true,
   source_version: true,
@@ -67,8 +72,8 @@ export function createWebAuthoritySender({
 }: {
   issuer: string;
   mint: (scope: WebAuthorityScope) => Promise<string>;
-}): (row: ClaimedRow) => Promise<Delivery> {
-  return async row => {
+}): WebAuthoritySender {
+  return async (row, signal) => {
     const { kind, operation_id, source_version } = row;
     if (
       !knownKind(kind) ||
@@ -97,12 +102,13 @@ export function createWebAuthoritySender({
       : UTS_AUTHORITY_SCOPE;
     try {
       const token = await mint(scope);
+      signal?.throwIfAborted();
       const response = await fetch(new URL(path, issuer), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload.data, ...target, operation_id, source_version }),
         redirect: 'error',
-        signal: AbortSignal.timeout(8_000),
+        signal: signal ?? AbortSignal.timeout(8_000),
       });
       const retryHeader = response.headers.get('retry-after');
       const retryAfter =
@@ -140,10 +146,13 @@ export function createWebAuthoritySender({
       if (response.status === 409 && answer?.outcome === 'retry_later') {
         if (
           kind === 'sso-organization' &&
-          answer.error === 'domain_conflict' &&
+          (answer.error === 'domain_conflict' || answer.error === 'connection_conflict') &&
           answer.operation_id === operation_id
         ) {
-          return { state: 'retry', retryAfter, confirmedSsoDomainConflict: true };
+          // Both conflicts write nothing, so a newer event may replace the frozen operation.
+          return answer.error === 'domain_conflict'
+            ? { state: 'retry', retryAfter, confirmedSsoDomainConflict: true }
+            : { state: 'retry', retryAfter, confirmedSsoConnectionConflict: true };
         }
         if (
           unconfirmedMove &&
@@ -199,24 +208,30 @@ async function materializeSso(
   } catch {
     return { state: 'retry' };
   }
-  const released = intent.released || (intent.domain === null && !workos);
+  const hasDomains = intent.domains.length > 0;
+  const released = intent.released || (!hasDomains && !workos);
   const workosId = released
     ? (intent.workosOrganizationId ?? source?.workosId ?? workos?.id)
     : workos?.id;
-  if (released && !workosId && intent.domain === null) return { state: 'done' };
+  if (released && !workosId && !hasDomains) return { state: 'done' };
   const body = ssoBody.safeParse({
     actor: intent.actor,
     workos_organization_id: workosId,
     workos_connection_ids: released ? [] : workos?.connectionIds,
-    verified_domains: intent.domain === null || released ? [] : [intent.domain],
-    enforcement: released ? 'off' : intent.domain ? 'required' : 'optional',
+    verified_domains: released || !hasDomains ? [] : intent.domains,
+    enforcement: released ? 'off' : hasDomains ? 'required' : 'optional',
   });
   if (
     !body.success ||
-    (!released && intent.domain !== null && !workos?.verifiedDomains.includes(intent.domain))
+    (!released &&
+      hasDomains &&
+      !intent.domains.every(domain => workos?.verifiedDomains.includes(domain)))
   ) {
     return { state: 'retry' };
   }
+  // A live binding is recorded at the freeze, so a later move releases it. A release keeps the
+  // recorded binding until UTS acknowledges it: a deletion that supersedes the unacknowledged
+  // release must still name the connection UTS holds.
   const frozen = await db.transaction(async tx => {
     const [version] = await tx
       .select({ id: uts_web_authority_versions.subject })
@@ -234,16 +249,70 @@ async function materializeSso(
         )
       );
     if (updated.rowCount !== 1) return false;
-    await tx
-      .update(uts_web_authority_versions)
-      .set({ workos_organization_id: body.data.workos_organization_id })
-      .where(versionWhere);
+    if (body.data.enforcement !== 'off')
+      await tx
+        .update(uts_web_authority_versions)
+        .set({ workos_organization_id: body.data.workos_organization_id })
+        .where(versionWhere);
     return true;
   });
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
 }
 
-async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
+/** The WorkOS organization a frozen release detaches, or undefined for any other operation. */
+function releasedWorkosBinding(row: ClaimedRow): string | undefined {
+  if (row.kind !== 'sso-organization') return undefined;
+  const body = ssoBody.safeParse(row.body).data;
+  // A release is the only frozen payload that enforces nothing.
+  if (!body || body.enforcement !== 'off') return undefined;
+  return body.workos_organization_id;
+}
+
+/** Deletes an acknowledged operation; an acknowledged release also forgets its binding. */
+async function settleAcknowledgement(row: ClaimedRow, leaseId: string) {
+  const where = and(
+    eq(uts_web_authority_outbox.operation_id, row.operation_id),
+    eq(uts_web_authority_outbox.lease_id, leaseId)
+  );
+  const released = releasedWorkosBinding(row);
+  if (released === undefined) return db.delete(uts_web_authority_outbox).where(where);
+  return db.transaction(async tx => {
+    // Use the same version → outbox lock order as source enqueue and SSO materialization.
+    const versionWhere = and(
+      eq(uts_web_authority_versions.stream, 'organization'),
+      eq(uts_web_authority_versions.subject, row.subject)
+    );
+    const [version] = await tx
+      .select({
+        sourceVersion: uts_web_authority_versions.source_version,
+        workosId: uts_web_authority_versions.workos_organization_id,
+      })
+      .from(uts_web_authority_versions)
+      .where(versionWhere)
+      .for('update');
+    const deleted = await tx.delete(uts_web_authority_outbox).where(where);
+    // Only the binding this release delivered, and only while no newer event owns the version.
+    if (
+      deleted.rowCount === 1 &&
+      version &&
+      version.sourceVersion === row.source_version &&
+      version.workosId === released
+    )
+      await tx
+        .update(uts_web_authority_versions)
+        .set({ workos_organization_id: null })
+        .where(versionWhere);
+    return deleted;
+  });
+}
+
+/** Records the receiver's no-write conflict proof so a newer event can replace this operation. */
+async function settleSsoConflict(
+  row: ClaimedRow,
+  leaseId: string,
+  retryDelay: number,
+  proof: 'prewrite_domain_conflict' | 'prewrite_connection_conflict'
+) {
   return db.transaction(async tx => {
     // Use the same version → outbox lock order as source enqueue and SSO materialization.
     const [version] = await tx
@@ -269,7 +338,7 @@ async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDe
     const updated = await tx
       .update(uts_web_authority_outbox)
       .set({
-        body: sql`${uts_web_authority_outbox.body} || '{"prewrite_domain_conflict":true}'::jsonb`,
+        body: sql`${uts_web_authority_outbox.body} || ${JSON.stringify({ [proof]: true })}::jsonb`,
         due_at: sql`now() + ${retryDelay} * interval '1 second'`,
         lease_id: null,
       })
@@ -325,11 +394,21 @@ function authorityCandidates(subjects: SQL) {
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
+      AND (NOT ${webAccountCopyEnabled()} OR q.kind <> 'membership' OR q.body @> '{"role":null}'::jsonb
+        OR NOT EXISTS (
+          SELECT 1 FROM ${uts_account_import_outbox} imported
+          WHERE imported.user_id = q.subject AND imported.status <> 'completed'
+        ))
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
-          AND previous.source_version < q.source_version AND previous.dead_reason IS NULL
+          AND previous.source_version < q.source_version
+          AND NOT (${webAccountCopyEnabled()} AND q.kind <> 'membership'
+            AND previous.kind = 'membership' AND previous.body->>'role' IS NOT NULL
+            AND previous.lease_id IS NULL)
+          AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
+            AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
           AND CASE WHEN lane.urgent THEN
             previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
           WHEN lane.security_effect THEN NOT (
@@ -342,16 +421,28 @@ function authorityCandidates(subjects: SQL) {
   `;
 }
 
-async function claim(leaseId: string): Promise<ClaimedRow[]> {
+async function claim(leaseId: string, operationIds?: readonly string[]): Promise<ClaimedRow[]> {
+  const targetIds = operationIds
+    ? sql.join(
+        operationIds.map(id => sql`${id}::uuid`),
+        sql`, `
+      )
+    : undefined;
+  const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
+  const subjects = targetIds
+    ? sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
+        WHERE operation_id IN (${targetIds}))`
+    : sql`true`;
   return db.transaction(async tx => {
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
     const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(sql`true`)}) candidate
+      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
       JOIN ${uts_web_authority_versions} v USING (stream, subject)
       WHERE candidate.due_at <= now()
+      ${targets}
       ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${batchSize} FOR UPDATE OF v SKIP LOCKED
+      LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
     `);
     if (locked.rows.length === 0) return [];
     const ids = sql.join(
@@ -366,13 +457,15 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
           (q.stream, q.subject) IN (SELECT stream, subject FROM locked_subjects)
         `)}) candidate JOIN ${uts_web_authority_outbox} q USING (operation_id)
         WHERE q.due_at <= now() AND q.dead_reason IS NULL
+        ${targets}
         FOR UPDATE OF q SKIP LOCKED
       )
       -- A claim consumes the previous no-write proof. A reclaim or a retry without that proof
       -- makes the operation replay-only: a later collision does not resolve the earlier attempt.
       UPDATE ${uts_web_authority_outbox} q SET lease_id = ${leaseId},
         due_at = now() + interval '60 seconds', attempts = q.attempts + 1,
-        body = CASE WHEN q.stream = 'organization' THEN q.body - 'prewrite_domain_conflict'
+        body = CASE WHEN q.stream = 'organization'
+          THEN q.body - 'prewrite_domain_conflict' - 'prewrite_connection_conflict'
           WHEN q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb THEN
             (q.body - 'prewrite_mailbox_conflict') || CASE
               WHEN q.attempts > 0 AND (q.lease_id IS NOT NULL OR NOT (q.body ? 'prewrite_mailbox_conflict'))
@@ -387,31 +480,67 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
   });
 }
 
-const sendProduction = createWebAuthoritySender({
-  issuer: UTS_ENDPOINTS.production.issuer,
-  mint: scope => stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope }),
-});
+function configuredSender() {
+  const config = webAuthorityTransportConfig();
+  return config === null ? null : createWebAuthoritySender(config);
+}
+
+/** Attempts only committed effects; failures retain the same leased rows for the cron. */
+export async function pushCommittedWebAuthority(
+  operationIds: readonly string[],
+  {
+    sender: suppliedSender,
+    signal: deadline,
+  }: {
+    sender?: WebAuthoritySender;
+    signal?: AbortSignal;
+  } = {}
+): Promise<void> {
+  if (operationIds.length === 0 || !webAuthorityEnabled()) return;
+  const sender = suppliedSender ?? configuredSender();
+  if (!sender || deadline?.aborted) return;
+  const signal = deadline ?? AbortSignal.timeout(2_000);
+  const { promise: expired, resolve } = Promise.withResolvers<void>();
+  signal.addEventListener('abort', () => resolve(), { once: true });
+  const send = async (row: ClaimedRow) => sender(row, signal);
+  await Promise.race([
+    expired,
+    (async () => {
+      while (!signal.aborted) {
+        const counts = await deliverAuthorityBatch(send, row => row, operationIds);
+        if (counts.claimed === 0) return;
+      }
+    })().catch(() => console.warn('[uts-web-authority] committed effects await retry')),
+  ]);
+}
 
 export async function drainWebAuthority({
   lookupSso,
-  send = sendProduction,
+  send,
 }: {
   lookupSso: SsoLookup;
-  send?: typeof sendProduction;
+  send?: WebAuthoritySender;
 }) {
   if (!webAuthorityEnabled()) return { enabled: false } as const;
-  if (
-    send === sendProduction &&
-    (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production')
-  ) {
-    return { enabled: false } as const;
-  }
+  const sender = send ?? configuredSender();
+  if (!sender) return { enabled: false } as const;
+  return deliverAuthorityBatch(sender, (row, leaseId) => materializeSso(row, leaseId, lookupSso));
+}
+
+async function deliverAuthorityBatch(
+  send: WebAuthoritySender,
+  prepare: (
+    row: ClaimedRow,
+    leaseId: string
+  ) => ClaimedRow | Delivery | Promise<ClaimedRow | Delivery>,
+  operationIds?: readonly string[]
+) {
   const leaseId = randomUUID();
-  const rows = await claim(leaseId);
+  const rows = await claim(leaseId, operationIds);
   const counts = { enabled: true, claimed: rows.length, done: 0, dead: 0, retry: 0, expired: 0 };
   await Promise.all(
     rows.map(async row => {
-      const prepared = await materializeSso(row, leaseId, lookupSso);
+      const prepared = await prepare(row, leaseId);
       const result = 'state' in prepared ? prepared : await send(prepared);
       const retryDelay =
         result.state === 'retry'
@@ -420,8 +549,20 @@ export async function drainWebAuthority({
               Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
             )
           : 0;
-      if (result.state === 'retry' && result.confirmedSsoDomainConflict) {
-        counts[await settleSsoDomainConflict(row, leaseId, retryDelay)]++;
+      if (
+        result.state === 'retry' &&
+        (result.confirmedSsoDomainConflict || result.confirmedSsoConnectionConflict)
+      ) {
+        counts[
+          await settleSsoConflict(
+            row,
+            leaseId,
+            retryDelay,
+            result.confirmedSsoDomainConflict
+              ? 'prewrite_domain_conflict'
+              : 'prewrite_connection_conflict'
+          )
+        ]++;
         return;
       }
       if (result.state === 'retry' && result.confirmedMailboxConflict) {
@@ -434,7 +575,7 @@ export async function drainWebAuthority({
       );
       const settled =
         result.state === 'done'
-          ? await db.delete(uts_web_authority_outbox).where(where)
+          ? await settleAcknowledgement('state' in prepared ? row : prepared, leaseId)
           : await db
               .update(uts_web_authority_outbox)
               .set(

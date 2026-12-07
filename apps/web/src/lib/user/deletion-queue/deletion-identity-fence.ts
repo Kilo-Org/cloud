@@ -91,11 +91,18 @@ async function assertNoActiveDeletionFenceForHmac(
   }
 }
 
-export async function authPassesDeletionFence(params: {
+/**
+ * The fence answer a caller needs to distinguish: `active` is a deletion that covers the
+ * identity, while `unavailable` is a fence that could not be evaluated (a missing credential)
+ * and must be retried rather than reported as a deletion.
+ */
+export type DeletionFenceVerdict = 'clear' | 'active' | 'unavailable';
+
+export async function deletionFenceVerdict(params: {
   email: string;
   userId?: string;
   executor?: FenceExecutor;
-}): Promise<boolean> {
+}): Promise<DeletionFenceVerdict> {
   let hmac: string;
   try {
     hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
@@ -106,19 +113,25 @@ export async function authPassesDeletionFence(params: {
       tags: { source: 'deletion-identity-fence' },
     });
     // Env parse failures retain the legacy result; a missing credential never opens the fence.
-    return !unavailable;
+    return unavailable ? 'unavailable' : 'clear';
   }
 
   try {
     await assertNoActiveDeletionFenceForHmac(hmac, params);
-    return true;
+    return 'clear';
   } catch (error) {
-    if (error instanceof ActiveDeletionFenceError) {
-      return false;
-    }
+    if (error instanceof ActiveDeletionFenceError) return 'active';
     captureException(error, { tags: { source: 'deletion-identity-fence' } });
-    return true;
+    return 'clear';
   }
+}
+
+export async function authPassesDeletionFence(params: {
+  email: string;
+  userId?: string;
+  executor?: FenceExecutor;
+}): Promise<boolean> {
+  return (await deletionFenceVerdict(params)) === 'clear';
 }
 
 export class ActiveDeletionFenceError extends Error {

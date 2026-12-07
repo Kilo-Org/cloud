@@ -2,11 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import {
   subjects,
   creditsVars,
@@ -14,6 +10,8 @@ import {
   buildCreditsTopUpExpirySection,
   buildCreditsTopUpReceiptSection,
   buildCreditsTopUpServiceFeeSection,
+  buildMaintenanceAffectedServicesSection,
+  buildMaintenanceAdminMessageSection,
   RawHtml,
   renderNonAutolinkedText,
   renderTemplate,
@@ -240,6 +238,27 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         version_change_section:
           'Upgrading from v1.2.3 (OpenClaw 0.9.0) to v1.2.4 (OpenClaw 0.9.1).',
       };
+    case 'maintenanceNotice':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
+        affected_services_section: buildMaintenanceAffectedServicesSection([
+          'Web app',
+          'Cloud Agents',
+        ]),
+        admin_message_section: buildMaintenanceAdminMessageSection(
+          'Expect brief interruptions while we upgrade the database.\nThanks for your patience.'
+        ),
+      };
+    case 'maintenanceCancelled':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
+      };
     case 'clawSuspendedTrial':
     case 'clawSuspendedSubscription':
     case 'clawSuspendedPayment':
@@ -444,18 +463,6 @@ export const emailTestingRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const verificationRecipient = getEmailVerificationRecipient(input.recipient);
-      if (verificationRecipient) {
-        const isSafeToSend = await verifyEmail(verificationRecipient);
-        if (!isSafeToSend) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message:
-              'Email blocked by NeverBounce verification. This address is invalid or disposable.',
-          });
-        }
-      }
-
       const vars = fixtureTemplateVars(input.template);
       const subject = subjects[input.template];
       const html = renderTemplate(input.template, {

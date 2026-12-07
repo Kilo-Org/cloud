@@ -280,7 +280,7 @@ check(
     config.scheme.length === 2 &&
     config.scheme[0] === LEGACY_SCHEME &&
     config.scheme[1] === UTS_CALLBACK_SCHEME,
-  'the app must register both schemes, with Kilo links first'
+  'the scheme must register both schemes, with Kilo links first'
 );
 
 // Rotation and resizing contract: all device orientations enabled (portrait +

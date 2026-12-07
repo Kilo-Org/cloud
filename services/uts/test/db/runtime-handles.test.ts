@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { RuntimeHandleBinding } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStore } from '../../src/db/client';
+import {
+  issueRuntimeHandle,
+  verifyRuntimeHandle,
+} from '../../src/local-credentials/runtime-handle-store';
+import { identityStoreSandboxGrants } from '../../src/sandbox/store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -39,35 +45,37 @@ async function grant() {
     iat,
     exp: iat + 3_600,
   } satisfies RuntimeHandleBinding;
-  const issued = await app.query<{ grant_id: string }>(
-    'SELECT grant_id FROM uts.issue_sandbox_grant($1, NULL, $2, $3, $4, $5, 1800, now())',
-    [
-      accountId,
-      binding.sandboxSessionKey,
-      binding.authorizationId,
-      binding.allocationId,
-      ['kilo-api:profile.read'],
-    ]
-  );
-  return { accountId, binding, sandboxGrantId: issued.rows[0].grant_id };
-}
-
-function issue(binding: RuntimeHandleBinding, hash: Buffer, previous: Buffer | null = null) {
-  return app.query<{ claims: { exp: number }; reused: boolean }>(
-    'SELECT * FROM uts.issue_runtime_handle($1, $2, $3, $4)',
-    ['development', hash, previous, binding]
-  );
-}
-
-async function verify(hash: Buffer, expiryOnly = false) {
-  const answer = await app.query<{ claims: unknown }>(
-    'SELECT uts.verify_runtime_handle($1, $2) AS claims',
-    [hash, expiryOnly]
-  );
-  return answer.rows[0].claims;
+  const issued = await identityStoreSandboxGrants(new IdentityStore(app)).issue({
+    accountId,
+    orgId: null,
+    sessionId: binding.sandboxSessionKey,
+    authorizationId: binding.authorizationId,
+    allocationId: binding.allocationId,
+    scopes: ['kilo-api:profile.read'],
+    ttlSeconds: 1800,
+    requestedAt: new Date(),
+  });
+  if (issued.outcome !== 'issued' && issued.outcome !== 'existing')
+    throw new Error(`sandbox grant refused: ${issued.outcome}`);
+  return { accountId, binding, sandboxGrantId: issued.grantId };
 }
 
 describe('UTS runtime handles', () => {
+  async function issue(
+    binding: RuntimeHandleBinding,
+    hash: Buffer,
+    previous: Buffer | null = null
+  ) {
+    const row = await new IdentityStore(app).transaction(tx =>
+      issueRuntimeHandle(tx, 'development', hash, previous, binding)
+    );
+    return { rows: row === null ? [] : [row] };
+  }
+
+  async function verify(hash: Buffer, expiryOnly = false) {
+    return new IdentityStore(app).drizzle(db => verifyRuntimeHandle(db, hash, expiryOnly));
+  }
+
   it('binds the live grant and does not extend the deadline or replay a retired connection', async () => {
     const { binding, accountId } = await grant();
     const firstHash = randomHash();
@@ -110,11 +118,12 @@ describe('UTS runtime handles', () => {
     expect(await verify(firstHash)).toBeNull();
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
-    await app.query("SELECT uts.end_sandbox_grant('development', $1, $2, $3)", [
-      binding.sandboxSessionKey,
-      binding.authorizationId,
-      binding.allocationId,
-    ]);
+    await identityStoreSandboxGrants(new IdentityStore(app)).end({
+      environment: 'development',
+      sessionId: binding.sandboxSessionKey,
+      authorizationId: binding.authorizationId,
+      allocationId: binding.allocationId,
+    });
     expect(await verify(nextHash)).toBeNull();
     expect((await issue(nextBinding, randomHash(), nextHash)).rows).toEqual([]);
     const audit = await owner.query<{ activity: number }>(
@@ -152,4 +161,34 @@ describe('UTS runtime handles', () => {
     expect(await verify(hash, true)).toEqual(issued.rows[0].claims);
     expect((await issue(binding, randomHash(), hash)).rows).toEqual([]);
   });
+});
+
+it('refuses direct rebinding to another runtime or a backward fence without invalidating the current handle', async () => {
+  const { binding, sandboxGrantId } = await grant();
+  const store = new IdentityStore(app);
+  const hash = randomHash();
+  const issued = await store.transaction(tx =>
+    issueRuntimeHandle(tx, 'development', hash, null, binding)
+  );
+  expect(issued?.claims.fence).toEqual(binding.fence);
+  for (const [changed, constraint] of [
+    [{ ...binding, kiloSessionId: `ses_${randomUUID()}` }, 'runtime_handle_rebinding_identity'],
+    [
+      {
+        ...binding,
+        fence: { ...binding.fence, connectionId: randomUUID(), connectionOrdinal: 0 },
+      },
+      'runtime_handle_rebinding_fence',
+    ],
+  ] as const) {
+    await expect(
+      app.query(
+        `UPDATE uts.runtime_handles
+       SET credential_hash = $2, binding = jsonb_set($3::jsonb, '{exp}', binding -> 'exp')
+       WHERE sandbox_grant_id = $1`,
+        [sandboxGrantId, randomHash(), changed]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint });
+  }
+  expect(await store.drizzle(db => verifyRuntimeHandle(db, hash, false))).toEqual(issued?.claims);
 });

@@ -12,9 +12,9 @@
 //    token) and fails unless each committed binding is there unchanged (type, store and secret).
 //    Cloudflare copies an inherited binding from exactly that version, and fails with 10057 when
 //    the name is missing, so a new or changed Secrets Store binding, or a new Worker with one,
-//    cannot ship this way: it ships with the environment's switch (DEPLOY_TOKEN_SOURCE_STAGING or
-//    DEPLOY_TOKEN_SOURCE_PRODUCTION) set to `secret`. A binding there that the
-//    config no longer has passes: this deploy removes it.
+//    cannot ship this way: the deploy token holds no Secrets Store permission, so a new or changed
+//    binding needs a deploy made with a token that holds it. A binding there that the config no
+//    longer has passes: this deploy removes it.
 // 2. rewrites the config's `secrets_store_secrets` into `unsafe.bindings` entries
 //    `{ type: "inherit", name: <binding> }`, written back as JSON (comments go; the checkout is
 //    the job's own).
@@ -212,10 +212,8 @@ async function main(args, env) {
   const latest = await latestBindings(apiBase(env), env.CLOUDFLARE_API_TOKEN, target);
   const problems = differences(file, target.bindings, latest.bindings);
   if (problems.length > 0) {
-    const source =
-      environment === 'staging' ? 'DEPLOY_TOKEN_SOURCE_STAGING' : 'DEPLOY_TOKEN_SOURCE_PRODUCTION';
     throw new Error(
-      `${file}: the Secrets Store bindings differ from ${latest.where}; deploy this change with ${source} secret:\n${problems.join('\n')}`
+      `${file}: the Secrets Store bindings differ from ${latest.where}; deploy this change with a token that may write the Secrets Store:\n${problems.join('\n')}`
     );
   }
   writeFileSync(

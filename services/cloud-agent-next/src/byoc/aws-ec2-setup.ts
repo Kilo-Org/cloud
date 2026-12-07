@@ -26,7 +26,8 @@ import { generateSandboxCredential } from '../sandbox-control/credential.js';
 import { isApprovedAwsEc2Image, validateAwsEc2Stack } from './aws-ec2-stack.js';
 import { enrolledByocOwner } from './owner.js';
 import { createAwsSetupService } from './aws-setup-service.js';
-import { AwsSetupError } from './aws-errors.js';
+import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account-access.js';
+import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
 
 function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
@@ -37,11 +38,55 @@ function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
     throw new AwsSetupError('byoc_aws_setup_unavailable');
 }
 
-function release(env: Env) {
-  const selected = awsEc2ByocReleaseSchema.parse(JSON.parse(env.AWS_EC2_BYOC_RELEASE ?? ''));
-  if (!isApprovedAwsEc2Image(env.AWS_EC2_HOST_AMI_IDS, selected.imageId))
+async function release(env: Env, ctx?: SecretsExecutionContext) {
+  const [manifest, approvedImages] = await Promise.all([
+    readCloudAgentNextSecret(env, 'AWS_EC2_BYOC_RELEASE', ctx),
+    readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx),
+  ]);
+  const selected = awsEc2ByocReleaseSchema.parse(JSON.parse(manifest));
+  if (!isApprovedAwsEc2Image(approvedImages, selected.imageId))
     throw new AwsSetupError('byoc_aws_setup_unavailable');
   return selected;
+}
+
+/**
+ * The approved host image ids gate every stack verification. A bundle that cannot hand the value
+ * over (missing, not granted, expired or a broker outage) is a Kilo setup outage, never a
+ * customer stack or role failure.
+ */
+export async function awsEc2ApprovedImages(
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  const images = await readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx).catch(() => {
+    throw new AwsSetupError('byoc_aws_setup_unavailable');
+  });
+  if (images.trim() === '') throw new AwsSetupError('byoc_aws_setup_unavailable');
+  return images;
+}
+
+/**
+ * Rejects an image the allowlist does not name before the stack is read. The allowlist is ours:
+ * a rejected image is a setup outage, never the customer's stack or role.
+ */
+export function assertAwsEc2ApprovedImage(
+  config: Pick<AwsEc2ByocConfiguration, 'imageId'>,
+  approvedImages: string
+): void {
+  if (!isApprovedAwsEc2Image(approvedImages, config.imageId))
+    throw new AwsSetupError('byoc_aws_setup_unavailable');
+}
+
+/**
+ * Maps a stack check failure to the fixed code the customer sees. `validateAwsEc2Stack` runs after
+ * the image gate, so its `byoc_aws_not_ready` means the customer's CloudFormation stack is in a
+ * failed state and keeps the stack code; only a changed connection is reported differently.
+ */
+export function awsEc2StackVerificationFailure(error: unknown): AwsSetupError {
+  if (error instanceof AwsSetupError) return error;
+  if (error instanceof ByocAwsProviderError && error.reason === 'byoc_aws_connection_changed')
+    return new AwsSetupError('byoc_aws_stack_mismatch');
+  return new AwsSetupError('byoc_aws_stack_unavailable');
 }
 
 export async function awsEc2SetupEnrollment(
@@ -55,15 +100,12 @@ export async function awsEc2SetupEnrollment(
     return { enrolled: false, available: false };
   }
   try {
-    release(env);
-    return {
-      enrolled: true,
-      available: Boolean(
-        env.AWS_BYOC_CREDENTIALS &&
-        env.AWS_BYOC_KILO_ROLE_ARN &&
-        (await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx))
-      ),
-    };
+    await release(env, ctx);
+    const [configuration, privateKey] = await Promise.all([
+      readAwsBootstrapConfiguration(env, ctx).catch(() => undefined),
+      readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx),
+    ]);
+    return { enrolled: true, available: Boolean(configuration && privateKey) };
   } catch {
     return { enrolled: true, available: false };
   }
@@ -73,18 +115,24 @@ function setupStackName(binding: AwsSetupBinding): string {
   return `kilo-${binding.credentialId.replaceAll('-', '').toLowerCase()}`;
 }
 
-export function createAwsEc2SetupIntent(env: Env, binding: AwsSetupBinding, accountId: string) {
+export async function createAwsEc2SetupIntent(
+  env: Env,
+  binding: AwsSetupBinding,
+  accountId: string,
+  ctx?: SecretsExecutionContext
+) {
   requireAwsSetupEnrollment(env, binding.owner);
-  const selected = release(env);
+  const selected = await release(env, ctx);
   if (!selected.customerAccounts.includes(accountId))
     throw new AwsSetupError('byoc_aws_account_not_enabled');
+  const roleArn = await readAwsKiloRoleArn(env, ctx);
   return awsEc2SetupIntentSchema.parse({
     format: 1,
     provider: 'aws-ec2',
     accountId,
     stackName: setupStackName(binding),
     externalId: generateSandboxCredential(),
-    kiloRoleArn: env.AWS_BYOC_KILO_ROLE_ARN,
+    kiloRoleArn: roleArn,
     installation: binding.generation,
     release: selected,
   });
@@ -220,7 +268,7 @@ export async function awsEc2SetupValidation<Credentials>(steps: {
 }
 
 export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
-  const transport = createAwsSetupService(env);
+  const transport = createAwsSetupService(env, { ctx });
   async function read(
     envelope: unknown,
     purpose: ReturnType<typeof awsEc2SetupEnvelope>
@@ -242,6 +290,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   }
   async function draft(binding: AwsSetupBinding, envelope: unknown): Promise<AwsEc2SetupIntent> {
     requireAwsSetupEnrollment(env, binding.owner);
+    const [kiloRoleArn, approvedImages] = await Promise.all([
+      readAwsKiloRoleArn(env, ctx).catch(() => undefined),
+      awsEc2ApprovedImages(env, ctx),
+    ]);
     try {
       const intent = awsEc2SetupIntentSchema.parse(
         await read(envelope, awsEc2SetupEnvelope(binding))
@@ -249,8 +301,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       if (
         intent.stackName === setupStackName(binding) &&
         intent.installation === binding.generation &&
-        intent.kiloRoleArn === env.AWS_BYOC_KILO_ROLE_ARN &&
-        isApprovedAwsEc2Image(env.AWS_EC2_HOST_AMI_IDS, intent.release.imageId)
+        intent.kiloRoleArn === kiloRoleArn &&
+        isApprovedAwsEc2Image(approvedImages, intent.release.imageId)
       )
         return intent;
     } catch {
@@ -265,20 +317,20 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     credentials: Awaited<ReturnType<typeof transport.customer>>
   ) {
     const client = createAwsEc2Client({ credentials, region: config.region });
+    const approvedImages = await awsEc2ApprovedImages(env, ctx);
+    assertAwsEc2ApprovedImage(config, approvedImages);
     let egressIp: string | undefined;
     try {
       await validateAwsEc2Stack({
         config,
-        approvedImages: env.AWS_EC2_HOST_AMI_IDS,
+        approvedImages,
         read: async () => stack,
         validateTemplate: signal => client.validateLaunchTemplate(config, signal),
       });
       const allocationId = stack.outputs.EgressAllocationId;
       egressIp = allocationId ? await client.describeAddress(allocationId) : undefined;
     } catch (error) {
-      if (error instanceof Error && error.message === 'byoc_aws_connection_changed')
-        throw new AwsSetupError('byoc_aws_stack_mismatch');
-      throw new AwsSetupError('byoc_aws_stack_unavailable');
+      throw awsEc2StackVerificationFailure(error);
     }
     if (!egressIp) throw new AwsSetupError('byoc_aws_stack_mismatch');
     await env.AWS_STACK_PROXY.getByName(config.installation).configure({

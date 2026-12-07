@@ -99,6 +99,12 @@ type UsageAnalyticsSidebarProps = {
   // Period
   period: PeriodOption;
   onPeriodChange: (value: PeriodOption) => void;
+  /**
+   * Whether to show the controls that only shape usage data: coverage,
+   * granularity, cost source, metric, dimension, and filters. Other tabs, such
+   * as compute charges, follow just the scope and period.
+   */
+  showUsageControls: boolean;
   /** Built usage history; undefined while loading, null when nothing is built. */
   coverage: UsageCoverage | null | undefined;
 
@@ -147,6 +153,7 @@ export function UsageAnalyticsSidebar({
   isOrgWideView,
   period,
   onPeriodChange,
+  showUsageControls,
   coverage,
   granularity,
   onGranularityChange,
@@ -248,138 +255,151 @@ export function UsageAnalyticsSidebar({
               ))}
             </SelectContent>
           </Select>
-          {coverage !== undefined && <CoverageNote coverage={coverage} />}
+          {showUsageControls && coverage !== undefined && <CoverageNote coverage={coverage} />}
         </Section>
 
-        <Section title="Granularity">
-          <Select value={granularity} onValueChange={v => onGranularityChange(v as Granularity)}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {granularityOptions.map(g => (
-                <SelectItem key={g} value={g}>
-                  {GRANULARITY_LABELS[g]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Section>
-
-        <Section title="Cost">
-          <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
-                <SelectItem key={source} value={source}>
-                  {COST_SOURCE_LABELS[source]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Section>
-
-        <Section title="View">
-          <div className="flex flex-col gap-2">
-            <LabeledRow label="Metric">
-              <Select value={chartMetric} onValueChange={v => onChartMetricChange(v as MetricKey)}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {metricOptions.map(o => (
-                    <SelectItem key={o} value={o}>
-                      {metricLabelForCostSource(o, costSource)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </LabeledRow>
-            <LabeledRow label="Dimension">
-              <Select value={groupBy} onValueChange={v => onGroupByChange(v as Dimension | 'none')}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {groupByOptions.map(o => (
-                    <SelectItem key={o} value={o}>
-                      {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </LabeledRow>
-          </div>
-        </Section>
-
-        <Section
-          title="Filters"
-          trailing={
-            activeFilters.length > 0 ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-                onClick={onClearAllFilters}
+        {showUsageControls && (
+          <>
+            <Section title="Granularity">
+              <Select
+                value={granularity}
+                onValueChange={v => onGranularityChange(v as Granularity)}
               >
-                Clear all
-              </Button>
-            ) : null
-          }
-        >
-          <div className="flex flex-col gap-2">
-            <FilterGeneratorPopover
-              organizationId={organizationId}
-              organizationIds={organizationIds}
-              dateRange={dateRange}
-              personalScope={personalScope}
-              viewAs={viewAs}
-              canFilterByUser={isOrgWideView}
-              activeFilters={filters}
-              onAdd={onAddFilter}
-              labelForDimensionValue={labelForDimensionValue}
-              metric="cost"
-              costSource={costSource}
-              granularity={granularity}
-            />
-            {activeFilters.length === 0 ? (
-              <p className="text-muted-foreground text-xs">No filters applied.</p>
-            ) : (
-              <ul className="flex flex-col gap-1">
-                {activeFilters.map(f => (
-                  <li
-                    key={`${f.dimension}-${f.direction}-${f.value}`}
-                    className="flex items-center gap-1"
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {granularityOptions.map(g => (
+                    <SelectItem key={g} value={g}>
+                      {GRANULARITY_LABELS[g]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Section>
+
+            <Section title="Cost">
+              <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
+                    <SelectItem key={source} value={source}>
+                      {COST_SOURCE_LABELS[source]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Section>
+
+            <Section title="View">
+              <div className="flex flex-col gap-2">
+                <LabeledRow label="Metric">
+                  <Select
+                    value={chartMetric}
+                    onValueChange={v => onChartMetricChange(v as MetricKey)}
                   >
-                    <Badge
-                      variant={f.direction === 'exclude' ? 'destructive' : 'secondary'}
-                      className="min-w-0 flex-1 justify-start gap-1"
-                    >
-                      <span className="shrink-0 text-[10px] uppercase opacity-70">
-                        {f.direction === 'exclude' ? 'Not ' : ''}
-                        {DIMENSION_LABELS[f.dimension]}
-                      </span>
-                      <span className="min-w-0 truncate">
-                        {labelForDimensionValue(f.dimension, f.value)}
-                      </span>
-                    </Badge>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 w-6 shrink-0 p-0"
-                      onClick={() => onRemoveFilter(f)}
-                      aria-label="Remove filter"
-                    >
-                      <X className="h-3 w-3" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </Section>
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {metricOptions.map(o => (
+                        <SelectItem key={o} value={o}>
+                          {metricLabelForCostSource(o, costSource)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </LabeledRow>
+                <LabeledRow label="Dimension">
+                  <Select
+                    value={groupBy}
+                    onValueChange={v => onGroupByChange(v as Dimension | 'none')}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {groupByOptions.map(o => (
+                        <SelectItem key={o} value={o}>
+                          {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </LabeledRow>
+              </div>
+            </Section>
+
+            <Section
+              title="Filters"
+              trailing={
+                activeFilters.length > 0 ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={onClearAllFilters}
+                  >
+                    Clear all
+                  </Button>
+                ) : null
+              }
+            >
+              <div className="flex flex-col gap-2">
+                <FilterGeneratorPopover
+                  organizationId={organizationId}
+                  organizationIds={organizationIds}
+                  dateRange={dateRange}
+                  personalScope={personalScope}
+                  viewAs={viewAs}
+                  canFilterByUser={isOrgWideView}
+                  activeFilters={filters}
+                  onAdd={onAddFilter}
+                  labelForDimensionValue={labelForDimensionValue}
+                  metric="cost"
+                  costSource={costSource}
+                  granularity={granularity}
+                />
+                {activeFilters.length === 0 ? (
+                  <p className="text-muted-foreground text-xs">No filters applied.</p>
+                ) : (
+                  <ul className="flex flex-col gap-1">
+                    {activeFilters.map(f => (
+                      <li
+                        key={`${f.dimension}-${f.direction}-${f.value}`}
+                        className="flex items-center gap-1"
+                      >
+                        <Badge
+                          variant={f.direction === 'exclude' ? 'destructive' : 'secondary'}
+                          className="min-w-0 flex-1 justify-start gap-1"
+                        >
+                          <span className="shrink-0 text-[10px] uppercase opacity-70">
+                            {f.direction === 'exclude' ? 'Not ' : ''}
+                            {DIMENSION_LABELS[f.dimension]}
+                          </span>
+                          <span className="min-w-0 truncate">
+                            {labelForDimensionValue(f.dimension, f.value)}
+                          </span>
+                        </Badge>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 w-6 shrink-0 p-0"
+                          onClick={() => onRemoveFilter(f)}
+                          aria-label="Remove filter"
+                        >
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Section>
+          </>
+        )}
       </div>
     </aside>
   );
@@ -390,10 +410,16 @@ function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
     return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
   }
   const start = formatUtcDateTime(coverage.startDate);
+  // Coverage ends after the current hour, unless usage is not processed that far yet.
+  if (Date.parse(coverage.endDate) > Date.now()) {
+    return (
+      <p className="text-muted-foreground text-xs">Usage history covers {start} UTC to now.</p>
+    );
+  }
   const end = formatUtcDateTime(coverage.endDate);
   return (
     <p className="text-muted-foreground text-xs">
-      Usage history covers {start} to {end} UTC and updates hourly, about 3 hours behind.
+      Usage history covers {start} to {end} UTC. Later usage is still being processed.
     </p>
   );
 }

@@ -22,7 +22,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERCEL_VERSION: '59.5.0'
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
 
 jobs:
@@ -59,7 +58,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
-      use_sts: true
       target_environment: production
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -73,10 +71,12 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     environment: production
+    permissions:
+      contents: read
+      id-token: write
 
     env:
-      DATABASE_CA: ${{ secrets.DATABASE_CA }}
-      POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
+      DATABASE_CA: ${{ vars.DATABASE_CA }}
 
     steps:
       - name: Checkout code
@@ -104,12 +104,30 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
 
+      - name: Issue DB migration lease from STS
+        id: db-lease
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: app
+          sts-url: https://sts.kiloapps.io
+
       - name: Check production DB startup path
+        env:
+          POSTGRES_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: NODE_ENV=production pnpm exec tsx scripts/check-production-db-startup.ts
 
       - name: Run Drizzle migrations
+        env:
+          POSTGRES_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: NODE_ENV=production pnpm run drizzle migrate
 
+      - name: Revoke DB migration lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kiloapps.io
   # One Vercel CLI per run, installed without id-token as soon as the gate
   # opens, for both stage and both promote calls below.
   vercel-cli:
@@ -138,10 +156,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: true
       target_environment: production
       vercel_project: app
-      vercel_project_id_var: VERCEL_PROJECT_ID_APP
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
@@ -160,10 +176,8 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
-      use_sts: true
       target_environment: production
       vercel_project: ai-gateway
-      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
@@ -188,7 +202,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: true
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
@@ -204,7 +217,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
-      use_sts: true
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
       # The gateway has no dedicated Axiom dataset. Its logs reach Axiom through
       # the Axiom Vercel integration's drain, which feeds the shared `vercel`
@@ -233,26 +245,77 @@ jobs:
       base_sha: ${{ needs.check-changes.outputs.base_sha }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
+  # The GitHub App relay runs on one fixed-IP GCP VM for allowlisted STS GitHub
+  # App token calls. It deploys only when its own sources, deploy files, or
+  # workspace dependencies changed, and must be live and healthy before
+  # deploy-workers rolls out STS.
+  deploy-github-app-relay:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.github_app_relay_changed == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment: production-github-app-relay
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ needs.check-changes.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install relay dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-app-relay...' --filter kilocode-monorepo
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Setup Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Deploy GitHub App relay
+        run: bash services/github-app-relay/deploy/deploy.sh
+
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
   # soon as the gate and the matrix are done, beside the Vercel stage-and-promote
-  # chain; deploy-staging.yml runs it the same way. The previous web release runs
+  # chain. The previous web release runs
   # against the new Workers until promotion finishes, so a Worker change keeps
   # every route that release calls until promotion replaces it (ADR 0003,
   # deploy-order contract). record-deployment below still requires every Vercel
   # leg and this deploy.
   deploy-workers:
-    needs: [db-gate, check-changes, detect-workers]
+    needs: [db-gate, check-changes, detect-workers, deploy-github-app-relay]
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.detect-workers.result == 'success' &&
-        needs.db-gate.result == 'success'
+        needs.db-gate.result == 'success' &&
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped')
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
-    # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy and never this
-    # workflow's trigger-only ci-db-migrate.
+    # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy.
     permissions:
       contents: read
       actions: read
@@ -263,26 +326,8 @@ jobs:
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
+      deploy_sts_first: ${{ needs.detect-workers.outputs.deploy-sts-first }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      CLOUDFLARE_API_TOKEN: >-
-        ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        needs.detect-workers.outputs.matrix != '' && needs.detect-workers.outputs.matrix != '[]' &&
-        secrets.CLOUDFLARE_API_TOKEN || '' }}
-      CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: >-
-        ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') &&
-        secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID || '' }}
-      CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
-        ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') &&
-        secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
-      SENTRY_AUTH_TOKEN: >-
-        ${{ (vars.SENTRY_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') &&
-        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') ||
-        needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true' ||
-        needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync == 'true') &&
-        secrets.SENTRY_AUTH_TOKEN || '' }}
 
   # The kilo-mcp changelog, GitHub Release and SBOM. It runs after every
   # successful worker deploy and releases only when the kilo-mcp bundle changed.
@@ -290,8 +335,8 @@ jobs:
     needs: [check-changes, deploy-workers]
     if: ${{ github.repository == 'Kilo-Org/cloud' && !cancelled() && needs.deploy-workers.result == 'success' }}
     # Ceiling for the reusable workflow's GITHUB_TOKEN (a called workflow cannot
-    # exceed the caller). The release job's tag step reads the Kilo Maintainer app
-    # key from STS, so id-token must be granted here too.
+    # exceed the caller). The release job's tag and open-pr steps mint scoped
+    # Kilo Maintainer App tokens from STS, so id-token must be granted here too.
     permissions:
       contents: write
       pull-requests: write
@@ -300,10 +345,6 @@ jobs:
     uses: ./.github/workflows/kilo-mcp-release.yml
     with:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      # The legacy tag job takes this name from its release environment.
-      KILO_MAINTAINER_APP_SECRET: ${{ vars.CLOUD_MCP_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET || '' }}
-
   record-deployment:
     needs:
       [
@@ -314,6 +355,7 @@ jobs:
         stage-ai-gateway,
         promote-app,
         promote-ai-gateway,
+        deploy-github-app-relay,
         deploy-workers,
       ]
     if: >-
@@ -326,6 +368,7 @@ jobs:
         (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
         (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&
         (needs.promote-ai-gateway.result == 'success' || needs.promote-ai-gateway.result == 'skipped') &&
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}

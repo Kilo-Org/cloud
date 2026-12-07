@@ -3,22 +3,70 @@
  */
 
 import crypto from 'crypto';
+import {
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
+} from '@kilocode/sts-contracts';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import 'server-only';
 import { z } from 'zod';
 
-const AI_ATTRIBUTION_SERVICE_URL = 'https://ai-attribution.kiloapps.io';
-// If you want to target the local attribution service, you can use this:
-// const AI_ATTRIBUTION_SERVICE_URL = 'http://localhost:8787';
+const AI_ATTRIBUTION_PRODUCTION_ORIGIN = 'https://ai-attribution.kiloapps.io';
+const AI_ATTRIBUTION_SERVICE_URL = AI_ATTRIBUTION_PRODUCTION_ORIGIN;
 
-async function readAttributionAdminHeaders(): Promise<Headers> {
+/** The STS contract of one admin route: read for both GETs, write for the DELETE. */
+type AttributionAdminScope =
+  | typeof STS_AI_ATTRIBUTION_ADMIN_READ
+  | typeof STS_AI_ATTRIBUTION_ADMIN_WRITE;
+
+/** The `legacy` arm's credential; never read under `sts`. */
+async function readLegacyAttributionAdminHeaders(): Promise<Record<string, string>> {
   const secret = await readServerSecret('AI_ATTRIBUTION_ADMIN_SECRET');
   if (!secret) throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
   try {
-    return new Headers({ 'X-Admin-Secret': secret });
+    // Constructing a `Headers` validates the bytes; an invalid value would make `fetch` throw.
+    new Headers({ 'X-Admin-Secret': secret });
   } catch {
     throw new Error('AI Attribution authorization header is invalid');
   }
+  return { 'X-Admin-Secret': secret };
+}
+
+/**
+ * The init of every `/admin/*` request: the route's exact STS contract selects the token scope, so
+ * the GETs send `ai-attribution:admin.read` and the DELETE `ai-attribution:admin.write`.
+ * `legacy` sends the secret as before; a refused switch or a failed mint throws before `fetch`, and
+ * `sts` never falls back to the secret.
+ */
+async function attributionAdminRequestInit(
+  scope: AttributionAdminScope,
+  method: 'GET' | 'DELETE'
+): Promise<RequestInit> {
+  // `AI_ATTRIBUTION_ADMIN_SENDER_AUTH` (`service-sender-auth.ts`): `legacy` (also when unset) sends
+  // `X-Admin-Secret`, as before; explicit `sts` sends only an STS token of the route's scope to the
+  // production origin, without following a redirect. The Worker has no staging STS verifier, so
+  // `sts` is refused outside Vercel production.
+  const sender = resolveServiceSenderAuth({
+    // Confirmed Vercel production resolves `sts` itself, so it never sends the admin secret.
+    auth: process.env.AI_ATTRIBUTION_ADMIN_SENDER_AUTH,
+    url: AI_ATTRIBUTION_SERVICE_URL,
+    productionOrigin: AI_ATTRIBUTION_PRODUCTION_ORIGIN,
+    runtime: process.env,
+  });
+  const headers = await serviceSenderHeaders({
+    sender,
+    variable: 'AI_ATTRIBUTION_ADMIN_SENDER_AUTH',
+    label: 'ai attribution admin',
+    request: scope,
+    // Evaluated only in the `legacy` arm.
+    legacyHeaders: readLegacyAttributionAdminHeaders,
+  });
+  // The token is for this origin only; a redirect never carries it on.
+  return { method, headers, redirect: 'error' };
 }
 
 // Schema for debug data response from the worker
@@ -149,8 +197,6 @@ type AIAttributionTrackerParams = {
 export async function getFileAttributionEvents(
   params: GetFileAIAttributionsParams
 ): Promise<AttributionEvent[]> {
-  const headers = await readAttributionAdminHeaders();
-
   const url = new URL('/admin/attribution-events', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);
@@ -159,10 +205,10 @@ export async function getFileAttributionEvents(
     url.searchParams.set('branch', params.branch);
   }
 
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    headers,
-  });
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_READ, 'GET')
+  );
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -361,8 +407,6 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
 export async function getAIAttributionDebugData(
   params: GetFileAIAttributionsParams
 ): Promise<AIAttributionDebugData> {
-  const headers = await readAttributionAdminHeaders();
-
   const url = new URL('/admin/debug-data', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);
@@ -371,10 +415,10 @@ export async function getAIAttributionDebugData(
     url.searchParams.set('branch', params.branch);
   }
 
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    headers,
-  });
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_READ, 'GET')
+  );
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -402,17 +446,15 @@ type DeleteAttributionParams = {
 export async function deleteAIAttribution(
   params: DeleteAttributionParams
 ): Promise<DeleteAttributionResult> {
-  const headers = await readAttributionAdminHeaders();
-
   const url = new URL(`/admin/attribution/${params.attribution_id}`, AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);
   url.searchParams.set('file_path', params.file_path);
 
-  const response = await fetch(url.toString(), {
-    method: 'DELETE',
-    headers,
-  });
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_WRITE, 'DELETE')
+  );
 
   if (!response.ok) {
     const errorText = await response.text();

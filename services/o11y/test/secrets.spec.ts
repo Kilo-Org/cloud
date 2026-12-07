@@ -15,7 +15,6 @@ import { readO11yAnalyticsToken, readO11ySecret, type O11ySecretName } from '../
 const ETAG = '"0123456789abcdef"';
 const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
 const SECRET_NAMES: readonly O11ySecretName[] = [
-  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   'CF_ANALYTICS_ENGINE_TOKEN',
   'O11Y_SLACK_WEBHOOK_PAGE',
   'O11Y_SLACK_WEBHOOK_TICKET',

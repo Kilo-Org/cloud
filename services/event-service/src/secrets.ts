@@ -1,8 +1,7 @@
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
@@ -56,9 +55,6 @@ export function secretsSourceLabel(
   return secretsSource(env) ?? 'invalid';
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'event_service_secret_source_read';
 
@@ -91,15 +87,7 @@ export async function readEventServiceSecret(
   }
   if (source === 'secrets-store') return readLegacySecret(env, name);
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
-  }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(binding).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

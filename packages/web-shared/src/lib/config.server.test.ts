@@ -2,6 +2,7 @@ import { describe, it, expect, jest } from '@jest/globals';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
 import type * as ConfigServer from './config.server';
 import {
+  isAdminStepUpEnabled,
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
   resolveProductionDefaultedUrl,
@@ -226,7 +227,7 @@ describe('Gateway credentials at configuration import', () => {
 
   it('does not read any enrolled env secret in Gateway production STS mode', () => {
     const secretNames = new Set<string>(GATEWAY_PRODUCTION_SECRET_NAMES);
-    expect(secretNames.size).toBe(25);
+    expect(secretNames.size).toBe(22);
     const secretReads: string[] = [];
     const env = new Proxy(configEnv({ ...production, ...gatewaySts }), {
       get(target, key, receiver) {
@@ -250,6 +251,93 @@ describe('Gateway credentials at configuration import', () => {
   it.each(legacyEnvironments)('keeps the env fallback in %s', (_name, overrides) => {
     withConfig(configEnv(overrides), config => {
       for (const name of legacyExports) expect(config[name]).toBe(`test-${name}`);
+    });
+  });
+});
+
+describe('production-pinned sender switches that bypass resolveServiceSenderAuth', () => {
+  // These senders read the switch directly, so the production pin must live in the export itself.
+  const pinned = [
+    'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH',
+    'O11Y_API_METRICS_SENDER_AUTH',
+    'O11Y_ALERTING_SENDER_AUTH',
+  ] as const;
+
+  function withPinnedConfig(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual<typeof ConfigServer>('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it.each([undefined, '', 'legacy', 'sts', 'dual', 'STS'])(
+    'pins the switch value %j to sts in Vercel production',
+    value => {
+      withPinnedConfig(
+        { ...production, ...Object.fromEntries(pinned.map(name => [name, value])) },
+        config => {
+          for (const name of pinned) expect(config[name]).toBe('sts');
+        }
+      );
+    }
+  );
+
+  it.each(outsideProduction)('keeps the configured value in %s', (_name, env) => {
+    withPinnedConfig(
+      { ...env, ...Object.fromEntries(pinned.map(name => [name, 'legacy'])) },
+      config => {
+        for (const name of pinned) expect(config[name]).toBe('legacy');
+      }
+    );
+  });
+});
+
+describe('isAdminStepUpEnabled', () => {
+  function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ADMIN_STEP_UP_ENABLED: undefined,
+      ...overrides,
+    });
+    try {
+      use();
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('always enforces step-up in the confirmed production deployment', () => {
+    for (const value of [undefined, '', 'false', 'TRUE', 'nonsense']) {
+      withEnv({ ...production, ADMIN_STEP_UP_ENABLED: value }, () => {
+        expect(isAdminStepUpEnabled()).toBe(true);
+      });
+    }
+  });
+
+  it('keeps the opt-in switch outside the confirmed production deployment', () => {
+    withEnv({}, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ VERCEL_ENV: 'preview' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ ADMIN_STEP_UP_ENABLED: 'true' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+    withEnv({ ADMIN_STEP_UP_ENABLED: 'TRUE' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
     });
   });
 });

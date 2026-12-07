@@ -4,12 +4,17 @@ import type { PullRequestPayload } from '../webhook-schemas';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  createCodeReview,
+  CodeReviewActivePublisherConflictError,
   cancelSupersededReviewsForPR,
-  findExistingReview,
+  createCodeReviewIfAbsent,
   findActiveReviewsForPR,
+  findExistingReview,
   findReviewCoveringHeads,
+  findSameHeadReviewForWebhook,
+  settleCancelledReviews,
+  supersedeActivePublisherAndCreateReview,
   updateReviewHeadShaAndCheckRun,
+  type CancelledReviewRow,
   type CoveringReview,
   type ReviewScope,
 } from '@/lib/code-reviews/db/code-reviews';
@@ -33,6 +38,7 @@ import {
   createCheckRun,
   findLatestCheckRunId,
   getCheckRunConclusion,
+  getPRHeadCommit,
   resolveMergeHeadContent,
   updateCheckRun,
 } from '@/lib/integrations/platforms/github/adapter';
@@ -259,78 +265,45 @@ export async function handlePullRequestCodeReview(
       });
     }
 
-    // Cancel any existing reviews for this PR (different SHA).
-    // This prevents spam when user pushes multiple commits quickly
-    const cancelledReviews = await cancelSupersededReviewsForPR(reviewScope, pull_request.head.sha);
+    // Supersede active reviews at another commit only after GitHub confirms
+    // this delivery still names the pull request's current head. Deliveries can
+    // arrive out of order, and a delayed one must not cancel the review of the
+    // commit the pull request is on.
+    const supersession = await supersedeOtherHeadReviews({
+      scope: reviewScope,
+      incomingHeadSha: pull_request.head.sha,
+      integration,
+      repositoryFullName: repository.full_name,
+    });
 
-    if (cancelledReviews.length > 0) {
-      const cancellationCounts = {
-        pending: cancelledReviews.filter(review => review.prevStatus === 'pending').length,
-        queued: cancelledReviews.filter(review => review.prevStatus === 'queued').length,
-        running: cancelledReviews.filter(review => review.prevStatus === 'running').length,
-      };
+    if (supersession.kind === 'stale') {
+      logExceptInTest('github.review_webhook_stale_delivery', {
+        event: 'github.review_webhook_stale_delivery',
+        app_type: appType,
+      });
+      return NextResponse.json({ message: 'Stale delivery for an older commit' }, { status: 200 });
+    }
 
+    if (supersession.kind === 'unknown') {
+      // confirmIncomingHead logged the stable head-unconfirmed event.
+      return NextResponse.json(
+        { message: 'Could not confirm the pull request head' },
+        { status: 503 }
+      );
+    }
+
+    if (supersession.kind === 'cancelled') {
       logExceptInTest(
-        `Cancelled ${cancelledReviews.length} superseded review(s) for ${repository.full_name}#${pull_request.number}`,
-        cancellationCounts
+        `Cancelled ${supersession.rows.length} superseded review(s) for ${repository.full_name}#${pull_request.number}`,
+        countCancelledReviews(supersession.rows)
       );
-
-      await Promise.allSettled(
-        cancelledReviews
-          .filter(review => review.prevStatus !== 'pending')
-          .map(async review => {
-            try {
-              const response = await codeReviewWorkerClient.cancelReview(
-                review.id,
-                'Superseded by new push',
-                review.latestActiveAttemptId ?? undefined
-              );
-
-              if (!response.success) {
-                addBreadcrumb({
-                  category: 'code-review.cancel',
-                  level: 'info',
-                  message: 'Worker cancel returned success=false for superseded review',
-                  data: {
-                    reviewId: review.id,
-                    prevStatus: review.prevStatus,
-                    repo: repository.full_name,
-                    prNumber: pull_request.number,
-                  },
-                });
-              }
-            } catch (error) {
-              logExceptInTest(`Failed to interrupt review ${review.id}:`, error);
-            }
-          })
-      );
-
-      const [repoOwner, repoName] = repository.full_name.split('/');
-      await Promise.allSettled(
-        cancelledReviews
-          .filter(review => review.checkRunId != null && review.platform === 'github')
-          .map(async review => {
-            try {
-              await updateCheckRun(
-                integration.platform_installation_id as string,
-                repoOwner,
-                repoName,
-                review.checkRunId as number,
-                {
-                  status: 'completed',
-                  conclusion: 'cancelled',
-                  output: {
-                    title: 'Kilo Code Review superseded',
-                    summary: 'A newer commit was pushed; this review was cancelled.',
-                  },
-                },
-                appType
-              );
-            } catch (error) {
-              logExceptInTest(`Failed to cancel old check run ${review.checkRunId}:`, error);
-            }
-          })
-      );
+      await cancelReviewWorkersAndCheckRuns({
+        cancelledReviews: supersession.rows,
+        integration,
+        repositoryFullName: repository.full_name,
+        prNumber: pull_request.number,
+        appType,
+      });
     }
 
     // Branch exclusion runs after supersession so an update to an excluded pull request still
@@ -413,8 +386,7 @@ export async function handlePullRequestCodeReview(
       );
     }
 
-    // The review record's session_id is updated async.
-    const reviewId = await createCodeReview({
+    const reviewParams = {
       owner,
       reviewType,
       platformIntegrationId: integration.id,
@@ -427,10 +399,143 @@ export async function handlePullRequestCodeReview(
       baseRef: pull_request.base.ref,
       headRef: checkoutRef.checkoutRef,
       headSha: pull_request.head.sha,
-      platform: 'github',
+      platform: 'github' as const,
       providerRepositoryId: String(repository.id),
-      triggerSource: 'webhook',
-    });
+      triggerSource: 'webhook' as const,
+    };
+
+    let reviewId: string;
+    try {
+      // Creation is idempotent so a duplicate or concurrent delivery at this
+      // head resolves to the existing review instead of failing the webhook on
+      // the review identity unique index.
+      const createdReview = await createCodeReviewIfAbsent(reviewScope, reviewParams);
+
+      if (!createdReview.created) {
+        logExceptInTest(
+          `Duplicate code review detected for ${repository.full_name}#${pull_request.number} @ ${pull_request.head.sha}`
+        );
+        return NextResponse.json(
+          {
+            message: 'Review already exists for this commit',
+            reviewId: createdReview.reviewId,
+          },
+          { status: 200 }
+        );
+      }
+
+      reviewId = createdReview.reviewId;
+    } catch (error) {
+      if (!(error instanceof CodeReviewActivePublisherConflictError)) throw error;
+
+      // The insert lost to another delivery that created an active review for
+      // this pull request at a different commit. A manual review at this exact
+      // commit already covers the delivery and must not be cancelled.
+      const sameHeadReview = await findSameHeadReviewForWebhook(reviewScope, {
+        platformIntegrationId: integration.id,
+        repoFullName: repository.full_name,
+        prNumber: pull_request.number,
+        headSha: pull_request.head.sha,
+      });
+      if (sameHeadReview) {
+        logExceptInTest(
+          `Duplicate code review detected for ${repository.full_name}#${pull_request.number} @ ${pull_request.head.sha}`
+        );
+        return NextResponse.json(
+          {
+            message: 'Review already exists for this commit',
+            reviewId: sameHeadReview.id,
+          },
+          { status: 200 }
+        );
+      }
+
+      const blockerId = (await findActiveReviewsForPR(reviewScope, pull_request.head.sha))[0];
+      if (!blockerId) {
+        logExceptInTest('github.review_webhook_supersession_contention', {
+          event: 'github.review_webhook_supersession_contention',
+          app_type: appType,
+          constraint: 'UQ_code_reviews_active_publisher_instance',
+          retried: false,
+        });
+        return NextResponse.json(
+          { message: 'Another review is still active for this pull request' },
+          { status: 409 }
+        );
+      }
+
+      // Cancelling another commit's review is only safe while this delivery
+      // still names the pull request's current head.
+      const verdict = await confirmIncomingHead({
+        integration,
+        repositoryFullName: repository.full_name,
+        prNumber: pull_request.number,
+        incomingHeadSha: pull_request.head.sha,
+      });
+      if (verdict === 'stale') {
+        logExceptInTest('github.review_webhook_stale_delivery', {
+          event: 'github.review_webhook_stale_delivery',
+          app_type: appType,
+        });
+        return NextResponse.json(
+          { message: 'Stale delivery for an older commit' },
+          { status: 200 }
+        );
+      }
+      if (verdict === 'unknown') {
+        return NextResponse.json(
+          { message: 'Could not confirm the pull request head' },
+          { status: 503 }
+        );
+      }
+
+      let retried;
+      try {
+        retried = await supersedeActivePublisherAndCreateReview({
+          scope: reviewScope,
+          params: reviewParams,
+          blockerId,
+        });
+      } catch (retryError) {
+        if (!(retryError instanceof CodeReviewActivePublisherConflictError)) throw retryError;
+        logExceptInTest('github.review_webhook_supersession_contention', {
+          event: 'github.review_webhook_supersession_contention',
+          app_type: appType,
+          constraint: 'UQ_code_reviews_active_publisher_instance',
+          retried: true,
+        });
+        return NextResponse.json(
+          { message: 'Another review is still active for this pull request' },
+          { status: 409 }
+        );
+      }
+
+      if (retried.kind === 'reused') {
+        logExceptInTest(
+          `Duplicate code review detected for ${repository.full_name}#${pull_request.number} @ ${pull_request.head.sha}`
+        );
+        return NextResponse.json(
+          { message: 'Review already exists for this commit', reviewId: retried.reviewId },
+          { status: 200 }
+        );
+      }
+
+      reviewId = retried.reviewId;
+      await settleCancelledReviews(retried.cancelled, 'superseded');
+      if (retried.cancelled.length > 0) {
+        logExceptInTest(
+          `Cancelled ${retried.cancelled.length} superseded review(s) for ${repository.full_name}#${pull_request.number}`,
+          countCancelledReviews(retried.cancelled)
+        );
+        await cancelReviewWorkersAndCheckRuns({
+          cancelledReviews: retried.cancelled,
+          integration,
+          repositoryFullName: repository.full_name,
+          prNumber: pull_request.number,
+          appType,
+        });
+      }
+    }
 
     logExceptInTest(
       `Created code review ${reviewId} for ${repository.full_name}#${pull_request.number}`
@@ -549,6 +654,158 @@ export async function handlePullRequestCodeReview(
       { status: 500 }
     );
   }
+}
+
+type IncomingHeadVerdict = 'current' | 'stale' | 'unknown';
+
+function githubResponseStatus(error: unknown): number | null {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : null;
+}
+
+/**
+ * Asks GitHub which commit the pull request is on. Only a confirmed mismatch
+ * makes a delivery stale; any failure to read the head is reported as unknown
+ * so the caller refuses to cancel or create and GitHub can retry the delivery.
+ */
+async function confirmIncomingHead(args: {
+  integration: PlatformIntegration;
+  repositoryFullName: string;
+  prNumber: number;
+  incomingHeadSha: string;
+}): Promise<IncomingHeadVerdict> {
+  const [repoOwner, repoName] = args.repositoryFullName.split('/');
+  const installationId = args.integration.platform_installation_id;
+  if (!repoOwner || !repoName || !installationId) return 'unknown';
+
+  try {
+    const currentHead = await getPRHeadCommit(
+      installationId,
+      repoOwner,
+      repoName,
+      args.prNumber,
+      args.integration.github_app_type ?? 'standard'
+    );
+    return currentHead.toLowerCase() === args.incomingHeadSha.toLowerCase() ? 'current' : 'stale';
+  } catch (error) {
+    logExceptInTest('github.review_webhook_head_unconfirmed', {
+      event: 'github.review_webhook_head_unconfirmed',
+      app_type: args.integration.github_app_type ?? 'standard',
+      provider_status: githubResponseStatus(error),
+    });
+    return 'unknown';
+  }
+}
+
+/**
+ * Cancels active reviews at another commit only after GitHub confirms the
+ * incoming delivery still names the pull request's current head. Without that
+ * confirmation an out-of-order delivery could cancel the review of the commit
+ * the pull request is on.
+ */
+async function supersedeOtherHeadReviews(args: {
+  scope: ReviewScope;
+  incomingHeadSha: string;
+  integration: PlatformIntegration;
+  repositoryFullName: string;
+}): Promise<
+  | { kind: 'none' }
+  | { kind: 'stale' }
+  | { kind: 'unknown' }
+  | { kind: 'cancelled'; rows: CancelledReviewRow[] }
+> {
+  const activeReviewIds = await findActiveReviewsForPR(args.scope, args.incomingHeadSha);
+  if (activeReviewIds.length === 0) return { kind: 'none' };
+
+  const verdict = await confirmIncomingHead({
+    integration: args.integration,
+    repositoryFullName: args.repositoryFullName,
+    prNumber: args.scope.prNumber,
+    incomingHeadSha: args.incomingHeadSha,
+  });
+  if (verdict === 'stale') return { kind: 'stale' };
+  if (verdict === 'unknown') return { kind: 'unknown' };
+
+  const rows = await cancelSupersededReviewsForPR(args.scope, args.incomingHeadSha);
+  return rows.length === 0 ? { kind: 'none' } : { kind: 'cancelled', rows };
+}
+
+function countCancelledReviews(cancelledReviews: readonly CancelledReviewRow[]) {
+  return {
+    pending: cancelledReviews.filter(review => review.prevStatus === 'pending').length,
+    queued: cancelledReviews.filter(review => review.prevStatus === 'queued').length,
+    running: cancelledReviews.filter(review => review.prevStatus === 'running').length,
+  };
+}
+
+/**
+ * Stops the worker and resolves the check run of reviews that were already
+ * cancelled in the database. Both are best-effort: the review row is terminal,
+ * so a provider failure must not fail the webhook.
+ */
+async function cancelReviewWorkersAndCheckRuns(args: {
+  cancelledReviews: readonly CancelledReviewRow[];
+  integration: PlatformIntegration;
+  repositoryFullName: string;
+  prNumber: number;
+  appType: GitHubAppType;
+}): Promise<void> {
+  await Promise.allSettled(
+    args.cancelledReviews
+      .filter(review => review.prevStatus !== 'pending')
+      .map(async review => {
+        try {
+          const response = await codeReviewWorkerClient.cancelReview(
+            review.id,
+            'Superseded by new push',
+            review.latestActiveAttemptId ?? undefined
+          );
+
+          if (!response.success) {
+            addBreadcrumb({
+              category: 'code-review.cancel',
+              level: 'info',
+              message: 'Worker cancel returned success=false for superseded review',
+              data: {
+                reviewId: review.id,
+                prevStatus: review.prevStatus,
+                repo: args.repositoryFullName,
+                prNumber: args.prNumber,
+              },
+            });
+          }
+        } catch (error) {
+          logExceptInTest(`Failed to interrupt review ${review.id}:`, error);
+        }
+      })
+  );
+
+  const [repoOwner, repoName] = args.repositoryFullName.split('/');
+  await Promise.allSettled(
+    args.cancelledReviews
+      .filter(review => review.checkRunId != null && review.platform === 'github')
+      .map(async review => {
+        try {
+          await updateCheckRun(
+            args.integration.platform_installation_id as string,
+            repoOwner,
+            repoName,
+            review.checkRunId as number,
+            {
+              status: 'completed',
+              conclusion: 'cancelled',
+              output: {
+                title: 'Kilo Code Review superseded',
+                summary: 'A newer commit was pushed; this review was cancelled.',
+              },
+            },
+            args.appType
+          );
+        } catch (error) {
+          logExceptInTest(`Failed to cancel old check run ${review.checkRunId}:`, error);
+        }
+      })
+  );
 }
 
 /**

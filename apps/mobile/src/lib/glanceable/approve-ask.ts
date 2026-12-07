@@ -142,12 +142,11 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
 }
 
 /**
- * A tap that arrives unauthenticated stays retryable.
+ * A tap that arrives unauthenticated, and what that means for the ask.
  *
- * The app holds a scoped managed credential that renews on expiry before the
- * request is dispatched, so a 401 here is the control plane refusing the
- * credential, not an expired one to rotate. The next tap resolves the grant
- * again and reports its own answer; there is no stored legacy pair to refresh.
+ * The background contexts have no app root and no foreground refresh timer, so
+ * this is the path that first sees a rotated access token; a refresh is the
+ * only way to repair it, and a repaired pair makes the next tap answer.
  *
  * It never ends the ask. An unauthenticated request proves nothing about the
  * permission: the session is still waiting, and only the control plane's own
@@ -158,6 +157,7 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
  * retry line.
  */
 function classifyUnauthorized(): Promise<GlanceableApproveResult> {
+  // The grant renews its own token on the next request; a 401 here stays retryable.
   return Promise.resolve({ kind: 'retryable' });
 }
 

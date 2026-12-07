@@ -26,7 +26,6 @@ const NAMESPACE = 'user/source-user';
 const TRIGGER_ID = 'source-trigger';
 const REQUEST_ID = 'source-request';
 
-const UNAUTHORIZED = { status: 401, body: { success: false, error: 'Unauthorized' } };
 const UNAVAILABLE = { status: 503, body: { success: false, error: 'Internal key unavailable' } };
 
 function storeSecret(value: string) {
@@ -59,6 +58,12 @@ function fixture(environment: string | undefined, sts = true) {
   const serviceEnv = {
     ...env,
     ENVIRONMENT: environment,
+    ...(environment === 'production'
+      ? {
+          STS_ENVIRONMENT: 'production',
+          STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
+        }
+      : {}),
     STS: sts ? { getBundle } : undefined,
     INTERNAL_API_SECRET: internal.secret,
     CALLBACK_TOKEN_SECRET: callback.secret,
@@ -86,10 +91,11 @@ function captureLogs() {
 async function send(serviceEnv: object, request: Request) {
   const ctx = createExecutionContext();
   const response = await worker.fetch(request, serviceEnv as Env, ctx);
+  const text = await response.text();
   const result = {
     status: response.status,
     retryAfter: response.headers.get('Retry-After'),
-    body: await response.json(),
+    body: text ? JSON.parse(text) : null,
   };
   await waitOnExecutionContext(ctx);
   return result;
@@ -132,99 +138,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('production reads STS only', () => {
-  it('accepts only bundle credentials, labels every 401 and logs one read marker', async () => {
+describe('production pins STS-only on legacy credentials', () => {
+  it('refuses every legacy credential without reading either source', async () => {
     const { serviceEnv, getBundle, storeReads } = fixture('production');
     const logs = captureLogs();
-    const strip = ({ status, body }: { status: number; body: unknown }) => ({ status, body });
 
-    // A request without a credential loads no bundle.
-    expect(strip(await send(serviceEnv, getTrigger()))).toEqual(UNAUTHORIZED);
-    expect(strip(await send(serviceEnv, await executionCallback()))).toEqual(UNAUTHORIZED);
+    for (const request of [
+      getTrigger(),
+      getTrigger(STORE_INTERNAL),
+      getTrigger(BUNDLE_INTERNAL),
+      await executionCallback(),
+      await executionCallback(STORE_CALLBACK),
+      await executionCallback(BUNDLE_CALLBACK),
+    ]) {
+      expect((await send(serviceEnv, request)).status).toBe(401);
+    }
     expect(getBundle).not.toHaveBeenCalled();
-
-    // No fallback: the Secrets Store copies are refused while STS serves other values.
-    expect(strip(await send(serviceEnv, getTrigger(STORE_INTERNAL)))).toEqual(UNAUTHORIZED);
-    expect(strip(await send(serviceEnv, await executionCallback(STORE_CALLBACK)))).toEqual(
-      UNAUTHORIZED
-    );
-
-    expect((await send(serviceEnv, getTrigger(BUNDLE_INTERNAL))).status).toBe(404);
-    expect(strip(await send(serviceEnv, await executionCallback(BUNDLE_CALLBACK)))).toEqual({
-      status: 404,
-      body: { success: false, error: 'Request not found' },
-    });
-    expect(getBundle).toHaveBeenCalledOnce();
     expect(storeReads()).toBe(0);
-
-    expect(logs.warn.mock.calls.filter(([message]) => message.endsWith('failed'))).toEqual([
-      [
-        'Internal API authentication failed',
-        {
-          error: 'Missing internal API key',
-          route: 'internal-api',
-          secret: 'INTERNAL_API_SECRET',
-          source: 'sts',
-          reason: 'missing',
-        },
-      ],
-      [
-        'Callback authentication failed',
-        {
-          route: 'execution-callback',
-          secret: 'CALLBACK_TOKEN_SECRET',
-          source: 'sts',
-          reason: 'missing',
-        },
-      ],
-      [
-        'Internal API authentication failed',
-        {
-          error: 'Invalid internal API key',
-          route: 'internal-api',
-          secret: 'INTERNAL_API_SECRET',
-          source: 'sts',
-          reason: 'invalid',
-        },
-      ],
-      [
-        'Callback authentication failed',
-        {
-          route: 'execution-callback',
-          secret: 'CALLBACK_TOKEN_SECRET',
-          source: 'sts',
-          reason: 'invalid',
-        },
-      ],
-    ]);
-    expect(
-      logs.info.mock.calls.filter(([message]) => message === 'Webhook secret source read succeeded')
-    ).toEqual([['Webhook secret source read succeeded', { source: 'sts' }]]);
     expect(logs.error).not.toHaveBeenCalled();
     for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
   });
 
-  it('answers a generic 503 without the STS binding and never reads the Secrets Store', async () => {
+  it('refuses a legacy credential without any STS binding to read', async () => {
     const { serviceEnv, storeReads } = fixture('production', false);
-    const logs = captureLogs();
+    captureLogs();
 
-    expect(await send(serviceEnv, getTrigger(STORE_INTERNAL))).toEqual({
-      ...UNAVAILABLE,
-      retryAfter: '30',
-    });
-    expect(await send(serviceEnv, await executionCallback(STORE_CALLBACK))).toEqual({
-      ...UNAVAILABLE,
-      retryAfter: '30',
-    });
+    expect((await send(serviceEnv, getTrigger(STORE_INTERNAL))).status).toBe(401);
+    expect((await send(serviceEnv, await executionCallback(STORE_CALLBACK))).status).toBe(401);
     expect(storeReads()).toBe(0);
-    expect(logs.error.mock.calls).toEqual([
-      ['Webhook verifier secret unavailable', { route: 'internal-api', reason: 'binding_missing' }],
-      [
-        'Webhook verifier secret unavailable',
-        { route: 'execution-callback', reason: 'binding_missing' },
-      ],
-    ]);
-    for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
   });
 });
 

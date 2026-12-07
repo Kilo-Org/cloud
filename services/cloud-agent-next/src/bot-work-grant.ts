@@ -11,6 +11,9 @@ import {
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   type AutomationRepository,
   type AutomationRuntimeSource,
+  DISCORD_RUN_STREAM_PATHS,
+  discordStreamReference,
+  discordStreamTarget,
   feedReaderSources,
   resourceOriginOf,
   KILO_GATEWAY_AUDIENCE,
@@ -21,10 +24,10 @@ import {
 import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
-import { WEB_PRODUCTION_ORIGINS } from './web-internal-auth.js';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 
 const workerAudience = 'cloud-agent-next';
@@ -349,6 +352,62 @@ const delegationScope = 'uts:delegation-renew';
 
 function botDelegationId(sessionId: BotReservation['sessionId']): string {
   return sessionId.slice('workspace_'.length);
+}
+
+export async function registerDiscordRunStream(env: Env, reservation: BotReservation) {
+  const environment = utsEnvironmentOf(env.ENVIRONMENT);
+  if (!environment) throw botDependencyUnavailable();
+  const path = '/internal/discord-stream/register';
+  const { binding, sessionId, kiloSessionId, deadline } = reservation;
+  const response = await post(
+    env,
+    undefined,
+    new URL(path, UTS_ENDPOINTS[environment].issuer),
+    'uts',
+    DISCORD_RUN_STREAM_PATHS[path],
+    {
+      runId: botDelegationId(sessionId),
+      kiloSessionId,
+      subject: binding.subject,
+      organizationId: binding.organizationId,
+      payerId: binding.subject,
+      payerOrganizationId: binding.organizationId,
+      rootId: binding.grantId,
+      deadline,
+    }
+  );
+  if (response.status === 403) throw botGrantDenied();
+  if (!response.ok) throw botDependencyUnavailable();
+  const receipt = discordStreamReference.safeParse(await response.json().catch(() => null));
+  if (!receipt.success) throw botDependencyUnavailable();
+  return receipt.data.reference;
+}
+
+export async function redeemDiscordRunStream(
+  env: Env,
+  ctx: SecretsExecutionContext | undefined,
+  sessionId: string,
+  ticket: string
+) {
+  const workspace = BOT_SESSION_ID.safeParse(sessionId);
+  if (!workspace.success) return null;
+  const environment = utsEnvironmentOf(env.ENVIRONMENT);
+  if (!environment) throw botDependencyUnavailable();
+  const runId = botDelegationId(workspace.data);
+  const path = '/internal/discord-stream/redeem';
+  const response = await post(
+    env,
+    ctx,
+    new URL(path, UTS_ENDPOINTS[environment].issuer),
+    'uts',
+    DISCORD_RUN_STREAM_PATHS[path],
+    { runId, ticket }
+  );
+  if (response.status === 403 || response.status === 400) return null;
+  if (!response.ok) throw botDependencyUnavailable();
+  const target = discordStreamTarget.safeParse(await response.json().catch(() => null));
+  if (!target.success || target.data.runId !== runId) throw botDependencyUnavailable();
+  return target.data;
 }
 
 export async function revokeBotRuntime(

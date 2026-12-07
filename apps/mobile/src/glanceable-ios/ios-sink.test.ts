@@ -10,6 +10,7 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
@@ -22,8 +23,10 @@ import {
 } from '@/lib/glanceable/live-activity-switch';
 import {
   _resetGlanceablePersistForTests,
+  _setGlanceableRestoreUnavailableForTests,
   _setLastGlanceableSnapshotForTests,
   _setSecureStoreForTests,
+  restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import {
   rememberSnapshotRows,
@@ -46,6 +49,7 @@ import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sin
 
 import {
   _resetIosSinkForTests,
+  adoptNativeActivity,
   clearActivityKitDeniedIfAvailable,
   getActivityKitDenied,
   iosSink,
@@ -233,19 +237,6 @@ function snapshotFor(
     organizationId: null,
     now: NOW,
     previousRevision: revision,
-    ...(status === undefined ? {} : { status }),
-  });
-}
-
-function freshSnapshot(
-  sessions: { status: string }[] = [{ status: 'busy' }],
-  status?: GlanceableSnapshotStatusOverride
-): GlanceableAgentsSnapshot {
-  return buildGlanceableSnapshot({
-    sessions,
-    userId: 'u1',
-    organizationId: null,
-    now: Date.now(),
     ...(status === undefined ? {} : { status }),
   });
 }
@@ -898,7 +889,7 @@ describe('iosSink end', () => {
       });
     }
 
-    sweepStrayActivities({ snapshot: freshSnapshot(), ctx: CTX });
+    adoptNativeActivity(snapshotFor([{ status: 'busy' }]), CTX);
     await iosSink.waitForNativeTerminal?.();
 
     expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
@@ -908,10 +899,19 @@ describe('iosSink end', () => {
   });
 
   it('registers nothing when no card is on screen', () => {
-    sweepStrayActivities({ snapshot: freshSnapshot(), ctx: CTX });
+    adoptNativeActivity(snapshotFor([{ status: 'busy' }]), CTX);
 
     expect(delivery.registerTokens).not.toHaveBeenCalled();
     expect(mockState.started).toEqual([]);
+  });
+
+  it('leaves a card alone while the in-app switch is off', () => {
+    setLiveActivityEnabledValue(false);
+    mockState.instances.push({ getPushToken: vi.fn().mockResolvedValue('token'), end: vi.fn() });
+
+    adoptNativeActivity(snapshotFor([{ status: 'busy' }]), CTX);
+
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
   });
 
   it('supersedes a pending terminal intent without ending new-scope work', async () => {
@@ -1838,9 +1838,25 @@ describe('iosSink stray sweep', () => {
     return { end, updated };
   }
 
+  /** A persisted snapshot stamped now, so its claim has not expired. */
+  function freshSnapshot(
+    sessions: { status: string }[] = [{ status: 'busy' }],
+    status?: GlanceableSnapshotStatusOverride
+  ): GlanceableAgentsSnapshot {
+    return buildGlanceableSnapshot({
+      sessions,
+      userId: 'u1',
+      organizationId: null,
+      now: Date.now(),
+      ...(status === undefined ? {} : { status }),
+    });
+  }
+
   it('keeps one card and ends the rest on launch while the persisted work claims one', async () => {
     const cards = [nativeStray(), nativeStray(), nativeStray()];
-    sweepStrayActivities({ snapshot: freshSnapshot(), ctx: CTX });
+    _setLastGlanceableSnapshotForTests(freshSnapshot());
+
+    sweepStrayActivities();
 
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(2);
@@ -1849,25 +1865,11 @@ describe('iosSink stray sweep', () => {
     expect(mockState.started).toHaveLength(0);
   });
 
-  it('registers a push-started card from the verified managed scope', () => {
-    const card = nativeStray();
-    const snapshot = freshSnapshot();
-    _setLastGlanceableSnapshotForTests(null);
-
-    sweepStrayActivities({ snapshot, ctx: CTX });
-
-    expect(card.end).not.toHaveBeenCalled();
-    expect(delivery.registerTokens).toHaveBeenCalledWith(
-      snapshot,
-      CTX.organizationId,
-      CTX.userId,
-      expect.objectContaining({ end: card.end })
-    );
-  });
-
   it('keeps one card for an empty unexpired snapshot, for a push-to-start it has not adopted', async () => {
     const cards = [nativeStray(), nativeStray()];
-    sweepStrayActivities({ snapshot: freshSnapshot([]), ctx: CTX });
+    _setLastGlanceableSnapshotForTests(freshSnapshot([]));
+
+    sweepStrayActivities();
 
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(1);
@@ -1877,10 +1879,12 @@ describe('iosSink stray sweep', () => {
 
   it('ends every card on launch when the persisted claim has expired', async () => {
     const cards = [nativeStray(), nativeStray(), nativeStray()];
-    sweepStrayActivities({
-      snapshot: { ...freshSnapshot(), expiresAt: new Date(Date.now() - 1000).toISOString() },
-      ctx: CTX,
+    _setLastGlanceableSnapshotForTests({
+      ...freshSnapshot(),
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
     });
+
+    sweepStrayActivities();
 
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(3);
@@ -1891,7 +1895,9 @@ describe('iosSink stray sweep', () => {
     const cards = [nativeStray(), nativeStray()];
     // `applyExpiry` stamps the lapsed snapshot eight hours out, so the timestamp
     // alone reads as unexpired; the status is what says nothing owns a card.
-    sweepStrayActivities({ snapshot: freshSnapshot([], 'expired'), ctx: CTX });
+    _setLastGlanceableSnapshotForTests(freshSnapshot([], 'expired'));
+
+    sweepStrayActivities();
 
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(2);
@@ -1900,18 +1906,126 @@ describe('iosSink stray sweep', () => {
 
   it('ends every card on launch when no snapshot claims one', async () => {
     const cards = [nativeStray(), nativeStray()];
-    sweepStrayActivities({ snapshot: null, ctx: CTX });
+    _setLastGlanceableSnapshotForTests(null);
+
+    sweepStrayActivities();
 
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(2);
     });
   });
 
+  it('keeps one card when the persisted owner could not be read', async () => {
+    const cards = [nativeStray(), nativeStray()];
+    // A locked keychain at launch: the record may name an owner, so the card a
+    // push-to-start just raised must not be swept away as if none existed.
+    _setLastGlanceableSnapshotForTests(null);
+    _setGlanceableRestoreUnavailableForTests(true);
+
+    sweepStrayActivities();
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(1);
+    });
+    expect(mockState.started).toHaveLength(0);
+  });
+
+  it('keeps one card while the persisted owner is still being restored', async () => {
+    const cards = [nativeStray(), nativeStray()];
+    // Launch: the AppState listener can reach the sweep before the SecureStore
+    // read lands, so a null in-memory snapshot means "not read yet", not
+    // "nothing persisted". The cards the mirror may still name must survive.
+    const gate = Promise.withResolvers<null>();
+    _setSecureStoreForTests({
+      setItemAsync: secureStoreMock.setItemAsync,
+      getItemAsync: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+
+    const restore = restorePersistedGlanceable();
+    sweepStrayActivities();
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(1);
+    });
+    expect(mockState.started).toHaveLength(0);
+
+    gate.resolve(null);
+    await restore;
+  });
+
+  it('sweeps again once the deferred restore lands, so an unowned card cannot survive it', async () => {
+    const cards = [nativeStray(), nativeStray()];
+    // Launch: the foreground edge reaches the sweep before the SecureStore read
+    // lands, so the sweep defers with the duplicates collapsed. That read is
+    // the only thing that will settle it, and it then reports an empty mirror,
+    // so no snapshot owns the surface and the card the sweep kept is unowned.
+    // The deferred sweep must run again instead of waiting for some later
+    // foreground or publisher update.
+    const gate = Promise.withResolvers<null>();
+    _setSecureStoreForTests({
+      setItemAsync: secureStoreMock.setItemAsync,
+      getItemAsync: async (key: string) => {
+        await gate.promise;
+        // The probe answers, so the empty mirror is a real answer rather than an
+        // unreadable keychain.
+        return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
+      },
+    });
+
+    const restore = restorePersistedGlanceable();
+    sweepStrayActivities();
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(1);
+    });
+
+    gate.resolve(null);
+    await restore;
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(2);
+    });
+  });
+
+  it('keeps one card while a later restore is in flight, not only the first', async () => {
+    const cards = [nativeStray(), nativeStray()];
+    // The first restore settles against an empty mirror, so the in-memory
+    // snapshot stays null and a caller would read it as "nothing persisted".
+    await restorePersistedGlanceable();
+
+    // A later restore re-opens the read window. A sweep landing in it must not
+    // read the still-null snapshot as "nothing persisted": the record this read
+    // is about to consult may name an owner.
+    const gate = Promise.withResolvers<null>();
+    _setSecureStoreForTests({
+      setItemAsync: secureStoreMock.setItemAsync,
+      getItemAsync: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+    const restore = restorePersistedGlanceable();
+    sweepStrayActivities();
+
+    await vi.waitFor(() => {
+      expect(endedCount(cards)).toBe(1);
+    });
+    expect(mockState.started).toHaveLength(0);
+
+    gate.resolve(null);
+    await restore;
+  });
+
   it.each(['signed_out', 'privacy'] as const)(
     'ends every card on launch after a %s blank',
     async status => {
       const cards = [nativeStray(), nativeStray()];
-      sweepStrayActivities({ snapshot: { ...freshSnapshot(), status }, ctx: CTX });
+      _setLastGlanceableSnapshotForTests({ ...freshSnapshot(), status });
+
+      sweepStrayActivities();
 
       await vi.waitFor(() => {
         expect(endedCount(cards)).toBe(2);
@@ -1921,9 +2035,10 @@ describe('iosSink stray sweep', () => {
 
   it('ends every card on foreground while the in-app switch is off', async () => {
     const cards = [nativeStray(), nativeStray()];
+    _setLastGlanceableSnapshotForTests(freshSnapshot());
     setLiveActivityEnabledValue(false);
 
-    sweepStrayActivities({ snapshot: freshSnapshot(), ctx: CTX });
+    sweepStrayActivities();
 
     await vi.waitFor(() => {
       expect(endedCount(cards)).toBe(2);
@@ -1932,7 +2047,9 @@ describe('iosSink stray sweep', () => {
 
   it('gives the surviving card the current counts instead of starting a second one', async () => {
     const cards = [nativeStray(), nativeStray()];
-    sweepStrayActivities({ snapshot: freshSnapshot(), ctx: CTX });
+    _setLastGlanceableSnapshotForTests(freshSnapshot());
+
+    sweepStrayActivities();
 
     // The sweep is what collapses the duplicates before the publish: without it
     // both stale cards would still hold the surface when the counts arrive.

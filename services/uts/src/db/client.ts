@@ -1,5 +1,8 @@
+import { DrizzleQueryError } from 'drizzle-orm';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
+import * as schema from './schema';
 
 /**
  * Identity-store access for the UTS Workers, through Hyperdrive with `pg`, the driver that
@@ -9,10 +12,8 @@ import { z } from 'zod';
  * * One `pg.Client` per request; Hyperdrive owns the connection pool.
  * * The Hyperdrive configs for the identity store run with caching disabled, so every read here
  *   reaches Postgres.
- * * Every call sends exactly one SQL statement over the extended protocol, which rejects a second
- *   statement, and transaction-control statements are refused. A mint, refresh or revoke is one
- *   statement that calls a stored function, so it never holds a transaction open across round
- *   trips through Hyperdrive.
+ * Legacy `rows` uses the extended protocol and refuses transaction control. Drizzle uses the
+ * same request client, with short, explicitly bounded transactions when a write needs one.
  */
 
 /** `pg_type.oid` values that `pg` does not decode as needed here. */
@@ -97,7 +98,7 @@ export class TransactionStatementError extends Error {
   }
 }
 
-const RETRYABLE_SQLSTATE = /^(08|53|57P0)|^(40001|40P01|55P03|57014|25P03)$/;
+const RETRYABLE_SQLSTATE = /^(08|53|57P0)|^(40001|40P01|55P03|57014|25P03|25P04)$/;
 
 /** A Node system or TLS error code: upper-case letters, digits and underscores only. */
 const SystemErrorSchema = z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/) });
@@ -123,16 +124,102 @@ function toIdentityStoreError(error: unknown): IdentityStoreError {
   });
 }
 
+function rethrowDrizzleError(error: unknown): never {
+  if (error instanceof DrizzleQueryError) throw toIdentityStoreError(error.cause);
+  throw error;
+}
+
+export type UtsDb = Omit<NodePgDatabase<typeof schema>, 'transaction'>;
+
+export function createUtsDb(client: pg.Client): UtsDb {
+  return drizzle({ client, schema });
+}
+
+// Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
+// bounded transaction. Hyperdrive holds this backend until COMMIT/ROLLBACK.
+const BEGIN_BOUNDED = `BEGIN;
+  SET LOCAL statement_timeout = '5s';
+  SET LOCAL lock_timeout = '1s';
+  SET LOCAL idle_in_transaction_session_timeout = '10s';
+  SET LOCAL transaction_timeout = '10s'`;
+
 export class IdentityStore {
   readonly #client: pg.Client;
+  #db: UtsDb | undefined;
+  #activeQueries = 0;
+  #inTransaction = false;
+  #unusable = false;
 
   constructor(client: pg.Client) {
     this.#client = client;
   }
 
+  #assertAvailable(): void {
+    if (this.#unusable) throw toIdentityStoreError(undefined);
+    if (this.#inTransaction) {
+      throw new Error('Use the scoped transaction handle inside an identity-store transaction');
+    }
+  }
+
+  /** Run a typed query on the request client without starting a transaction. */
+  async drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> {
+    this.#assertAvailable();
+    this.#activeQueries++;
+    try {
+      return await work((this.#db ??= createUtsDb(this.#client)));
+    } catch (error) {
+      rethrowDrizzleError(error);
+    } finally {
+      this.#activeQueries--;
+    }
+  }
+
+  /** Run only awaited database work here. Returned refusals commit; throws roll back. */
+  async transaction<Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> {
+    this.#assertAvailable();
+    if (this.#activeQueries > 0) {
+      throw new Error('Await outstanding identity-store queries before starting a transaction');
+    }
+    this.#inTransaction = true;
+    try {
+      try {
+        await this.#client.query(BEGIN_BOUNDED);
+      } catch (error) {
+        // A failure in the BEGIN batch can leave the backend in an aborted transaction.
+        this.#unusable = true;
+        throw toIdentityStoreError(error);
+      }
+      try {
+        const result = await work((this.#db ??= createUtsDb(this.#client)));
+        const committed = await this.#client.query('COMMIT').catch((error: unknown) => {
+          // A disconnect during COMMIT has an unknown outcome. Never retry here.
+          throw toIdentityStoreError(error);
+        });
+        if (committed.command !== 'COMMIT') {
+          throw new IdentityStoreError('permanent', {
+            sqlState: '25P02',
+            constraint: undefined,
+            table: undefined,
+            systemCode: undefined,
+          });
+        }
+        return result;
+      } catch (error) {
+        await this.#client.query('ROLLBACK').catch(() => {
+          this.#unusable = true;
+        });
+        rethrowDrizzleError(error);
+      }
+    } finally {
+      this.#inTransaction = false;
+    }
+  }
+
   /** Runs one statement and validates every returned row. */
   async rows<Row extends z.ZodType>(statement: Statement, row: Row): Promise<z.output<Row>[]> {
     if (TRANSACTION_CONTROL.test(statement.text)) throw new TransactionStatementError();
+    this.#assertAvailable();
+    this.#activeQueries++;
     let result: pg.QueryResult;
     try {
       result = await this.#client.query({
@@ -142,6 +229,8 @@ export class IdentityStore {
       });
     } catch (error) {
       throw toIdentityStoreError(error);
+    } finally {
+      this.#activeQueries--;
     }
     return result.rows.map(value => row.parse(value));
   }
@@ -172,6 +261,9 @@ export async function withIdentityStore<Result>(
   options: { connectionTimeoutMillis?: number } = {}
 ): Promise<Result> {
   const client = new pg.Client({ connectionString, types: identityStoreTypes, ...options });
+  // An idle client can lose its backend between statements (e.g. the transaction timeout).
+  // pg rejects the next query; do not emit its unsanitized connection error separately.
+  client.on('error', () => undefined);
   try {
     await client.connect();
   } catch (error) {

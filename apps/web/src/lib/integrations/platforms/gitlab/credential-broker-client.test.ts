@@ -23,6 +23,28 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   ) => mockGenerateBoundedInternalServiceToken(userId, options),
 }));
 
+jest.mock('./forge-grant', () => ({
+  gitLabForgeBearer: jest.fn(async (actor: unknown) => ({
+    kind: 'token',
+    token: 'uts-fixture-token',
+    actor,
+  })),
+}));
+
+// The sender resolution is covered by the wire suites; here it only has to produce the
+// bounded legacy credential the assertions below already mock.
+jest.mock('../git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(async (_path: string, userId: string, organizationId?: string) => ({
+    headers: {
+      Authorization: `Bearer ${mockGenerateBoundedInternalServiceToken(userId, {
+        expiresIn: 300,
+        audience: 'git-token-service:gitlab-credentials',
+        organizationId,
+      })}`,
+    },
+  })),
+}));
+
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
     ...init,
@@ -70,6 +92,7 @@ describe('fetchGitLabCredential', () => {
           Accept: 'application/json',
           Authorization: 'Bearer broker-token:user-1',
           'Content-Type': 'application/json',
+          'x-kilo-include-credential-identity': '1',
         },
         body: JSON.stringify({
           credential: 'integration',

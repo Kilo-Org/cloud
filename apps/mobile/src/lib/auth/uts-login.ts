@@ -4,6 +4,7 @@ import {
   type TokenResponse,
   UTS_AUTHORIZE_PATH,
   UTS_GRANT_TYPES,
+  UTS_MAX_TOKENS_PER_CALL,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { Platform } from 'react-native';
@@ -11,16 +12,17 @@ import { Platform } from 'react-native';
 import { hasAttestationCapability } from './admission';
 import { addUtsAttestation } from './uts-attestation';
 import { openMobileUtsBrowser } from './uts-browser';
-import { MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
+import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
+  nativeWidgetKeySchema,
   readScopedTokens,
+  refreshGrantSchema,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
-import { nativeWidgetKeySchema, refreshGrantSchema } from './uts-record-schema';
 import { type MobileUtsSession } from './uts-session';
 import { createUtsWidgetKey, deleteUtsWidgetKey, widgetUtsSupported } from './uts-widget-key';
 
@@ -28,38 +30,28 @@ function isSignInActive(signal: AbortSignal): boolean {
   return !signal.aborted;
 }
 
-async function createWidgetSigner(environment: UtsEnvironment) {
+/**
+ * The widget's signer, or null when this platform cannot create its
+ * device-bound key. A probe or key-creation failure must never fail the
+ * sign-in, so it falls back to the app-only signer and no widget scope.
+ */
+export async function createWidgetSigner(
+  environment: UtsEnvironment
+): Promise<{ key: string; thumbprint: string } | null> {
   try {
-    if (await widgetUtsSupported(environment)) {
-      const signer = await createUtsWidgetKey(environment);
-      return signer;
-    }
+    return (await widgetUtsSupported(environment)) ? await createUtsWidgetKey(environment) : null;
   } catch {
-    // A device without a platform-protected key can still sign into the app.
+    return null;
   }
-  return null;
-}
-
-export async function discardMobileSession(session: MobileUtsSession): Promise<void> {
-  if (nativeWidgetKeySchema.safeParse(session.key).success) {
-    await deleteUtsWidgetKey(session.key)?.catch(() => undefined);
-  }
-  await revokeMobileGrant(session.refreshToken).catch(() => undefined);
 }
 
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
-  const { environment, issuer, scopes, unattestedLoopback, localAndroidAttestation } =
-    mobileUtsConfig();
-  if (
-    !unattestedLoopback &&
-    !(Platform.OS === 'android' && localAndroidAttestation) &&
-    !hasAttestationCapability()
-  ) {
+  const { environment, issuer, scopes, unattestedLoopback } = mobileUtsConfig();
+  if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  if (!isSignInActive(signal)) {
-    return null;
-  }
+  // The widget is optional for sign-in: a platform that cannot create its
+  // device-bound key signs in with the app-only signer and no widget scope.
   const signer = await createWidgetSigner(environment);
   let session: MobileUtsSession | null = null;
   try {
@@ -90,6 +82,17 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   }
 }
 
+/**
+ * Drops a session the caller never persisted: the grant is revoked and the
+ * widget signing key it owns is deleted, so an aborted sign-in leaves nothing.
+ */
+export async function discardMobileSession(session: MobileUtsSession): Promise<void> {
+  if (nativeWidgetKeySchema.safeParse(session.key).success) {
+    await deleteUtsWidgetKey(session.key)?.catch(() => undefined);
+  }
+  await revokeMobileGrant(session.refreshToken).catch(() => undefined);
+}
+
 async function authorizeWithKey(
   signal: AbortSignal,
   {
@@ -115,8 +118,9 @@ async function authorizeWithKey(
   if (!isSignInActive(signal)) {
     return null;
   }
-  // The app grant consents to exchange; redemption asks only for app access scopes.
-  const auth = tokenSelection(widget ? [...scopes, KILO_API_HOME_WIDGET_SCOPE] : scopes);
+  // Consent includes exchange authority; the app only requests access tokens for its own scopes.
+  const requestedScopes = widget ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
+  const auth = tokenSelection(requestedScopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');
@@ -135,7 +139,14 @@ async function authorizeWithKey(
   if (result.kind !== 'code') {
     throw new MobileUtsError('authorization_refused');
   }
-  const form = tokenSelection(scopes);
+  // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens, so the code is
+  // exchanged for the profile token the restore reads plus as many others as fit. The grant
+  // holds every consented scope; the rest are minted lazily by refresh (`mobileAccessToken`).
+  const initialScopes = [
+    PROFILE_SCOPE,
+    ...scopes.filter(scope => scope !== PROFILE_SCOPE).slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
+  ];
+  const form = tokenSelection(initialScopes);
   form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
   form.set('redirect_uri', MOBILE_UTS_REDIRECT);
   form.set('code', result.code);
@@ -165,7 +176,7 @@ async function authorizeWithKey(
   }
   const refreshToken = refreshGrantSchema.parse(response.refresh_token);
   try {
-    const { subject, tokens } = readScopedTokens(response, scopes);
+    const { subject, tokens } = readScopedTokens(response, initialScopes);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     await revokeMobileGrant(refreshToken).catch(() => undefined);

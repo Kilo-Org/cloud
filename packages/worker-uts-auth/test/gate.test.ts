@@ -14,7 +14,7 @@ import {
   type UtsFixture,
 } from '../src/testing';
 
-const { createUtsUserGate, userBearerAcceptance, userBearerFamily } = runtime;
+const { createUtsUserGate, userBearerFamily } = runtime;
 
 const AUDIENCE = 'example-service';
 const READ = `${AUDIENCE}:things.read`;
@@ -23,7 +23,7 @@ const ORG = `${AUDIENCE}:org-things.write`;
 // A legacy HS256 Kilo JWT shape; the gate reads only its header.
 const LEGACY_TOKEN = `${btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '')}.e30.c2ln`;
 
-async function setup(mode = 'legacy-and-uts') {
+async function setup() {
   const fixture = await createUtsFixture();
   const gate = createUtsUserGate({
     audience: AUDIENCE,
@@ -39,6 +39,7 @@ async function setup(mode = 'legacy-and-uts') {
         org: 'forbidden',
         actorWorkloads: ['web'],
       },
+      refresh: { scope: READ, requiresSession: true, org: 'forbidden', feed: 'refresh' },
     },
     scopeRegistry: fixtureScopeRegistry({
       [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
@@ -46,11 +47,11 @@ async function setup(mode = 'legacy-and-uts') {
       [ORG]: { allowedClients: [FIXTURE_CLIENT], orgMember: true },
     }),
   });
-  const env: UserBearerEnv = { mode, environment: 'development', feed: fixture.feed };
+  const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
   const pending: Promise<unknown>[] = [];
   const decide = async (
     token: string | null,
-    route: 'read' | 'write' | 'org' | 'workflow' = 'read',
+    route: 'read' | 'write' | 'org' | 'workflow' | 'refresh' = 'read',
     overrides: Partial<UserBearerEnv> = {},
     requestOrg?: string
   ) => {
@@ -82,32 +83,12 @@ async function refusal(decision: Promise<UserBearerDecision>) {
 const read = (fixture: UtsFixture, claims: Partial<FixtureClaims> = {}) =>
   fixture.mint({ aud: AUDIENCE, scope: READ, ...claims });
 
-describe('accept mode', () => {
-  it('is a closed set whose unset value is legacy-only', () => {
-    expect(userBearerAcceptance(undefined)).toEqual({ legacy: true, uts: false });
-    expect(userBearerAcceptance('')).toEqual({ legacy: true, uts: false });
-    expect(userBearerAcceptance('legacy-only')).toEqual({ legacy: true, uts: false });
-    expect(userBearerAcceptance('legacy-and-uts')).toEqual({ legacy: true, uts: true });
-    expect(userBearerAcceptance('uts-only')).toEqual({ legacy: false, uts: true });
-    expect(userBearerAcceptance('disabled')).toEqual({ legacy: false, uts: false });
-    for (const value of ['LEGACY-ONLY', 'uts', 'true', 'legacy-only ', 'constructor']) {
-      expect(userBearerAcceptance(value)).toBeNull();
-    }
-  });
-
-  it('refuses every bearer with 500 when the mode is outside the set', async () => {
-    const { fixture, decide } = await setup('legacy_and_uts');
-    expect((await refusal(decide(await read(fixture)))).status).toBe(500);
-    expect((await refusal(decide(LEGACY_TOKEN))).status).toBe(500);
-    expect((await refusal(decide(null))).status).toBe(500);
-  });
-});
-
 describe('bearer family', () => {
   it('reads the family from the token shape alone', async () => {
     const fixture = await createUtsFixture();
     expect(userBearerFamily(await read(fixture))).toBe('uts');
     expect(userBearerFamily(`kilo_pat_${'a'.repeat(49)}`)).toBe('uts');
+    expect(userBearerFamily(`kilo_bot_${'a'.repeat(49)}`)).toBe('uts');
     expect(userBearerFamily(LEGACY_TOKEN)).toBe('legacy');
     expect(userBearerFamily('not-a-jwt')).toBe('legacy');
     expect(userBearerFamily('!!.e30.c2ln')).toBe('legacy');
@@ -148,54 +129,32 @@ describe('authorization length', () => {
     const refused = await refusal(decide(overLimit));
     expect([refused.status, refused.reason]).toEqual([401, 'oversized']);
   });
-
-  it('leaves the legacy-only default path untouched', async () => {
-    const { decide, fixture } = await setup('legacy-only');
-    expect(await decide(OVERSIZED)).toEqual({ kind: 'legacy' });
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
-  });
 });
 
-describe('modes route each family to one verifier', () => {
-  it('legacy-only leaves every bearer to the legacy path and calls no feed', async () => {
-    const { fixture, decide } = await setup('legacy-only');
-    expect(await decide(await read(fixture))).toEqual({ kind: 'legacy' });
+describe('each bearer family routes to its own path', () => {
+  it('sends a legacy bearer and a missing one to the legacy path and calls no feed', async () => {
+    const { fixture, decide } = await setup();
     expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
     expect(await decide(null)).toEqual({ kind: 'legacy' });
     expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 
-  it('legacy-and-uts sends a legacy bearer and a missing one to the legacy path', async () => {
-    const { decide } = await setup();
-    expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
-    expect(await decide(null)).toEqual({ kind: 'legacy' });
+  it('verifies a UTS bearer and calls the feed', async () => {
+    const { fixture, decide } = await setup();
+    const decision = await decide(await read(fixture, { sub: 'user-1' }));
+    if (decision.kind !== 'uts') throw new Error(`expected uts, got ${decision.kind}`);
+    expect(decision.caller.userId).toBe('user-1');
+    expect(fixture.calls.bootstrap).toBe(1);
   });
 
-  it('uts-only refuses a legacy bearer, and a missing one with a challenge', async () => {
-    const { fixture, decide } = await setup('uts-only');
-    const legacy = await refusal(decide(LEGACY_TOKEN));
-    expect([legacy.status, legacy.reason]).toEqual([401, 'legacy_not_accepted']);
-    expect(legacy.headers.get('cache-control')).toBe('no-store');
-    expect(legacy.headers.get('www-authenticate')).toBe(
+  it('refuses a UTS-shaped bearer that does not verify, with a challenge', async () => {
+    const { decide } = await setup();
+    const refused = await refusal(decide(`kilo_pat_${'A'.repeat(49)}`));
+    expect([refused.status, refused.reason]).toEqual([401, 'pat_not_accepted']);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(refused.headers.get('www-authenticate')).toBe(
       'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
     );
-    const missing = await refusal(decide(null));
-    expect(missing.status).toBe(401);
-    expect(missing.headers.get('www-authenticate')).toBe(
-      'Bearer resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
-    );
-    // The mode refusal reads configuration only: it builds no verifier and calls no feed.
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
-  });
-
-  it('disabled refuses both families with a challenge that names no unserved metadata', async () => {
-    const { fixture, decide } = await setup('disabled');
-    expect((await refusal(decide(LEGACY_TOKEN))).status).toBe(401);
-    const uts = await refusal(decide(await read(fixture)));
-    expect(uts.status).toBe(401);
-    expect(uts.headers.get('cache-control')).toBe('no-store');
-    expect(uts.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 });
 
@@ -210,6 +169,54 @@ describe('signed feed fixtures', () => {
     fixture.setHeadAgeSeconds(601);
     expect((await refusal(decide(await read(fixture)))).status).toBe(503);
     expect(fixture.calls.bootstrap).toBe(1);
+  });
+});
+
+describe('a route that requires a fresh feed', () => {
+  // The fixture dates a signed head at one-second resolution and adopt takes only a strictly
+  // newer head, so the setup admits on a head signed two seconds ago; the refresh then signs its
+  // head in the current second and always counts, with no wall-clock wait.
+  const setupTwoSecondHead = async () => {
+    const prepared = await setup();
+    prepared.fixture.setHeadAgeSeconds(2);
+    return prepared;
+  };
+
+  it('refuses an already-issued bearer once the refreshed head lists its session', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+
+    fixture.setHeadAgeSeconds(0);
+    await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    const refused = await refusal(decide(token, 'refresh'));
+    expect([refused.status, refused.reason]).toEqual([401, 'revoked_session']);
+  });
+
+  it('admits the bearer while the refreshed head lists no revocation', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    const heads = fixture.calls.head;
+    fixture.setHeadAgeSeconds(0);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    expect(fixture.calls.head).toBeGreaterThan(heads);
+  });
+
+  it('fails closed by the 30 s bound when the served head does not count', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    fixture.setHeadAgeSeconds(31);
+    expect((await refusal(decide(token, 'refresh'))).status).toBe(503);
+  });
+
+  it('fails closed when the feed offers no head at all', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    fixture.setAvailable(false);
+    expect((await refusal(decide(token, 'refresh'))).status).toBe(503);
   });
 });
 
@@ -384,11 +391,7 @@ describe('a runtime-lease route', () => {
         [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
       }),
     });
-    const env: UserBearerEnv = {
-      mode: 'legacy-and-uts',
-      environment: 'development',
-      feed: fixture.feed,
-    };
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
     const decide = (token: string, route: 'runtime' | 'write' = 'runtime') =>
       gate.decide(token, env, route, () => {});
     const now = Math.floor(Date.now() / 1000);
@@ -485,10 +488,11 @@ describe('dependencies and configuration fail closed', () => {
 });
 
 describe('protected-resource metadata', () => {
-  it('is 404 while the deployment accepts no UTS token', async () => {
-    const { gate, env } = await setup('legacy-only');
-    expect(gate.metadata(env).status).toBe(404);
-    expect(gate.metadata({ ...env, mode: 'uts-only', feed: undefined }).status).toBe(404);
+  it('is 404 while the deployment has no UTS configuration', async () => {
+    const { gate, env } = await setup();
+    expect(gate.metadata(env).status).toBe(200);
+    expect(gate.metadata({ ...env, feed: undefined }).status).toBe(404);
+    expect(gate.metadata({ ...env, environment: 'preview' }).status).toBe(404);
   });
 
   it('names the resource, the environment issuer and the route scopes', async () => {
@@ -508,7 +512,7 @@ describe('protected-resource metadata', () => {
       audience: 'kilo-chat',
       routes: { chat: { scope: 'kilo-chat:chat.use', requiresSession: true, org: 'forbidden' } },
     });
-    const env = { mode: 'uts-only', environment: 'production', feed: fixture.feed };
+    const env = { environment: 'production', feed: fixture.feed };
     expect(await gate.metadata(env).json()).toMatchObject({
       resource: 'https://chat.kiloapps.io',
       authorization_servers: ['https://uts.kiloapps.io'],

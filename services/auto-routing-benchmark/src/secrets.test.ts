@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { BUNDLE_REVALIDATE_AFTER_SECONDS, type BundleResult } from '@kilocode/sts-contracts';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { createSystemOneClient } from './openrouter';
-import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretName } from './secrets';
+import {
+  readAutoRoutingBenchmarkSecret,
+  readOptionalAutoRoutingBenchmarkSecret,
+  type AutoRoutingBenchmarkSecretName,
+} from './secrets';
 import { stsBinding as makeStsBinding } from './test-support/sts-bundle';
 
 const NAMES: AutoRoutingBenchmarkSecretName[] = [
+  'BENCHMARK_CASE_CAPABILITY_SECRET',
   'INTERNAL_API_SECRET',
-  'BOT_TOKEN_MINT_SECRET',
   'OPENROUTER_API_KEY',
 ];
 const ETAG = '"0123456789abcdef"';
@@ -29,8 +34,9 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
 function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' })) {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
-  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+  const getBundle = vi.fn<StsBinding['getBundle']>(async () => bundle);
+  const mintTokens = vi.fn<StsBinding['mintTokens']>();
+  return { binding: { getBundle, mintTokens } satisfies StsBinding, getBundle };
 }
 
 describe('readAutoRoutingBenchmarkSecret', () => {
@@ -64,6 +70,28 @@ describe('readAutoRoutingBenchmarkSecret', () => {
       'bundle-internal'
     );
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('readOptionalAutoRoutingBenchmarkSecret', () => {
+  it('answers the value when the bundle serves the name', async () => {
+    const STS = makeStsBinding({ BENCHMARK_CASE_CAPABILITY_SECRET: 'split-value' });
+    await expect(
+      readOptionalAutoRoutingBenchmarkSecret({ STS }, 'BENCHMARK_CASE_CAPABILITY_SECRET')
+    ).resolves.toBe('split-value');
+  });
+
+  it('answers undefined when the bundle does not serve it yet', async () => {
+    const STS = makeStsBinding({});
+    await expect(
+      readOptionalAutoRoutingBenchmarkSecret({ STS }, 'BENCHMARK_CASE_CAPABILITY_SECRET')
+    ).resolves.toBeUndefined();
+  });
+
+  it('still fails closed without the STS binding', async () => {
+    await expect(
+      readOptionalAutoRoutingBenchmarkSecret({}, 'BENCHMARK_CASE_CAPABILITY_SECRET')
+    ).rejects.toThrow(/STS service binding is missing/);
   });
 });
 

@@ -8,7 +8,8 @@ import { wiringCommand } from './ci-wiring-suites.mjs';
 const workflow = load(
   readFileSync(new URL('../.github/workflows/meta-janitor-approve.yml', import.meta.url), 'utf8')
 );
-const script = workflow.jobs.approve.steps[0].with.script;
+const scriptStep = workflow.jobs.approve.steps.find(step => step.with?.script);
+const script = scriptStep.with.script;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const execute = new AsyncFunction('github', 'context', 'core', script);
 const sha = 'a'.repeat(40);
@@ -87,7 +88,7 @@ function fixture() {
 }
 
 async function run(data) {
-  const approvals = [];
+  const outputs = {};
   const calls = [];
   let prReads = 0;
   let signalReads = 0;
@@ -110,7 +111,11 @@ async function run(data) {
         },
         listReviews: list('reviews'),
         listReviewComments: list('inlineComments'),
-        createReview: async params => approvals.push(params),
+        // The script records the decision; the Approve step performs the one
+        // write with the App token. A review written here would be the regression.
+        createReview: async () => {
+          throw new Error('the workflow script must not write reviews');
+        },
       },
       issues: {
         getComment: async params => {
@@ -143,28 +148,71 @@ async function run(data) {
   };
   await execute(github, data.context, {
     info: () => {},
+    setOutput: (name, value) => {
+      outputs[name] = value;
+    },
   });
-  return { approvals, calls };
+  // The script records the decision and the Approve step posts it with the App
+  // token, so a recorded decision is the approval this run would write.
+  const approvals = outputs.approve === 'true' ? [outputs] : [];
+  return { approvals, outputs, calls };
 }
 
 test('workflow is created-comment-only, least-privilege, and never checks out PR code', () => {
+  const steps = workflow.jobs.approve.steps;
   assert.deepEqual(workflow.on, { issue_comment: { types: ['created'] } });
   assert.deepEqual(workflow.permissions, {});
+  assert.equal(workflow.jobs.approve.environment, 'meta-janitor-approve');
   assert.deepEqual(workflow.jobs.approve.permissions, {
     contents: 'read',
     issues: 'read',
     checks: 'read',
     statuses: 'read',
-    'pull-requests': 'write',
+    'pull-requests': 'read',
+    'id-token': 'write',
   });
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
   assert.match(workflow.concurrency.group, /github\.event\.issue\.number/);
-  assert.equal(workflow.jobs.approve.steps.length, 1);
-  assert.match(workflow.jobs.approve.steps[0].uses, /^actions\/github-script@[0-9a-f]{40}$/);
+  assert.equal(steps.length, 4);
+  // A pinned checkout of the workflow commit only, for the local STS action and
+  // gh; no PR code is ever checked out.
+  assert.match(steps[0].uses, /^useblacksmith\/checkout@[0-9a-f]{40}$/);
+  assert.equal(steps[0].with.ref, '${{ github.sha }}');
+  assert.equal(steps[0].with['persist-credentials'], false);
+  assert.equal(
+    steps.some(step => step.uses === './.github/actions/sts-bundle'),
+    false,
+    'approve mints its token directly from STS instead of reading an App key bundle'
+  );
+  // The token is minted only after validation: a comment that is not an
+  // eligible signal never calls STS, and the token carries one permission.
+  const mint = steps.find(step => step.uses === './.github/actions/sts-github-app-token');
+  assert.ok(mint, 'approve must mint its token from STS');
+  assert.equal(mint.if, "steps.validate.outputs.approve == 'true'");
+  assert.ok(
+    steps.indexOf(mint) > steps.indexOf(scriptStep),
+    'the STS mint must follow the validation step'
+  );
+  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(mint.with.permissions.trim(), 'pull_requests: write');
+  assert.match(scriptStep.uses, /^actions\/github-script@[0-9a-f]{40}$/);
+  assert.equal(scriptStep.with['github-token'], undefined);
+  assert.doesNotMatch(script, /createReview/);
   assert.doesNotMatch(
     script,
     /\$\{\{|createComment|updateBranch|\.merge\(|child_process|require\(/
   );
+  // The one write: the App token posts the approval the script decided on.
+  const approve = steps.find(step => step.name === 'Approve the reviewed commit');
+  assert.equal(approve.if, "steps.validate.outputs.approve == 'true'");
+  assert.equal(approve.env.GH_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.equal(approve.env.SHA, '${{ steps.validate.outputs.sha }}');
+  assert.equal(approve.env.SIGNAL, '${{ steps.validate.outputs.signal }}');
+  assert.match(approve.run, /gh api -X POST "repos\/\$GITHUB_REPOSITORY\/pulls\/\$PR\/reviews"/);
+  assert.match(approve.run, /-f commit_id="\$SHA"/);
+  assert.match(approve.run, /-f event=APPROVE/);
+  assert.match(approve.run, /Signal: \$SIGNAL/);
+  assert.doesNotMatch(approve.run, /\$\{\{/);
   for (const condition of [
     "github.repository == 'Kilo-Org/cloud'",
     'github.event.issue.pull_request',
@@ -180,13 +228,10 @@ test('workflow is created-comment-only, least-privilege, and never checks out PR
 test('approves the assessed commit without requiring stale-approval dismissal', async () => {
   const result = await run(fixture());
   assert.equal(result.approvals.length, 1);
-  assert.deepEqual(result.approvals[0], {
-    owner: 'Kilo-Org',
-    repo: 'cloud',
-    pull_number: 7005,
-    commit_id: sha,
-    event: 'APPROVE',
-    body: `Meta-janitor safety approval for ${sha}. Signal: https://github.com/Kilo-Org/cloud/pull/7005#issuecomment-123. GitHub auto-merge remains responsible for merging.`,
+  assert.deepEqual(result.outputs, {
+    approve: 'true',
+    sha,
+    signal: 'https://github.com/Kilo-Org/cloud/pull/7005#issuecomment-123',
   });
 });
 
@@ -286,9 +331,9 @@ test('out-of-scope candidates are rejected before reading reviews or comments', 
   );
 });
 
-test('does not duplicate an existing Actions approval for the same SHA', async () => {
+test('does not duplicate an existing App approval for the same SHA', async () => {
   const data = fixture();
-  data.reviews = [{ user: { login: 'github-actions[bot]' }, state: 'APPROVED', commit_id: sha }];
+  data.reviews = [{ user: { login: 'kilo-maintainer[bot]' }, state: 'APPROVED', commit_id: sha }];
   assert.equal((await run(data)).approvals.length, 0);
 });
 

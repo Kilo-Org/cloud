@@ -34,6 +34,12 @@ vi.mock('@/lib/trpc', () => {
               Promise.resolve({ cloud_agent_session_id: 'ca-1', organization_id: null }),
           }),
         },
+        getSessionDiff: {
+          queryOptions: () => ({
+            queryKey: ['cliSessionsV2', 'diff'],
+            queryFn: () => Promise.resolve({ kind: 'files', files: [] }),
+          }),
+        },
       },
     }),
   };

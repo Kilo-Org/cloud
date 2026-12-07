@@ -40,6 +40,7 @@ import {
   updateCodeReviewStatus,
 } from '@/lib/code-reviews/db/code-reviews';
 import { generateBotUserId } from '@/lib/bot-users/types';
+import { BitbucketWorkspaceGrantRetirementError } from '@/lib/integrations/platforms/git-forge-grants';
 
 const mockFetchBitbucketRepositoriesFromTokenService =
   jest.fn<
@@ -339,7 +340,9 @@ describe('organization Bitbucket router', () => {
       },
       { organization_id: organization.id, kilo_user_id: member.id, role: 'member' },
     ]);
-  });
+    // The first dynamic import of the app router compiles its whole module graph, which
+    // exceeds the default hook budget beside other suites in a full run.
+  }, 20_000);
 
   afterEach(async () => {
     jest.clearAllMocks();
@@ -587,6 +590,7 @@ describe('organization Bitbucket router', () => {
       integrationId: integration.id,
       authority: 'member',
       beforeDisconnect: expect.any(Function),
+      retireWorkflowGrant: expect.any(Function),
     });
   });
 
@@ -683,6 +687,26 @@ describe('organization Bitbucket router', () => {
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integration.id))
     ).resolves.toEqual([]);
+  });
+
+  it('answers a retryable failure when the forge grant cannot be retired', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    mockDisconnect.mockRejectedValueOnce(new BitbucketWorkspaceGrantRetirementError());
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    await expect(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id))
+    ).resolves.toEqual([{ id: integration.id }]);
   });
 
   it('rejects every integration mutation for an ordinary member', async () => {
@@ -839,6 +863,8 @@ describe('organization Bitbucket router', () => {
       organizationId: organization.id,
       actorUserId: billingManager.id,
       accessToken: 'ATCT-manager-secret',
+      createWorkflowGrant: expect.any(Function),
+      retireWorkflowGrant: expect.any(Function),
     });
   });
 });

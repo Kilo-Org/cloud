@@ -21,8 +21,10 @@ import {
 import { eq, and, count, sql, inArray } from 'drizzle-orm';
 import type { Owner } from '../core';
 import { prepareReviewPayload } from '../triggers/prepare-review-payload';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import {
+  bindThreadResolutionToAttempt,
   ensureCurrentCodeReviewAttemptFromReview,
   failReservedQueuedReview,
   releaseQueuedReviewClaim,
@@ -34,7 +36,11 @@ import {
 } from '../db/code-reviews';
 import { captureException } from '@sentry/nextjs';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { codeReviewWorkerClient } from '../client/code-review-worker-client';
+import {
+  codeReviewWorkerClient,
+  isCodeReviewWorkerTimeout,
+  type ReviewStatusResponse,
+} from '../client/code-review-worker-client';
 import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '../core/schemas';
 import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
 import { resolveEffectiveModel } from '../core/model-selection';
@@ -78,6 +84,11 @@ import {
 } from '../billing';
 import { settleCodeReviewLedgerRow } from '../code-review-ledger';
 import { resolveCodeReviewDispatchBilling } from './dispatch-billing';
+import {
+  CODE_REVIEW_DISPATCH_REASONS,
+  logCodeReviewDispatchOutcome,
+  type CodeReviewDispatchOutcomeDetails,
+} from './dispatch-outcome-log';
 
 export type DispatchResult = {
   dispatched: number;
@@ -111,6 +122,14 @@ class CodeReviewActionRequiredDispatchError extends Error {
     super(getCodeReviewActionRequiredCopy(reason).description);
     this.name = 'CodeReviewActionRequiredDispatchError';
     this.reason = reason;
+  }
+}
+
+class CodeReviewDisabledDispatchError extends Error {}
+
+class CodeReviewWorkerRefusalPersistenceError extends Error {
+  constructor(cause: unknown) {
+    super('Failed to persist a confirmed Worker connection refusal', { cause });
   }
 }
 
@@ -182,12 +201,111 @@ function isWorkerConnectionRefused(error: unknown): boolean {
   return false;
 }
 
+/**
+ * The class of a failed dispatch call. A timeout is ambiguous and can be
+ * recovered; a connection refusal proves no request reached the Worker.
+ */
+type DispatchFailureKind = 'timeout' | 'connection_refused' | 'other';
+
+/**
+ * What the status probe found after a dispatch call failed. `queued` and
+ * `terminal` mean the Worker has the review; `released` means the Worker has
+ * no Durable Object state and the queued claim was released for another
+ * attempt. `claim_changed` means the Worker has no state but the guarded
+ * release matched no row, so this dispatch no longer holds the claim; the
+ * release cannot tell why. `unrecovered` means the probe could not answer, so
+ * the review keeps its queued claim for the stale-queued recovery run.
+ */
+type DispatchProbeOutcome = 'queued' | 'terminal' | 'released' | 'claim_changed' | 'unrecovered';
+
+/** The Sentry operation of a database write that follows a successful probe. */
+const PROBE_RECONCILE_OPERATION = 'dispatch-review-probe-reconcile';
+
+function classifyDispatchFailure(error: unknown): DispatchFailureKind {
+  if (isCodeReviewWorkerTimeout(error)) return 'timeout';
+  if (isWorkerConnectionRefused(error)) return 'connection_refused';
+  return 'other';
+}
+
+/**
+ * One structured line per probed dispatch failure, so a timeout that the status
+ * probe recovered is countable without a Sentry error.
+ */
+function logDispatchProbe(
+  review: CloudAgentCodeReview,
+  isManualReview: boolean,
+  dispatchError: unknown,
+  probeOutcome: DispatchProbeOutcome
+): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'code_review.dispatch_ambiguous_failure',
+      reviewId: review.id,
+      platform: review.platform,
+      manual: isManualReview,
+      dispatchFailure: classifyDispatchFailure(dispatchError),
+      probeOutcome,
+    })
+  );
+}
+
 function getActionRequiredReasonFromError(error: unknown): CodeReviewActionRequiredReason | null {
   if (error instanceof CodeReviewActionRequiredDispatchError) {
     return error.reason;
   }
 
   return classifyCodeReviewActionRequiredFailure(getErrorMessage(error));
+}
+
+/**
+ * The countable outcome of a dispatch attempt that stopped before the worker
+ * call. A refusal names the decision the source can prove, not customer
+ * ownership; an error the source cannot classify stays `unknown` instead of
+ * being inferred from its text or an HTTP status.
+ */
+function dispatchFailureOutcome(
+  error: unknown,
+  actionRequiredReason: CodeReviewActionRequiredReason | null
+): CodeReviewDispatchOutcomeDetails {
+  if (error instanceof CodeReviewInsufficientCreditsDispatchError) {
+    return { outcome: 'refused', reason: CODE_REVIEW_DISPATCH_REASONS.InsufficientCredits };
+  }
+
+  if (error instanceof CodeReviewReconnectRequiredDispatchError) {
+    return { outcome: 'refused', reason: CODE_REVIEW_DISPATCH_REASONS.ReconnectRequired };
+  }
+
+  if (error instanceof GitLabReviewCredentialRejectedError) {
+    return { outcome: 'refused', reason: CODE_REVIEW_DISPATCH_REASONS.GitlabCredentialRejected };
+  }
+
+  if (error instanceof CodeReviewDisabledDispatchError) {
+    return { outcome: 'refused', reason: CODE_REVIEW_DISPATCH_REASONS.ConfigurationDisabled };
+  }
+
+  if (actionRequiredReason) {
+    return { outcome: 'refused', reason: actionRequiredReason };
+  }
+
+  return { outcome: 'failed', reason: CODE_REVIEW_DISPATCH_REASONS.Unknown };
+}
+
+/**
+ * Record a confirmed dispatch outcome. The platform comes from the review.
+ * Skip an invalid platform so corrupt data cannot fail the batch.
+ */
+function logDispatchOutcome(
+  review: CloudAgentCodeReview,
+  details: CodeReviewDispatchOutcomeDetails
+): void {
+  const platform = CodeReviewPlatformSchema.safeParse(review.platform);
+  if (!platform.success) return;
+
+  logCodeReviewDispatchOutcome({
+    ...details,
+    platform: platform.data,
+    reviewId: review.id,
+  });
 }
 
 function parseTerminalReason(reason?: string): CodeReviewTerminalReason | undefined {
@@ -382,14 +500,27 @@ export async function tryDispatchPendingReviews(
     let dispatched = 0;
     for (let i = 0; i < results.length; i++) {
       const result = results[i];
+      const reservation = reservations[i];
       if (result.status === 'fulfilled') {
         if (result.value) {
           dispatched++;
+          logDispatchOutcome(reservation.review, { outcome: 'dispatched' });
         }
       } else {
-        const reservation = reservations[i];
-        const error = result.reason;
+        const persistenceFailure =
+          result.reason instanceof CodeReviewWorkerRefusalPersistenceError ? result.reason : null;
+        const error = persistenceFailure ? persistenceFailure.cause : result.reason;
         const errorMessage = getErrorMessage(error);
+        // One classification per rejected attempt feeds both the countable
+        // outcome and the existing action-required handling below.
+        const actionRequiredReason = getActionRequiredReasonFromError(error);
+
+        if (!persistenceFailure) {
+          logDispatchOutcome(
+            reservation.review,
+            dispatchFailureOutcome(error, actionRequiredReason)
+          );
+        }
 
         if (error instanceof CodeReviewInsufficientCreditsDispatchError) {
           await failReviewForBillingRefusal(reservation.review, reservation.dispatchReservationId, {
@@ -409,7 +540,6 @@ export async function tryDispatchPendingReviews(
           continue;
         }
 
-        const actionRequiredReason = getActionRequiredReasonFromError(error);
         const actionRequiredStateAlreadyPresent =
           error instanceof CodeReviewActionRequiredDispatchError;
         const manualConfig = getManualCodeReviewConfig(reservation.review);
@@ -508,14 +638,19 @@ export async function tryDispatchPendingReviews(
           continue;
         }
 
-        errorExceptInTest('[tryDispatchPendingReviews] Failed to dispatch review', {
-          reviewId: reservation.review.id,
-          error,
-        });
-        captureException(error, {
-          tags: { operation: 'dispatch-pending-review' },
-          extra: { reviewId: reservation.review.id, owner },
-        });
+        // A rejected GitLab credential is an expected customer-side state: prepare has
+        // already logged it with its reason, and the failure stored below is the
+        // user-visible outcome. It is not an unexpected error, so it stays out of Sentry.
+        if (!(error instanceof GitLabReviewCredentialRejectedError)) {
+          errorExceptInTest('[tryDispatchPendingReviews] Failed to dispatch review', {
+            reviewId: reservation.review.id,
+            error,
+          });
+          captureException(error, {
+            tags: { operation: 'dispatch-pending-review' },
+            extra: { reviewId: reservation.review.id, owner },
+          });
+        }
 
         try {
           await failReservedQueuedReview(
@@ -703,7 +838,7 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     }
 
     if (!persistedAgentConfig.is_enabled) {
-      throw new Error(
+      throw new CodeReviewDisabledDispatchError(
         `Code Reviewer is disabled for owner ${owner.type}:${owner.id} on ${platform}`
       );
     }
@@ -792,6 +927,25 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
   }
 
   const attempt = await ensureCurrentCodeReviewAttemptFromReview(review, shouldEnrollAnalytics);
+  if (payload.threadResolution) {
+    try {
+      await bindThreadResolutionToAttempt({
+        codeReviewId: review.id,
+        attemptId: attempt.id,
+        binding: payload.threadResolution,
+      });
+    } catch (bindError) {
+      // Resolution is optional. A binding write failure must not fail the review;
+      // without the binding the completion callback simply resolves nothing.
+      logExceptInTest('code_review_thread_resolution_binding_skipped', {
+        reviewId: review.id,
+        attemptId: attempt.id,
+        platform,
+        reason: 'persist_failed',
+        error: bindError instanceof Error ? bindError.message : String(bindError),
+      });
+    }
+  }
   const analyticsEnabledAtDispatch =
     owner.type === 'org' &&
     platform !== PLATFORM.BITBUCKET &&
@@ -849,8 +1003,12 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
   }
 
   try {
+    // The worker never needs the resolution binding: only this service's
+    // authenticated completion callback reads it and performs the write.
+    const workerPayload = { ...dispatchPayload };
+    delete workerPayload.threadResolution;
     await codeReviewWorkerClient.dispatchReview({
-      ...dispatchPayload,
+      ...workerPayload,
       attemptId: attempt.id,
       skipBalanceCheck: billing.skipBalanceCheck,
     });
@@ -859,10 +1017,15 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
       reviewId: review.id,
       error: dispatchError,
     });
-    captureException(dispatchError, {
-      tags: { operation: 'dispatch-review-worker-call' },
-      extra: { reviewId: review.id, owner },
-    });
+    // A timeout is ambiguous, not a failure: the Worker may have accepted the
+    // review. The status probe below decides that, and reports the timeout to
+    // Sentry only when the probe cannot recover it.
+    if (!isCodeReviewWorkerTimeout(dispatchError)) {
+      captureException(dispatchError, {
+        tags: { operation: 'dispatch-review-worker-call' },
+        extra: { reviewId: review.id, owner },
+      });
+    }
     return handleAmbiguousDispatchFailure(
       review,
       owner,
@@ -901,6 +1064,31 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
   return true;
 }
 
+/**
+ * One structured line when a successful status response cannot be reconciled
+ * into the database, so a write failure is countable without being reported as
+ * a dispatch timeout. The line keeps only classification fields: Drizzle query
+ * errors carry the SQL and its bound values in their message, so the message is
+ * never logged.
+ */
+function logDispatchReconcileFailure(
+  review: CloudAgentCodeReview,
+  dispatchError: unknown,
+  workerStatus: ReviewStatusResponse | null,
+  error: unknown
+): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'code_review.dispatch_probe_reconcile_failed',
+      reviewId: review.id,
+      platform: review.platform,
+      probeObservation: workerStatus === null ? 'no_state' : workerStatus.status,
+      dispatchFailure: classifyDispatchFailure(dispatchError),
+      errorName: error instanceof Error ? error.name : typeof error,
+    })
+  );
+}
+
 async function handleAmbiguousDispatchFailure(
   review: CloudAgentCodeReview,
   owner: Owner,
@@ -908,102 +1096,73 @@ async function handleAmbiguousDispatchFailure(
   dispatchReservationId: string,
   dispatchError: unknown
 ): Promise<boolean> {
+  const isManualReview = getManualCodeReviewConfig(review) !== null;
+
+  let workerStatus: ReviewStatusResponse | null;
   try {
-    const workerStatus = await codeReviewWorkerClient.getReviewStatus(review.id, attemptId);
-
-    if (!workerStatus) {
-      const released = await releaseQueuedReviewClaim(review.id, dispatchReservationId);
-      logExceptInTest('[dispatchReview] Worker has no DO state after dispatch failure', {
-        reviewId: review.id,
-        released,
-      });
-      return false;
-    }
-
-    if (workerStatus.status === 'queued' || workerStatus.status === 'running') {
-      logExceptInTest('[dispatchReview] Worker accepted review despite dispatch failure', {
-        reviewId: review.id,
-        status: workerStatus.status,
-      });
-      return true;
-    }
-
-    const completedAt = workerStatus.completedAt ? new Date(workerStatus.completedAt) : undefined;
-    const workerTerminalReason = parseTerminalReason(workerStatus.terminalReason);
-    const classifiedReason = classifyCodeReviewActionRequiredFailure(workerStatus.errorMessage);
-    const terminalReason = workerTerminalReason ?? classifiedReason ?? undefined;
-    const actionRequiredReason = isCodeReviewActionRequiredReason(workerTerminalReason)
-      ? workerTerminalReason
-      : classifiedReason;
-
-    if (actionRequiredReason && getManualCodeReviewConfig(review) === null) {
-      try {
-        await disableCodeReviewForActionRequiredFailure({
-          owner,
-          platform: parseCodeReviewPlatform(review.platform),
-          reviewId: review.id,
-          reason: actionRequiredReason,
-          errorMessage: workerStatus.errorMessage ?? actionRequiredReason,
-        });
-        await finalizeActionRequiredGateCheck(review, actionRequiredReason);
-      } catch (disableError) {
-        errorExceptInTest('[dispatchReview] Failed to disable Code Reviewer', {
-          reviewId: review.id,
-          reason: actionRequiredReason,
-          disableError,
-        });
-        captureException(disableError, {
-          tags: { operation: 'dispatch-review-action-required-disable' },
-          extra: { reviewId: review.id, owner, reason: actionRequiredReason },
-        });
-      }
-    }
-
-    await updateCodeReviewAttemptForCallback({
-      codeReviewId: review.id,
-      attemptId,
-      status: workerStatus.status,
-      sessionId: workerStatus.sessionId,
-      cliSessionId: workerStatus.cliSessionId,
-      errorMessage: workerStatus.errorMessage,
-      terminalReason,
-      completedAt,
-    });
-    const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
-      review.id,
-      workerStatus.status,
-      {
-        sessionId: workerStatus.sessionId,
-        cliSessionId: workerStatus.cliSessionId,
-        errorMessage: workerStatus.errorMessage,
-        terminalReason,
-        completedAt,
-      },
-      dispatchReservationId
-    );
-
-    logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
-      reviewId: review.id,
-      attemptId,
-      status: workerStatus.status,
-      parentUpdated,
-    });
-    return true;
+    workerStatus = await codeReviewWorkerClient.getReviewStatus(review.id, attemptId);
   } catch (statusError) {
-    if (
-      getManualCodeReviewConfig(review) !== null &&
-      isWorkerConnectionRefused(dispatchError) &&
-      isWorkerConnectionRefused(statusError)
-    ) {
-      // The worker refused the dispatch and then refused the status probe, so
-      // it never accepted this review. A manual review is started by a user
-      // who is watching the detail screen; leaving it `queued` there would
-      // strand them on "Queued" with the transcript sheet stuck on "Waiting
-      // for the review transcript" and no way out. Surface a retryable
-      // failure instead. Webhook reviews keep the stale-queued cron recovery.
-      const errorMessage =
-        'Dispatch failed: could not reach the code review service. ' +
-        'It may be offline — retry the review once it is running.';
+    return handleWorkerStatusRequestFailure(
+      review,
+      owner,
+      attemptId,
+      dispatchReservationId,
+      isManualReview,
+      dispatchError,
+      statusError
+    );
+  }
+
+  try {
+    return await reconcileProbedDispatch(
+      review,
+      owner,
+      attemptId,
+      dispatchReservationId,
+      isManualReview,
+      dispatchError,
+      workerStatus
+    );
+  } catch (reconcileError) {
+    // The Worker answered the probe, but a database write failed. The write's
+    // helper captures the error once under `PROBE_RECONCILE_OPERATION`, so this
+    // path only logs the result: a second capture would be deduplicated and
+    // lose that operation tag. The review keeps its claim for stale-queued
+    // recovery.
+    logDispatchReconcileFailure(review, dispatchError, workerStatus, reconcileError);
+    return false;
+  }
+}
+
+/** The status request itself failed: report it with the dispatch error context. */
+async function handleWorkerStatusRequestFailure(
+  review: CloudAgentCodeReview,
+  owner: Owner,
+  attemptId: string,
+  dispatchReservationId: string,
+  isManualReview: boolean,
+  dispatchError: unknown,
+  statusError: unknown
+): Promise<boolean> {
+  if (
+    isManualReview &&
+    isWorkerConnectionRefused(dispatchError) &&
+    isWorkerConnectionRefused(statusError)
+  ) {
+    // The worker refused the dispatch and then refused the status probe, so
+    // it never accepted this review. A manual review is started by a user
+    // who is watching the detail screen; leaving it `queued` there would
+    // strand them on "Queued" with the transcript sheet stuck on "Waiting
+    // for the review transcript" and no way out. Surface a retryable
+    // failure instead. Webhook reviews keep the stale-queued cron recovery.
+    logDispatchOutcome(review, {
+      outcome: 'failed',
+      reason: CODE_REVIEW_DISPATCH_REASONS.ConnectionRefused,
+    });
+    const errorMessage =
+      'Dispatch failed: could not reach the code review service. ' +
+      'It may be offline — retry the review once it is running.';
+    try {
       await updateCodeReviewAttemptForCallback({
         codeReviewId: review.id,
         attemptId,
@@ -1018,25 +1177,151 @@ async function handleAmbiguousDispatchFailure(
         errorMessage,
         'upstream_error'
       );
-      errorExceptInTest(
-        '[dispatchReview] Worker refused dispatch and status probe, failing manual review',
-        {
-          reviewId: review.id,
-          attemptId,
-          error: dispatchError,
-        }
-      );
-      return false;
+    } catch (error) {
+      // The batch handler still handles the write error. The dispatch outcome is already logged.
+      throw new CodeReviewWorkerRefusalPersistenceError(error);
     }
+    errorExceptInTest(
+      '[dispatchReview] Worker refused dispatch and status probe, failing manual review',
+      {
+        reviewId: review.id,
+        attemptId,
+        error: dispatchError,
+      }
+    );
+    logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
+    return false;
+  }
 
-    errorExceptInTest('[dispatchReview] Worker status probe failed, leaving review queued', {
-      reviewId: review.id,
-      error: statusError,
+  errorExceptInTest('[dispatchReview] Worker status probe failed, leaving review queued', {
+    reviewId: review.id,
+    error: statusError,
+  });
+  logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
+  if (isCodeReviewWorkerTimeout(dispatchError)) {
+    // The dispatch call timed out and the probe could not say whether the
+    // Worker took the review, so this timeout is not recovered: report it,
+    // with the probe failure as context.
+    captureException(dispatchError, {
+      tags: { operation: 'dispatch-review-worker-call' },
+      extra: {
+        reviewId: review.id,
+        owner,
+        probeOutcome: 'unrecovered',
+        statusProbeError: getErrorMessage(statusError),
+      },
     });
+  } else {
     captureException(statusError, {
       tags: { operation: 'dispatch-review-worker-status-probe' },
       extra: { reviewId: review.id, owner },
     });
+  }
+  return false;
+}
+
+/** Apply a status response the Worker returned after the dispatch call failed. */
+async function reconcileProbedDispatch(
+  review: CloudAgentCodeReview,
+  owner: Owner,
+  attemptId: string,
+  dispatchReservationId: string,
+  isManualReview: boolean,
+  dispatchError: unknown,
+  workerStatus: ReviewStatusResponse | null
+): Promise<boolean> {
+  if (!workerStatus) {
+    const released = await releaseQueuedReviewClaim(
+      review.id,
+      dispatchReservationId,
+      PROBE_RECONCILE_OPERATION
+    );
+    logExceptInTest('[dispatchReview] Worker has no DO state after dispatch failure', {
+      reviewId: review.id,
+      released,
+    });
+    logDispatchProbe(
+      review,
+      isManualReview,
+      dispatchError,
+      released ? 'released' : 'claim_changed'
+    );
     return false;
   }
+
+  if (workerStatus.status === 'queued' || workerStatus.status === 'running') {
+    logExceptInTest('[dispatchReview] Worker accepted review despite dispatch failure', {
+      reviewId: review.id,
+      status: workerStatus.status,
+    });
+    logDispatchProbe(review, isManualReview, dispatchError, 'queued');
+    return true;
+  }
+
+  const completedAt = workerStatus.completedAt ? new Date(workerStatus.completedAt) : undefined;
+  const workerTerminalReason = parseTerminalReason(workerStatus.terminalReason);
+  const classifiedReason = classifyCodeReviewActionRequiredFailure(workerStatus.errorMessage);
+  const terminalReason = workerTerminalReason ?? classifiedReason ?? undefined;
+  const actionRequiredReason = isCodeReviewActionRequiredReason(workerTerminalReason)
+    ? workerTerminalReason
+    : classifiedReason;
+
+  if (actionRequiredReason && !isManualReview) {
+    try {
+      await disableCodeReviewForActionRequiredFailure({
+        owner,
+        platform: parseCodeReviewPlatform(review.platform),
+        reviewId: review.id,
+        reason: actionRequiredReason,
+        errorMessage: workerStatus.errorMessage ?? actionRequiredReason,
+      });
+      await finalizeActionRequiredGateCheck(review, actionRequiredReason);
+    } catch (disableError) {
+      errorExceptInTest('[dispatchReview] Failed to disable Code Reviewer', {
+        reviewId: review.id,
+        reason: actionRequiredReason,
+        disableError,
+      });
+      captureException(disableError, {
+        tags: { operation: 'dispatch-review-action-required-disable' },
+        extra: { reviewId: review.id, owner, reason: actionRequiredReason },
+      });
+    }
+  }
+
+  await updateCodeReviewAttemptForCallback(
+    {
+      codeReviewId: review.id,
+      attemptId,
+      status: workerStatus.status,
+      sessionId: workerStatus.sessionId,
+      cliSessionId: workerStatus.cliSessionId,
+      errorMessage: workerStatus.errorMessage,
+      terminalReason,
+      completedAt,
+    },
+    PROBE_RECONCILE_OPERATION
+  );
+  const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
+    review.id,
+    workerStatus.status,
+    {
+      sessionId: workerStatus.sessionId,
+      cliSessionId: workerStatus.cliSessionId,
+      errorMessage: workerStatus.errorMessage,
+      terminalReason,
+      completedAt,
+    },
+    dispatchReservationId,
+    PROBE_RECONCILE_OPERATION
+  );
+
+  logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
+    reviewId: review.id,
+    attemptId,
+    status: workerStatus.status,
+    parentUpdated,
+  });
+  logDispatchProbe(review, isManualReview, dispatchError, 'terminal');
+  return true;
 }

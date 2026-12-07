@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
-  type AppUserCreatedEvent,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_ACCOUNT_IMPORT_PATH,
+  UTS_AUTHORITY_SCOPE,
+  UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -53,6 +55,7 @@ type Stub = {
   publish?: 'published' | 'unpublished';
   sso?: SyncRow | Error;
   credentialRemoval?: SyncRow;
+  mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
@@ -71,8 +74,9 @@ function deps(stub: Stub = {}): InternalDeps & {
     async importAccount() {
       return { outcome: 'imported' };
     },
-    async readGuidedImportStatus() {
-      return false;
+    async reconcileWebAccount() {
+      if (stub.mirror) return stub.mirror;
+      throw new Error('Unexpected Web reconcile');
     },
     async syncPrimaryEmail() {
       return { outcome: 'retry_later', error: 'email_taken' };
@@ -83,6 +87,9 @@ function deps(stub: Stub = {}): InternalDeps & {
     },
     async syncMembership() {
       return { outcome: 'applied', feedEntries: [entry] };
+    },
+    async readMembershipProjection() {
+      return { outcome: 'active', memberships: [] };
     },
     async syncSsoOrganization(input) {
       ssoSyncs.push(input);
@@ -97,18 +104,6 @@ function deps(stub: Stub = {}): InternalDeps & {
         applied_count: 0,
       };
     },
-    async readAppEvents(limit) {
-      const event: AppUserCreatedEvent = {
-        event_id: randomUUID(),
-        type: 'user.created',
-        occurred_at: new Date(T0).toISOString(),
-        account: { id: `uts_${'c'.repeat(26)}`, primary_email: 'new@example.com' },
-      };
-      return Array.from({ length: Math.min(limit, 1) }, () => event);
-    },
-    async ackAppEvents(ids) {
-      return ids.length;
-    },
   };
   const publish: FeedPublish = async entries => {
     published.push([...entries]);
@@ -121,12 +116,11 @@ function deps(stub: Stub = {}): InternalDeps & {
     publish,
   };
   return {
-    authoritySyncEnabled: true,
-    credentialRemovalEnabled: true,
     bulkRequested: false,
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
     subjects,
+    importSubjects: subjects,
     published,
     ssoSyncs,
     removals,
@@ -185,6 +179,27 @@ it('only reads receiver continuity for a scoped Web workload without caller-supp
   expect(read).toHaveBeenCalledTimes(1);
 });
 
+it('only reads a bounded membership projection for the authorized Web workload', async () => {
+  const path = UTS_MEMBERSHIP_PROJECTION_PATH;
+  const body = { subject: 'oauth/test-user', organization_ids: [randomUUID()] };
+  const routeDeps = deps();
+  const web = `web ${UTS_AUTHORITY_SCOPE}`;
+  expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+  expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+  expect((await call(post(path, body, `other ${UTS_AUTHORITY_SCOPE}`), routeDeps)).status).toBe(
+    403
+  );
+  expect((await call(post(path, { ...body, organization_ids: [] }, web), routeDeps)).status).toBe(
+    400
+  );
+  expect((await call(post(path, body, web), { ...routeDeps, subjects: null })).status).toBe(503);
+  expect(await call(post(path, body, web), routeDeps)).toMatchObject({
+    status: 200,
+    body: { outcome: 'active', memberships: [] },
+  });
+  expect(routeDeps.published).toEqual([]);
+});
+
 describe('Web authority holds', () => {
   it('admits only the Web authority scope and rejects mixed subjects or noncontiguous versions', async () => {
     const path = '/internal/authority/hold/prepare';
@@ -196,17 +211,15 @@ describe('Web authority holds', () => {
       mutation_digest: 'b'.repeat(64),
       effects: [{ kind: 'revoke', body: operationBody() }],
     };
-    expect((await call(post(path, body, bearer), deps())).status).toBe(503);
-    const enabled = { ...deps(), authorityHoldEnabled: true };
-    expect((await call(post(path, body, REVOKE), enabled)).status).toBe(403);
-    expect((await call(post(path, body, 'o11y uts:authority.sync'), enabled)).status).toBe(403);
+    expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), deps())).status).toBe(403);
+    expect((await call(post(path, { ...body, subject: 'unrelated' }, bearer), deps())).status).toBe(
+      400
+    );
     expect(
-      (await call(post(path, { ...body, subject: 'unrelated' }, bearer), enabled)).status
+      (await call(post(path, { ...body, predecessor_version: 1 }, bearer), deps())).status
     ).toBe(400);
-    expect(
-      (await call(post(path, { ...body, predecessor_version: 1 }, bearer), enabled)).status
-    ).toBe(400);
-    expect((await call(post(path, body, bearer), enabled)).body).toMatchObject({
+    expect((await call(post(path, body, bearer), deps())).body).toMatchObject({
       outcome: 'prepared',
       intent_id: body.intent_id,
     });
@@ -220,44 +233,6 @@ describe('admission', () => {
     expect((await call(get, deps())).status).toBe(405);
   });
 
-  it('pauses only import and authority sync without verifying credentials or reading the body', async () => {
-    const routeDeps = { ...deps(), authoritySyncEnabled: false, serviceTokens: vi.fn(tokens) };
-    for (const path of [
-      '/internal/accounts/import',
-      '/internal/authority/email',
-      '/internal/authority/membership',
-      '/internal/authority/sso-organization',
-      '/internal/authority/credential-removal',
-    ]) {
-      const request = post(path, {}, 'web uts:accounts.import');
-      expect(await call(request, routeDeps)).toEqual({
-        status: 503,
-        retryAfter: '60',
-        body: { error: 'temporarily_unavailable' },
-      });
-      expect(request.bodyUsed).toBe(false);
-    }
-    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
-    expect(routeDeps.published).toEqual([]);
-    expect(routeDeps.ssoSyncs).toEqual([]);
-
-    expect(
-      (await call(post('/internal/subjects/revoke', operationBody(), REVOKE), routeDeps)).status
-    ).toBe(200);
-    const events = 'web uts:app-events.read';
-    expect(
-      (await call(post('/internal/app-events/read', { limit: 1 }, events), routeDeps)).status
-    ).toBe(200);
-    expect(
-      (
-        await call(
-          post('/internal/app-events/ack', { event_ids: [randomUUID()] }, events),
-          routeDeps
-        )
-      ).status
-    ).toBe(200);
-  });
-
   it('answers 503 with Retry-After on every route while the STS check cannot run, and writes nothing', async () => {
     const unavailable: ServiceTokenVerifier = async () => ({
       status: 'unavailable',
@@ -268,8 +243,6 @@ describe('admission', () => {
       ...Object.keys(UTS_SUBJECT_OPERATIONS).map(name => `/internal/subjects/${name}`),
       '/internal/accounts/import',
       '/internal/authority/email',
-      '/internal/app-events/read',
-      '/internal/app-events/ack',
     ]) {
       const answer = await call(post(path, operationBody(), REVOKE), routeDeps);
       expect({ path, ...answer }).toEqual({
@@ -355,7 +328,6 @@ describe('admission', () => {
   it('answers 503 while the identity store is not bound', async () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
-      authoritySyncEnabled: false,
       bulkRequested: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
@@ -466,16 +438,6 @@ describe('credential removal authority', () => {
     assurance: { kind: 'not_attested' },
   };
 
-  it('does not open the authority route unless its own receiver is on', async () => {
-    const routeDeps = { ...deps(), credentialRemovalEnabled: false, serviceTokens: vi.fn(tokens) };
-    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
-      status: 503,
-      retryAfter: '60',
-    });
-    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
-    expect(routeDeps.removals).toEqual([]);
-  });
-
   it('requires Web authority and a strict exact-target payload before writing', async () => {
     const routeDeps = deps();
     expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
@@ -529,7 +491,7 @@ describe('credential removal authority', () => {
   });
 });
 
-describe('import, authority sync and app events', () => {
+describe('import and authority sync', () => {
   it('maps each answer to its status', async () => {
     const importBody = {
       app_user_id: 'oauth/google:1',
@@ -563,10 +525,12 @@ describe('import, authority sync and app events', () => {
       ...deps(),
       canary: { environment: 'production', appUserId: canaryId },
     };
+    const importer = canaryDeps.importSubjects;
+    if (!importer) throw new Error('Canary import fixture missing');
     const unopened: InternalDeps = {
       ...canaryDeps,
-      subjects: {
-        ...(canaryDeps.subjects as SubjectDeps),
+      importSubjects: {
+        ...importer,
         subjects: () => {
           throw new Error('the store must not open for a refused import');
         },
@@ -653,12 +617,6 @@ describe('import, authority sync and app events', () => {
           { ...canaryDeps, bulkRequested: true }
         )
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-      expect(
-        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
-          ...bulkDeps,
-          authoritySyncEnabled: false,
-        })
-      ).toMatchObject({ status: 503 });
       expect(
         await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
       ).toMatchObject({ status: 403 });
@@ -760,18 +718,6 @@ describe('import, authority sync and app events', () => {
       ).toBe(400);
       expect(refusedDeps.ssoSyncs).toEqual([]);
     }
-
-    const events = 'web uts:app-events.read';
-    const read = await call(post('/internal/app-events/read', { limit: 5 }, events), deps());
-    expect(read).toMatchObject({ status: 200, body: { events: [{ type: 'user.created' }] } });
-    const ack = await call(
-      post('/internal/app-events/ack', { event_ids: [randomUUID(), randomUUID()] }, events),
-      deps()
-    );
-    expect(ack).toEqual({ status: 200, retryAfter: null, body: { acknowledged: 2 } });
-    expect(
-      (await call(post('/internal/app-events/read', { limit: 101 }, events), deps())).status
-    ).toBe(400);
   });
 });
 
@@ -793,4 +739,40 @@ it('requires the unconfirmed mailbox discriminator only on the protected route',
   expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, unconfirmed, token), deps())).status).toBe(
     409
   );
+});
+
+it('only enables mirror writes for a scoped Web caller and acknowledges the exact version', async () => {
+  const body = {
+    mode: 'web_mirror',
+    app_user_id: 'oauth/existing',
+    status: 'deleted',
+    source_version: 40,
+  };
+  const post = (workload: string, deps: InternalDeps, path = UTS_ACCOUNT_IMPORT_PATH) =>
+    handleInternalRequest(
+      new Request(`${ISSUER}${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${workload} ${UTS_ACCOUNT_IMPORT_SCOPE}` },
+        body: JSON.stringify(body),
+      }),
+      path,
+      deps
+    );
+  expect((await post('web', { ...deps(), importSubjects: null }))?.status).toBe(503);
+  expect((await post('staff', deps()))?.status).toBe(403);
+  const publishing = deps({
+    publish: 'unpublished',
+    mirror: { outcome: 'imported', feedEntries: [entry] },
+  });
+  expect((await post('web', publishing))?.status).toBe(503);
+  const response = await post(
+    'web',
+    deps({ mirror: { outcome: 'imported', feedEntries: [entry] } })
+  );
+  expect(response?.status).toBe(200);
+  expect(await response?.json()).toEqual({
+    outcome: 'imported',
+    account_id: body.app_user_id,
+    source_version: 40,
+  });
 });

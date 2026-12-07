@@ -1,26 +1,24 @@
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
-  buildGlanceableSnapshot,
-  buildOpaqueScopeKey,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
-import {
-  emptyHomeWidgetDetails,
-  homeWidgetDataSchema,
-  homeWidgetResponseSchema,
+  buildHomeWidgetPresentation,
+  buildHomeWidgetPresentationTimeline,
+  homeWidgetRefreshAt,
 } from '@kilocode/app-shared/home-widget';
 import { requireOptionalNativeModule } from 'expo';
-import { z } from 'zod';
 
 import {
   deferUnavailableKeychain,
   type HomeWidgetRefreshModule,
   reportHomeWidgetRefreshError as report,
 } from '../../../modules/home-widget-refresh/bridge';
-import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
+import { mobileUtsConfig } from '@/lib/auth/uts-config';
+import { widgetUtsSupported } from '@/lib/auth/uts-widget-key';
+import { WEB_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 
 import {
@@ -29,39 +27,37 @@ import {
   isGlanceableOrgLost,
 } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
-import { buildHomeWidgetConfiguration, type WidgetScope } from './home-widget-configuration';
 import { getHomeWidgetCopy } from './home-widget-copy';
-import {
-  getLastHomeWidgetData,
-  rememberHomeWidgetData,
-  subscribeHomeWidgetData,
-} from './home-widget-data';
-import { getActiveUserId, getSelectedOrganizationId } from './scope';
-
-type NativeRefreshContext = {
-  scopeKey: string;
-  accountEpoch: number;
-  generation: string;
-};
-
+import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
 export const HomeWidgetRefresh =
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
-const terminalResponseSchema = z.object({ terminal: z.literal('privacy') });
 let configurationEpoch = 0;
 let clearPromise: Promise<void> | null = null;
-let syncRevision = 0;
-let pendingSync: Promise<void> | null = null;
-let refusal: { scopeKey: string; authEpoch: number; orgEpoch: number } | undefined = undefined;
+let pendingUtsSync: Promise<void> | null = null;
 let lastClearedOrgEpoch = 0;
+
+/**
+ * A widget credential the issuer refuses stays refused for the rest of the
+ * signed-in session. Every glanceable publish would otherwise ask again and
+ * still leave the widget unable to refresh. The pair is the signal the app
+ * already uses for "signed-in credentials changed": a new auth epoch (sign-in
+ * after sign-out) or a different account/organization scope. The refusal also
+ * covers a missing organization membership, which the glanceable layer treats
+ * as recoverable, so the latch names the org confirmation epoch it was taken at
+ * and a restored org releases it.
+ */
+let revokedCredential: {
+  scopeKey: string;
+  authEpoch: number;
+  orgConfirmationEpoch: number;
+} | null = null;
 
 /** Test seam: forget this process's credential and configuration state. */
 export function _resetHomeWidgetRefreshForTests(): void {
   configurationEpoch = 0;
   clearPromise = null;
-  syncRevision = 0;
-  pendingSync = null;
-  refusal = undefined;
+  revokedCredential = null;
   lastClearedOrgEpoch = 0;
 }
 
@@ -77,9 +73,22 @@ async function clearNativeRefresh(): Promise<void> {
   }
 }
 
+/** Drops the credential and stops wakes without blanking the rendered frame. */
+async function disableBackground(): Promise<void> {
+  configurationEpoch += 1;
+  if (!HomeWidgetRefresh?.disableBackground) {
+    await clearHomeWidgetRefresh();
+    return;
+  }
+  try {
+    await HomeWidgetRefresh.disableBackground();
+  } catch (error) {
+    report(error, 'disable_background');
+  }
+}
+
 /** Clears protected native state even when no publisher remains mounted. */
 export async function clearHomeWidgetRefresh(): Promise<void> {
-  syncRevision += 1;
   configurationEpoch += 1;
   clearPromise ??= clearNativeRefresh();
   await clearPromise;
@@ -88,8 +97,8 @@ export async function clearHomeWidgetRefresh(): Promise<void> {
 /**
  * Fixture capture only: mirror the active app language into the app-group locale
  * key the widget extension reads for its layout direction. `configure` is the
- * native writer, but fixture mode clears native state, so nothing else keeps
- * the chrome in step with the copy.
+ * production writer, but fixture mode holds `syncHomeWidgetRefresh` back and
+ * clears native state, so nothing else keeps the chrome in step with the copy.
  * The Android module has no such key; the optional call is a no-op there.
  */
 export async function syncFixtureWidgetLocale(): Promise<void> {
@@ -100,214 +109,170 @@ export async function syncFixtureWidgetLocale(): Promise<void> {
   }
 }
 
-/** Serialize exchanges: the issuer revokes the previous child on each exchange. */
-export async function syncHomeWidgetRefresh(
-  scope: WidgetScope,
-  isMountCurrent: () => boolean
-): Promise<void> {
-  const native = HomeWidgetRefresh;
-  if (!native?.prepareUtsWidgetGrant) {
+type WidgetScope = { userId: string; organizationId: string | null };
+
+export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void> {
+  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
-
-  syncRevision += 1;
-  const revision = syncRevision;
+  /* A clear issued after this call owns the operation. The epoch it claimed has to still be the
+     current one when the configuration is reached; otherwise the cancelled run would revive the
+     credential the clear just dropped. */
+  const claimedEpoch = configurationEpoch;
+  if (!(await widgetUtsSupported(mobileUtsConfig().environment))) {
+    await disableBackground();
+    return;
+  }
+  const native = HomeWidgetRefresh;
   const authEpoch = currentAuthEpoch();
-  const blankEpoch = getTerminalBlankEpoch();
-  const isCurrent = () =>
-    isMountCurrent() &&
-    authEpoch === currentAuthEpoch() &&
-    blankEpoch === getTerminalBlankEpoch() &&
-    !isSignOutTeardownActive() &&
-    !isGlanceableOrgLost() &&
-    !isGlanceableFixtureHeld();
-  const previous = pendingSync;
-  const pending = (async () => {
+  const previous = pendingUtsSync;
+  const sync = (async () => {
     await previous;
-    await clearPromise;
-    if (revision === syncRevision && isCurrent()) {
-      await configureManagedWidget(native, scope, { authEpoch, isCurrent });
+    if (authEpoch === currentAuthEpoch() && configurationEpoch === claimedEpoch) {
+      await configureHomeWidget(native, context);
     }
   })();
-  pendingSync = pending;
+  pendingUtsSync = sync;
   try {
-    await pending;
+    await sync;
   } finally {
-    if (pendingSync === pending) {
-      pendingSync = null;
+    if (pendingUtsSync === sync) {
+      pendingUtsSync = null;
     }
   }
 }
 
-async function configureManagedWidget(
-  native: HomeWidgetRefreshModule,
-  scope: WidgetScope,
-  { authEpoch, isCurrent }: { authEpoch: number; isCurrent: () => boolean }
+async function configureHomeWidget(
+  module: HomeWidgetRefreshModule,
+  context: WidgetScope
 ): Promise<void> {
-  const scopeKey = buildOpaqueScopeKey(scope);
-  const orgEpoch = getGlanceableOrgConfirmationEpoch();
+  if (clearPromise !== null) {
+    await clearPromise;
+  }
+  if (isGlanceableFixtureHeld() || isSignOutTeardownActive()) {
+    return;
+  }
+  const data = getLastHomeWidgetData();
   if (
-    refusal?.scopeKey === scopeKey &&
-    refusal.authEpoch === authEpoch &&
-    refusal.orgEpoch === orgEpoch
+    data === null ||
+    data.snapshot.status === 'signed_out' ||
+    data.snapshot.status === 'privacy' ||
+    isSignOutTeardownActive() ||
+    isGlanceableOrgLost()
+  ) {
+    await clearHomeWidgetRefresh();
+    return;
+  }
+  const scopeKey = buildOpaqueScopeKey(context);
+  if (data.snapshot.scopeKey !== scopeKey) {
+    return;
+  }
+  configurationEpoch += 1;
+  let epoch = configurationEpoch;
+  const authEpoch = currentAuthEpoch();
+  const blankEpoch = getTerminalBlankEpoch();
+  const superseded = () =>
+    configurationEpoch !== epoch ||
+    currentAuthEpoch() !== authEpoch ||
+    getTerminalBlankEpoch() !== blankEpoch ||
+    isSignOutTeardownActive() ||
+    isGlanceableOrgLost() ||
+    isGlanceableFixtureHeld() ||
+    getLastHomeWidgetData()?.snapshot.scopeKey !== scopeKey;
+  if (
+    revokedCredential?.scopeKey === scopeKey &&
+    revokedCredential.authEpoch === authEpoch &&
+    revokedCredential.orgConfirmationEpoch === getGlanceableOrgConfirmationEpoch()
   ) {
     return;
   }
-
   let child: MobileWidgetGrant | undefined = undefined;
-  let operationEpoch = configurationEpoch;
-  const superseded = () => !isCurrent() || configurationEpoch !== operationEpoch;
   try {
-    const key = widgetGrantOwner(scope.userId, authEpoch);
-    if (key === undefined) {
-      // A software-only app grant can sign in but cannot provision background refresh.
-      await native.disableBackground?.();
+    epoch = Math.max(epoch, module.getOperationEpoch() + 1);
+    configurationEpoch = epoch;
+    const key = widgetGrantOwner(context.userId, authEpoch);
+    // An authoritative organization reconfirmation releases the native refusal
+    // this scope's lost membership produced; unrelated refusals stay.
+    if (getGlanceableOrgConfirmationEpoch() !== lastClearedOrgEpoch) {
+      lastClearedOrgEpoch = getGlanceableOrgConfirmationEpoch();
+      await module.clearUtsRefusal?.(key, scopeKey);
+    }
+    const state = await module.prepareUtsWidgetGrant?.(key, scopeKey, epoch);
+    if (superseded() || state === 'superseded' || state === 'refused' || state === undefined) {
       return;
     }
-    operationEpoch = Math.max(configurationEpoch, native.getOperationEpoch()) + 1;
-    configurationEpoch = operationEpoch;
-    if (orgEpoch !== lastClearedOrgEpoch) {
-      await native.clearUtsRefusal?.(key, scopeKey);
-      lastClearedOrgEpoch = orgEpoch;
+    if (state === 'exchange') {
+      child = await issueMobileWidgetGrant(context, authEpoch, key);
     }
+    const authentication = { uts: { key, ...child } };
     if (superseded()) {
       return;
     }
-    const action = await native.prepareUtsWidgetGrant?.(key, scopeKey, operationEpoch);
-    if (superseded() || (action !== 'reuse' && action !== 'exchange')) {
-      return;
-    }
-    if (action === 'exchange') {
-      child = await issueMobileWidgetGrant(scope, authEpoch, key);
-    }
-    if (superseded()) {
-      return;
-    }
-
-    const nativeData = await native.getData();
-    if (superseded()) {
-      return;
-    }
-    const applied = await native.configure(
-      buildHomeWidgetConfiguration({
-        scope,
-        scopeKey,
-        accountEpoch: authEpoch,
-        operationEpoch,
-        key,
-        child,
-        foregroundData: getLastHomeWidgetData(),
-        nativeData,
-      })
-    );
-    if (applied === true) {
-      child = undefined;
+    const now = Date.now();
+    const copy = getHomeWidgetCopy();
+    // The payload crosses the bridge as JSON text and the native side parses it.
+    // A null field — a Personal scope's `organizationId`, a row without an
+    // approval key — otherwise fails Expo's Kotlin/Swift argument conversion
+    // with "Cannot convert '[object Object]' to a Kotlin type", which rejects
+    // every `configure` and leaves the widget with no credential to refresh.
+    const payload = JSON.stringify({
+      endpoint: `${WEB_BASE_URL}/api/mobile/widgets`,
+      ...authentication,
+      organizationId: context.organizationId,
+      scopeKey,
+      accountEpoch: authEpoch,
+      operationEpoch: epoch,
+      copy,
+      locale: copy.locale,
+      data,
+      home: buildHomeWidgetPresentation(data, now),
+      refreshAt: homeWidgetRefreshAt(data, now),
+      presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
+    });
+    try {
+      if ((await module.configure(payload)) !== false) {
+        child = undefined;
+      }
+    } catch (error) {
+      if (!superseded() && !deferUnavailableKeychain(error)) {
+        report(
+          new Error('Unable to protect scoped UTS widget refresh'),
+          'configure_native_refresh'
+        );
+      }
     }
   } catch (error) {
     if (superseded() || deferUnavailableKeychain(error)) {
       return;
     }
-    if (error instanceof MobileUtsError) {
-      if (['superseded', 'invalid_request', 'slow_down'].includes(error.code)) {
-        return;
-      }
-      if (error.code === 'invalid_grant' || error.code === 'invalid_scope') {
-        refusal = { scopeKey, authEpoch, orgEpoch };
-        await clearHomeWidgetRefresh();
-        return;
-      }
+    if (error instanceof MobileUtsError && error.code === 'superseded') {
+      return;
     }
-    if (!isAlreadyReportedNetworkError(error)) {
+    if (error instanceof MobileUtsError && error.code === 'invalid_request') {
+      // The issuer does not offer the widget exchange while its grants are
+      // off: retry after activation, keeping the snapshot and latching nothing.
+      return;
+    }
+    if (
+      error instanceof MobileUtsError &&
+      ['widget_scope_not_consented', 'invalid_grant', 'invalid_scope'].includes(error.code)
+    ) {
+      revokedCredential = {
+        scopeKey,
+        authEpoch,
+        orgConfirmationEpoch: getGlanceableOrgConfirmationEpoch(),
+      };
+      await clearHomeWidgetRefresh();
+    } else if (!isAlreadyReportedNetworkError(error)) {
       report(
         new Error('Unable to configure scoped UTS widget refresh'),
         'configure_native_refresh'
       );
     }
   } finally {
-    if (child !== undefined) {
+    if (child) {
       await revokeMobileGrant(child.refreshToken).catch(() => undefined);
     }
-  }
-}
-
-/** Native callbacks cannot cross an account change, terminal blank, or newer native generation. */
-export async function applyHomeWidgetResponse(
-  response: unknown,
-  context: NativeRefreshContext
-): Promise<boolean> {
-  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld() || isSignOutTeardownActive()) {
-    return false;
-  }
-  const authEpoch = currentAuthEpoch();
-  const blankEpoch = getTerminalBlankEpoch();
-  const [userId, organizationId] = await Promise.all([
-    getActiveUserId(),
-    getSelectedOrganizationId(),
-  ]);
-  if (
-    userId === null ||
-    buildOpaqueScopeKey({ userId, organizationId }) !== context.scopeKey ||
-    currentAuthEpoch() !== authEpoch ||
-    getTerminalBlankEpoch() !== blankEpoch ||
-    isGlanceableOrgLost() ||
-    isSignOutTeardownActive() ||
-    isGlanceableFixtureHeld() ||
-    !(await HomeWidgetRefresh.isCurrent(context.scopeKey, context.accountEpoch, context.generation))
-  ) {
-    return false;
-  }
-  if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
-    return false;
-  }
-  if (terminalResponseSchema.safeParse(response).success) {
-    const snapshot = buildGlanceableSnapshot({
-      sessions: [],
-      userId,
-      organizationId,
-      now: Date.now(),
-      accountEpoch: authEpoch,
-      status: 'privacy',
-    });
-    rememberHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
-    setWidgetSnapshot(snapshot);
-    endLiveUpdate();
-    return true;
-  }
-  const parsed = homeWidgetResponseSchema.safeParse(response);
-  if (!parsed.success || parsed.data.snapshot.scopeKey !== context.scopeKey) {
-    return false;
-  }
-  return rememberHomeWidgetData({ snapshot: parsed.data.snapshot, details: parsed.data.details });
-}
-
-/** Adopt native fetches after a JS restart without comparing process-local auth epochs. */
-export async function restoreNativeHomeWidgetData(): Promise<void> {
-  if (HomeWidgetRefresh === null || isSignOutTeardownActive() || isGlanceableFixtureHeld()) {
-    return;
-  }
-  const authEpoch = currentAuthEpoch();
-  const blankEpoch = getTerminalBlankEpoch();
-  try {
-    const [raw, userId, organizationId] = await Promise.all([
-      HomeWidgetRefresh.getData(),
-      getActiveUserId(),
-      getSelectedOrganizationId(),
-    ]);
-    const parsed = homeWidgetDataSchema.safeParse(raw);
-    if (
-      !parsed.success ||
-      userId === null ||
-      parsed.data.snapshot.scopeKey !== buildOpaqueScopeKey({ userId, organizationId }) ||
-      currentAuthEpoch() !== authEpoch ||
-      getTerminalBlankEpoch() !== blankEpoch ||
-      isSignOutTeardownActive() ||
-      isGlanceableOrgLost()
-    ) {
-      return;
-    }
-    rememberHomeWidgetData(parsed.data);
-  } catch (error) {
-    report(error, 'restore_native_data');
   }
 }
 

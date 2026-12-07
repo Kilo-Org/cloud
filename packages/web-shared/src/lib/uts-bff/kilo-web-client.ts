@@ -1,6 +1,5 @@
 import 'server-only';
 import {
-  KILO_API_AUDIENCE,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
@@ -14,8 +13,11 @@ import {
   type BrowserSessionTicket,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  type BrowserInheritedMembership,
+  UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
@@ -25,27 +27,12 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
-  KILO_CHAT_USE_SCOPE,
-  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
-  SESSION_INGEST_LIVE_COMMAND_SCOPE,
-  PERSONAL_RUNTIME_CONTROL_SCOPES,
-  type PersonalRuntimeControlScope,
-  SESSION_INGEST_LIVE_CONNECT_SCOPE,
-  SESSION_INGEST_INSTANCES_READ_SCOPE,
-  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
-  type UTS_PATS_MANAGE_SCOPE,
-  type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
   type UtsEnvironment,
+  audienceOfScope,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import {
-  CLOUD_AGENT_NEXT_AUDIENCE,
-  EVENT_SERVICE_AUDIENCE,
-  KILO_CHAT_AUDIENCE,
-  SESSION_INGEST_AUDIENCE,
-  USER_DATA_EXPORT_AUDIENCE,
-} from '@kilocode/worker-utils/internal-service-token-audiences';
+import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
 import {
   signClientAssertion,
@@ -123,70 +110,79 @@ export const USER_DATA_EXPORT_DISPATCH_SCOPE =
 export const BITBUCKET_REPOSITORIES_READ_SCOPE =
   'git-token-service:bitbucket.repositories.read' as const;
 
-/** The Cloud Agent Next control scopes one operation each; a call names an organization only to
- * mint an organization-bound token. */
-export type CloudAgentControlScope =
-  | 'cloud-agent-next:sessions.read'
-  | 'cloud-agent-next:sessions.write'
-  | 'cloud-agent-next:sessions.terminal'
-  | 'cloud-agent-next:sessions.preview'
-  | 'cloud-agent-next:sessions.delete';
+/** Every scope a browser session mints for its account; any other registered scope is refused. */
+const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
+  'uts:pats.manage',
+  'uts:bot-keys.manage',
+  'kilo-api:organizations.mcp-guardrails.write',
+  'kilo-chat:chat.use',
+  'event-service:events.subscribe',
+  'cloud-agent-next:sessions.read',
+  'cloud-agent-next:sessions.write',
+  'cloud-agent-next:sessions.terminal',
+  'cloud-agent-next:sessions.preview',
+  'cloud-agent-next:sessions.delete',
+  'cloud-agent-next:sessions.interrupt',
+  'cloud-agent-next:queue.cancel',
+  'cloud-agent-next:questions.answer',
+  'cloud-agent-next:questions.reject',
+  'cloud-agent-next:permissions.answer',
+  'cloud-agent-next:pending-interactions.read',
+  'cloud-agent-next:preview-options.read',
+  'cloud-agent-next:message-result.read',
+  'cloud-agent-next:session-history.hydrate',
+  'cloud-agent-next:worktrees.delete-sole-session',
+  'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+  'cloud-agent-next:worktrees.chat.create',
+  'cloud-agent-next:workspaces.parent.register',
+  'cloud-agent-next:allocation-offers.read',
+  'cloud-agent-next:org-message-result.read',
+  'cloud-agent-next:environment-build.read',
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:sessions.rename-notify',
+  'session-ingest:sessions.delete-personal',
+  'session-ingest:live.connect',
+  'session-ingest:instances.read',
+  'session-ingest:active-sessions.read',
+  'session-ingest:live.command',
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  'kilo-api:notifications.read',
+  'kilo-api:organizations.read',
+  'kilo-api:organizations.write',
+  'kilo-api:auto-routing.read',
+  'kilo-api:auto-routing.write',
+  'kilo-api:sessions.write',
+  'kilo-api:shell-security.analyze',
+  'kilo-api:feedback.write',
+  'kilo-api:credits.redeem',
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
+  'kilo-gateway:inference',
+  'ai-attribution:identity.read',
+  'ai-attribution:attributions.write',
+  'git-token-service:github-user-authorizations.disconnect',
+  'git-token-service:bitbucket.repositories.read',
+]);
 
-type AccountTokenTarget =
-  | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
-  | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
-  /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
-  | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: 'event-service:events.subscribe'; org?: never }
-  | { scope: CloudAgentControlScope; org?: string }
-  | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
-  | { scope: PersonalRuntimeControlScope; cloudSession: string; org?: never }
-  | { scope: 'cloud-agent-next:message-result.read'; org?: never }
-  | { scope: 'cloud-agent-next:session-history.hydrate'; org?: never }
-  | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
+/**
+ * One access token for the browser session's subject: the exact registered scope, the
+ * organization only for a scope the registry binds to one and, for an inherited role, the
+ * membership the authenticated BFF vouches for. UTS refuses an unregistered scope, a missing
+ * organization for an organization scope, and a membership or role the scope does not allow, so
+ * the target is checked there rather than re-encoded here.
+ */
+export type AccountTokenTarget =
+  | { scope: string; org?: string | undefined; inheritedMembership?: never; cloudSession?: string }
   | {
-      scope:
-        | 'cloud-agent-next:worktrees.delete-sole-session'
-        | 'cloud-agent-next:hosted-workspace-sessions.delete-personal'
-        | 'cloud-agent-next:environment-build.read'
-        | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share'
-        | typeof SESSION_INGEST_RENAME_NOTIFY_SCOPE
-        | 'session-ingest:sessions.delete-personal'
-        | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
-      org?: never;
-    }
-  | { scope: 'session-sync:grants.exchange'; org?: string }
-  | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
-  /** Exact organization-bound Cloud Agent reads. */
-  | {
-      scope: 'cloud-agent-next:allocation-offers.read' | 'cloud-agent-next:org-message-result.read';
+      scope: string;
       org: string;
-    }
-  | {
-      scope:
-        | 'cloud-agent-next:worktrees.chat.create'
-        | 'cloud-agent-next:workspaces.parent.register';
-      org?: string;
-    }
-  | {
-      scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
-      org?: never;
-    }
-  /** The account-wide live instance roster, on the Session Ingest origin. */
-  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
-  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never }
-  /** The exact organization the repository listing acts in; the scope is bound to it. */
-  | { scope: typeof BITBUCKET_REPOSITORIES_READ_SCOPE; org: string }
-  /**
-   * One tenant's live session roster, on the Session Ingest origin: personal
-   * when `org` is absent, exactly that organization when it is named.
-   */
-  | {
-      scope:
-        | typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
-        | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE;
-      org?: string;
+      inheritedMembership: BrowserInheritedMembership;
+      cloudSession?: string;
     };
 
 export type KiloWebClient = {
@@ -195,6 +191,11 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
+  inspectCode(input: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -301,12 +302,18 @@ export function createKiloWebClient(config: {
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const expired = Promise.withResolvers<'timeout'>();
-    signal.addEventListener('abort', () => expired.resolve('timeout'), { once: true });
+    const onAbort = () => expired.resolve('timeout');
+    signal.addEventListener('abort', onAbort, { once: true });
     let key: KiloWebSigningKeyAnswer | 'timeout';
     try {
-      key = await Promise.race([config.signingKey(), expired.promise]);
+      const reading = config.signingKey();
+      // A timeout leaves the read unfinished, so its rejection must stay handled.
+      void reading.catch(() => undefined);
+      key = await Promise.race([reading, expired.promise]);
     } catch {
       key = { status: 'unavailable' };
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
     if (key === 'timeout') {
       return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
@@ -434,8 +441,11 @@ export function createKiloWebClient(config: {
     const onAbort = () =>
       expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
     signal.addEventListener('abort', onAbort, { once: true });
+    const minting = mint();
+    // A timeout leaves the mint unfinished, so its rejection must stay handled.
+    void minting.catch(() => undefined);
     try {
-      return await Promise.race([mint(), expired.promise]);
+      return await Promise.race([minting, expired.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -456,106 +466,62 @@ export function createKiloWebClient(config: {
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
 
+  async function requestAccountToken(
+    handle: string,
+    target: AccountTokenTarget,
+    outerSignal?: AbortSignal
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
+    // The one resource indicator a scope may name: its audience's service origin here. Only the
+    // account-mint scopes below are minted; development fixture writes and Session Sync grant
+    // exchange exist only in development.
+    const developmentOnly =
+      target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
+      target.scope === 'session-sync:grants.exchange';
+    const allowed = developmentOnly
+      ? config.environment === 'development'
+      : ACCOUNT_MINT_SCOPES.has(target.scope);
+    const resource = allowed
+      ? resourceOriginOf(config.environment, audienceOfScope(target.scope))
+      : null;
+    if (resource === null) {
+      return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+    }
+    const answer = await call(
+      UTS_BROWSER_SESSION_TOKEN_PATH,
+      {
+        session_handle: handle,
+        [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
+        scope: target.scope,
+        resource,
+        ...(target.org === undefined ? {} : { org: target.org }),
+        ...(target.inheritedMembership === undefined
+          ? {}
+          : {
+              [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership),
+            }),
+        ...(target.cloudSession === undefined ? {} : { cloud_session: target.cloudSession }),
+      },
+      BrowserMintResponseSchema,
+      undefined,
+      outerSignal
+    );
+    if (answer.kind !== 'ok') return answer;
+    return answer.value.scope === target.scope
+      ? {
+          kind: 'ok',
+          value: {
+            token: answer.value.access_token,
+            sessionDeadline: answer.value.session_deadline ?? null,
+          },
+        }
+      : malformed();
+  }
+
   const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
     handle,
     target,
     outerSignal
-  ) =>
-    onHandle(handle, async () => {
-      let resource: string | null = config.issuer;
-      switch (target.scope) {
-        case KILO_CHAT_USE_SCOPE:
-          resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
-          break;
-        case 'event-service:events.subscribe':
-          resource = resourceOriginOf(config.environment, EVENT_SERVICE_AUDIENCE);
-          break;
-        case 'cloud-agent-next:sessions.read':
-        case 'cloud-agent-next:sessions.write':
-        case 'cloud-agent-next:sessions.terminal':
-        case 'cloud-agent-next:sessions.preview':
-        case 'cloud-agent-next:sessions.delete':
-        case 'cloud-agent-next:pending-interactions.read':
-        case PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession:
-        case PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage:
-        case PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion:
-        case PERSONAL_RUNTIME_CONTROL_SCOPES.rejectQuestion:
-        case PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission:
-        case 'cloud-agent-next:message-result.read':
-        case 'cloud-agent-next:session-history.hydrate':
-        case 'cloud-agent-next:preview-options.read':
-        case 'cloud-agent-next:worktrees.delete-sole-session':
-        case 'cloud-agent-next:hosted-workspace-sessions.delete-personal':
-        case 'cloud-agent-next:allocation-offers.read':
-        case 'cloud-agent-next:org-message-result.read':
-        case 'cloud-agent-next:environment-build.read':
-        case 'cloud-agent-next:worktrees.chat.create':
-        case 'cloud-agent-next:workspaces.parent.register':
-          resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
-          break;
-        case 'session-ingest:sessions.read':
-        case 'session-ingest:sessions.share':
-        case SESSION_INGEST_RENAME_NOTIFY_SCOPE:
-        case 'session-ingest:sessions.delete-personal':
-        case SESSION_INGEST_LIVE_CONNECT_SCOPE:
-          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
-          break;
-        case 'session-sync:grants.exchange':
-          resource =
-            config.environment === 'development'
-              ? resourceOriginOf(config.environment, 'session-sync')
-              : null;
-          break;
-        case KILO_API_DEV_FIXTURES_WRITE_SCOPE:
-          resource =
-            config.environment === 'development'
-              ? resourceOriginOf(config.environment, KILO_API_AUDIENCE)
-              : null;
-          break;
-        case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
-        case USER_DATA_EXPORT_DISPATCH_SCOPE:
-          resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
-          break;
-        case SESSION_INGEST_INSTANCES_READ_SCOPE:
-        case SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE:
-        case SESSION_INGEST_LIVE_COMMAND_SCOPE:
-          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
-          break;
-        case 'git-token-service:github-user-authorizations.disconnect':
-          resource = resourceOriginOf(config.environment, 'git-token-service');
-          break;
-        case BITBUCKET_REPOSITORIES_READ_SCOPE:
-          resource = resourceOriginOf(config.environment, 'git-token-service');
-          break;
-      }
-      if (resource === null) {
-        return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
-      }
-      const answer = await call(
-        UTS_BROWSER_SESSION_TOKEN_PATH,
-        {
-          session_handle: handle,
-          [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
-          scope: target.scope,
-          resource,
-          ...(target.org === undefined ? {} : { org: target.org }),
-          ...('cloudSession' in target ? { cloud_session: target.cloudSession } : {}),
-        },
-        BrowserMintResponseSchema,
-        undefined,
-        outerSignal
-      );
-      if (answer.kind !== 'ok') return answer;
-      return answer.value.scope === target.scope
-        ? {
-            kind: 'ok',
-            value: {
-              token: answer.value.access_token,
-              sessionDeadline: answer.value.session_deadline ?? null,
-            },
-          }
-        : malformed();
-    });
+  ) => onHandle(handle, () => requestAccountToken(handle, target, outerSignal));
 
   return {
     async signRecoveryRequest(input) {
@@ -574,6 +540,18 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
     },
+
+    inspectCode: ({ code, codeVerifier, redirectUri }) =>
+      call(
+        UTS_TOKEN_PATH,
+        {
+          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: codeVerifier,
+        },
+        z.object({ subject: z.string().min(1).max(255) })
+      ),
 
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(
@@ -630,10 +608,11 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
-    mintAccountToken: async (handle, target) => {
-      const minted = await mintAccountTokenWithDeadline(handle, target);
-      return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
-    },
+    mintAccountToken: (handle, target) =>
+      onHandle(handle, async () => {
+        const minted = await requestAccountToken(handle, target);
+        return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
+      }),
 
     mintAccountTokenWithDeadline,
 

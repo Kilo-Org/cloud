@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MobileUtsError } from '@/lib/auth/uts-error';
 import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
 
 import {
@@ -15,17 +14,25 @@ import {
 // module graph when importing from use-available-models.ts.
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@tanstack/react-query', () => ({}));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'mock-token',
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
-const gatewayFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/auth/uts-gateway', () => ({ fetchGatewayModels: gatewayFetch }));
-const orgDefaultsFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/auth/uts-organizations', () => ({
-  fetchOrganizationDefaults: orgDefaultsFetch,
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('token-1'),
+}));
+vi.mock('@/lib/auth/uts-gateway', () => ({
+  fetchPersonalGatewayModels: () =>
+    fetch('https://api.example.com/api/v1/models', {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', Authorization: 'Bearer token-1' },
+    }),
 }));
 
 describe('toModelOptions', () => {
@@ -162,9 +169,15 @@ describe('OrganizationDefaultsResponseSchema', () => {
   });
 });
 
+const fetchMock = vi.fn();
+
 beforeEach(() => {
-  gatewayFetch.mockReset();
-  orgDefaultsFetch.mockReset();
+  fetchMock.mockReset();
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 function refusal(status: number, statusText: string): Response {
@@ -186,16 +199,18 @@ async function rejectionOf(read: () => Promise<unknown>): Promise<Error> {
 
 describe('model-catalog read failures', () => {
   it('keeps a successful models read unchanged', async () => {
-    gatewayFetch.mockResolvedValueOnce(Response.json({ data: [{ id: 'a', name: 'A' }] }));
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'a', name: 'A' }] }));
 
-    await expect(fetchModels(undefined, 'member')).resolves.toEqual({
+    await expect(fetchModels('org_1', 'member')).resolves.toEqual({
       data: [{ id: 'a', name: 'A' }],
     });
-    expect(gatewayFetch).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.example.com/api/organizations/org_1/models'
+    );
   });
 
   it('files an expected 401 models answer as a warning, not an app error', async () => {
-    gatewayFetch.mockResolvedValueOnce(refusal(401, 'Unauthorized'));
+    fetchMock.mockResolvedValueOnce(refusal(401, 'Unauthorized'));
 
     const error = await rejectionOf(() => fetchModels(undefined, 'member'));
 
@@ -214,7 +229,7 @@ describe('model-catalog read failures', () => {
   });
 
   it('files a 500 models answer as an error under the same stable fingerprint', async () => {
-    gatewayFetch.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
+    fetchMock.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
 
     const error = await rejectionOf(() => fetchModels(undefined, 'member'));
 
@@ -232,81 +247,37 @@ describe('model-catalog read failures', () => {
   });
 
   it('keeps the audience in the models fingerprint', async () => {
-    gatewayFetch.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
+    fetchMock.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
 
-    const error = await rejectionOf(() => fetchModels(undefined, 'shared_services'));
+    const error = await rejectionOf(() => fetchModels('org_1', 'shared_services'));
 
     expect(declaredTelemetry(error)).toMatchObject({
       fingerprint: ['models-fetch', 'models', 'http.500', 'shared_services'],
     });
   });
 
-  it('reads the organization catalogue with that organization', async () => {
-    gatewayFetch.mockResolvedValueOnce(Response.json({ data: [{ id: 'org/model', name: 'Org' }] }));
+  it('treats an edge-refusal 403 on the org defaults as expected and a 503 as a defect', async () => {
+    fetchMock.mockResolvedValueOnce(refusal(403, 'Forbidden'));
+    const expected = await rejectionOf(() => fetchOrgDefaults('org_1'));
 
-    await expect(fetchModels('org_1', 'member')).resolves.toEqual({
-      data: [{ id: 'org/model', name: 'Org' }],
-    });
-    expect(gatewayFetch).toHaveBeenCalledWith('org_1', 'member');
-  });
-
-  it('reads the personal catalogue when no organization is selected', async () => {
-    gatewayFetch.mockResolvedValueOnce(
-      Response.json({ data: [{ id: 'personal/model', name: 'Personal' }] })
-    );
-
-    await fetchModels(undefined, 'member');
-
-    expect(gatewayFetch).toHaveBeenCalledWith(undefined, 'member');
-  });
-
-  it('keeps a refused grant as the catalogue error and never issues a personal fallback', async () => {
-    gatewayFetch.mockRejectedValueOnce(new MobileUtsError('grant_refused'));
-
-    const error = await rejectionOf(() => fetchModels('org_1', 'member'));
-
-    expect(error).toMatchObject({ code: 'grant_refused' });
-    expect(gatewayFetch).toHaveBeenCalledTimes(1);
-    expect(gatewayFetch).toHaveBeenCalledWith('org_1', 'member');
-  });
-
-  it('passes the requested audience, never the member list, for an organization service', async () => {
-    gatewayFetch.mockResolvedValueOnce(Response.json({ data: [{ id: 'org/model', name: 'Org' }] }));
-
-    await fetchModels('org_1', 'shared_services');
-
-    expect(gatewayFetch).toHaveBeenCalledWith('org_1', 'shared_services');
-  });
-
-  it('reads the organization default with the organization in the request', async () => {
-    orgDefaultsFetch.mockResolvedValueOnce(
-      Response.json({ defaultModel: 'org/default', defaultFreeModel: null })
-    );
-
-    await expect(fetchOrgDefaults('org_1')).resolves.toEqual({ defaultModel: 'org/default' });
-    expect(orgDefaultsFetch).toHaveBeenCalledWith('org_1');
-    expect(gatewayFetch).not.toHaveBeenCalled();
-  });
-
-  it('files a non-ok default answer as a model-catalog failure, with no catalogue fallback', async () => {
-    orgDefaultsFetch.mockResolvedValueOnce(refusal(403, 'Forbidden'));
-
-    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
-
-    expect(declaredTelemetry(error)).toMatchObject({
+    expect(expected.message).toBe('Failed to fetch org defaults: 403 Forbidden');
+    expect(declaredTelemetry(expected)).toEqual({
+      level: 'warning',
+      report: 'none',
       fingerprint: ['models-fetch', 'org-defaults', 'http.403'],
-      tags: { 'error.operation': 'org-defaults', 'http.status': 403 },
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'org-defaults',
+        'http.status': 403,
+      },
     });
-    expect(gatewayFetch).not.toHaveBeenCalled();
-  });
 
-  it('keeps a refused grant as the default-read error, with no fallback', async () => {
-    orgDefaultsFetch.mockRejectedValueOnce(new MobileUtsError('grant_refused'));
+    fetchMock.mockResolvedValueOnce(refusal(503, 'Service Unavailable'));
+    const defect = await rejectionOf(() => fetchOrgDefaults('org_1'));
 
-    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
-
-    expect(error).toMatchObject({ code: 'grant_refused' });
-    expect(orgDefaultsFetch).toHaveBeenCalledTimes(1);
-    expect(gatewayFetch).not.toHaveBeenCalled();
+    expect(declaredTelemetry(defect)).toMatchObject({
+      level: 'error',
+      fingerprint: ['models-fetch', 'org-defaults', 'http.503'],
+    });
   });
 });

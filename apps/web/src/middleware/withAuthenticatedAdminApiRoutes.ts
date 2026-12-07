@@ -4,7 +4,7 @@ import type { NextRequestWithAuth } from 'next-auth/middleware';
 import { withAuth } from 'next-auth/middleware';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from '@/runtime-secrets';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { hasUtsBrowserCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 /**
  * Each path below belongs to a handler that verifies admin access itself: it
@@ -66,7 +66,11 @@ export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware
     if (
       request.nextUrl.pathname.startsWith('/admin/api/') &&
       !hasOwnAdminCheck(request.nextUrl.pathname) &&
-      utsBrowserSessionEnvironment() === null
+      // A signed-in UTS browser holds the session cookie and carries no NextAuth claim, so its
+      // staff admission is the handler's (the same for either session family). The ramp's flag is
+      // not read here: edge middleware must not load the PostHog server client, and a browser the
+      // ramp serves that has not signed in through UTS yet is still gated by NextAuth.
+      !hasUtsBrowserCookie(request.headers.get('cookie'))
     ) {
       installWebRuntimeSecrets();
       const secret = await readServerSecret(

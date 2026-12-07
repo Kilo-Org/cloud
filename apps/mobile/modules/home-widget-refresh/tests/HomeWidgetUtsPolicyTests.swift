@@ -24,11 +24,9 @@
       refreshExpiresAt: nil, refreshLimited: false, now: now, replacementMargin: replacementMargin
     ) == "refused")
 
-    // A stored payload is a UTS child, a legacy bearer, or neither.
-    precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: true, hasToken: false) == "uts")
-    precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: true, hasToken: true) == "uts")
-    precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: false, hasToken: true) == "legacy")
-    precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: false, hasToken: false) == "invalid")
+    // Only the UTS child is a credential this client stores or sends.
+    precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: true) == "uts")
+    precondition(HomeWidgetUtsPolicy.payloadKind(hasUts: false) == "invalid")
 
     // A replacement in flight keeps a predecessor's refusal from latching.
     precondition(HomeWidgetUtsPolicy.replacementPending(

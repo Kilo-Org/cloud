@@ -42,8 +42,10 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { registerPushAtEpoch } from '@/lib/auth/push-registration-queue';
+import {
+  awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
+} from '@/lib/auth/logout-reconciliation';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
@@ -236,10 +238,8 @@ type CategoryMeta = (typeof CATEGORY_META)[number];
 /** Per-category availability from the preferences response `capabilities` map. */
 type NotificationPreferencesResponse =
   inferRouterOutputs<MobileRouter>['user']['getNotificationPreferences'];
-type NotificationCategoryCapability = Extract<
-  NotificationPreferencesResponse,
-  { capabilities: unknown }
->['capabilities'][NotificationCategoryKey];
+type NotificationCategoryCapability =
+  NotificationPreferencesResponse['capabilities'][NotificationCategoryKey];
 type UnavailableReasonCode = NonNullable<NotificationCategoryCapability['unavailableReasonCode']>;
 
 /**
@@ -355,8 +355,8 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const queryClient = useQueryClient();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { token: authToken } = useAuth();
-  const isAuthenticated = authToken != null;
+  const { hasSession, utsUserId } = useAuth();
+  const isAuthenticated = hasSession;
 
   const [enablePhase, setEnablePhase] = useState<EnablePhase>(null);
   // The permission read is a native round trip, and the busy flag renders only
@@ -437,7 +437,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     refetch: refetchPreferences,
   } = useQuery({
     ...trpc.user.getNotificationPreferences.queryOptions(),
-    select: result => ('reconnectDelivery' in result ? undefined : result),
     enabled: isAuthenticated,
   });
   const preferencesQueryKey = trpc.user.getNotificationPreferences.queryOptions().queryKey;
@@ -609,7 +608,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     if (!lock.acquire()) {
       return;
     }
-    const epoch = currentAuthEpoch();
     setEnablePhase('requesting-permission');
     try {
       const currentStatus = await getNotificationPermissionStatus();
@@ -644,19 +642,26 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         toast.error(t('notifications.registrationFailed'));
         return;
       }
+      // A cleanup record that still owes this token an unregister owns its
+      // row: registering now would let that retry delete the fresh row, the
+      // same race the automatic reconciliation parks on. Wait out any
+      // in-flight cleanup first, then check what is still owed.
+      await awaitLogoutReconciliationSettled();
+      if (utsUserId !== undefined && (await hasPendingPushUnregister(utsUserId, token))) {
+        toast.error(t('notifications.registrationFailed'));
+        return;
+      }
       // The switch stays busy through token registration: the phase never leaves
       // `requesting-permission` while the token is being written.
       setEnablePhase('registering-token');
       try {
-        await registerPushAtEpoch(epoch, async () => {
-          await registerToken.mutateAsync({
-            token,
-            platform: getPlatform(),
-            appVersion: Application.nativeApplicationVersion ?? undefined,
-            // Without this the row is written with a null locale, so every push
-            // to a device enrolled from this screen arrives in English.
-            locale: getResolvedLanguage(),
-          });
+        await registerToken.mutateAsync({
+          token,
+          platform: getPlatform(),
+          appVersion: Application.nativeApplicationVersion ?? undefined,
+          // Without this the row is written with a null locale, so every push
+          // to a device enrolled from this screen arrives in English.
+          locale: getResolvedLanguage(),
         });
         emitNotificationTokenUpdated('registered');
       } catch {
@@ -672,7 +677,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       setEnablePhase(null);
       lock.release();
     }
-  }, [queryClient, registerToken, t]);
+  }, [queryClient, registerToken, t, utsUserId]);
 
   const handleDisableNotifications = useCallback(() => {
     Alert.alert(

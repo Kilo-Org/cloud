@@ -13,6 +13,7 @@ export const RequestLoggingOptInSchema = z.object({
   added_by_email: z.string().email(),
   added_at: z.string().datetime(),
   errors_only: z.boolean().default(false),
+  starts_at: z.string().datetime().optional(),
   expires_at: z.string().datetime().optional(),
 });
 
@@ -39,6 +40,7 @@ export function resolveRequestLoggingMode(
   const now = Date.now();
   const matching = optIns.filter(
     entry =>
+      (entry.starts_at === undefined || Date.parse(entry.starts_at) <= now) &&
       (entry.expires_at === undefined || Date.parse(entry.expires_at) > now) &&
       ((entry.target_type === 'account' && entry.target_id === params.accountId) ||
         (entry.target_type === 'organization' && entry.target_id === params.organizationId))

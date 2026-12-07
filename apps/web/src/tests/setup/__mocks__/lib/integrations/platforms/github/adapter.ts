@@ -19,6 +19,21 @@ export async function deleteGitHubInstallation(_installationId: string): Promise
   return;
 }
 
+/**
+ * Tests that confirm the pull request head configure this mock. Throwing by
+ * default keeps an unconfigured test from reaching the network and makes the
+ * caller take its "head unconfirmed" path.
+ */
+export async function getPRHeadCommit(
+  _installationId: string,
+  _owner: string,
+  _repo: string,
+  _prNumber: number,
+  _appType: GitHubAppType = 'standard'
+): Promise<string> {
+  throw new Error('getPRHeadCommit is not configured in this test');
+}
+
 export async function exchangeGitHubOAuthCode(
   _code: string,
   _appType: GitHubAppType = 'standard'

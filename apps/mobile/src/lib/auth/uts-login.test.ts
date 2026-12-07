@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));
 vi.mock('./uts-config', () => ({
+  PROFILE_SCOPE: 'kilo-api:profile.read',
   mobileUtsConfig: () => ({
     environment: 'development',
     issuer: 'https://issuer.test',
@@ -44,14 +45,12 @@ vi.mock('./uts-widget-key', () => ({
   createUtsWidgetKey: mocks.createKey,
   deleteUtsWidgetKey: mocks.deleteKey,
 }));
-vi.mock('./uts-record-schema', () => ({
+vi.mock('./uts-protocol', () => ({
   nativeWidgetKeySchema: {
     safeParse: (value: string) => ({ success: value.startsWith('native:') }),
   },
-  refreshGrantSchema: { parse: (value: string) => value },
-}));
-vi.mock('./uts-protocol', () => ({
   readScopedTokens: () => ({ subject: { userId: 'user', grantId: 'grant' }, tokens: new Map() }),
+  refreshGrantSchema: { parse: (value: string) => value },
   requestUtsTokens: mocks.requestTokens,
   revokeMobileGrant: mocks.revoke,
   tokenSelection: (scopes: readonly string[]) =>

@@ -4,20 +4,29 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   );
   return {
     ...actual,
-    SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
+    // Read at each use, so a production test can pin the canonical receiver origin.
+    get SESSION_INGEST_WORKER_URL() {
+      return process.env.SESSION_INGEST_WORKER_URL_FOR_TEST ?? 'https://test-ingest.example.com';
+    },
   };
 });
 
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
-  SESSION_SYNC_WORKER_URL: 'https://test-sync.example.com',
+  // The erase route admits only STS, so a local test run targets the loopback Worker the
+  // development token goes to; a production test names the canonical origin it pins.
+  get SESSION_SYNC_WORKER_URL() {
+    return process.env.SESSION_SYNC_WORKER_URL_FOR_TEST ?? 'http://127.0.0.1:8820';
+  },
 }));
 
-jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-  serviceSenderToken: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsCallerToken: jest.fn(),
 }));
 
-import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import {
@@ -48,7 +57,9 @@ import { handleCliV2Sessions } from '@/lib/user/deletion-queue/handlers/cli-v2';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const INGEST_BASE = 'https://test-ingest.example.com/api/session/';
-const SYNC_BASE = 'https://test-sync.example.com/internal/users/';
+const SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
+const syncBase = () =>
+  `${process.env.SESSION_SYNC_WORKER_URL_FOR_TEST ?? 'http://127.0.0.1:8820'}/internal/users/`;
 const SYNC_ERASURE_PROGRESS = { provider_ref: 'session-sync:accepted' };
 const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
 const originalBoundedTokenFlag = process.env[boundedTokenFlag];
@@ -67,6 +78,15 @@ afterEach(() => {
 describe('handleCliV2Sessions', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      SESSION_SYNC_WORKER_URL_FOR_TEST: undefined,
+    });
+    // Every run mints; a test asserting a refusal resets this itself.
+    jest.mocked(stsCallerToken).mockReset().mockResolvedValue('session-sync-token');
     mockDeletionFetch();
   });
 
@@ -87,16 +107,18 @@ describe('handleCliV2Sessions', () => {
         SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
+        SESSION_INGEST_WORKER_URL_FOR_TEST: SESSION_INGEST_PRODUCTION_ORIGIN,
+        SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
       });
       const fixtureBearer = 'synthetic-workload-assertion';
-      const mint = jest.mocked(serviceSenderToken).mockReset();
+      const mint = jest.mocked(stsCallerToken).mockReset();
       if (scenario === 'mint-failed') {
-        mint.mockResolvedValueOnce({
-          kind: 'failed',
-          failure: { errorName: 'FixtureMintFailure' },
-        });
-      } else if (scenario === 'authorized') {
-        mint.mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
+        // The erase call mints first; the leaf credential is the one that fails.
+        mint
+          .mockResolvedValueOnce('session-sync-token')
+          .mockRejectedValueOnce(new Error('FixtureMintFailure'));
+      } else {
+        mint.mockResolvedValue(fixtureBearer);
       }
       const user = await insertTestUser();
       const sessionId = newSessionId('scoped-delete');
@@ -122,11 +144,15 @@ describe('handleCliV2Sessions', () => {
       });
 
       const outcome = await handleCliV2Sessions({ request, step: runningStep(), context });
-      const syncUrl = `${SYNC_BASE}${encodeURIComponent(user.id)}/erase`;
+      const syncUrl = `${syncBase()}${encodeURIComponent(user.id)}/erase`;
       expect(fetchSpy).toHaveBeenCalledWith(syncUrl, expect.objectContaining({ method: 'POST' }));
       if (scenario === 'empty') {
         expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
-        expect(mint).not.toHaveBeenCalled();
+        expect(mint).toHaveBeenCalledTimes(1);
+        expect(mint).toHaveBeenCalledWith('production', {
+          audience: 'session-sync',
+          scope: 'session-sync:internal.call',
+        });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
         return;
       }
@@ -150,7 +176,7 @@ describe('handleCliV2Sessions', () => {
       });
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       expect(fetchSpy).toHaveBeenCalledWith(
-        'https://test-ingest.example.com/internal/account-erasure/delete-leaf',
+        `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/account-erasure/delete-leaf`,
         expect.objectContaining({
           method: 'POST',
           redirect: 'error',
@@ -167,6 +193,109 @@ describe('handleCliV2Sessions', () => {
       );
     }
   );
+
+  it.each([undefined, 'legacy'] as const)(
+    'pins leaf erasure to STS in confirmed production when the switch is %s',
+    async mode => {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+        SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
+      };
+      delete env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH;
+      if (mode !== undefined) env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH = mode;
+      env.SESSION_INGEST_WORKER_URL_FOR_TEST = SESSION_INGEST_PRODUCTION_ORIGIN;
+      jest.replaceProperty(process, 'env', env);
+      const user = await insertTestUser();
+      const sessionId = newSessionId(`pinned-${mode ?? 'unset'}`);
+      await insertSession(user.id, sessionId);
+      const fixtureBearer = `synthetic-workload-assertion-${mode ?? 'unset'}`;
+      const mint = jest.mocked(stsCallerToken).mockReset();
+      mint.mockResolvedValue(fixtureBearer);
+      mockDeletionFetch(async () => {
+        await deleteSessionRow(user.id, sessionId);
+        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
+      });
+
+      await expect(
+        handleCliV2Sessions({
+          request: { user_id: user.id } as UserDeletionRequest,
+          step: runningStep(),
+          context: handlerContext(),
+        })
+      ).resolves.toEqual({
+        kind: 'succeeded',
+        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+      });
+      expect(mint).toHaveBeenCalledWith('production', {
+        audience: 'session-ingest',
+        scope: 'session-ingest:account-erasure.delete-leaf',
+      });
+    }
+  );
+
+  it('normalizes a trailing slash on the production ingest origin', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      // The sender accepts the origin with a trailing slash; the request must not become `//`.
+      SESSION_INGEST_WORKER_URL_FOR_TEST: `${SESSION_INGEST_PRODUCTION_ORIGIN}/`,
+      SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
+    });
+    const user = await insertTestUser();
+    const sessionId = newSessionId('trailing-slash');
+    await insertSession(user.id, sessionId);
+    const mint = jest.mocked(stsCallerToken).mockReset();
+    mint.mockResolvedValue('synthetic-workload-assertion');
+    const fetchSpy = mockDeletionFetch(async () => {
+      await deleteSessionRow(user.id, sessionId);
+      return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
+    });
+
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/account-erasure/delete-leaf`,
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('refuses a non-canonical ingest origin in confirmed production', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SESSION_INGEST_WORKER_URL_FOR_TEST: 'https://untrusted-ingest.example.com',
+      SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
+    });
+    const user = await insertTestUser();
+    const sessionId = newSessionId('untrusted-origin');
+    await insertSession(user.id, sessionId);
+    const mint = jest.mocked(stsCallerToken).mockReset();
+    const fetchSpy = mockDeletionFetch();
+
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({ kind: 'needs_attention', errorCode: 'configuration_missing' });
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 
   describe.each([
     { name: 'disabled', enabled: false },
@@ -235,6 +364,10 @@ describe('handleCliV2Sessions', () => {
   });
 
   it('requests erasure when the user has no CLI v2 sessions', async () => {
+    const mint = jest
+      .mocked(stsCallerToken)
+      .mockReset()
+      .mockResolvedValueOnce('session-sync-token');
     const user = await insertTestUser({ id: `oauth/sync-${crypto.randomUUID()}` });
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const outcome = await handleCliV2Sessions({
@@ -245,15 +378,17 @@ describe('handleCliV2Sessions', () => {
 
     expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
     expect(fetchSpy).toHaveBeenCalledWith(
-      `${SYNC_BASE}${encodeURIComponent(user.id)}/erase`,
+      `${syncBase()}${encodeURIComponent(user.id)}/erase`,
       expect.objectContaining({
         method: 'POST',
-        headers: {
-          'X-Internal-Secret': 'session-sync-test-secret',
-        },
+        headers: { Authorization: 'Bearer session-sync-token' },
         signal: expect.any(AbortSignal),
       })
     );
+    expect(mint).toHaveBeenCalledWith('development', {
+      audience: 'session-sync',
+      scope: 'session-sync:internal.call',
+    });
   });
 
   it('deletes a parent after its children across batches in one claim', async () => {
@@ -770,9 +905,33 @@ describe('handleCliV2Sessions', () => {
       })
     ).resolves.toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
     expect(fetchSpy.mock.calls.map(([input, init]) => [String(input), init?.body])).toEqual([
-      [`${SYNC_BASE}${encodeURIComponent(user.id)}/erase`, undefined],
-      [`${SYNC_BASE}${encodeURIComponent(user.id)}/erase`, undefined],
+      [`${syncBase()}${encodeURIComponent(user.id)}/erase`, undefined],
+      [`${syncBase()}${encodeURIComponent(user.id)}/erase`, undefined],
     ]);
+  });
+
+  it('trims trailing slashes from the local Session Sync base', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_SYNC_WORKER_URL_FOR_TEST: 'http://127.0.0.1:8820/',
+    });
+    const user = await insertTestUser();
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 202 }));
+
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`,
+      expect.objectContaining({ method: 'POST' })
+    );
   });
 
   it('keeps an accepted erasure checkpoint during ingest retries', async () => {
@@ -926,7 +1085,7 @@ function mockIngestDelete(userId: string, onDelete?: () => void) {
 
 function mockDeletionFetch(ingest?: typeof fetch) {
   return jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    if (String(input).startsWith(SYNC_BASE)) return new Response(null, { status: 202 });
+    if (String(input).startsWith(syncBase())) return new Response(null, { status: 202 });
     if (!ingest) throw new Error(`unexpected fetch ${String(input)}`);
     return ingest(input, init);
   });

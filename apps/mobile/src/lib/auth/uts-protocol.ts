@@ -15,27 +15,23 @@ import {
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
-  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { fetch } from 'expo/fetch';
+import { z } from 'zod';
 
 import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { nativeWidgetKeySchema } from './uts-record-schema';
 
 const endpointDeadlineMs = 15_000;
+export const refreshGrantSchema = z
+  .string()
+  .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
 
-async function proofForTokenRequest(key: string, environment: UtsEnvironment, url: string) {
-  if (nativeWidgetKeySchema.safeParse(key).success) {
-    // The widget signer exists only in native builds with the widget bindings.
-    const { appUtsTokenProof } = await import('./uts-widget-key');
-    const proof = await appUtsTokenProof(key, environment);
-    return proof;
-  }
-  // The software signer also depends on device crypto; load it only when issuing a proof.
-  const { dpopProof } = await import('./uts-dpop');
-  return dpopProof(key, url);
-}
+export const nativeWidgetKeySchema = z
+  .string()
+  .regex(
+    /^native:(development|staging|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+  );
 
 async function requestUtsToken<T>(
   key: string,
@@ -50,7 +46,15 @@ async function requestUtsToken<T>(
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    const proof = await proofForTokenRequest(key, environment, url);
+    // Bootstrap and restore can load the protocol without the platform's device crypto.
+    let proof: string | undefined = undefined;
+    if (nativeWidgetKeySchema.safeParse(key).success) {
+      const { appUtsTokenProof } = await import('./uts-widget-key');
+      proof = await appUtsTokenProof(key, environment);
+    } else {
+      const { dpopProof } = await import('./uts-dpop');
+      proof = dpopProof(key, url);
+    }
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
@@ -58,8 +62,6 @@ async function requestUtsToken<T>(
       credentials: 'omit',
       redirect: 'error',
       signal: controller.signal,
-    }).catch(() => {
-      throw new MobileUtsError('network_unavailable');
     });
     const body: unknown = await response.json();
     if (!response.ok) {
@@ -107,21 +109,29 @@ export async function exchangeHomeWidgetGrant(input: {
   if (input.organizationId !== null) {
     form.set('org', input.organizationId);
   }
-  const response = await requestUtsToken(input.key, form, body =>
-    HomeWidgetGrantResponseSchema.parse(body)
+  const result = await requestUtsToken(input.key, form, body =>
+    HomeWidgetGrantResponseSchema.safeParse(body)
   );
+  if (!result.success) {
+    throw new MobileUtsError('invalid_response');
+  }
+  const response = result.data;
   const refreshToken = FirstPartyRefreshTokenSchema.parse(response.refresh_token);
   const claims = accessTokenClaims(response.access_token);
-  const id = refreshToken
-    .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
-    .replaceAll('-', '+')
-    .replaceAll('_', '/');
-  const refreshId = Array.from(atob(`${id}==`), byte =>
+  const idBytes = atob(
+    `${refreshToken
+      .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
+      .replaceAll('-', '+')
+      .replaceAll('_', '/')}==`
+  );
+  const refreshId = Array.from(idBytes, byte =>
     byte.codePointAt(0)?.toString(16).padStart(2, '0')
   ).join('');
   const { issuer, environment } = mobileUtsConfig();
   const now = Date.now();
   const accessExpiresAt = Math.min(claims.exp * 1000, now + response.expires_in * 1000);
+  const grantExp = claims.grant_exp;
+  const grantRev = claims.grant_rev;
   if (
     claims.iss !== issuer ||
     claims.env !== environment ||
@@ -138,18 +148,23 @@ export async function exchangeHomeWidgetGrant(input: {
     claims.act !== undefined ||
     claims.bot_user ||
     claims.req !== undefined ||
+    grantExp === undefined ||
+    grantRev === undefined ||
+    grantExp * 1000 <= now ||
     accessExpiresAt <= now
   ) {
     throw new MobileUtsError('invalid_response');
   }
+  // The signed grant deadline, not the response's receipt time, bounds the local grant.
+  const grantExpiresAt = grantExp * 1000;
   return {
     refreshToken,
     token: response.access_token,
     grantId: claims.sid,
     userId: input.userId,
     accessExpiresAt,
-    refreshExpiresAt: now + response.refresh_token_expires_in * 1000,
-    refreshLimited: response.refresh_token_expires_in < 7 * 86_400,
+    refreshExpiresAt: grantExpiresAt,
+    refreshLimited: grantExpiresAt - now < 7 * 86_400_000,
   };
 }
 
@@ -189,9 +204,8 @@ export function tokenSelection(scopes: readonly string[]): URLSearchParams {
 }
 
 type Token = { value: string; expiresAt: number };
-
 function accessTokenClaims(token: string) {
-  // Resources verify the signature; here only check consistency of the issuer's TLS response.
+  // Consistency check on the issuer's exact TLS response. Each resource verifies the signature.
   const segments = token.split('.');
   const middle = segments[1];
   if (segments.length !== 3 || !middle) {
@@ -217,7 +231,8 @@ export function readScopedTokens(response: TokenResponse, expectedScopes: readon
       claims.aud !== token.audience ||
       claims.scope !== token.scope ||
       !claims.sid ||
-      claims.org !== undefined ||
+      // The mobile grant is personal, so a minted token carries no organization.
+      (claims.org ?? null) !== null ||
       claims.act !== undefined ||
       claims.bot_user ||
       claims.req !== undefined ||

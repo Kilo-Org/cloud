@@ -16,6 +16,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { createHash, randomBytes } from 'node:crypto';
 import { persistAttestedKey, type VerifyAdmissionOk } from './native-admission';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
+import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
 
 const REFRESH_TOKEN_BYTES = 32;
 
@@ -221,10 +222,16 @@ async function insertDeviceSession(
 /**
  * Drop the cached auth of evicted sessions. Must run after the transaction commits.
  */
-function invalidateEvictedSessions(evictedSessionIds: string[]): void {
+async function closeEvictedSessions(
+  kiloUserId: string,
+  evictedSessionIds: string[]
+): Promise<void> {
   for (const evictedSessionId of evictedSessionIds) {
     invalidateDeviceSession(evictedSessionId);
   }
+  await scheduleDeviceSessionRealtimeClose(
+    evictedSessionIds.map(deviceSessionId => ({ kiloUserId, deviceSessionId }))
+  );
 }
 
 export async function createDeviceSession(params: {
@@ -268,7 +275,7 @@ export async function createDeviceSession(
     return null;
   }
 
-  invalidateEvictedSessions(evictedSessionIds);
+  await closeEvictedSessions(params.userId, evictedSessionIds);
 
   return sessionId;
 }
@@ -600,7 +607,7 @@ export async function createDeviceSessionWithAttestedKey(params: {
     return { credentials, evictedSessionIds };
   });
 
-  invalidateEvictedSessions(evictedSessionIds);
+  await closeEvictedSessions(params.user.id, evictedSessionIds);
 
   return credentials;
 }
@@ -668,7 +675,7 @@ export async function createDeviceSessionWithCredentials(
     return null;
   }
 
-  invalidateEvictedSessions(evictedSessionIds);
+  await closeEvictedSessions(params.user.id, evictedSessionIds);
 
   return credentials;
 }
@@ -683,14 +690,20 @@ export async function revokeDeviceSession(
   reason: string,
   revokedAt?: string
 ): Promise<void> {
-  await db
+  const revoked = await db
     .update(device_sessions)
     .set({
       revoked_at: revokedAt ?? new Date().toISOString(),
       revoked_reason: reason,
     })
-    .where(eq(device_sessions.id, sessionId));
+    .where(eq(device_sessions.id, sessionId))
+    .returning({ kiloUserId: device_sessions.kilo_user_id });
   invalidateDeviceSession(sessionId);
+
+  const kiloUserId = revoked[0]?.kiloUserId;
+  if (kiloUserId) {
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId, deviceSessionId: sessionId });
+  }
 }
 
 /**

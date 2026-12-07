@@ -37,14 +37,19 @@ const serviceReceiver = createInternalServiceReceiver({
   routes: Object.values(routes),
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resourcePath: '/api',
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
+  // A deployed production Worker requires STS without a selector: a missing or stale mode can
+  // never fall open to the user bearer alone.
+  production: env => env.STS_ENVIRONMENT === 'production',
 });
 
+/** The accept selector lives under this Worker's own name; the receiver reads the shared one. */
 function receiverEnv(env: Env) {
   return {
     INTERNAL_CREDENTIAL_ACCEPT: env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT,
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
-    STS_RESOURCE_ORIGIN:
-      env.STS_ENVIRONMENT === 'production' ? SESSION_INGEST_PRODUCTION_ORIGIN : undefined,
+    STS_ISSUER: env.STS_ISSUER,
   };
 }
 

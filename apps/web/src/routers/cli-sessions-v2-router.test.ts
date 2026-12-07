@@ -1,3 +1,7 @@
+import React from 'react';
+import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/PrefetchedCloudChat';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type * as TRPCInit from '@kilocode/web-shared/lib/trpc/init';
 import {
   createBearerCallerForUser,
   createCallerForUser,
@@ -53,6 +57,10 @@ import {
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  SessionIngestCredentialUnavailableError,
+  isExpectedSessionIngestCredentialFailure,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -61,6 +69,14 @@ function enableSupportAccess(enabled: boolean) {
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
+// The nullable read mirrors the real client: a caller that treats absence as a
+// value delegates to `getSession`, and a test that covers the absent-session
+// answer resolves null explicitly.
+const readSessionIfPresent = (sessionId: string, organizationId?: string) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId);
+const mockGetSessionIfPresent = jest.fn(readSessionIfPresent);
 const mockGetPreparationAttempts = jest.fn().mockResolvedValue([]);
 const mockDeleteCloudAgentSession = jest.fn().mockResolvedValue({ success: true });
 const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
@@ -72,6 +88,7 @@ const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPreparationAttempts: mockGetPreparationAttempts,
     deleteSession: mockDeleteCloudAgentSession,
     deleteHostedWorkspaceSession: mockDeleteHostedWorkspaceSession,
@@ -88,6 +105,11 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
 }));
+
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
+  const actual = jest.requireActual<typeof TRPCInit>('@kilocode/web-shared/lib/trpc/init');
+  return { ...actual, createTRPCContext: jest.fn(actual.createTRPCContext) };
+});
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
@@ -108,8 +130,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
-// `after()` only works inside a Next request scope. Capture callbacks so rename
-// notify tests can flush them outside a request context.
+// `after()` requires a Next request scope. Capture callbacks for tests that run outside it.
 const afterCallbacks: Array<() => void | Promise<void>> = [];
 jest.mock('next/server', () => {
   return {
@@ -914,71 +935,134 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
-    it('bounds a stalled history body by the upstream budget, before the outer deadline', async () => {
-      const startedBodyRead = Promise.withResolvers<void>();
-      const finishBody = Promise.withResolvers<void>();
-      const body = new ReadableStream<Uint8Array>(
-        {
-          async pull(controller) {
-            startedBodyRead.resolve();
-            await finishBody.promise;
-            controller.enqueue(
-              new TextEncoder().encode(
-                JSON.stringify({ success: true, kiloSessionId: sessionId, history: null })
-              )
+    describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
+      it.each(['credential', 'fetch_headers', 'response_body'] as const)(
+        'recovers from a %s timeout without losing history',
+        async stage => {
+          const stalled = Promise.withResolvers<void>();
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull: () => {
+                stalled.resolve();
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          if (stage === 'credential') {
+            jest.mocked(sessionIngestUserCredential).mockImplementationOnce(() => {
+              stalled.resolve();
+              return new Promise(() => {});
+            });
+          }
+          const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+            fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+          }>('@/lib/session-ingest-client');
+          fetchSessionMessagesPage.mockImplementation(readPage);
+          const history = {
+            messages: [privateAssistantMessage('/example/workspace')],
+            nextCursor: null,
+            omittedItemCount: 0,
+          };
+          const upstream = jest
+            .spyOn(global, 'fetch')
+            .mockImplementation(async () =>
+              Response.json({ success: true, kiloSessionId: sessionId, history })
             );
-            controller.close();
-          },
-        },
-        { highWaterMark: 0 }
+          if (stage === 'fetch_headers') {
+            upstream.mockImplementationOnce(() => {
+              stalled.resolve();
+              return new Promise(() => {});
+            });
+          } else if (stage === 'response_body') {
+            upstream.mockResolvedValueOnce(new Response(body));
+          }
+          const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+          const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+          jest.mocked(captureException).mockClear();
+          const url = new URL('http://localhost/api/trpc/cliSessionsV2.getSessionMessagesPage');
+          url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+          const headersList = new Headers({
+            'x-kilo-client': 'mobile',
+            'x-kilo-app-platform': 'ios',
+            'x-kilo-app-version': '99.0.0',
+          });
+
+          const requestPage = () =>
+            fetchRequestHandler({
+              endpoint: '/api/trpc',
+              req: new Request(url, { headers: headersList }),
+              router: rootRouter,
+              createContext: () => ({ user: regularUser, headersList }),
+            });
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+          const afterCallbackStart = afterCallbacks.length;
+          try {
+            if (surface === 'prefetch') {
+              Object.assign(globalThis, { React });
+              jest.mocked(createTRPCContext).mockResolvedValueOnce({ user: regularUser });
+              const chat = PrefetchedCloudChat({ sessionId, organizationId: null, children: null });
+              expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
+              await jest.advanceTimersByTimeAsync(1_500);
+              expect((await chat).props.state.queries).toEqual([]);
+              const callbacks = afterCallbacks.splice(afterCallbackStart);
+              expect(callbacks).toHaveLength(1);
+              const [completePrefetch] = callbacks;
+              let completed = false;
+              const postResponse = Promise.resolve(completePrefetch()).then(() => {
+                completed = true;
+              });
+              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1_501);
+              expect(completed).toBe(false);
+              expect(log).not.toHaveBeenCalledWith(
+                expect.stringContaining('session_ingest_timeout')
+              );
+              await jest.advanceTimersByTimeAsync(1);
+              await postResponse;
+            } else {
+              const pending = requestPage();
+              expect(await Promise.race([stalled.promise, pending])).toBeUndefined();
+              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+              const response = await pending;
+              expect(response.status).toBe(503);
+              expect(await response.json()).toMatchObject({
+                error: {
+                  message: 'Failed to fetch session messages page',
+                  data: { code: 'SERVICE_UNAVAILABLE' },
+                },
+              });
+            }
+
+            expect(
+              log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+            ).toEqual([
+              [
+                JSON.stringify({
+                  type: 'session_ingest_timeout',
+                  route: '/api/session/:sessionId/messages',
+                  stage,
+                  budget: 'control_plane_upstream',
+                  durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+                  outcome: 'timeout',
+                }),
+              ],
+            ]);
+            expect(errorLog).not.toHaveBeenCalled();
+            expect(captureException).not.toHaveBeenCalled();
+
+            const retry = await requestPage();
+            expect(retry.status).toBe(200);
+            expect(await retry.json()).toMatchObject({
+              result: { data: { history } },
+            });
+          } finally {
+            afterCallbacks.splice(afterCallbackStart);
+            jest.useRealTimers();
+            upstream.mockRestore();
+            log.mockRestore();
+            errorLog.mockRestore();
+          }
+        }
       );
-      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
-        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
-      }>('@/lib/session-ingest-client');
-      fetchSessionMessagesPage.mockImplementationOnce(readPage);
-      const upstream = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(body));
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const path = 'cliSessionsV2.getSessionMessagesPage';
-      const url = new URL(`http://localhost/api/trpc/${path}`);
-      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
-      const headersList = new Headers({
-        'x-kilo-client': 'mobile',
-        'x-kilo-app-platform': 'ios',
-        'x-kilo-app-version': '99.0.0',
-      });
-
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
-      try {
-        const pending = fetchRequestHandler({
-          endpoint: '/api/trpc',
-          req: new Request(url, { headers: headersList }),
-          router: rootRouter,
-          createContext: () => ({ user: regularUser, headersList }),
-        });
-        let settled = false;
-        const observed = pending.then(response => {
-          settled = true;
-          return response;
-        });
-        const earlyResponse = await Promise.race([startedBodyRead.promise, observed]);
-        if (earlyResponse)
-          throw new Error(`HTTP ${earlyResponse.status} before the history body read`);
-        // The body is bounded by the upstream budget, so the read settles here
-        // instead of waiting for the outer 10 s control-plane deadline.
-        await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-
-        const response = await pending;
-        expect(settled).toBe(true);
-        expect(response.status).toBe(503);
-        expect(await response.json()).toMatchObject({
-          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
-        });
-      } finally {
-        finishBody.resolve();
-        jest.useRealTimers();
-        upstream.mockRestore();
-        log.mockRestore();
-      }
     });
 
     it('shares one upstream deadline between the credential mint and the page fetch', async () => {
@@ -1056,6 +1140,7 @@ describe('cli-sessions-v2-router', () => {
         expect(await response.json()).toMatchObject({
           error: { data: { code: 'SERVICE_UNAVAILABLE' } },
         });
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"durationMs":8000'));
       } finally {
         jest.useRealTimers();
         upstream.mockRestore();
@@ -2029,7 +2114,7 @@ describe('cli-sessions-v2-router', () => {
         message: 'Cloud Agent could not confirm session deletion',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).not.toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -2201,7 +2286,7 @@ describe('cli-sessions-v2-router', () => {
         cleanup: 'complete',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -2897,6 +2982,8 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
       mockGetSession.mockReset();
       mockGetSession.mockRejectedValue(new Error('not mocked'));
+      mockGetSessionIfPresent.mockReset();
+      mockGetSessionIfPresent.mockImplementation(readSessionIfPresent);
     });
 
     it.each([
@@ -3037,9 +3124,19 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('returns metadata without runtime state when the worker no longer keeps the session', async () => {
+      await insertWorkspaceSession();
+      mockGetSessionIfPresent.mockResolvedValueOnce(null);
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    });
+
     it('returns metadata without runtime state when the worker reports NOT_FOUND', async () => {
       await insertWorkspaceSession();
-      mockGetSession.mockRejectedValue(workerTrpcError('NOT_FOUND', 404, false));
+      mockGetSessionIfPresent.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
       const caller = await createCallerForUser(regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
@@ -5288,6 +5385,38 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, sessionId));
       expect(persisted?.title).toBe('still renamed');
+    });
+
+    it('reports a rate-limited credential as its own error instead of the dropped caller answer', async () => {
+      const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+      jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.rename({
+        session_id: sessionId,
+        title: 'rate limited rename',
+      });
+
+      expect(result).toEqual({ title: 'rate limited rename' });
+      await flushAfterCallbacks();
+
+      expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      expect((captured as Error).name).toBe('SessionIngestRenameNotifySkippedError');
+      expect((captured as Error).cause).toBe(rateLimited);
+      expect(context).toEqual({
+        tags: {
+          source: 'cli-sessions-v2-router',
+          endpoint: 'rename-notify',
+          credential_stage: 'mint',
+          credential_reason: 'rate_limited',
+        },
+        extra: { sessionId },
+      });
+      // The server Sentry beforeSend evaluates this value: the report is not the class
+      // it drops for the caller's expected answer.
+      expect(isExpectedSessionIngestCredentialFailure(captured)).toBe(false);
     });
 
     it('does not notify when the session is not found', async () => {

@@ -11,12 +11,11 @@ import {
   BOUNCER_BREAKER_THRESHOLD,
   BOUNCER_COUNT_LOG_INTERVAL_MS,
   BOUNCER_NO_WAIT,
-  BOUNCER_REJECTED_HOLD_MS,
   BOUNCER_SIGNUP_WAIT,
+  BOUNCER_SIGNUP_WAIT_MS,
   BOUNCER_STS_ORIGIN,
   BOUNCER_TOKEN_WAIT_MS,
   bouncerAuthHeaders,
-  bouncerClientAuthMode,
   createBouncerAuth,
   installBouncerAuth,
   type BouncerAuth,
@@ -49,8 +48,7 @@ type Harness = {
   /** The hooks the auth passed to the transport; set once it loaded. */
   hooks: () => BouncerTransportHooks;
   lines: () => Line[];
-  flag: { value: string | undefined };
-  /** Added to `Date.now()` (faked or real) to jump past an interval or a hold. */
+  /** Added to `Date.now()` (faked or real) to jump past an interval. */
   clock: { offset: number };
 };
 
@@ -69,12 +67,10 @@ function harness(
   });
   const waitUntil = jest.fn<BouncerAuthOptions['waitUntil']>();
   const logged: Line[] = [];
-  const flag = { value: 'dual' as string | undefined };
   const clock = { offset: 0 };
   const auth = createBouncerAuth({
     caller,
     scopes,
-    flag: () => flag.value,
     loadTransport,
     waitUntil,
     now: () => Date.now() + clock.offset,
@@ -93,7 +89,6 @@ function harness(
       return hooks;
     },
     lines: () => logged,
-    flag,
     clock,
   };
 }
@@ -110,6 +105,8 @@ function call(
 }
 
 const decideCall = call('bouncer:decide', true);
+/** A call to another origin: a `config` miss that reads nothing and writes a due line. */
+const probeCall: BouncerAuthCall = { ...decideCall, origin: 'https://probe.invalid' };
 
 type Counts = {
   attached: unknown;
@@ -122,10 +119,7 @@ type Counts = {
 /** The counts since the last line: ends the interval and makes one `config` call to write them. */
 async function counts(h: Harness): Promise<Counts> {
   h.clock.offset += BOUNCER_COUNT_LOG_INTERVAL_MS;
-  const flag = h.flag.value;
-  h.flag.value = 'probe';
-  await h.auth.headers(call('bouncer:decide', false));
-  h.flag.value = flag;
+  await h.auth.headers(probeCall);
   const line = h.lines().at(-1) as unknown as Counts;
   const missed = structuredClone(line.missed) as Record<string, Record<string, number>>;
   const decide = missed['bouncer:decide'];
@@ -165,54 +159,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe('bouncerClientAuthMode', () => {
-  it.each([
-    [undefined, 'legacy'],
-    ['', 'legacy'],
-    ['legacy', 'legacy'],
-    ['dual', 'dual'],
-    ['sts', 'sts'],
-    ['DUAL', 'invalid'],
-    ['on', 'invalid'],
-    ['true', 'invalid'],
-  ] as const)('maps %j to %j', (value, expected) => {
-    expect(bouncerClientAuthMode(value)).toBe(expected);
-  });
-});
-
 describe('createBouncerAuth', () => {
-  it('names the caller and loads nothing while the flag is off', async () => {
-    const h = harness('kilocode-ai-gateway');
-    for (const value of [undefined, '', 'legacy']) {
-      h.flag.value = value;
-      await expect(h.auth.headers(decideCall)).resolves.toEqual({
-        'x-kilo-caller': 'kilocode-ai-gateway',
-      });
-    }
-    expect(h.loadTransport).not.toHaveBeenCalled();
-    expect(h.lines()).toEqual([]);
-  });
-
-  it('keeps the legacy key alone and counts a config miss for an unknown flag value', async () => {
-    const h = harness();
-    h.flag.value = 'yes';
-    await expect(h.auth.headers(decideCall)).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
-    expect(h.loadTransport).not.toHaveBeenCalled();
-    expect(h.lines()).toEqual([
-      {
-        event: 'bouncer_sts_tokens',
-        instance: expect.any(String),
-        caller: 'kilocode-app',
-        attached: {},
-        missed: { 'bouncer:decide': { config: 1 } },
-        refused: {},
-        mint: { ok: 0, failed: 0 },
-        last_mint_age_s: null,
-        level: 'info',
-      },
-    ]);
-  });
-
   it('never reads a scope the app is not granted', async () => {
     const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
     h.read.mockResolvedValue(TOKEN);
@@ -224,7 +171,7 @@ describe('createBouncerAuth', () => {
   });
 
   it.each(['https://bouncer.example.com', 'http://bouncer.kiloapps.io', 'https://evil.example'])(
-    'sends no token to %s, only the legacy key',
+    'sends no token to %s',
     async origin => {
       const h = harness();
       h.read.mockResolvedValue(TOKEN);
@@ -302,17 +249,14 @@ describe('createBouncerAuth', () => {
     ['denied', denied],
     ['unavailable', unavailable],
     ['unavailable', () => new Error('anything else')],
-  ] as const)(
-    'falls back to the legacy key on a %s mint failure and counts it',
-    async (reason, error) => {
-      const h = harness();
-      h.read.mockRejectedValue(error());
-      await expect(h.auth.headers(decideCall)).resolves.toEqual({
-        'x-kilo-caller': 'kilocode-app',
-      });
-      expect(h.lines()[0]).toMatchObject({ missed: { 'bouncer:decide': { [reason]: 1 } } });
-    }
-  );
+  ] as const)('sends no token on a %s mint failure and counts it', async (reason, error) => {
+    const h = harness();
+    h.read.mockRejectedValue(error());
+    await expect(h.auth.headers(decideCall)).resolves.toEqual({
+      'x-kilo-caller': 'kilocode-app',
+    });
+    expect(h.lines()[0]).toMatchObject({ missed: { 'bouncer:decide': { [reason]: 1 } } });
+  });
 
   it('counts a transport that did not load, and loads again on the next call', async () => {
     const h = harness();
@@ -373,8 +317,7 @@ describe('createBouncerAuth', () => {
     expect([...instances][0]).toMatch(/^[0-9a-f-]{36}$/);
     // Another auth is another instance.
     const other = harness();
-    other.flag.value = 'probe';
-    await other.auth.headers(decideCall);
+    await other.auth.headers(probeCall);
     expect(other.lines()[0].instance).not.toBe([...instances][0]);
   });
 
@@ -389,80 +332,29 @@ describe('createBouncerAuth', () => {
     for (const line of h.lines()) expect(JSON.stringify(line)).not.toContain(TOKEN);
   });
 
-  it('holds a scope Bouncer refused with 401 back for the hold in dual, then sends it again', async () => {
-    jest.useFakeTimers();
-    const h = harness('kilocode-app', WEB_SCOPES);
-    h.read.mockResolvedValue(TOKEN);
-    h.auth.refused('bouncer:decide', invalidToken);
-    h.auth.refused('bouncer:decide', invalidToken);
-    expect(h.lines().filter(line => line.event === 'bouncer_sts_token_rejected')).toEqual([
-      {
-        event: 'bouncer_sts_token_rejected',
-        instance: expect.any(String),
-        caller: 'kilocode-app',
-        scope: 'bouncer:decide',
-        level: 'warn',
-      },
-    ]);
-    await expect(h.auth.headers(decideCall)).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
-    // Other scopes are not held back.
-    await expect(h.auth.headers(call('bouncer:usage.write', false))).resolves.toMatchObject({
-      authorization: `Bearer ${TOKEN}`,
-    });
-    h.clock.offset += BOUNCER_REJECTED_HOLD_MS - 1;
-    await expect(h.auth.headers(decideCall)).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
-    h.clock.offset += 1;
-    await expect(h.auth.headers(decideCall)).resolves.toMatchObject({
-      authorization: `Bearer ${TOKEN}`,
-    });
-    // The first refusal wrote the instance's first line at once; this one has the rest.
-    expect(h.lines().at(-1)).toMatchObject({
-      event: 'bouncer_sts_tokens',
-      missed: { 'bouncer:decide': { rejected: 2 } },
-      refused: { 'bouncer:decide': { invalid_token: 1 } },
-    });
-  });
-
-  it('holds a scope back after a 403 insufficient_scope in dual too', async () => {
+  it('counts a 401 or 403 that names no token error and holds the token nothing back', async () => {
     const h = harness('kilocode-app', WEB_SCOPES);
     h.read.mockResolvedValue(TOKEN);
     await h.auth.headers(decideCall);
-    h.auth.refused('bouncer:decide', insufficientScope);
-    await expect(h.auth.headers(decideCall)).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
-    expect(h.lines().filter(line => line.event === 'bouncer_sts_token_rejected')).toHaveLength(1);
-    await expect(counts(h)).resolves.toMatchObject({
-      missed: { 'bouncer:decide': { rejected: 1 } },
-      refused: { 'bouncer:decide': { insufficient_scope: 1 } },
-    });
-  });
-
-  it('counts a refused legacy key in dual but holds the token nothing back', async () => {
-    const h = harness('kilocode-app', WEB_SCOPES);
-    h.read.mockResolvedValue(TOKEN);
-    await h.auth.headers(decideCall);
-    h.auth.refused('bouncer:decide', { status: 401, reason: 'legacy_key' });
+    h.auth.refused('bouncer:decide', { status: 401, reason: 'http_401' });
     h.auth.refused('bouncer:decide', { status: 403, reason: 'http_403' });
     await expect(h.auth.headers(decideCall)).resolves.toMatchObject({
       authorization: `Bearer ${TOKEN}`,
     });
-    expect(h.lines().some(line => line.event === 'bouncer_sts_token_rejected')).toBe(false);
+    expect(h.lines().every(line => line.event === 'bouncer_sts_tokens')).toBe(true);
     await expect(counts(h)).resolves.toMatchObject({
-      refused: { 'bouncer:decide': { legacy_key: 1, http_403: 1 } },
+      refused: { 'bouncer:decide': { http_401: 1, http_403: 1 } },
     });
   });
 
-  it('starts no read at creation, in any mode', async () => {
-    for (const mode of ['dual', 'sts']) {
-      const h = harness('kilocode-app', WEB_SCOPES, { flag: () => mode, preload: true });
-      await new Promise(resolve => setImmediate(resolve));
-      expect(h.read).not.toHaveBeenCalled();
-    }
+  it('starts no read at creation', async () => {
+    const h = harness('kilocode-app', WEB_SCOPES, { preload: true });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.read).not.toHaveBeenCalled();
   });
 
-  it('in sts never holds a refused scope back and counts each refusal under its reason', async () => {
+  it('never holds a refused scope back and counts each refusal under its reason', async () => {
     const h = harness('kilocode-app', WEB_SCOPES);
-    h.flag.value = 'sts';
-    expect(h.auth.mode()).toBe('sts');
     h.read.mockResolvedValue(TOKEN);
     await h.auth.headers(decideCall);
     h.auth.refused('bouncer:decide', invalidToken);
@@ -471,7 +363,7 @@ describe('createBouncerAuth', () => {
       'x-kilo-caller': 'kilocode-app',
       authorization: `Bearer ${TOKEN}`,
     });
-    expect(h.lines().some(line => line.event === 'bouncer_sts_token_rejected')).toBe(false);
+    expect(h.lines().every(line => line.event === 'bouncer_sts_tokens')).toBe(true);
     await expect(counts(h)).resolves.toMatchObject({
       attached: { 'bouncer:decide': 1 },
       missed: {},
@@ -497,7 +389,7 @@ describe('createBouncerAuth', () => {
       return settled;
     }
 
-    it('waits at most the budget for a token, then sends the legacy key and keeps the mint alive', async () => {
+    it('waits at most the budget for a token, then sends no token and keeps the mint alive', async () => {
       const h = harness();
       const mint = Promise.withResolvers<string>();
       h.read.mockReturnValue(mint.promise);
@@ -547,26 +439,8 @@ describe('createBouncerAuth', () => {
       });
     });
 
-    it('does not wait while the exchanged Vercel token is not held, and never counts it', async () => {
+    it('waits for a cold mint that lands inside the budget and sends its token', async () => {
       const h = harness();
-      h.exchangeReady.mockResolvedValue(false);
-      h.read.mockReturnValue(Promise.withResolvers<string>().promise);
-      for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD + 1; index += 1) {
-        const pending = h.auth.headers(decideCall);
-        expect(await settledAt(pending, 1)).toBe(true);
-        await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
-      }
-      await expect(counts(h)).resolves.toMatchObject({
-        missed: { 'bouncer:decide': { exchange_pending: BOUNCER_BREAKER_THRESHOLD } },
-      });
-      expect(breakerOpened(h)).toBe(0);
-      // `dual` keeps the first-mint jitter.
-      expect(h.skipJitter).not.toHaveBeenCalled();
-    });
-
-    it('in sts waits for a cold mint that lands inside the budget and sends its token', async () => {
-      const h = harness();
-      h.flag.value = 'sts';
       h.exchangeReady.mockResolvedValue(false);
       const mint = Promise.withResolvers<string>();
       h.read.mockReturnValue(mint.promise);
@@ -583,9 +457,8 @@ describe('createBouncerAuth', () => {
       expect(h.skipJitter).toHaveBeenCalledTimes(1);
     });
 
-    it('in sts asks no jitter skip for a held token or a route that never waits', async () => {
+    it('asks no jitter skip for a held token or a route that never waits', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
-      h.flag.value = 'sts';
       h.read.mockResolvedValue(TOKEN);
       const held = h.auth.headers(decideCall);
       expect(await settledAt(held, 1)).toBe(true);
@@ -596,9 +469,8 @@ describe('createBouncerAuth', () => {
       expect(h.skipJitter).not.toHaveBeenCalled();
     });
 
-    it('in sts ends a cold wait at the budget as exchange_pending, never moving the breaker', async () => {
+    it('ends a cold wait at the budget as exchange_pending, never moving the breaker', async () => {
       const h = harness();
-      h.flag.value = 'sts';
       h.exchangeReady.mockResolvedValue(false);
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD + 1; index += 1) {
@@ -613,9 +485,8 @@ describe('createBouncerAuth', () => {
       expect(breakerOpened(h)).toBe(0);
     });
 
-    it('in sts counts a timeout with the exchange held toward the breaker', async () => {
+    it('counts a timeout with the exchange held toward the breaker', async () => {
       const h = harness();
-      h.flag.value = 'sts';
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD; index += 1) {
         const pending = h.auth.headers(decideCall);
@@ -626,9 +497,8 @@ describe('createBouncerAuth', () => {
       expect(breakerOpened(h)).toBe(1);
     });
 
-    it('in sts waits for a 1,000 ms signup mint and counts no timeout', async () => {
+    it('waits for a 1,000 ms signup mint and counts no timeout', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
-      h.flag.value = 'sts';
       const mint = Promise.withResolvers<string>();
       h.read.mockReturnValue(mint.promise);
       const pending = h.auth.headers(call('bouncer:signup.decide', BOUNCER_SIGNUP_WAIT));
@@ -639,18 +509,17 @@ describe('createBouncerAuth', () => {
       expect(breakerOpened(h)).toBe(0);
     });
 
-    it('in dual a signup waits only the 250 ms decide budget', async () => {
+    it('ends a signup wait at 1,500 ms', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       const pending = h.auth.headers(call('bouncer:signup.decide', BOUNCER_SIGNUP_WAIT));
-      expect(await settledAt(pending, BOUNCER_TOKEN_WAIT_MS - 1)).toBe(false);
+      expect(await settledAt(pending, BOUNCER_SIGNUP_WAIT_MS - 1)).toBe(false);
       await jest.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
     });
 
-    it('in sts a call after the response waits for a renewal mint, never moving the breaker', async () => {
+    it('waits for a renewal mint after the response, never moving the breaker', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
-      h.flag.value = 'sts';
       const renewal = Promise.withResolvers<string>();
       h.read.mockReturnValue(renewal.promise);
       const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
@@ -668,33 +537,27 @@ describe('createBouncerAuth', () => {
       expect(breakerOpened(h)).toBe(0);
     });
 
-    it('in sts an outbox delivery never waits, nor does a call after the response in dual', async () => {
-      for (const [mode, wait] of [
-        ['sts', BOUNCER_NO_WAIT],
-        ['dual', BOUNCER_AFTER_RESPONSE_WAIT],
-      ] as const) {
-        const h = harness('kilocode-app', WEB_SCOPES);
-        h.flag.value = mode;
-        h.read.mockReturnValue(Promise.withResolvers<string>().promise);
-        const pending = h.auth.headers(call('bouncer:usage.write', wait));
-        expect(await settledAt(pending, 1)).toBe(true);
-        await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
-      }
+    it('never waits on an outbox delivery', async () => {
+      const h = harness('kilocode-app', WEB_SCOPES);
+      h.read.mockReturnValue(Promise.withResolvers<string>().promise);
+      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_NO_WAIT));
+      expect(await settledAt(pending, 1)).toBe(true);
+      await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
     });
 
-    it('counts a readiness check that outlasts the wait as readiness_timeout, toward the breaker', async () => {
+    it('counts a wait whose readiness check never answers as exchange_pending, never moving the breaker', async () => {
       const h = harness();
       h.exchangeReady.mockReturnValue(Promise.withResolvers<boolean>().promise);
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
-      for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD; index += 1) {
+      for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD + 1; index += 1) {
         const pending = h.auth.headers(decideCall);
         await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS);
         await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
       }
-      expect(h.lines()[0]).toMatchObject({
-        missed: { 'bouncer:decide': { readiness_timeout: 1 } },
+      await expect(counts(h)).resolves.toMatchObject({
+        missed: { 'bouncer:decide': { exchange_pending: BOUNCER_BREAKER_THRESHOLD } },
       });
-      expect(breakerOpened(h)).toBe(1);
+      expect(breakerOpened(h)).toBe(0);
     });
 
     it('never waits on a route that does not wait', async () => {
@@ -899,7 +762,6 @@ describe('createBouncerAuth', () => {
 describe('installBouncerAuth', () => {
   afterEach(() => {
     globalThis.__kilocodeBouncerAuth = undefined;
-    delete process.env.BOUNCER_CLIENT_AUTH;
   });
 
   it('sends nothing extra in a process that installed nothing', async () => {
@@ -907,9 +769,9 @@ describe('installBouncerAuth', () => {
     await expect(bouncerAuthHeaders(decideCall)).resolves.toEqual({});
   });
 
-  it('installs the caller name without loading the transport while the flag is unset', async () => {
+  it('installs the caller name for every call', async () => {
     installBouncerAuth('kilocode-app');
-    await expect(bouncerAuthHeaders(decideCall)).resolves.toEqual({
+    await expect(bouncerAuthHeaders(probeCall)).resolves.toEqual({
       'x-kilo-caller': 'kilocode-app',
     });
   });

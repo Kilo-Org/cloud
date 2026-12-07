@@ -1,3 +1,5 @@
+import '@/tests/setup/mock-device-session-realtime';
+
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/auth/apple-jwks', () => ({
   ...jest.requireActual('@/lib/auth/apple-jwks'),
@@ -225,11 +227,11 @@ describe('POST /api/auth/apple-notifications', () => {
         events: JSON.stringify({ type: 'account-delete', sub: SUB, event_time: 1_700_000_000 }),
       })
     );
-    // The unlink commits through its own transaction; the first pool read
-    // after it is the email lookup for the audit row.
+    const selectFromPool = db.select.bind(db);
     const lookupError = new Error('read failed');
-    const select = jest.spyOn(db, 'select').mockImplementationOnce(() => {
-      throw lookupError;
+    const select = jest.spyOn(db, 'select').mockImplementation(fields => {
+      if (fields && 'email' in fields && 'userId' in fields) throw lookupError;
+      return selectFromPool(fields);
     });
 
     const response = await POST(applePost()).finally(() => select.mockRestore());

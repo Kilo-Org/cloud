@@ -10,6 +10,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
+import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
 import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
@@ -215,6 +216,7 @@ export async function storeGitLabOAuthIntegration(
           'refresh_token',
           'token_expires_at',
           'client_secret',
+          GITLAB_FORGE_GRANT_METADATA_KEY,
           ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl) ? ['gitlab_instance_url'] : []),
           ...(input.oauthClientId && input.oauthClientSecret ? [] : ['client_id']),
           ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),

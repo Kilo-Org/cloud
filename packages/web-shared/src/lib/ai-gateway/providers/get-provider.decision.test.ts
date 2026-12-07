@@ -218,6 +218,7 @@ const NO_DIRECT_BYOK_MODEL = {
   reason: 'no-match',
 } as const;
 const CHATGPT_UNAVAILABLE = { step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' } as const;
+const CHATGPT_DISABLED = { step: 'chatgpt', outcome: 'skipped', reason: 'disabled' } as const;
 
 const kms = useFakeByokKms();
 
@@ -1204,6 +1205,28 @@ describe('getProvider route order with a ChatGPT connection', () => {
       candidate('direct-byok', 'zai-coding', 0, 'selected'),
     ]);
     expect(checkOpenAiChatGptByok).toHaveBeenCalledTimes(1);
+  });
+
+  test('records a turned-off ChatGPT connection as disabled and takes the next route', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'zai-coding', catalogMode: true, priority: 0 }]);
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockResolvedValue([catalogModel('zai-coding', ['chat_completions', 'responses'])]);
+    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'disabled' });
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('responses'),
+      user,
+      organizationId: undefined,
+    });
+
+    expect(decision.result).toMatchObject({ route: 'direct-byok', payer: 'owner-byok-key' });
+    expect(decision.steps.slice(2)).toEqual([
+      CHATGPT_DISABLED,
+      { step: 'byok-key', outcome: 'selected', route: 'direct-byok', provider_id: 'zai-coding' },
+    ]);
   });
 
   test.each([

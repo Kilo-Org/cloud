@@ -41,6 +41,7 @@ const InstallationRefreshCandidateSchema = InstallationLookupResultSchema.extend
 });
 
 const ManagedInstallationLookupResultSchema = InstallationLookupResultSchema.extend({
+  owned_by_organization_id: z.string().nullable(),
   repository_access: z.string().nullable(),
   repositories: z
     .array(
@@ -94,6 +95,8 @@ export type InstallationRefreshCandidatesResult =
 export type ManagedInstallationLookupSuccess = InstallationLookupSuccess & {
   repoName: string;
   permissions: Record<string, unknown> | null;
+  /** The Kilo organization that owns the selected integration; null for a personal one. */
+  ownedByOrganizationId: string | null;
 };
 
 export type ManagedInstallationLookupResult =
@@ -406,7 +409,10 @@ export class InstallationLookupService {
    */
   async findInstallationForRepositoryId(
     params: FindInstallationForRepositoryIdParams
-  ): Promise<InstallationLookupResult> {
+  ): Promise<
+    | (InstallationLookupSuccess & { permissions?: Record<string, unknown> | null })
+    | InstallationLookupFailure
+  > {
     if (!this.isConfigured()) return { success: false, reason: 'database_not_configured' };
     if (params.orgId !== undefined && !z.string().uuid().safeParse(params.orgId).success) {
       return { success: false, reason: 'invalid_org_id' };
@@ -450,6 +456,7 @@ export class InstallationLookupService {
       installationId: selected.data.platform_installation_id,
       accountLogin: selected.data.platform_account_login ?? '',
       githubAppType: selected.data.github_app_type ?? 'standard',
+      permissions: selected.data.permissions,
     };
   }
 
@@ -767,6 +774,7 @@ export class InstallationLookupService {
         githubAppType: selected.data.github_app_type ?? 'standard',
         repoName,
         permissions: selected.data.permissions,
+        ownedByOrganizationId: selected.data.owned_by_organization_id,
       };
     }
 
@@ -804,6 +812,7 @@ export class InstallationLookupService {
       githubAppType: selected.github_app_type ?? 'standard',
       repoName,
       permissions: selected.permissions,
+      ownedByOrganizationId: selected.owned_by_organization_id,
     };
   }
 

@@ -849,7 +849,7 @@
                       "aws:RequestTag/KiloInstallation": {
                         "Ref": "InstallationId"
                       },
-                      "ec2:InstanceType": "m7i.large",
+                      "ec2:InstanceType": ["m7i.large", "c7i.large", "c7i.xlarge", "m7i.xlarge"],
                       "ec2:MetadataHttpTokens": "required"
                     },
                     "Null": {
@@ -1097,6 +1097,10 @@
       "Value": "aws-ec2"
     },
     "TemplateVersion": {
+      "Value": "1"
+    },
+    "SandboxTierSupport": {
+      "Description": "Sandbox instance size tiers this stack's launch permissions allow.",
       "Value": "1"
     },
     "InstallationId": {

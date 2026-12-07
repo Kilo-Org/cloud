@@ -57,7 +57,6 @@ export async function controlPersonalRuntime<T>(
   output: ZodType<T>,
   legacy: () => Promise<T>
 ): Promise<T> {
-  if (process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER !== 'uts') return legacy();
   if (ctx.credential === 'human_bearer' && ctx.deviceSessionId) return legacy();
   // Only a request the auth layer already verified as a current UTS browser session takes the
   // UTS path; every other caller keeps the previous issuer. A selected request never falls back.

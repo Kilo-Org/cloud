@@ -106,31 +106,27 @@ describe('draftsEqual', () => {
     expect(draftsEqual(draft, edited)).toBe(false);
   });
 
-  it('ignores only output changes when output is excluded', () => {
+  it('treats an output change as a change', () => {
     const saved = enabledDraft();
     const edited = enabledDraft();
     edited.output.enabled = true;
     edited.output.detectors.toxicity.enabled = true;
 
     expect(draftsEqual(saved, edited)).toBe(false);
-    expect(draftsEqual(saved, edited, false)).toBe(true);
-
-    edited.enabled = false;
-    expect(draftsEqual(saved, edited, false)).toBe(false);
+    expect(configKey(fromDraft(saved))).not.toBe(configKey(fromDraft(edited)));
   });
 
-  it('treats a different group as a change, with or without output', () => {
+  it('treats a different group as a change', () => {
     const saved = enabledDraft();
     const edited = { ...enabledDraft(), group_id: 'bbbbbbbb-2222-4222-8222-222222222222' };
 
     expect(draftsEqual(saved, edited)).toBe(false);
-    expect(draftsEqual(saved, edited, false)).toBe(false);
-    expect(configKey(fromDraft(saved), false)).not.toBe(configKey(fromDraft(edited), false));
-    expect(configKey(fromDraft(edited), false)).toContain(
+    expect(configKey(fromDraft(saved))).not.toBe(configKey(fromDraft(edited)));
+    expect(configKey(fromDraft(edited))).toContain(
       '"group_id":"bbbbbbbb-2222-4222-8222-222222222222"'
     );
 
-    expect(draftsEqual(edited, { ...enabledDraft(), group_id: edited.group_id }, false)).toBe(true);
+    expect(draftsEqual(edited, { ...enabledDraft(), group_id: edited.group_id })).toBe(true);
   });
 });
 
@@ -238,7 +234,7 @@ describe('getEnkryptGuardrailsIssues', () => {
     expect(issueAt(issues, 'policy_violation.rules.0.id')).toBeUndefined();
   });
 
-  it('skips invalid output when excluded without skipping input validation', () => {
+  it('reports invalid output alongside input validation', () => {
     const draft = enabledDraft();
     draft.output.enabled = true;
     draft.output.detectors.topic_detector = { enabled: true, action: 'block', topic: '' };
@@ -246,12 +242,11 @@ describe('getEnkryptGuardrailsIssues', () => {
     expect(getEnkryptGuardrailsIssues(draft).get('output.topic_detector.topic')).toBe(
       'Add at least one topic.'
     );
-    expect(getEnkryptGuardrailsIssues(draft, false).size).toBe(0);
 
     draft.detectors.keyword_detector = { enabled: true, action: 'block', banned_keywords: '' };
-    const issues = getEnkryptGuardrailsIssues(draft, false);
+    const issues = getEnkryptGuardrailsIssues(draft);
     expect(issueAt(issues, 'keyword_detector')).toBe('Add at least one keyword.');
-    expect(issueAt(issues, 'output')).toBeUndefined();
+    expect(issueAt(issues, 'output.topic_detector.topic')).toBe('Add at least one topic.');
   });
 
   it('caps structured rules at five and policy text at 10,000 characters', () => {

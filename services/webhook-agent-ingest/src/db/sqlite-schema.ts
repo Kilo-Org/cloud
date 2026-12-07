@@ -37,6 +37,7 @@ export const requests = sqliteTable(
     index('idx_requests_timestamp').on(sql`${table.timestamp} desc`),
     index('idx_requests_status').on(table.process_status),
     index('idx_requests_session').on(table.cloud_agent_session_id),
+    index('idx_requests_created_at').on(table.created_at),
     check(
       'process_status_check',
       sql`process_status in ('captured', 'inprogress', 'success', 'failed')`

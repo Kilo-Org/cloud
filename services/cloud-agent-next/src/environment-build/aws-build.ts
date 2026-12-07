@@ -29,6 +29,7 @@ import {
 import { buildInputMembers } from './build-input.js';
 import { BuilderStateInvalidError } from './builder-errors.js';
 import type { BuilderProvider } from './builder-provider.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 /** The build's requested destinations, before the shared builder adds Kilo's own. */
 function buildAllowlist({ input }: AwsPinnedBuild): readonly string[] | undefined {
@@ -84,9 +85,12 @@ export function awsBuildEgressContext(
 }
 
 /** AWS build behavior uses the same compute, snapshot and admission components as sessions. */
-export function createAwsEnvironmentBuildServices(deps: AwsBuildContextDeps) {
+export function createAwsEnvironmentBuildServices(
+  deps: AwsBuildContextDeps,
+  ctx?: SecretsExecutionContext
+) {
   const contexts = createAwsBuildContexts(deps);
-  const ec2 = createAwsEc2BuilderLifecycle(deps.env, deps.now);
+  const ec2 = createAwsEc2BuilderLifecycle(deps.env, deps.now, ctx);
   let tail = Promise.resolve();
   let queued = 0;
   async function serial<T>(operation: () => Promise<T>): Promise<T> {

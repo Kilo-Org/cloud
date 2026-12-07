@@ -233,7 +233,7 @@ Captured requests go through the following status lifecycle:
 |---|---|
 | `ENVIRONMENT` | `production` or `development`; also fixes where the three secrets below are read, see [Secrets source](#secrets-source) |
 | `KILOCODE_BACKEND_BASE_URL` | Backend API URL |
-| `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` | Credentials the execution callback accepts; see [Execution callback](#execution-callback). The production config sets `legacy-and-sts`; the legacy request-bound callback token stays admitted |
+| `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` | Credentials the execution callback accepts; see [Execution callback](#execution-callback). Production always requires `sts-only`; the switch governs `env.dev` only |
 | `STS_ENVIRONMENT` | `production` or `development`: the STS environment of accepted callback tokens; needed only by an STS accept mode |
 
 ## Secrets
@@ -272,7 +272,7 @@ The `/api/*` routes use internal API key authentication for backend-to-backend c
 
 ### Execution callback
 
-`POST /api/callbacks/execution` (sent by Cloud Agent Next) needs the `x-webhook-namespace`, `x-webhook-trigger-id` and `x-webhook-request-id` headers. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` (`src/util/callback-sts.ts`) selects how calls authenticate:
+`POST /api/callbacks/execution` (sent by Cloud Agent Next) needs the `x-webhook-namespace`, `x-webhook-trigger-id` and `x-webhook-request-id` headers. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` (`src/util/callback-sts.ts`) selects how calls authenticate. `ENVIRONMENT=production` always pins `sts-only`, whatever the switch says; the switch governs `env.dev` only:
 
 - `legacy-only` (default, also when unset or empty): only the receiver-issued `X-Callback-Token`, an HMAC of `CALLBACK_TOKEN_SECRET` bound to that one webhook request. No new header is read.
 - `legacy-and-sts`: also an STS service token in `Authorization: Bearer` with audience `webhook-agent-ingest`, scope `webhook-agent-ingest:execution.callback`, environment `STS_ENVIRONMENT` and workload `cloud-agent-next`, plus the live per-request `X-Webhook-Callback-Capability`. A request without `Authorization` takes the legacy check.
@@ -285,7 +285,7 @@ The `/api/*` routes use internal API key authentication for backend-to-backend c
 
 Any other value answers `500` to every callback. Under an STS mode, a request that carries both an STS token and `X-Callback-Token` is refused with `400`, and an STS refusal (`401` or `403` with a `Bearer` challenge) is final: it never falls back to the callback token. The scope is registered in `STS_SCOPE_REGISTRY` (`STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK`), so the receiver admits a valid token for it; STS mints one only once its policy grants the scope to `cloud-agent-next`.
 
-Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS and binding delivery also require the live per-request capability; only its hash and expiry are stored on the request row. New dispatches persist the capability, its expiry, and the scoped legacy HMAC in the callback target.
+Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS and binding delivery also require the live per-request capability; only its hash and expiry are stored on the request row. New dispatches persist the capability and its expiry, and persist the scoped legacy HMAC only where the receiver still accepts legacy (never in production, where `CALLBACK_TOKEN_SECRET` is not read for dispatch).
 
 Enable `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts` only with the capability-checking dual receiver deployed. When saving a callback job, the sender selects STS for targets with an unexpired capability and omits the HMAC on delivery. Targets without a live capability (including older targets that lack expiry metadata) use only their stored legacy HMAC. The job keeps that choice through retries, even if its capability expires. Verify both delivery paths in isolation before enabling the sender.
 
@@ -302,14 +302,11 @@ Keep dual acceptance during compatibility. Consider removing compatibility only 
 
 An unread claim can resume through native queue redelivery; if the native retry budget is exhausted, there is no automatic redrive.
 
-For the service-binding rollout, use `legacy-and-binding` then
-`CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=binding`; this is an alternative to the STS rollout, not
-a way to switch directly from an active STS sender. Drain any target lacking a live capability,
-prove isolated settlement through the binding, and verify a request really settles on the exact
-deployed versions. Dispatch still includes the legacy token. Before turning off legacy acceptance, verify the full
-legacy drain. To roll back, first restore `legacy-and-binding` if needed, then set the sender to
-`legacy` and verify settlement, with no binding delivery or retry still pending, before removing
-binding acceptance or rolling either Worker back below this change.
+Cloud Agent Next no longer sends execution callbacks over the service binding: its
+`CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST` accepts only `legacy` and `sts`, and `binding` sends
+nothing. The receiver's `legacy-and-binding` and `binding-only` modes still admit a caller that
+binds `cloudflare-webhook-agent-ingest` with `props: { caller: 'cloud-agent-next' }` and a live
+capability, but no sender selects them.
 
 ## Cloudflare Resources
 

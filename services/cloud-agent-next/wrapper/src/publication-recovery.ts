@@ -3,7 +3,11 @@ import {
   assistantReportsNoActionableOutput,
 } from '../../src/shared/assistant-failure.js';
 import { GITHUB_REVIEW_TOOL_PERMISSION_KEY } from '../../src/shared/github-review-target.js';
-import type { ControlPlaneReviewPublicationTarget } from '../../src/shared/control-plane-protocol.js';
+import {
+  CODE_REVIEW_PUBLICATION_ERROR_CODES,
+  type CodeReviewPublicationErrorCode,
+  type ControlPlaneReviewPublicationTarget,
+} from '../../src/shared/control-plane-protocol.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
 export const PUBLICATION_RECOVERY_PROMPT =
@@ -35,6 +39,44 @@ export type PublicationRecoveryDecision = 'seal' | 'prompt';
 /** Whether a signal proves the summary reached the provider. */
 export function isVerifiedPublicationSignal(signal: PublicationRecoverySignal | null): boolean {
   return signal?.kind === 'verified' || signal?.kind === 'verified-gitlab';
+}
+
+/**
+ * Whether the tool part is the GitHub summary publish call, in any status. The
+ * recovery classifier ignores a call with no usable result, but telemetry must
+ * still distinguish an observed call from a review that never called the tool.
+ */
+export function observesPublicationToolCall(tool: ActivityTool): boolean {
+  return tool.name === GITHUB_REVIEW_TOOL_PERMISSION_KEY;
+}
+
+/**
+ * The telemetry form of a publication signal. A tool error keeps its terminal
+ * code only when the publish tool defines it; any other error text collapses to
+ * `unverified`, so a reported result never carries raw provider text. A call the
+ * classifier ignored, or a review whose event feed was interrupted before any
+ * result was seen, is `unverified`; only a completely observed review with no
+ * call is `absent`.
+ */
+export function publicationSignalClass(
+  signal: PublicationRecoverySignal | null,
+  observedCall: boolean,
+  incompleteObservation: boolean
+):
+  | { signal: 'verified' }
+  | { signal: 'error'; code: CodeReviewPublicationErrorCode }
+  | { signal: 'absent' } {
+  if (signal === null)
+    return observedCall || incompleteObservation
+      ? { signal: 'error', code: 'unverified' }
+      : { signal: 'absent' };
+  if (signal.kind !== 'error') return { signal: 'verified' };
+  const code = CODE_REVIEW_PUBLICATION_ERROR_CODES.includes(
+    signal.code as CodeReviewPublicationErrorCode
+  )
+    ? (signal.code as CodeReviewPublicationErrorCode)
+    : 'unverified';
+  return { signal: 'error', code };
 }
 
 /**

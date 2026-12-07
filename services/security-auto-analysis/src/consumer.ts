@@ -543,6 +543,7 @@ async function processOwnerMessage(params: {
       const startResult = await startSecurityAnalysis({
         db,
         env: params.env,
+        ctx: params.ctx,
         findingId: finding.id,
         actorUser: actorResolution.user,
         githubToken: repository.token,

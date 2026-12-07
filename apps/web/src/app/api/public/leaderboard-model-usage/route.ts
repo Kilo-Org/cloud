@@ -88,7 +88,7 @@ export const GET = createPublicReport({
     // An empty window means no day in it is complete yet; failing keeps the
     // last good report in the in-process cache instead of caching nothing.
     if (rows.length === 0) {
-      throw new Error('usage_hourly has no complete days in the leaderboard window');
+      throw new Error('usage_daily has no built days in the leaderboard window');
     }
     return await aggregateModelUsage(rows);
   },

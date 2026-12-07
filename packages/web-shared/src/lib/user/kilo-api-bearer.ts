@@ -7,62 +7,10 @@ export { KILO_API_UTS_SCOPES };
 export type { KiloApiUtsScope };
 
 /**
- * The bearer policy of the `kilo-api` routes that opted in to UTS (design 9.1, 9.5). It loads no
- * verifier: the default mode decides from this module alone, and `kilo-api-uts-transport` (key set,
- * feed, STS client) loads only once a mode admits UTS.
+ * The bearer policy of the `kilo-api` routes (design 9.1, 9.5). Every route accepts both bearer
+ * families: a legacy Kilo token runs the route's legacy path unchanged, and a UTS bearer is
+ * verified by `kilo-api-uts-transport` (key set, feed, STS client).
  */
-
-/**
- * Which bearer families the opted-in routes accept. The set is closed: a value outside it is a
- * configuration error, never a default. Unset means `legacy-only`, today's behaviour. A route that
- * did not opt in runs the legacy path whatever the mode. On an opted-in route, a mode that refuses
- * a family refuses it on every request, a request that needs more than one scope included:
- * `uts-only` and `disabled` refuse a legacy bearer there too.
- * Both dual modes admit UTS. Only `legacy-and-uts` restricts legacy tokens to one audience;
- * `legacy-and-uts-additive` keeps the `legacy-only` behavior for legacy tokens.
- */
-export const KILO_API_BEARER_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-uts',
-  'legacy-and-uts-additive',
-  'uts-only',
-] as const;
-export type KiloApiBearerAcceptMode = (typeof KILO_API_BEARER_ACCEPT_MODES)[number];
-
-export const KILO_API_BEARER_ACCEPT_ENV = 'KILO_API_BEARER_ACCEPT';
-
-export const PERMISSION_POLICY_UTS_AUTH_ENV = 'PERMISSION_POLICY_UTS_AUTH';
-
-export function permissionPolicyUtsAuthEnabled(): boolean {
-  return process.env[PERMISSION_POLICY_UTS_AUTH_ENV] === 'true';
-}
-
-export type KiloApiBearerAcceptance = {
-  legacy: boolean;
-  singleLegacyAudience: boolean;
-  uts: boolean;
-};
-
-const ACCEPTANCE: Readonly<Record<KiloApiBearerAcceptMode, KiloApiBearerAcceptance>> = {
-  disabled: { legacy: false, singleLegacyAudience: false, uts: false },
-  'legacy-only': { legacy: true, singleLegacyAudience: false, uts: false },
-  'legacy-and-uts': { legacy: true, singleLegacyAudience: true, uts: true },
-  'legacy-and-uts-additive': { legacy: true, singleLegacyAudience: false, uts: true },
-  'uts-only': { legacy: false, singleLegacyAudience: false, uts: true },
-};
-
-function isAcceptMode(value: string): value is KiloApiBearerAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, value);
-}
-
-/** The families the mode admits, or null when the configured value is outside the closed set. */
-export function kiloApiBearerAcceptance(
-  value: string | undefined = process.env[KILO_API_BEARER_ACCEPT_ENV]
-): KiloApiBearerAcceptance | null {
-  if (value === undefined || value === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(value) ? ACCEPTANCE[value] : null;
-}
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
@@ -87,6 +35,8 @@ export type KiloApiUtsRoute = {
   requiresSession?: boolean;
   /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
   benchmarkBotOnly?: true;
+  /** Admit a signed benchmark grant beside a human token on this route. */
+  allowBenchmarkGrant?: true;
   /**
    * The one procedure path a target-bound MCP call token must name. Present only for the
    * exchange-only call scope; the resolver refuses a token whose signed `target` differs.
@@ -100,6 +50,7 @@ export type KiloApiUtsRoute = {
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  orgPendingInteractions?: true;
   /**
    * The one workload whose delegated runtime token this route admits, and only that token: a
    * route that names it refuses a user's own token, and every other route refuses any actor.
@@ -114,9 +65,7 @@ export type KiloApiUtsRoute = {
 
 /**
  * A request whose parts need different scopes, such as a tRPC batch of procedures under two
- * scopes. A UTS token carries one scope, so it gets 403 while the mode admits UTS. A legacy bearer
- * follows the mode as on any opted-in request: it runs the legacy path while the mode admits
- * legacy and is refused under `uts-only` and `disabled`.
+ * scopes. A UTS token carries one scope, so it gets 403. A legacy bearer runs the legacy path.
  */
 export const KILO_API_UTS_MIXED_SCOPES = { refusal: 'mixed_scopes' } as const;
 

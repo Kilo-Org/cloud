@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { ZodEnum } from 'zod';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -1002,11 +1003,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
     // match it: the shell batches org owners' calls, so an edge match would
     // refuse whole batches for non-admins. Admin procedures mounted there rely
     // on the in-app network check alone.
-    const appShellAdminExceptions: Record<string, string> = {
-      'organizations.sso.generateAdminPortalLink':
-        'the app-shell mount is outside the edge rule; adminGuardFn still refuses ' +
-        'off-network admins in the app',
-    };
+    const appShellAdminExceptions: Record<string, string> = {};
     const appShellProcedures = appShellProceduresRouter._def.procedures as Record<
       string,
       ProcedureDef
@@ -1023,6 +1020,53 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         isAdminEdgePath(`/app-shell/api/trpc/${procedurePath}`)
       )
     ).toEqual([]);
+  });
+
+  test('every staff-reachable organization mutation is audited by its builder', () => {
+    // Identified by the guard that admits staff, not by a marker on the
+    // builder, and checked against the guard's own body, so removing the audit
+    // call from any builder fails here.
+    const staffGuards = new Set(
+      [
+        organizationMemberProcedure,
+        organizationMemberMutationProcedure,
+        organizationAdminProcedure,
+        organizationAdminMutationProcedure,
+        organizationBillingProcedure,
+        organizationBillingMutationProcedure,
+      ].map(builder => (builder as ProcedureDef)._def?.middlewares?.at(-1))
+    );
+    const candidates = discoveredProcedures.filter(
+      procedure =>
+        procedure.type === 'mutation' &&
+        (procedure.def?._def?.middlewares ?? []).some(middleware => staffGuards.has(middleware))
+    );
+    const unaudited = candidates.flatMap(procedure => {
+      const middlewares = procedure.def?._def?.middlewares ?? [];
+      const guard = middlewares.find(middleware => staffGuards.has(middleware));
+      if (!guard) return [`${procedure.path}: no staff-reaching guard`];
+      if (!String(guard).includes('runOrganizationMutationAudit')) {
+        return [`${procedure.path}: guard does not call runOrganizationMutationAudit`];
+      }
+      return [];
+    });
+
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(unaudited).toEqual([]);
+  });
+
+  test('the sensitive staff writes outside the organization builders record their own rows', () => {
+    const routes = [
+      'githubApps.cancelPendingInstallation',
+      'codeIndexing.delete',
+      'codeIndexing.deleteBeforeDate',
+    ];
+    expect(routes.filter(route => !(route in procedures))).toEqual([]);
+
+    const resolvers = routes.map(route => String(procedures[route]?._def?.resolver ?? ''));
+    expect(resolvers[0]).toContain('github_app.pending_installation.cancel');
+    expect(resolvers[1]).toContain('deleteCodeIndexFiles');
+    expect(resolvers[2]).toContain('code_index.delete_before_date');
   });
 
   test('every admin edge namespace and exact name still names mounted procedures', () => {
@@ -1121,9 +1165,12 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         continue;
       }
       for (const schema of schemas) {
-        const parsed = schema.safeParse(sample);
-        if (!parsed.success || parsed.data !== sample)
-          problems.push(`${route}: ${field} transforms its value`);
+        for (const candidate of schema instanceof ZodEnum ? schema.options : [sample]) {
+          const parsed = schema.safeParse(candidate);
+          if (!parsed.success || parsed.data !== candidate) {
+            problems.push(`${route}: ${field} transforms its value`);
+          }
+        }
       }
     }
 
@@ -1980,6 +2027,10 @@ describe('support never-list payment and credential procedures use real membersh
     'organizations.subscription.changeBillingCycle',
     'organizations.subscription.getCustomerPortalUrl',
     'organizations.subscription.getSubscriptionStripeUrl',
+    'organizations.billingDetails.get',
+    'organizations.billingDetails.updateCustomer',
+    'organizations.billingDetails.addTaxId',
+    'organizations.billingDetails.deleteTaxId',
     'organizations.kiloPass.createCheckout',
     'organizations.kiloPass.cancel',
     'organizations.bitbucket.connect',

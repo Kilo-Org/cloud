@@ -5,6 +5,11 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { Info } from 'lucide-react';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { ByokOnlyTag } from '@/components/organizations/providers-and-models/PolicyPills';
+import {
+  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+  NO_KILO_BYOK_ONLY_OFFERINGS,
+  type IsKiloByokOnlyOffering,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
@@ -18,6 +23,7 @@ export function ModelsTab({
   allowedModelIds,
   enabledProviderSlugs,
   byokOnlyProviderSlugs = NO_PROVIDERS,
+  isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
   filteredModelRows,
   onToggleModelAllowed,
   onSetModelsAllowed,
@@ -36,6 +42,7 @@ export function ModelsTab({
   enabledProviderSlugs: ReadonlySet<string>;
   /** Enabled providers among these only serve the organization's own keys. */
   byokOnlyProviderSlugs?: ReadonlySet<string>;
+  isKiloByokOnlyOffering?: IsKiloByokOnlyOffering;
   filteredModelRows: ReadonlyArray<ModelRow>;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: string[], nextAllowed: boolean) => void;
@@ -117,7 +124,10 @@ export function ModelsTab({
                 const enabledProviderCount = enabledProviders.length;
                 const enabledByokOnly =
                   enabledProviderCount > 0 &&
-                  enabledProviders.every(slug => byokOnlyProviderSlugs.has(slug));
+                  enabledProviders.every(
+                    slug =>
+                      byokOnlyProviderSlugs.has(slug) || isKiloByokOnlyOffering(row.modelId, slug)
+                  );
                 const enabledProviderEmoji = enabledProviderCount === 0 ? '⚠️' : '✅';
                 const unavailable = Boolean(row.unavailableReason);
                 return (
@@ -176,7 +186,14 @@ export function ModelsTab({
                           ) : null}
                         </span>
                         {scope === 'organization' && checked ? (
-                          <ByokOnlyTag value={enabledByokOnly} />
+                          <ByokOnlyTag
+                            value={enabledByokOnly}
+                            description={
+                              enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
+                                ? undefined
+                                : KILO_BYOK_ONLY_OFFERING_DESCRIPTION
+                            }
+                          />
                         ) : null}
                       </div>
                     </div>

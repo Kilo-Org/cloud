@@ -54,6 +54,8 @@ export const ModelsDevProviderSchema = z.object({
   npm: z.string().optional().catch(undefined),
   /** The API root, when the SDK package has no default for it; may hold `${VAR}` templates. */
   api: z.string().optional().catch(undefined),
+  /** The environment variables the SDK package reads, such as `AZURE_RESOURCE_NAME`. */
+  env: z.array(z.string()).optional().catch(undefined),
   models: z.record(z.string(), ModelsDevModelSchema),
 });
 

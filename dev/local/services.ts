@@ -166,7 +166,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'container-usage-meter': {
     group: 'cloud-agent',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/container-usage-meter',
   },
   'cloudflare-webhook-agent-ingest': {
@@ -246,7 +246,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   'kiloclaw-docker-tcp': { group: 'kiloclaw', dependsOn: [] },
   notifications: {
     group: 'notifications',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts', 'uts-feed'],
     dir: 'services/notifications',
   },
   kiloclaw: {
@@ -261,7 +261,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'kiloclaw-billing': {
     group: 'kiloclaw',
-    dependsOn: ['postgres', 'nextjs', 'kiloclaw'],
+    dependsOn: ['postgres', 'nextjs', 'kiloclaw', 'sts'],
     dir: 'services/kiloclaw-billing',
   },
   'event-service': {
@@ -291,7 +291,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'latency-ingest': {
     group: 'observability',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/latency-ingest',
   },
   'cloudflare-ai-attribution': {
@@ -672,19 +672,16 @@ function buildServiceDefs(): ServiceDef[] {
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'O11Y_ALERTING_SENDER_AUTH=sts',
           'O11Y_API_METRICS_SENDER_AUTH=sts',
-          'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
-          'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
-          'KILO_CHAT_TOKEN_ISSUER=uts',
+          'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
           'USER_DATA_EXPORT_SENDER_AUTH=sts',
-          'MODEL_EVAL_INGEST_SENDER_AUTH=sts',
-          'SECURITY_AUTO_ANALYSIS_SENDER_AUTH=sts',
-          'SECURITY_SYNC_SENDER_AUTH=sts',
-          'SESSION_SYNC_SENDER_AUTH=sts',
           'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
           'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
           'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
           'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
           'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
+          'NOTIFICATIONS_SENDER_AUTH=sts',
+          'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
+          'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
           'pnpm',
           'run',
@@ -716,6 +713,9 @@ function buildServiceDefs(): ServiceDef[] {
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'O11Y_API_METRICS_SENDER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=ai-gateway',
+          // The local benchmark Worker mints its catalog tokens at UTS; the gateway verifies
+          // them under this selector (`packages/web-shared/.../bot-catalog-auth.ts`).
+          'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
           'pnpm',
           'run',
           'dev',

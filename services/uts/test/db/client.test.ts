@@ -1,5 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
+import { eq, sql } from 'drizzle-orm';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_PAT_LOOKUP_PATH,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -18,6 +26,10 @@ import {
   BrowserSessionRowSchema,
   GatePassRowSchema,
 } from '../../src/db/rows';
+import { accounts, auditEvents, authorizationCodes } from '../../src/db/schema';
+import { hexOfHash } from '../pat-format-support';
+import { handlePatLookup } from '../../src/pat/http';
+import { identityStorePatLookup, lookupPatHash } from '../../src/pat/lookup';
 import type { LoginRole } from './connection';
 import {
   TestDatabase,
@@ -59,10 +71,12 @@ afterAll(() => db.drop());
 /** Runs `work` the way a Worker does: one client per call, closed through `waitUntil`. */
 async function run<Result>(login: LoginRole, work: (store: IdentityStore) => Promise<Result>) {
   const pending: Promise<unknown>[] = [];
-  const result = await withIdentityStore(db.url(login), { waitUntil: p => pending.push(p) }, work);
-  expect(pending).toHaveLength(1);
-  await Promise.all(pending);
-  return result;
+  try {
+    return await withIdentityStore(db.url(login), { waitUntil: p => pending.push(p) }, work);
+  } finally {
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+  }
 }
 
 async function failureOf(work: () => Promise<unknown>): Promise<IdentityStoreError> {
@@ -224,6 +238,115 @@ describe('identity-store client', () => {
     });
   });
 
+  it('pins the backend and scopes all four timeouts to the transaction', async () => {
+    const insertId = 'oauth/drizzle-commit';
+    await run('uts_app_a', async store => {
+      await store.drizzle(db => db.execute(sql`SET lock_timeout = '2s'`));
+      const { pid } = await store.transaction(async tx => {
+        const start = await tx.execute(sql`
+          SELECT pg_backend_pid() AS pid,
+            current_setting('statement_timeout') AS statement,
+            current_setting('lock_timeout') AS lock,
+            current_setting('idle_in_transaction_session_timeout') AS idle,
+            current_setting('transaction_timeout') AS transaction
+        `);
+        const value = z.object({ pid: z.number() }).parse(start.rows[0]);
+        expect(start.rows[0]).toEqual({
+          pid: value.pid,
+          statement: '5s',
+          lock: '1s',
+          idle: '10s',
+          transaction: '10s',
+        });
+        await tx.execute(sql`
+          INSERT INTO uts.client_probe (id, primary_email) VALUES (${insertId}, 'tx@example.com')
+        `);
+        const end = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+        expect(end.rows).toEqual([value]);
+        return value;
+      });
+      const result = await store.drizzle(db =>
+        db.execute(sql`
+        SELECT pg_backend_pid() AS pid, current_setting('lock_timeout') AS lock, id
+        FROM uts.client_probe WHERE id = ${insertId}
+      `)
+      );
+      expect(result.rows).toEqual([{ pid, lock: '2s', id: insertId }]);
+    });
+    const observer = await db.connect('uts_app_b');
+    expect(
+      (await observer.query('SELECT id FROM uts.client_probe WHERE id = $1', [insertId])).rows
+    ).toEqual([{ id: insertId }]);
+  });
+
+  it('rolls back earlier writes and exposes only sanitized Drizzle SQLSTATE details', async () => {
+    const id = 'oauth/drizzle-rollback';
+    const marker = 'drizzle-rejected@example.com';
+    const failure = await failureOf(() =>
+      run('uts_app_a', store =>
+        store.transaction(async tx => {
+          await tx.execute(
+            sql`INSERT INTO uts.client_probe (id, primary_email) VALUES (${id}, ${marker})`
+          );
+          await tx.execute(sql`UPDATE uts.client_probe SET status = 'blocked' WHERE id = ${id}`);
+        })
+      )
+    );
+    expect(failure).toMatchObject({
+      failure: 'permanent',
+      sqlState: '23514',
+      constraint: 'client_probe_status_shape',
+      table: 'client_probe',
+    });
+    expect(failure.cause).toBeUndefined();
+    expect(inspect(failure, { depth: 10 })).not.toMatch(
+      /drizzle-rejected@example\.com|drizzle-rollback|UPDATE uts\.client_probe/
+    );
+    const observer = await db.connect('uts_app_b');
+    expect(
+      (await observer.query('SELECT id FROM uts.client_probe WHERE id = $1', [id])).rows
+    ).toEqual([]);
+  });
+
+  it('releases the transaction after a real competing lock times out', async () => {
+    const holder = await db.connect('uts_app_b');
+    const id = 'oauth/drizzle-lock';
+    await holder.query(
+      `INSERT INTO uts.client_probe (id, primary_email) VALUES ($1, 'holder@example.com')`,
+      [id]
+    );
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM uts.client_probe WHERE id = $1 FOR UPDATE', [id]);
+    try {
+      await run('uts_app_a', async store => {
+        const update = sql`UPDATE uts.client_probe SET updated_at = now() WHERE id = ${id}`;
+        const failure = await failureOf(() => store.transaction(tx => tx.execute(update)));
+        expect(failure).toMatchObject({ failure: 'retryable', sqlState: '55P03' });
+        await holder.query('ROLLBACK');
+        expect((await store.transaction(tx => tx.execute(update))).rowCount).toBe(1);
+      });
+    } finally {
+      await holder.query('ROLLBACK');
+    }
+  });
+
+  it('does not enter the transaction body if the backend is lost before BEGIN', async () => {
+    const owner = await db.connectAsOwner();
+    await run('uts_app_a', async store => {
+      const { rows } = await store.drizzle(db => db.execute(sql`SELECT pg_backend_pid() AS pid`));
+      const { pid } = z.object({ pid: z.number() }).parse(rows[0]);
+      const ended = await owner.query('SELECT pg_terminate_backend($1, 2000) AS ended', [pid]);
+      expect(ended.rows).toEqual([{ ended: true }]);
+      const failure = await failureOf(() =>
+        store.transaction(async () => {
+          throw new Error('transaction body ran after losing its backend');
+        })
+      );
+      expect(failure.failure).toBe('retryable');
+      expect(failure.cause).toBeUndefined();
+    });
+  });
+
   it('decodes enum arrays, domain arrays, bytea, xid8 and int8 into the row schemas', async () => {
     const owner = await db.connectAsOwner();
     const accountId = await insertAccount(owner);
@@ -245,6 +368,9 @@ describe('identity-store client', () => {
        VALUES ($1, $2, $3, $4)`,
       [event.id, event.type, accountId, event]
     );
+    await owner.query(`UPDATE uts.accounts SET event_version = 9007199254740993 WHERE id = $1`, [
+      accountId,
+    ]);
 
     await run('uts_app_a', async store => {
       const select = (table: string) => ({
@@ -255,7 +381,11 @@ describe('identity-store client', () => {
         { text: 'SELECT * FROM uts.accounts WHERE id = $1', values: [accountId] },
         AccountRowSchema
       );
-      expect(account).toMatchObject({ id: accountId, status: 'active', event_version: 0n });
+      expect(account).toMatchObject({
+        id: accountId,
+        status: 'active',
+        event_version: 9007199254740993n,
+      });
       const [code] = await store.rows(select('authorization_codes'), AuthorizationCodeRowSchema);
       expect(code.resources).toEqual(['gateway', 'kilo-chat']);
       expect(code.amr).toEqual(['oauth', 'passkey']);
@@ -273,6 +403,44 @@ describe('identity-store client', () => {
         AuditRelayWatermarkRowSchema
       );
       expect(watermarks).toHaveLength(8);
+
+      const typedAccount = await store.drizzle(db =>
+        db
+          .select({ version: accounts.eventVersion })
+          .from(accounts)
+          .where(eq(accounts.id, accountId))
+      );
+      expect(typedAccount).toEqual([{ version: '9007199254740993' }]);
+      const typedCode = await store.drizzle(db =>
+        db
+          .select({
+            resources: authorizationCodes.resources,
+            scopes: authorizationCodes.scopes,
+            amr: authorizationCodes.amr,
+            hash: authorizationCodes.codeHash,
+          })
+          .from(authorizationCodes)
+          .where(eq(authorizationCodes.accountId, accountId))
+      );
+      expect(typedCode).toEqual([
+        {
+          resources: code.resources,
+          scopes: code.scopes,
+          amr: code.amr,
+          hash: code.code_hash,
+        },
+      ]);
+      const typedAudit = await store.drizzle(db =>
+        db
+          .select({ id: auditEvents.id, xid: auditEvents.txid })
+          .from(auditEvents)
+          .where(eq(auditEvents.accountId, accountId))
+      );
+      expect(typedAudit).toEqual([{ id: audit.id.toString(), xid: audit.txid.toString() }]);
+      const rawAudit = await store.drizzle(db =>
+        db.execute(sql`SELECT id, txid FROM uts.audit_events WHERE account_id = ${accountId}`)
+      );
+      expect(rawAudit.rows).toEqual([{ id: audit.id.toString(), txid: audit.txid.toString() }]);
     });
   });
 });
@@ -288,17 +456,19 @@ describe('PAT and bot key lookups', () => {
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [blockedAccountId]
     );
+    const gateway = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
     const insertPat = async (
       status: 'active' | 'revoked',
       holder = accountId,
-      createdDaysAgo = 0
+      createdDaysAgo = 0,
+      target: { audience: string; scope: string } = gateway
     ) => {
       const tokenHash = randomHash();
       await fixtures.query(
         `INSERT INTO uts.personal_access_tokens
            (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, created_at,
             expires_at, status, revoked_at, revoke_reason)
-         VALUES ($1, 'ci', $2, 'abcd', 'gateway', 'gateway:models.read', $3,
+         VALUES ($1, 'ci', $2, 'abcd', $6, $7, $3,
                  now() - make_interval(days => $5),
                  now() - make_interval(days => $5) + interval '90 days',
                  $4::uts.credential_status, CASE WHEN $4::uts.credential_status = 'revoked' THEN now() END,
@@ -309,6 +479,8 @@ describe('PAT and bot key lookups', () => {
           await insertGatePass(fixtures, holder, 'pat_create'),
           status,
           createdDaysAgo,
+          target.audience,
+          target.scope,
         ]
       );
       return tokenHash;
@@ -338,6 +510,22 @@ describe('PAT and bot key lookups', () => {
     const revokedPat = await insertPat('revoked');
     const expiredPat = await insertPat('active', accountId, 91);
     const blockedPat = await insertPat('active', blockedAccountId);
+    const otherAudience = await insertPat('active', accountId, 0, {
+      audience: KILO_API_AUDIENCE,
+      scope: KILO_API_PROFILE_READ_SCOPE,
+    });
+    const otherScope = await insertPat('active', accountId, 0, {
+      ...gateway,
+      scope: 'kilo-gateway:benchmark-catalog.read',
+    });
+    const misses = [
+      { kind: 'unknown', hash: randomHash(), ms: [] as number[] },
+      { kind: 'revoked', hash: revokedPat, ms: [] as number[] },
+      { kind: 'expired', hash: expiredPat, ms: [] as number[] },
+      { kind: 'blocked', hash: blockedPat, ms: [] as number[] },
+      { kind: 'other-audience', hash: otherAudience, ms: [] as number[] },
+      { kind: 'other-scope', hash: otherScope, ms: [] as number[] },
+    ];
     const activeBot = await insertBotKey('active', null, false);
     const recentlyFlagged = await insertBotKey('flagged', 2, false);
     const cutOff = await insertBotKey('flagged', 8, false);
@@ -346,14 +534,14 @@ describe('PAT and bot key lookups', () => {
     await run('uts_pat_a', async store => {
       expect(await lookupPat(store, activePat)).toMatchObject({
         account_id: accountId,
-        audience: 'gateway',
-        scope: 'gateway:models.read',
+        ...gateway,
         org_id: null,
       });
-      expect(await lookupPat(store, revokedPat)).toBeNull();
-      expect(await lookupPat(store, expiredPat)).toBeNull();
-      expect(await lookupPat(store, blockedPat)).toBeNull();
-      expect(await lookupPat(store, randomHash())).toBeNull();
+      for (const miss of misses) {
+        expect(await lookupPat(store, miss.hash, gateway), miss.kind).toBeNull();
+      }
+      expect(await lookupPat(store, otherAudience)).not.toBeNull();
+      expect(await lookupPat(store, otherScope)).not.toBeNull();
 
       expect(await lookupBotKey(store, activeBot)).toMatchObject({ status: 'active' });
       const flagged = await lookupBotKey(store, recentlyFlagged);
@@ -362,6 +550,54 @@ describe('PAT and bot key lookups', () => {
       expect(await lookupBotKey(store, cutOff)).toBeNull();
       expect(await lookupBotKey(store, kept)).toMatchObject({ status: 'kept' });
     });
+
+    const pending: Promise<unknown>[] = [];
+    const find = async (hash: Uint8Array) => {
+      const request = new Request(`https://uts.example.test${UTS_PAT_LOOKUP_PATH}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hash: hexOfHash(hash) }),
+      });
+      const response = await handlePatLookup(request, {
+        environment: 'production',
+        callers: async () => ({ status: 'verified', workload: 'ai-gateway' }),
+        lookup: (key, target) =>
+          lookupPatHash(
+            key,
+            identityStorePatLookup(
+              db.url('uts_pat_a'),
+              { waitUntil: p => pending.push(p) },
+              target
+            ),
+            3
+          ),
+      });
+      return { status: response.status, body: await response.text() };
+    };
+    try {
+      const active = await find(activePat);
+      expect(active.status).toBe(200);
+      expect(JSON.parse(active.body)).toMatchObject({
+        status: 'found',
+        record: { subject: accountId, ...gateway },
+      });
+      for (let sample = 0; sample < 9; sample += 1) {
+        for (const miss of misses) {
+          const start = performance.now();
+          const response = await find(miss.hash);
+          miss.ms.push(performance.now() - start);
+          expect(response, miss.kind).toEqual({ status: 200, body: '{"status":"not_found"}' });
+        }
+      }
+      console.info(
+        'PAT HTTP miss median ms (9 samples):',
+        Object.fromEntries(
+          misses.map(({ kind, ms }) => [kind, ms.sort((a, b) => a - b)[4].toFixed(2)])
+        )
+      );
+    } finally {
+      await Promise.all(pending);
+    }
   });
 
   it('refuse a credential that expires during a transaction that began before', async () => {

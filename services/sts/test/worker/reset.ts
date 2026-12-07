@@ -30,13 +30,7 @@ export async function resetBundleObject(stub: DurableObjectStub): Promise<void> 
   await resetObject(
     stub,
     ['bundle', 'delivery_counter'],
-    [
-      'bundle-keys',
-      'bundle-fill-id',
-      'bundle-provenance-v1',
-      'bundle-generation',
-      'bundle-last-write-legacy',
-    ]
+    ['bundle-keys', 'bundle-fill-id', 'bundle-generation']
   );
 }
 
@@ -79,9 +73,14 @@ export async function resetTokenKeySetObject(stub: DurableObjectStub): Promise<v
   );
 }
 
-/** The aborted instance also forgets its manager access token. */
-export async function resetLeaseObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, ['lease', 'lease_replica_sweep']);
+/** The aborted instance also forgets its app key and installation, and its manager access token. */
+export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promise<void> {
+  await resetObject(stub, ['github_app_token']);
+}
+
+/** The aborted instance also forgets cached direct-mode issuer passwords and manager tokens. */
+export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Promise<void> {
+  await resetObject(stub, ['db_migration_lease']);
 }
 
 /** The aborted instance also forgets its minting credential and manager access token. */

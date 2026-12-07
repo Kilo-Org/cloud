@@ -170,7 +170,11 @@ internal object HomeWidgetUts {
       }
       check(bytes.size <= 32_768)
       val response = JSONObject(String(bytes, Charsets.UTF_8))
-      if (status == 400 && response.optString("error") in setOf("invalid_grant", "invalid_scope")) throw Refused()
+      if (status == 400 && response.optString("error") in setOf("invalid_grant", "invalid_scope")) {
+        // A local deadline already passed is ordinary expiry; otherwise the issuer revoked it.
+        if (grant.optLong("refreshExpiresAt", 0) <= System.currentTimeMillis()) throw Expired()
+        throw Refused()
+      }
       check(status == 200)
       response
     } finally { connection.disconnect() }
@@ -187,12 +191,17 @@ internal object HomeWidgetUts {
     val claims = JSONObject(String(Base64.decode(parts[1], BASE64), Charsets.UTF_8))
     val now = System.currentTimeMillis()
     val exp = claims.getLong("exp") * 1000
-    check(exp > now && claims.getString("iss") == target.issuer && claims.getString("env") == target.environment &&
+    val grantExp = claims.getLong("grant_exp") * 1000
+    val grantRev = claims.getLong("grant_rev")
+    check(exp > now && grantExp > now && grantRev > 0 && claims.getString("iss") == target.issuer && claims.getString("env") == target.environment &&
       claims.getString("aud") == "kilo-api" && claims.getString("scope") == SCOPE &&
       claims.getString("client_id") == "kilo-mobile" && claims.getString("sid") == grant.getString("grantId") &&
       claims.getString("sub") == grant.getString("userId") &&
       (if (claims.isNull("org")) null else claims.getString("org")) == (if (config.isNull("organizationId")) null else config.getString("organizationId")) &&
       !claims.has("act") && !claims.has("req") && !claims.has("bot_user"))
+    val refreshExpiresAt = minOf(grant.optLong("refreshExpiresAt", grantExp), grantExp)
     return JSONObject(grant.toString()).put("token", token).put("accessExpiresAt", minOf(exp, now + ttl * 1000))
+      .put("refreshExpiresAt", refreshExpiresAt)
+      .put("refreshLimited", refreshExpiresAt - now < 7L * 86_400_000)
   }
 }

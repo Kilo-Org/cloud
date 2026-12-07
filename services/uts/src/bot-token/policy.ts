@@ -1,9 +1,10 @@
 import {
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotAccountId,
   isGatewayCiBotWorkload,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  RELEASE_SMOKE_WORKLOAD,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
@@ -50,24 +51,20 @@ const BotTokenPoliciesSchema = z.array(BotTokenPolicySchema).max(64);
 /** The problems of a whole policy list, each as a message that names no value. */
 function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
-  ciPayer: string | undefined,
-  smokePayer: string | undefined,
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
   const ciWorkloads = new Set<string>();
   for (const policy of policies) {
     const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
-    if (isCiWorkload || policy.account.startsWith('bot-ci-')) {
-      const releaseSmoke = policy.workload === RELEASE_SMOKE_WORKLOAD;
-      const payerOrganizationId = releaseSmoke ? smokePayer : ciPayer;
+    const claimsCiSubject =
+      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith('bot-ci-');
+    if (isCiWorkload || claimsCiSubject) {
       if (
         !isCiWorkload ||
         ciWorkloads.has(policy.workload) ||
-        payerOrganizationId === undefined ||
-        (releaseSmoke && payerOrganizationId === ciPayer) ||
-        policy.org !== payerOrganizationId ||
-        policy.account !== gatewayCiBotAccountId(payerOrganizationId) ||
+        policy.org.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
+        policy.account !== gatewayCiBotAccountId(policy.workload) ||
         policy.scopes.length !== 1 ||
         policy.scopes[0] !== KILO_GATEWAY_INFERENCE_SCOPE ||
         policy.lifetimeSeconds > gatewayCiBotMaxLifetimeSeconds(policy.workload)
@@ -115,10 +112,7 @@ export type BotTokenPolicies =
 
 /** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function botTokenPolicies(
-  env: Pick<
-    Env,
-    'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID' | 'RELEASE_SMOKE_PAYER_ORGANIZATION_ID'
-  >,
+  env: Pick<Env, 'BOT_TOKEN_POLICIES'>,
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const raw = env.BOT_TOKEN_POLICIES;
@@ -137,12 +131,7 @@ export function botTokenPolicies(
     };
   }
   if (parsed.data.length === 0) return { status: 'off' };
-  const problems = botTokenPolicyProblems(
-    parsed.data,
-    env.CI_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
-    env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID?.toLowerCase(),
-    scopes
-  );
+  const problems = botTokenPolicyProblems(parsed.data, scopes);
   return problems.length === 0
     ? { status: 'on', policies: parsed.data }
     : { status: 'misconfigured', problems };

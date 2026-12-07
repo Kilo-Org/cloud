@@ -1,193 +1,113 @@
-import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { KILO_API_HOME_WIDGET_SCOPE, UTS_ACCESS_TOKEN_TYPE_URN } from '@kilocode/uts-contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+/**
+ * The Home widget's only credential is a UTS child grant, exchanged from the
+ * app's parent grant and renewed through the native module. A refused exchange
+ * stops the loop for the rest of the signed-in session.
+ *
+ * The shared policy runs for real: the payload the native bridge parses is the
+ * one production builds, so a change to the wake retry or the timeline is
+ * pinned here as well as in the policy's own suite.
+ */
 
-import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { publishMobileGrant } from '@/lib/auth/uts-session';
-import {
-  _resetHomeWidgetRefreshForTests,
-  clearHomeWidgetRefresh,
-  syncHomeWidgetRefresh,
-} from './home-widget-refresh';
+import { beforeEach, describe, expect, it } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  configure: vi.fn<(json: string) => Promise<boolean>>(),
-  prepare: vi.fn<() => Promise<'exchange' | 'reuse'>>(),
-  clear: vi.fn<() => Promise<void>>(),
-  getData: vi.fn<() => Promise<unknown>>(),
-  fetch: vi.fn<typeof fetch>(),
-}));
+import { MobileUtsError } from '@/lib/auth/uts-error';
 
-vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('react-native', () => ({}));
+import { configuredPayload, CONTEXT, mocks } from './home-widget-refresh-test-helpers';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 
-vi.mock('expo', () => ({
-  requireOptionalNativeModule: () => ({
-    configure: mocks.configure,
-    prepareUtsWidgetGrant: mocks.prepare,
-    clear: mocks.clear,
-    getData: mocks.getData,
-    getOperationEpoch: () => 0,
-  }),
-}));
-vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
-vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
-vi.mock('@/lib/auth/secure-store-read', () => ({}));
-vi.mock('@/lib/auth/secure-store-value', () => ({}));
-vi.mock('@/lib/auth/uts-widget-key', () => ({
-  appUtsTokenProof: vi.fn().mockResolvedValue('fixture-proof'),
-}));
-vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
-vi.mock('@/lib/telemetry/app-error-reporting', () => ({
-  isAlreadyReportedNetworkError: () => false,
-}));
-vi.mock('../../../modules/home-widget-refresh/bridge', () => ({
-  deferUnavailableKeychain: () => false,
-  reportHomeWidgetRefreshError: vi.fn(),
-}));
-vi.mock('@/glanceable-android/live-update', () => ({}));
-vi.mock('./scope', () => ({}));
-vi.mock('./cleanup', () => ({
-  getGlanceableOrgConfirmationEpoch: () => 0,
-  getTerminalBlankEpoch: () => 0,
-  isGlanceableOrgLost: () => false,
-}));
-vi.mock('./home-widget-copy', () => ({ getHomeWidgetCopy: () => ({ locale: 'en' }) }));
-vi.mock('./home-widget-data', () => ({
-  getLastHomeWidgetData: () => null,
-  subscribeHomeWidgetData: vi.fn(),
-}));
+describe('syncHomeWidgetRefresh', () => {
+  it('lets a clear that starts while provisioning win the operation epoch', async () => {
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await clearHomeWidgetRefresh();
+    await pending;
+    expect(mocks.configure).not.toHaveBeenCalled();
+  });
 
-const scope = { userId: 'widget-owner', organizationId: null };
-const key = 'native:development:00000000-0000-4000-8000-000000000000';
-const parentRefresh = `kilo_rt_${'A'.repeat(65)}`;
-const childGrantId = '00000000-0000-4000-8000-000000000001';
-const childRefresh = `kilo_rt_AAAAAAAAQACAAAAAAAAAAQ${'B'.repeat(42)}A`;
-const issuer = 'http://localhost:8800';
-
-function issuedChild() {
-  const now = Math.floor(Date.now() / 1000);
-  const claims = {
-    iss: issuer,
-    env: 'development',
-    client_id: 'kilo-mobile',
-    sub: scope.userId,
-    sid: childGrantId,
-    jti: '00000000-0000-4000-8000-000000000002',
-    aud: 'kilo-api',
-    scope: KILO_API_HOME_WIDGET_SCOPE,
-    iat: now,
-    exp: now + 600,
-  };
-  const token = `header.${btoa(JSON.stringify(claims))}.signature`;
-  return {
-    access_token: token,
-    issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
-    token_type: 'Bearer',
-    expires_in: 600,
-    scope: KILO_API_HOME_WIDGET_SCOPE,
-    issued_tokens: [
-      {
-        access_token: token,
-        token_type: 'Bearer',
-        expires_in: 600,
-        audience: 'kilo-api',
-        scope: KILO_API_HOME_WIDGET_SCOPE,
-      },
-    ],
-    refresh_token: childRefresh,
-    refresh_token_expires_in: 14 * 86_400,
-  };
-}
-
-function configuredPayload(): string {
-  const payload = mocks.configure.mock.calls.at(-1)?.[0];
-  if (payload === undefined) {
-    throw new Error('No native widget configuration was written');
-  }
-  return payload;
-}
-
-beforeEach(() => {
-  vi.stubGlobal('__DEV__', true);
-  _resetHomeWidgetRefreshForTests();
-  bumpAuthEpoch();
-  publishMobileGrant(
-    {
-      key,
-      refreshToken: parentRefresh,
-      subject: { userId: scope.userId, grantId: '00000000-0000-8000-8000-000000000000' },
-      tokens: new Map(),
-    },
-    currentAuthEpoch()
-  );
-  mocks.configure.mockReset().mockResolvedValue(true);
-  mocks.prepare.mockReset().mockResolvedValue('exchange');
-  mocks.clear.mockReset().mockResolvedValue(undefined);
-  mocks.getData.mockReset().mockResolvedValue(null);
-  mocks.fetch.mockReset().mockImplementation(async () => {
-    await Promise.resolve();
-    return Response.json(issuedChild());
+  it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
+    mocks.issue.mockResolvedValue({
+      token: 't',
+      refreshToken: 'r',
+      grantId: 'g',
+      userId: CONTEXT.userId,
+      accessExpiresAt: 1,
+      refreshExpiresAt: 2,
+      refreshLimited: false,
+    });
+    mocks.orgConfirmationEpoch = 3;
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.clearUtsRefusal).toHaveBeenCalledExactlyOnceWith(
+      'native:development:widget-reference',
+      expect.any(String)
+    );
+    mocks.orgConfirmationEpoch = 4;
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.clearUtsRefusal).toHaveBeenCalledTimes(2);
   });
 });
 
-describe('managed home widget provisioning', () => {
-  it('provisions a fresh install before an active sessions snapshot exists', async () => {
-    await syncHomeWidgetRefresh(scope, () => true);
+describe('UTS Home widget refresh', () => {
+  const child = {
+    token: 'synthetic-widget-access',
+    refreshToken: 'synthetic-widget-refresh',
+    grantId: 'widget-grant',
+    userId: CONTEXT.userId,
+    accessExpiresAt: 1000,
+    refreshExpiresAt: 2000,
+    refreshLimited: false,
+  };
 
-    expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith(
-      `${issuer}/token`,
-      expect.objectContaining({
-        body: expect.stringContaining(`subject_token=${parentRefresh}`),
-        headers: expect.objectContaining({ DPoP: 'fixture-proof' }),
-      })
-    );
-    const payload = configuredPayload();
-    const config: unknown = JSON.parse(payload);
-    expect(config).toMatchObject({
+  beforeEach(() => {
+    mocks.issue.mockResolvedValue(child);
+  });
+
+  it('installs only the child at the canonical Web receiver and reuses protected native renewal state', async () => {
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(configuredPayload(0)).toMatchObject({
       endpoint: 'http://localhost:3000/api/mobile/widgets',
-      scopeKey: buildOpaqueScopeKey(scope),
-      uts: { key, refreshToken: childRefresh, grantId: childGrantId },
-      data: { snapshot: { status: 'waiting' } },
+      uts: { key: 'native:development:widget-reference', ...child },
     });
-    expect(config).not.toHaveProperty('token');
-    expect(payload).not.toContain(parentRefresh);
+    expect(configuredPayload(0)).not.toHaveProperty('token');
+    mocks.native.prepareUtsWidgetGrant.mockResolvedValue('reuse');
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(configuredPayload(1)).toHaveProperty('uts', {
+      key: 'native:development:widget-reference',
+    });
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
   });
 
-  it('exchanges a fresh child when an upgraded installation has no usable credential', async () => {
-    mocks.prepare.mockResolvedValueOnce('reuse');
-    await syncHomeWidgetRefresh(scope, () => true);
-    expect(mocks.fetch).not.toHaveBeenCalled();
-    expect(JSON.parse(configuredPayload())).toMatchObject({ uts: { key } });
-    expect(configuredPayload()).not.toContain('refreshToken');
-
-    // Native preparation reports exchange once the stored credential is expired.
-    await syncHomeWidgetRefresh(scope, () => true);
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(configuredPayload())).toMatchObject({ uts: { refreshToken: childRefresh } });
-  });
-
-  it('cannot reinstall a child if sign-out clears the widget mid-exchange', async () => {
-    const requested = Promise.withResolvers<undefined>();
-    const response = Promise.withResolvers<Response>();
-    mocks.fetch.mockImplementationOnce(async () => {
-      requested.resolve(undefined);
-      const result = await response.promise;
-      return result;
-    });
-    const syncing = syncHomeWidgetRefresh(scope, () => true);
-    await Promise.race([requested.promise, syncing]);
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
-    bumpAuthEpoch();
-    await clearHomeWidgetRefresh();
-    response.resolve(Response.json(issuedChild()));
-    await syncing;
-
-    expect(mocks.clear).toHaveBeenCalledTimes(1);
+  it('does not configure after a scope refusal', async () => {
+    mocks.issue.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
+    await syncHomeWidgetRefresh(CONTEXT);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
     expect(mocks.configure).not.toHaveBeenCalled();
-    expect(mocks.fetch).toHaveBeenLastCalledWith(
-      `${issuer}/revoke`,
-      expect.objectContaining({ body: expect.stringContaining(`token=${childRefresh}`) })
-    );
+    expect(mocks.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps retrying without latching while the issuer offers no widget grant', async () => {
+    mocks.issue.mockRejectedValue(new MobileUtsError('invalid_request'));
+    await syncHomeWidgetRefresh(CONTEXT);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.issue).toHaveBeenCalledTimes(2);
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.revoke).not.toHaveBeenCalled();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it('revokes the returned child without publishing it after its generation is cleared', async () => {
+    const { promise, resolve } = Promise.withResolvers<typeof child>();
+    const exchangeStarted = Promise.withResolvers<undefined>();
+    mocks.issue.mockImplementationOnce(() => {
+      exchangeStarted.resolve(undefined);
+      return promise;
+    });
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await exchangeStarted.promise;
+    await clearHomeWidgetRefresh();
+    resolve(child);
+    await pending;
+    expect(mocks.revoke).toHaveBeenCalledExactlyOnceWith(child.refreshToken);
+    expect(mocks.configure).not.toHaveBeenCalled();
   });
 });

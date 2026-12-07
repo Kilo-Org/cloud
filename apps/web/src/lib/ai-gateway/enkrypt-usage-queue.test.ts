@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import { enkrypt_usage } from '@kilocode/db/schema';
+import { enkrypt_usage_v2, organizations } from '@kilocode/db/schema';
 import {
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
@@ -19,10 +19,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+  APP_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
+  // Outside Vercel this deployment's STS is the loopback issuer the local signer serves.
+  STS_URL: jest.requireActual<{ LOCAL_STS_ISSUER: string }>('@kilocode/sts-contracts')
+    .LOCAL_STS_ISSUER,
 }));
 
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db, isUSRegion } from '@kilocode/web-shared/lib/drizzle';
 import {
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -33,11 +36,14 @@ import {
   organizationMicrodollarsUsed,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
 import { POST as writeEnkryptUsageRoute } from '@/app/api/internal/enkrypt-usage/record/route';
-
-const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+import {
+  usageRecordSts,
+  type StsBinding,
+  type UsageRecordSts,
+} from '@/tests/helpers/sts-usage-record.helper';
 
 const INGEST_URL = 'https://ingest.synthetic.invalid/enkrypt-usage';
-const WRITER_ORIGIN = 'https://app.synthetic.invalid';
+const WRITER_ORIGIN = 'https://staging-app.kilo.ai';
 const ENKRYPT_WRITER_URL = `${WRITER_ORIGIN}${ENKRYPT_USAGE_WRITE_PATH}`;
 
 type QueueMessage = {
@@ -63,7 +69,7 @@ const { handleFetch } = jest.requireActual<{
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; USAGE_WRITER_SECRET: string | undefined }
+    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'staging'; STS: StsBinding }
   ) => Promise<void>;
 }>('../../../../../services/usage-ingest/src/consume-usage');
 
@@ -71,8 +77,31 @@ const mockedIsUSRegion = jest.mocked(isUSRegion);
 const queued: unknown[] = [];
 const requestedUrls: string[] = [];
 
+const DEPLOYMENT_ENV = ['USAGE_RECORD_AUTH', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const savedDeploymentEnv = Object.fromEntries(
+  DEPLOYMENT_ENV.map(name => [name, process.env[name]])
+);
+let sts: UsageRecordSts;
+
+beforeAll(async () => {
+  // No Vercel labels: the local deployment verifies the local issuer; production requires STS.
+  for (const name of ['VERCEL_ENV', 'VERCEL_TARGET_ENV']) delete process.env[name];
+  process.env.USAGE_RECORD_AUTH = 'sts';
+  sts = await usageRecordSts();
+});
+
+afterAll(() => {
+  for (const name of DEPLOYMENT_ENV) {
+    const value = savedDeploymentEnv[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
 async function routeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const url = String(input);
+  // The record route's verifier reads the key set the local STS fixture signs with.
+  if (url === sts.jwksUrl) return Response.json(sts.jwks);
   requestedUrls.push(url);
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
@@ -149,7 +178,8 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
         },
         {
           USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-          USAGE_WRITER_SECRET: internalApiSecret,
+          STS_ENVIRONMENT: 'staging',
+          STS: sts.binding,
         }
       );
 
@@ -157,9 +187,13 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
       expect(delivery.ack).toHaveBeenCalledTimes(1);
       expect(delivery.retry).not.toHaveBeenCalled();
       const rows = await db
-        .select({ id: enkrypt_usage.id, createdAt: enkrypt_usage.created_at })
-        .from(enkrypt_usage)
-        .where(eq(enkrypt_usage.organization_id, usageRecord.organizationId));
+        .select({ id: enkrypt_usage_v2.id, createdAt: enkrypt_usage_v2.created_at })
+        .from(enkrypt_usage_v2)
+        .innerJoin(
+          organizations,
+          eq(organizations.organization_numeric_id, enkrypt_usage_v2.organization_numeric_id)
+        )
+        .where(eq(organizations.id, usageRecord.organizationId));
       expect(rows).toHaveLength(1);
       expect(rows[0].id).toBe(message.record.id);
       expect(new Date(rows[0].createdAt).toISOString()).toBe(message.record.occurredAt);

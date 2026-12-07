@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
@@ -5,7 +6,7 @@ import {
   admin_action_audit_logs,
   kilo_pass_subscriptions,
   kilocode_users,
-  organizations,
+  organization_sso_domains,
   passkey_credentials,
   session_step_up_proofs,
   transactional_email_log,
@@ -643,10 +644,10 @@ describe('admin.users.releaseEmailAddress', () => {
       `Release email SSO ${crypto.randomUUID()}`,
       admin.id
     );
-    await db
-      .update(organizations)
-      .set({ sso_domain: 'sso-release.example.com' })
-      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'sso-release.example.com',
+    });
     const target = await insertTestUser({
       google_user_email: 'member@sso-release.example.com',
       normalized_email: 'member@sso-release.example.com',
@@ -1082,7 +1083,7 @@ describe('admin.users.deleteNote step-up binding', () => {
   });
 });
 
-test('CI bot provisioning requires step-up bound to the requested payer organization', async () => {
+test('CI bot provisioning requires step-up', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     ADMIN_STEP_UP_ENABLED: 'true',
@@ -1096,21 +1097,130 @@ test('CI bot provisioning requires step-up bound to the requested payer organiza
     });
     const caller = await createSessionCallerForUser(admin.id, { webSessionId: 'ci-bot-step-up' });
 
-    for (const organizationId of [crypto.randomUUID(), crypto.randomUUID()]) {
+    await expect(caller.admin.internalBotUsers.provisionCiBots({})).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        code: 'MFA_REQUIRED',
+        binding: expect.objectContaining({
+          actionClass: 'sensitive_write',
+          route: 'admin.internalBotUsers.provisionCiBots',
+          targetKind: 'user',
+          targetId: null,
+        }),
+      }),
+    });
+  } finally {
+    env.restore();
+  }
+});
+
+test('internal bot ensure is refused while off, before any bot row, and binds step-up to the bot key', async () => {
+  const botRows = () =>
+    db
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, 'bot-internal-bouncer-watch'));
+  const admin = await insertTestUser({ is_admin: true });
+  const caller = await createSessionCallerForUser(admin.id);
+  const before = await botRows();
+  for (const mode of [undefined, 'off', 'true']) {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      INTERNAL_BOT_ENSURE_MODE: mode,
+    });
+    try {
       await expect(
-        caller.admin.internalBotUsers.ensureCiBot({ organizationId })
+        caller.admin.internalBotUsers.ensureInternalBot({ bot: 'bouncer-watch' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    } finally {
+      env.restore();
+    }
+  }
+  expect(await botRows()).toEqual(before);
+
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ADMIN_STEP_UP_ENABLED: 'true',
+    INTERNAL_BOT_ENSURE_MODE: 'on',
+  });
+  try {
+    const [credential] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: admin.id,
+        credential_id: `internal-bot-step-up-${crypto.randomUUID()}`,
+        public_key: 'unused-public-key',
+      })
+      .returning({ id: passkey_credentials.id });
+    if (!credential) throw new Error('test credential not created');
+    const webSessionId = 'internal-bot-step-up';
+    const stepUpCaller = await createSessionCallerForUser(admin.id, { webSessionId });
+    for (const bot of ['bouncer-watch', 'benchmark'] as const) {
+      await expect(
+        stepUpCaller.admin.internalBotUsers.ensureInternalBot({ bot })
       ).rejects.toMatchObject({
         cause: expect.objectContaining({
           code: 'MFA_REQUIRED',
           binding: expect.objectContaining({
             actionClass: 'sensitive_write',
-            route: 'admin.internalBotUsers.ensureCiBot',
-            targetKind: 'organization',
-            targetId: organizationId,
+            route: 'admin.internalBotUsers.ensureInternalBot',
+            targetKind: 'none',
+            targetId: bot,
           }),
         }),
       });
     }
+    const verifiedAt = new Date();
+    await db.insert(session_step_up_proofs).values({
+      kilo_user_id: admin.id,
+      session_id_hash: hashWebSessionId(webSessionId),
+      method: 'webauthn_uv',
+      passkey_credential_id: credential.id,
+      purpose: 'operation',
+      action_binding_hash: hashStepUpBinding('sensitive_write', {
+        surface: 'trpc',
+        route: 'admin.internalBotUsers.ensureInternalBot',
+        method: 'mutation',
+        target: { kind: 'none', id: 'benchmark' },
+      }),
+      verified_at: verifiedAt.toISOString(),
+      expires_at: new Date(verifiedAt.getTime() + 5 * 60_000).toISOString(),
+    });
+    await expect(
+      stepUpCaller.admin.internalBotUsers.ensureInternalBot({ bot: 'bouncer-watch' })
+    ).rejects.toMatchObject({ cause: expect.objectContaining({ code: 'MFA_REQUIRED' }) });
+    await expect(
+      stepUpCaller.admin.internalBotUsers.ensureInternalBot({ bot: 'benchmark' })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Internal bot is not eligible in Cloud',
+    });
+    expect(await botRows()).toEqual(before);
+  } finally {
+    env.restore();
+  }
+});
+
+test('internal bot ensure requires both an admin session and enabled admin step-up', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ADMIN_STEP_UP_ENABLED: 'false',
+    INTERNAL_BOT_ENSURE_MODE: 'on',
+  });
+  try {
+    const user = await insertTestUser();
+    const caller = await createSessionCallerForUser(user.id);
+    await expect(
+      caller.admin.internalBotUsers.ensureInternalBot({ bot: 'benchmark' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const admin = await insertTestUser({ is_admin: true });
+    const adminCaller = await createSessionCallerForUser(admin.id);
+    await expect(
+      adminCaller.admin.internalBotUsers.ensureInternalBot({ bot: 'benchmark' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Admin step-up must be enabled',
+    });
   } finally {
     env.restore();
   }

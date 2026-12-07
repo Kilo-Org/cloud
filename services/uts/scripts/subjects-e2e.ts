@@ -15,13 +15,14 @@
  *   UTS_E2E_STS_PORT   loopback port of the run's stand-in STS (`scripts/fake-sts.ts`), whose
  *                      tokens the feed Worker accepts with `--var STS_URL:http://127.0.0.1:<port>`
  *
- * Start the local mint Worker with `--var UTS_AUTHORITY_SYNC_MODE:on` for this run.
+ * Start the local mint Worker for this run.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   CreatedPatSchema,
   FeedHeadPayloadSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   RevocationListWireSchema,
   UTS_ENDPOINTS,
   httpsFeedSources,
@@ -31,7 +32,7 @@ import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair 
 import pg from 'pg';
 import { z } from 'zod';
 import { startFakeSts } from './fake-sts';
-import { localDatabaseUrl } from './e2e-store';
+import { localDatabaseUrl, lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const feedUrl = z.url().parse(process.env.UTS_E2E_FEED_URL);
@@ -217,28 +218,11 @@ async function createPat(accessToken: string) {
   const response = await fetch(new URL('account/pats', base), {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'e2e', scope: 'uts:probe.read', expires_in_days: 30 }),
+    body: JSON.stringify({ name: 'e2e', scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in_days: 30 }),
   });
   const pat = CreatedPatSchema.parse(await response.json());
   secrets.push(pat.token, createHash('sha256').update(pat.token).digest('hex'));
   return pat;
-}
-
-async function probe(pat: string) {
-  const response = await fetch(new URL('probe/pat', base), {
-    headers: { Authorization: `Bearer ${pat}`, 'CF-Connecting-IP': '192.0.2.77' },
-  });
-  return response.status;
-}
-
-/** Polls the probe route until it refuses the PAT; answers the seconds it took. */
-async function probeRefusedWithin(pat: string, limitS = 60) {
-  const started = Date.now();
-  while (Date.now() - started < limitS * 1000) {
-    if ((await probe(pat)) === 401) return Math.round((Date.now() - started) / 100) / 10;
-    await sleep(250);
-  }
-  return null;
 }
 
 function importBody(appUserId: string, sourceVersion: number) {
@@ -374,32 +358,31 @@ async function main() {
   let cli = await signedIn('kilo-cli');
   const mobile = await signedIn('kilo-mobile');
   const pat = await createPat(cli.accessToken);
-  log('signed in: CLI and mobile grants, one PAT', {
-    cli: cli.sid,
-    mobile: mobile.sid,
-    pat: pat.id,
-    probe: await probe(pat.token),
-  });
-
+  const livePatId = await lookupInferencePatId(admin, pat.token);
+  log(
+    'signed in: CLI and mobile grants, one PAT',
+    { cli: cli.sid, mobile: mobile.sid, pat: livePatId },
+    livePatId === pat.id
+  );
   // Warm the feed objects: their first backfill must run before they vouch for a list.
   await feedUntil(() => true, 30);
 
   // revoke-api-credentials: PATs only.
   const apiReset = await outbox('revoke-api-credentials', ACCOUNT, 'staff_api_reset');
-  const patRefused = await probeRefusedWithin(pat.token);
+  const patRevoked = (await lookupInferencePatId(admin, pat.token)) === null;
   const patInFeed = await feedUntil(list => list.revoked_pat_ids.includes(pat.id));
   const [cliAfterPat, mobileAfterPat] = [await cli.refresh(), await mobile.refresh()];
   log(
     'revoke-api-credentials: PAT refused, grants untouched',
     {
       answers: apiReset.map(answer => [answer.status, outcomeOf(answer)]),
-      patRefusedAfterS: patRefused,
+      patRevoked,
       patInFeedAfterS: patInFeed,
       cliRefresh: cliAfterPat,
       mobileRefresh: mobileAfterPat,
     },
     outcomeOf(apiReset.at(-1)) === 'applied' &&
-      patRefused !== null &&
+      patRevoked &&
       patInFeed !== null &&
       cliAfterPat === 200 &&
       mobileAfterPat === 200
@@ -417,6 +400,7 @@ async function main() {
   const repeat = await outbox('end-device-sessions', ACCOUNT, 'apple_consent_revoked', {
     operationId: deviceOperation,
   });
+  const patKept = (await lookupInferencePatId(admin, keptPat.token)) === keptPat.id;
   log(
     'end-device-sessions: CLI and mobile ended, PAT kept, idempotent',
     {
@@ -425,12 +409,12 @@ async function main() {
       sidsInFeedAfterS: devicesInFeed,
       cliRefresh: await cli.refresh(),
       mobileRefresh: await mobile.refresh(),
-      keptPatProbe: await probe(keptPat.token),
+      patKept,
     },
     outcomeOf(devices.at(-1)) === 'applied' &&
       outcomeOf(repeat.at(-1)) === 'already_applied' &&
       devicesInFeed !== null &&
-      (await probe(keptPat.token)) === 200
+      patKept
   );
 
   // end-browser-sessions: browser sessions only.
@@ -469,18 +453,20 @@ async function main() {
     list => list.blocked_accounts.includes(ACCOUNT) && ACCOUNT in list.revoked_before
   );
   const blockedAuthorize = await grant('kilo-cli');
+  const keptPatRevoked = (await lookupInferencePatId(admin, keptPat.token)) === null;
   log(
     'access_block: grants and PAT refused, account listed blocked',
     {
       answers: block.map(outcomeOf),
       blockedInFeedAfterS: blockedInFeed,
       cliRefresh: await cli.refresh(),
-      keptPatProbe: await probe(keptPat.token),
+      keptPatRevoked,
       newSignIn: blockedAuthorize.authorizeError,
     },
     outcomeOf(block.at(-1)) === 'applied' &&
       blockedInFeed !== null &&
       (await cli.refresh()) !== 200 &&
+      keptPatRevoked &&
       blockedAuthorize.authorizeError !== null
   );
 
@@ -520,13 +506,16 @@ async function main() {
   const unpublished = await outbox('revoke-api-credentials', ACCOUNT, 'staff_api_reset', {
     retries: 10,
   });
+  const recoveryPatRevoked = (await lookupInferencePatId(admin, recoveryPat.token)) === null;
   log(
     '503 until a vouching feed object takes the entries',
     {
       answers: unpublished.map(answer => [answer.status, answer.retryAfter, outcomeOf(answer)]),
-      probe: await probe(recoveryPat.token),
+      recoveryPatRevoked,
     },
-    unpublished[0]?.status === 503 && outcomeOf(unpublished.at(-1)) === 'already_applied'
+    unpublished[0]?.status === 503 &&
+      outcomeOf(unpublished.at(-1)) === 'already_applied' &&
+      recoveryPatRevoked
   );
 
   // account_recovery: revoked_before moves, the account stays active.
@@ -631,39 +620,6 @@ async function main() {
       unblockDeleted[0]?.status === 409 &&
       reimport.status === 409 &&
       row.rowCount === 0
-  );
-
-  // The user-created event: an account with a UTS id, read and acknowledged over the outbox.
-  const created = `uts_${Array.from(randomBytes(26), byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')}`;
-  await admin.query(
-    "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'created-e2e@example.com')",
-    [created]
-  );
-  const read = await internal('/internal/app-events/read', { limit: 100 }, 'uts:app-events.read');
-  const events = z
-    .object({
-      events: z.array(
-        z
-          .object({ event_id: z.uuid(), type: z.string(), account: z.object({ id: z.string() }) })
-          .loose()
-      ),
-    })
-    .parse(read.body).events;
-  const event = events.find(item => item.account.id === created);
-  const ack = await internal(
-    '/internal/app-events/ack',
-    { event_ids: [event?.event_id ?? randomUUID()] },
-    'uts:app-events.read'
-  );
-  const reread = await internal('/internal/app-events/read', { limit: 100 }, 'uts:app-events.read');
-  log(
-    'user.created: read, acknowledged, gone',
-    {
-      event,
-      ack: ack.body,
-      leftAfterAck: JSON.stringify(reread.body).includes(created),
-    },
-    event?.type === 'user.created' && !JSON.stringify(reread.body).includes(created)
   );
 
   // Audit rows of the run.

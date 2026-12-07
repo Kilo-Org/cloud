@@ -31,16 +31,40 @@ const TokenHashSchema = z
   .instanceof(Uint8Array)
   .refine(value => value.byteLength === 32, 'expected a 32-byte SHA-256 hash');
 
-export function lookupPat(store: IdentityStore, tokenHash: Uint8Array) {
+export type PatLookupTarget = { audience: string; scope: string };
+
+export function lookupPat(store: IdentityStore, tokenHash: Uint8Array, target?: PatLookupTarget) {
+  const hash = TokenHashSchema.parse(tokenHash);
+  // The HTTPS wire record rounds expiry down to whole seconds.
   return store.maybeOne(
-    { text: 'SELECT * FROM uts.lookup_pat($1)', values: [TokenHashSchema.parse(tokenHash)] },
+    target === undefined
+      ? { text: 'SELECT * FROM uts.lookup_pat($1)', values: [hash] }
+      : {
+          text: `SELECT * FROM uts.lookup_pat($1)
+                 WHERE audience = $2 AND scope = $3
+                   AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
+          values: [hash, target.audience, target.scope],
+        },
     PatLookupRowSchema
   );
 }
 
-export function lookupBotKey(store: IdentityStore, tokenHash: Uint8Array) {
+export function lookupBotKey(
+  store: IdentityStore,
+  tokenHash: Uint8Array,
+  target?: PatLookupTarget
+) {
+  const hash = TokenHashSchema.parse(tokenHash);
+  // The HTTPS record must name the one inference target, exactly as the PAT lookup does.
   return store.maybeOne(
-    { text: 'SELECT * FROM uts.lookup_bot_key($1)', values: [TokenHashSchema.parse(tokenHash)] },
+    target === undefined
+      ? { text: 'SELECT * FROM uts.lookup_bot_key($1)', values: [hash] }
+      : {
+          text: `SELECT * FROM uts.lookup_bot_key($1)
+                 WHERE audience = $2 AND scope = $3
+                   AND valid_until >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
+          values: [hash, target.audience, target.scope],
+        },
     BotKeyLookupRowSchema
   );
 }

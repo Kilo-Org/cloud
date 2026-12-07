@@ -20,6 +20,7 @@
  * via the store's `refuse` transition (never a permanent account detach).
  */
 import { withTimeout } from '@kilocode/worker-utils';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
@@ -39,10 +40,7 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
-import {
-  resolveWebInternalCredential,
-  webInternalAuthMode,
-} from '@kilocode/worker-utils/web-internal-credential';
+import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -51,7 +49,7 @@ import * as z from 'zod';
 import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
-import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import { readOptionalAutoRoutingBenchmarkSecret, requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
@@ -233,12 +231,17 @@ export type CaseInferencePayerResolver = (input: {
 }) => Promise<CaseInferencePayer | CaseInferencePayerRefusal | null>;
 
 export type CaseInferenceDeps = {
-  /** The HMAC secret the case capability is derived from (shared with its issuer). */
-  capabilitySecret: string | undefined;
+  /**
+   * The HMAC secrets a case capability may be signed with. Only the dedicated
+   * `BENCHMARK_CASE_CAPABILITY_SECRET` is configured; the shared `INTERNAL_API_SECRET` is the
+   * legacy gateway arm's assignment signing key, never a capability verifier. Empty means case
+   * inference is not configured, so the route fails closed.
+   */
+  capabilitySecrets: readonly string[];
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
   /** Present only on the STS sender lane. A null result must not fall back to legacy. */
-  gatewayToken?: () => Promise<string | null>;
+  gatewayToken?: (signal?: AbortSignal) => Promise<string | null>;
   resolvePayer?: CaseInferencePayerResolver;
   /**
    * Retire an attempt that provably made no provider call so another candidate may be
@@ -493,7 +496,11 @@ export async function forwardCaseInference(
   input.signal.throwIfAborted();
   if (budget <= 0) throw new Error('benchmark dispatch deadline expired');
   const serviceToken = deps.gatewayToken
-    ? await withTimeout(deps.gatewayToken(), budget, 'benchmark gateway token deadline expired')
+    ? await withTimeout(
+        deps.gatewayToken(input.signal),
+        budget,
+        'benchmark gateway token deadline expired'
+      )
     : undefined;
   if (serviceToken === null) throw new Error('benchmark gateway service token is unavailable');
   const body = JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown });
@@ -537,14 +544,14 @@ export async function handleCaseInference(
   // None of the route's own pre-admission refusals is model output, so each carries a stop:
   // an unmarked reply is graded as a zero, which would blame a model for a case that never
   // ran. Only an `admitted` reply is a measurement.
-  if (!deps.capabilitySecret)
+  if (deps.capabilitySecrets.length === 0)
     return stopResponse(
       'infra_unavailable',
       failure('not_configured', 'Case inference is not configured.'),
       503
     );
   const invocation = await verifyCaseInferenceCapability(
-    deps.capabilitySecret,
+    deps.capabilitySecrets,
     input.request.headers,
     deps.now?.() ?? Date.now()
   );
@@ -891,7 +898,8 @@ export type CaseInferenceBindings = {
   KILO_WEB_API_BASE_URL: string;
   BENCHMARK_CASE_GATEWAY_AUTH?: string;
   STS?: NonNullable<Env['STS']>;
-};
+  STS_ENVIRONMENT?: string;
+} & WebInternalAuthEnv;
 
 function selectedModelRequest(
   results: D1Result<unknown>[] | undefined
@@ -981,9 +989,35 @@ export async function createCaseInferenceDeps(
   fetchImpl?: typeof fetch,
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
-  const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
-  const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
+  // Neither secret is required to build the route: a genuinely unconfigured capability must
+  // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
+  // secret is the one capability verifier; the shared secret survives only as the non-production
+  // legacy gateway arm's assignment signing key, which reads nothing in production's `sts` mode.
+  // Production pins the gateway arm to STS: the wrangler var governs local development only.
+  const gatewayMode =
+    env.STS_ENVIRONMENT === 'production' ? 'sts' : senderAuth(env.BENCHMARK_CASE_GATEWAY_AUTH);
+  const internalApiSecret =
+    gatewayMode === 'legacy'
+      ? await readOptionalAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)
+      : undefined;
+  const splitCapabilitySecret = await readOptionalAutoRoutingBenchmarkSecret(
+    env,
+    'BENCHMARK_CASE_CAPABILITY_SECRET',
+    ctx
+  );
+  // The legacy gateway arm signs its assignment with the shared secret. A blank or missing one
+  // cannot sign, so payer selection stays off and the route answers its marked 503 before any
+  // store selection; it must never reach `assignmentHeaders` with an unusable key. A Worker with
+  // no capability key at all still reaches the route, which answers its marked `not_configured`.
+  const legacySecret =
+    internalApiSecret !== undefined && internalApiSecret.trim().length > 0
+      ? internalApiSecret
+      : undefined;
+  // A blank value is an unconfigured key, never a signing key; the original bytes stay intact.
+  const capabilitySecrets: readonly string[] =
+    splitCapabilitySecret !== undefined && splitCapabilitySecret.trim().length > 0
+      ? [splitCapabilitySecret]
+      : [];
   const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
     const key = caseKeyFromInvocation(invocation);
     const run = await readPaidCaseRun(env.BENCH_DB, key);
@@ -1158,22 +1192,22 @@ export async function createCaseInferenceDeps(
   };
 
   return {
-    capabilitySecret: secret,
+    capabilitySecrets,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
     ...(gatewayMode === 'legacy'
       ? {}
       : {
-          gatewayToken: async () => {
+          gatewayToken: async signal => {
             if (gatewayMode !== 'sts') return null;
-            const credential = await resolveWebInternalCredential(
-              { WEB_INTERNAL_AUTH: 'sts', STS: env.STS },
-              STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
-              async () => undefined
-            );
-            return credential.kind === 'sts' ? credential.token : null;
+            const read = await readStsToken(env.STS, STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, ctx, {
+              signal,
+            });
+            return read.kind === 'token' ? read.token : null;
           },
         }),
-    resolvePayer: selectPayer,
+    ...(gatewayMode === 'legacy' && legacySecret === undefined
+      ? {}
+      : { resolvePayer: selectPayer }),
     refusePayer,
     reconcilePayer,
     fetchImpl,
@@ -1519,7 +1553,7 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
     // The real request context owns the drain: after the runner disconnects, Hono's
     // `waitUntil` keeps the provider stream finishing so the native usage row still commits.
     // `executionCtx` is absent only in direct unit calls, where the caller supplies its own.
-    let executionCtx: ExecutionContext | undefined;
+    let executionCtx: Pick<ExecutionContext, 'waitUntil'> | undefined;
     try {
       executionCtx = c.executionCtx;
     } catch {

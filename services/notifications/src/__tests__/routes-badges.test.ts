@@ -196,7 +196,6 @@ describe('badge HTTP routes with a UTS caller', () => {
     const ctx = createExecutionContext();
     const service = new NotificationsService(ctx, {
       WORKER_ENV: workerEnv,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
       NEXTAUTH_SECRET: env.NEXTAUTH_SECRET,
       HYPERDRIVE: { connectionString: 'postgres://test' },

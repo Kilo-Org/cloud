@@ -1,20 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
-import {
-  type AccountImportRequest,
-  UTS_ENDPOINTS,
-  UTS_GUIDED_IMPORT_STATUS_PATH,
-} from '@kilocode/uts-contracts';
+import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';
+import type { WaitUntil } from '../../src/db/client';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import {
   BULK_HEARTBEAT_PATH,
   BULK_READINESS_PATH,
   bulkReadinessDeps,
 } from '../../src/subjects/bulk-readiness';
-import { subjectDeps } from '../../src/subjects/deps';
+import { accountImportDeps, subjectDeps } from '../../src/subjects/deps';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
@@ -33,65 +30,39 @@ afterAll(async () => {
 });
 
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const owner = await database.connectAsOwner();
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
-    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
-    UTS_AUTHORITY_SYNC_MODE: 'on',
-    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-    UTS_AUTHORITY_HOLD_MODE: 'on',
-    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'workos',
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
-  for (const flag of [
-    'UTS_AUTHORITY_SYNC_MODE',
-    'UTS_CREDENTIAL_REMOVAL_SYNC_MODE',
-    'UTS_AUTHORITY_HOLD_MODE',
-    'UTS_WEB_AUTHORITY_CALLERS',
-    'UTS_ACCOUNT_IMPORT_BULK_RECEIVER',
-  ] as const) {
-    expect(bulkReadinessDeps({ ...env, [flag]: 'off' }, config, context)).toBeNull();
-  }
-  expect(bulkReadinessDeps(env, { ...config, guidedMigration: undefined }, context)).toBeNull();
 
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
   const kid = 'bulk-gate-fixture';
   const publicJwk = { ...(await exportJWK(key.publicKey)), kid, alg: 'EdDSA', use: 'sig' };
-  const callers = (allowAuthority: boolean) =>
-    deployedStsCallers(
-      config,
-      context,
-      () => async () => ({ body: { keys: [publicJwk] }, age: null, oldestAge: null }),
-      allowAuthority
-    ).serviceTokens;
-  const admit = callers(true);
-  const refuse = callers(false);
+  const admit = deployedStsCallers(config, context, () => async () => ({
+    body: { keys: [publicJwk] },
+    age: null,
+    oldestAge: null,
+  })).serviceTokens;
   const subjects = subjectDeps(env, context, config);
   async function post(
     path: string,
     body: object,
     scope: string,
-    {
-      workload = 'web',
-      serviceTokens = admit,
-      configured = bulk,
-      guided = true,
-      bulkRequested = true,
-      authoritySyncEnabled = true,
-    } = {}
+    { workload = 'web', serviceTokens = admit, configured = bulk, bulkRequested = true } = {}
   ) {
     const jwt = await new SignJWT({ client_id: workload, req: workload, scope, env: 'production' })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
@@ -108,15 +79,12 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       body: JSON.stringify(body),
     });
     const response = await handleInternalRequest(request, path, {
-      authoritySyncEnabled,
-      credentialRemovalEnabled: true,
-      authorityHoldEnabled: true,
       bulkRequested,
-      guidedReplayEnabled: guided,
       bulk: configured,
       serviceTokens,
       canary: { environment: 'production', appUserId: null },
       subjects,
+      importSubjects: accountImportDeps(env, context, config, undefined),
     });
     if (response === null) throw new Error('The fixture route did not respond');
     return { status: response.status, body: await response.json() };
@@ -146,8 +114,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     source_version: 0,
   });
   const ordinary = fixture('ordinary@example.test');
-  const statusPath = UTS_GUIDED_IMPORT_STATUS_PATH;
-  const subject = { app_user_id: ordinary.app_user_id };
   const assertNoWrites = async () => {
     for (const table of ['accounts', 'sign_in_methods', 'audit_events'] as const) {
       const { rows } = await owner.query(`SELECT count(*)::int AS n FROM uts.${table}`);
@@ -156,20 +122,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   };
 
   expect(await post(importPath, ordinary, importScope)).toEqual(notReady);
-  expect(await post(statusPath, subject, importScope)).toEqual(notReady);
-  expect(await post(statusPath, subject, importScope, { configured: null })).toEqual(notReady);
-  expect((await post(statusPath, subject, importScope, { bulkRequested: false })).status).toBe(403);
-  expect((await post(statusPath, subject, importScope, { guided: false })).status).toBe(503);
-  expect(
-    (await post(statusPath, subject, importScope, { authoritySyncEnabled: false })).status
-  ).toBe(503);
-  expect((await post(statusPath, subject, 'uts:accounts.read')).status).toBe(403);
-  expect((await post(statusPath, subject, importScope, { workload: 'o11y' })).status).toBe(403);
-  expect((await post(statusPath, { ...subject, extra: true }, importScope)).status).toBe(400);
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { configured: null })).status).toBe(400);
-  expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { serviceTokens: refuse })).status).toBe(
-    403
-  );
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { workload: 'o11y' })).status).toBe(403);
   expect((await post(BULK_HEARTBEAT_PATH, {}, importScope)).status).toBe(403);
   expect((await post(BULK_HEARTBEAT_PATH, { ready: true }, syncScope)).status).toBe(400);
@@ -184,10 +137,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual({
     status: 200,
     body: { outcome: 'ready' },
-  });
-  expect(await post(statusPath, subject, importScope)).toEqual({
-    status: 200,
-    body: { imported: false },
   });
   const unsupported = fixture('unsupported@example.test', 'apple');
   expect(await post(importPath, unsupported, importScope)).toEqual({
@@ -255,10 +204,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(await post(importPath, ordinary, importScope)).toMatchObject({
     status: 200,
     body: { account_id: ordinary.app_user_id, outcome: 'imported' },
-  });
-  expect(await post(statusPath, subject, importScope)).toEqual({
-    status: 200,
-    body: { imported: true },
   });
   expect(await post(importPath, ordinary, importScope)).toMatchObject({
     status: 200,
@@ -372,23 +317,24 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       )
     ).rows[0]?.fresh_until
   ).toEqual(committedBefore);
-  // With the dormant selector off no receiver route exists, so the fence is unreachable.
-  await expect(
-    post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { configured: null, bulkRequested: false })
-  ).rejects.toThrow('The fixture route did not respond');
+  // The readiness routes always answer now; without a configured receiver they are not ready.
+  expect(
+    await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, {
+      configured: null,
+      bulkRequested: false,
+    })
+  ).toEqual(notReady);
 });
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
-    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
   };
   const vars = {
     SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
@@ -413,10 +359,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
-    UTS_AUTHORITY_SYNC_MODE: 'on',
-    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-    UTS_AUTHORITY_HOLD_MODE: 'on',
-    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     ...qualified,
@@ -436,7 +379,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     id = randomUUID()
   ) {
     const bulk = bulkReadinessDeps(env, config, context, reader);
-    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    if (!bulk?.subjects) throw new Error('bulk receiver was not admitted');
     expect(await bulk.renew(heartbeat())).toBe('accepted');
     const email = `bulk-continuity-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
@@ -481,16 +424,14 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
 });
 
 it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
-    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
   };
   const vars = {
     SIGNIN_GITLAB_CLIENT_ID: 'fixture-gitlab-uts',
@@ -508,10 +449,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
   const env = (qualified: boolean) =>
     ({
       IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
-      UTS_AUTHORITY_SYNC_MODE: 'on',
-      UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-      UTS_AUTHORITY_HOLD_MODE: 'on',
-      UTS_WEB_AUTHORITY_CALLERS: 'on',
+      IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
       UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
       ...(qualified
         ? {
@@ -531,7 +469,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
     }));
   async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
     const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
-    if (bulk === null) throw new Error('bulk receiver was not admitted');
+    if (!bulk?.subjects) throw new Error('bulk receiver was not admitted');
     expect(await bulk.renew(heartbeat())).toBe('accepted');
     const id = randomUUID();
     const email = `bulk-gitlab-${id}@example.test`;
@@ -576,16 +514,14 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
 });
 
 it('answers a tagged provider outside the bulk allowlist without probing secrets or writing', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
-    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
   };
   const version = `sha256:${createHash('sha256').update('reviewed-anthropic').digest('hex')}`;
   const pair = {
@@ -606,15 +542,12 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     SIGNIN_ANTHROPIC_CLIENT_ID: 'fixture-anthropic-uts',
     SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE: 'https://auth.claude.com/v1/oauth/token',
     SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'fixture-anthropic-uts',
     SIGNIN_ANTHROPIC_ASSERTION_SUBJECT: 'fixture-anthropic-uts',
     SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'fixture-anthropic-key',
-    UTS_AUTHORITY_SYNC_MODE: 'on',
-    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-    UTS_AUTHORITY_HOLD_MODE: 'on',
-    UTS_WEB_AUTHORITY_CALLERS: 'on',
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ anthropic: pair }),
@@ -626,12 +559,13 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     return { status: 'unavailable' };
   });
   const bulk = bulkReadinessDeps(env, config, context, continuity);
-  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  const importer = bulk?.subjects;
+  if (!bulk || !importer) throw new Error('bulk receiver was not admitted');
   const owner = await database.connectAsOwner();
   const importTagged = async () => {
     const id = randomUUID();
     const email = `bulk-excluded-${id}@example.test`;
-    const result = await bulk.subjects.subjects(store =>
+    const result = await importer.subjects(store =>
       store.importAccount({
         environment: 'production',
         workload: 'web',

@@ -148,12 +148,19 @@ export async function getSandboxSelectionCapabilities(
   const capability = options?.capability;
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
+  const offered = SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+    allocation =>
+      getSandboxAllocationProvider(allocation) !== 'aws-ec2' ||
+      enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
+  );
+  // Every AWS size shares one connection, so read it once for the whole offer.
+  const awsReady = offered.some(
+    allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
+  )
+    ? await awsConnectionReady(env, owner, options?.ctx)
+    : true;
   const candidates = await Promise.all(
-    SELECTABLE_SANDBOX_ALLOCATIONS.filter(
-      allocation =>
-        getSandboxAllocationProvider(allocation) !== 'aws-ec2' ||
-        enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
-    ).map(async allocation => {
+    offered.map(async allocation => {
       let unavailableReason = sandboxAllocationUnavailableReason(
         env,
         owner,
@@ -163,20 +170,10 @@ export async function getSandboxSelectionCapabilities(
       );
       if (
         getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
-        unavailableReason === undefined
+        unavailableReason === undefined &&
+        !awsReady
       ) {
-        try {
-          const connection = await fetchAwsByocConnection(
-            env,
-            owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
-            undefined,
-            options?.ctx
-          );
-          if (connection.setupStatus !== 'ready')
-            unavailableReason = 'AWS compute setup is not ready';
-        } catch {
-          unavailableReason = 'AWS compute setup is not ready';
-        }
+        unavailableReason = 'AWS compute setup is not ready';
       }
       const instance = getSandboxAllocationInstance(allocation);
       // Billing enrollment is service-scoped; use the same identity as usage recording.
@@ -200,6 +197,24 @@ export async function getSandboxSelectionCapabilities(
     defaultDestination: getDefaultSandboxDestination(env, owner),
     options: enabled ? candidates : [],
   };
+}
+
+async function awsConnectionReady(
+  env: Env,
+  owner: SelectionOwner,
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
+  try {
+    const connection = await fetchAwsByocConnection(
+      env,
+      owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
+      undefined,
+      ctx
+    );
+    return connection.setupStatus === 'ready';
+  } catch {
+    return false;
+  }
 }
 
 async function billingModeForOwner(

@@ -286,11 +286,12 @@ function validateModeAgainstInlineRuntimeAgentsGrouped(
 
 /**
  * Input schema for initiateFromKilocodeSessionV2 with prepared sessions.
- * Client provides only cloudAgentSessionId - all other params come from DO metadata.
+ * All execution parameters come from DO metadata.
  */
 export const InitiateFromPreparedSessionInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID from prepareSession'),
+    discordRunStream: z.literal(true).optional(),
   })
   .strict();
 
@@ -1589,6 +1590,7 @@ export type ExecutionResponse = z.infer<typeof ExecutionResponse>;
  */
 export const LegacyExecutionResponse = ExecutionResponse.extend({
   executionId: z.string().describe('Deprecated compatibility alias for messageId'),
+  discordRunStreamReference: z.uuid().optional(),
 });
 export type LegacyExecutionResponse = z.infer<typeof LegacyExecutionResponse>;
 

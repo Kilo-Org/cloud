@@ -157,6 +157,9 @@ const config: ExpoConfig = {
   // `ios.requireFullScreen` below is a resizing preference, not a scope.
   orientation: 'default',
   icon: './assets/images/logo.png',
+  // Both schemes are always registered: `kiloapp` carries the app links, and
+  // `com.kilocode.kiloapp` is the UTS OAuth callback the sign-in flow returns
+  // to. Kilo links stay first so a bare `kiloapp:` link keeps resolving.
   scheme: ['kiloapp', 'com.kilocode.kiloapp'],
   userInterfaceStyle: 'automatic',
   // iOS and Android only (apps/mobile/AGENTS.md): there is no web target, and

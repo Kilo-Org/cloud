@@ -166,7 +166,7 @@ describe('GET /api/openrouter/models', () => {
       'org-1',
       { type: 'member', kiloUserId: 'user-id' },
       'member',
-      { fromDb: {}, countryCode: 'CU' }
+      { fromDb: {}, countryCode: 'CU', organizationBot: false }
     );
   });
 
@@ -426,68 +426,6 @@ describe('GET /api/openrouter/models', () => {
         },
       ],
     });
-  });
-
-  test.each(['member', 'shared_services'] as const)(
-    'returns the %s catalogue and only routers that can serve that audience',
-    async audience => {
-      const allowed = makeModel('public/model');
-      mockedGetUserFromAuth.mockResolvedValue({
-        user: { id: 'user-id' },
-        organizationId: 'org-1',
-        authFailedResponse: null,
-      } as never);
-      mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [allowed] });
-      const router = {
-        baseRouter: 'efficient',
-        mode: 'cost_per_accuracy',
-        entries: [{ kind: 'gateway', model: allowed.id }],
-        defaultEntryKey: `gateway:${allowed.id}`,
-      } as const;
-      mockedListUsableCustomRouters.mockResolvedValue([
-        {
-          ...router,
-          id: 'team-router',
-          ownerType: 'org',
-          ownerId: 'org-1',
-          slug: 'team',
-          name: 'Team',
-        },
-        {
-          ...router,
-          id: 'personal-router',
-          ownerType: 'user',
-          ownerId: 'user-id',
-          slug: 'mine',
-          name: 'Mine',
-        },
-      ]);
-      const response = await handleModelsRequest(
-        new Request(`http://localhost:3000/api/v1/models?audience=${audience}`)
-      );
-      expect(response.status).toBe(200);
-      expect(mockedGetAvailableModelsForOrganization).toHaveBeenCalledWith(
-        'org-1',
-        { type: 'member', kiloUserId: 'user-id' },
-        audience,
-        expect.anything()
-      );
-      await expect(response.json()).resolves.toMatchObject({
-        data: [
-          { id: allowed.id },
-          { id: 'kilo-auto/custom/org/team' },
-          ...(audience === 'member' ? [{ id: 'kilo-auto/custom/mine' }] : []),
-        ],
-      });
-    }
-  );
-
-  test('does not substitute a personal or public list for the shared-services audience', async () => {
-    const response = await handleModelsRequest(
-      new Request('http://localhost:3000/api/v1/models?audience=shared_services')
-    );
-    expect(response.status).toBe(400);
-    expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
   });
 
   test('serves the catalog without custom routers when loading them fails', async () => {

@@ -1,3 +1,5 @@
+# The admin routes became STS-only (#13678), so the Worker reads no gateway client secret. The
+# binding stays a retired production binding until Layer-3 cleanup.
 workload: o11y
 environments:
   - staging
@@ -5,7 +7,6 @@ environments:
 identity:
   kind: worker-binding
 secrets:
-  - O11Y_KILO_GATEWAY_CLIENT_SECRET
   - O11Y_SLACK_WEBHOOK_PAGE
   - O11Y_SLACK_WEBHOOK_TICKET
   - O11Y_CF_CONTAINERS_API_TOKEN

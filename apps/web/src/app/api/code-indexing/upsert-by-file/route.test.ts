@@ -5,7 +5,7 @@ import { captureException } from '@sentry/nextjs';
 import { PUT } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
-  ensureOrganizationAccessAndFetchOrg,
+  resolveOrganizationAccessAndFetchOrg,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
@@ -22,7 +22,7 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/routers/organizations/utils'
   ),
-  ensureOrganizationAccessAndFetchOrg: jest.fn(),
+  resolveOrganizationAccessAndFetchOrg: jest.fn(),
 }));
 
 jest.mock('@/lib/code-indexing/availability.server', () => ({
@@ -41,7 +41,9 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockedEnsureOrganizationAccessAndFetchOrg = jest.mocked(ensureOrganizationAccessAndFetchOrg);
+const mockedResolveOrganizationAccessAndFetchOrg = jest.mocked(
+  resolveOrganizationAccessAndFetchOrg
+);
 const mockedGetIndexStorage = jest.mocked(getIndexStorage);
 
 const ORGANIZATION_ID = '6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6b';
@@ -77,7 +79,23 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     const response = await PUT(upload());
 
     expect(response.status).toBe(401);
-    expect(mockedEnsureOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+    expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+    expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
+  test('refuses a UTS upload that changes the bound organization in the multipart body', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'fixture-account' },
+      userBearerFamily: 'uts',
+      organizationId: 'd142fe1b-24b6-4b70-b503-002fd0867a3c',
+    } as never);
+
+    const response = await PUT(upload());
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
   });
 
@@ -88,7 +106,7 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       user: admin,
       credential: 'session',
     } as never);
-    mockedEnsureOrganizationAccessAndFetchOrg.mockRejectedValue(
+    mockedResolveOrganizationAccessAndFetchOrg.mockRejectedValue(
       new TRPCError({
         code: 'FORBIDDEN',
         message: 'Admin access required',
@@ -104,7 +122,7 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'MFA_REQUIRED' });
     expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
-    expect(mockedEnsureOrganizationAccessAndFetchOrg).toHaveBeenCalledWith(
+    expect(mockedResolveOrganizationAccessAndFetchOrg).toHaveBeenCalledWith(
       expect.objectContaining({
         user: admin,
         restAuth: expect.objectContaining({ user: admin }),
@@ -113,7 +131,7 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
         headersList: expect.any(Headers),
       }),
       ORGANIZATION_ID,
-      undefined
+      expect.objectContaining({ auditReason: 'organization_fetch' })
     );
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
   });
@@ -141,9 +159,13 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       user: { id: 'member-1', is_admin: false },
       credential: 'human_bearer',
     } as never);
-    mockedEnsureOrganizationAccessAndFetchOrg.mockResolvedValue({
-      id: ORGANIZATION_ID,
-      settings: { code_indexing_enabled: false },
+    mockedResolveOrganizationAccessAndFetchOrg.mockResolvedValue({
+      access: { kind: 'member', role: 'owner' },
+      user: { id: 'member-1', is_admin: false },
+      organization: {
+        id: ORGANIZATION_ID,
+        settings: { code_indexing_enabled: false },
+      },
     } as never);
 
     const response = await PUT(upload());
@@ -162,7 +184,7 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       user: { id: 'member-1', is_admin: false },
       credential: 'human_bearer',
     } as never);
-    mockedEnsureOrganizationAccessAndFetchOrg.mockRejectedValue(new Error('database unavailable'));
+    mockedResolveOrganizationAccessAndFetchOrg.mockRejectedValue(new Error('database unavailable'));
 
     const response = await PUT(upload());
 
@@ -189,9 +211,13 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       user: { id: 'member-1', is_admin: false },
       credential: 'human_bearer',
     } as never);
-    mockedEnsureOrganizationAccessAndFetchOrg.mockResolvedValue({
-      id: ORGANIZATION_ID,
-      settings: { code_indexing_enabled: true },
+    mockedResolveOrganizationAccessAndFetchOrg.mockResolvedValue({
+      access: { kind: 'member', role: 'owner' },
+      user: { id: 'member-1', is_admin: false },
+      organization: {
+        id: ORGANIZATION_ID,
+        settings: { code_indexing_enabled: true },
+      },
     } as never);
     mockedGetIndexStorage.mockReturnValue(storage);
     jest.mocked(createFlexibleAIAttributionTracker).mockResolvedValue({

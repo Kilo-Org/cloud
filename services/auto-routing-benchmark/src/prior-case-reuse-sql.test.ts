@@ -802,7 +802,9 @@ describe('reuse statements on production migrations', () => {
       'SEARCH source USING INDEX sqlite_autoindex_pending_decider_outputs_1 (run_id=? AND model=? AND variant=?)'
     );
     for (const statementPlan of [casesPlan, pendingPlan]) {
-      expect(statementPlan).toMatch(/^SCAN run\b/m);
+      // The new router/started index may turn the prior-run scan into an indexed search;
+      // either way the prior runs drive and each source row is an exact-pair seek.
+      expect(statementPlan).toMatch(/^(?:SCAN|SEARCH) run\b/m);
       expect(statementPlan).not.toMatch(/^SCAN source\b/m);
     }
   });

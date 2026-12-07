@@ -164,7 +164,7 @@ it('preserves the one-use entry until the target is ready', async () => {
     },
   });
   try {
-    const selected = { ...env, PREVIEW_SESSION_ISSUER: 'uts', ENVIRONMENT: 'production' };
+    const selected = { ...env, ENVIRONMENT: 'production' };
     const url = `https://${HOST}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`;
     const unavailable = await handlePreviewRequest(new Request(url), selected, deps);
     expect(unavailable.status).toBe(503);
@@ -182,7 +182,7 @@ it('preserves the one-use entry until the target is ready', async () => {
 
 it('refuses selected preview entry and cookies over non-loopback HTTP', async () => {
   const { deps, resolvePreviewTarget } = fixture();
-  const selected = { ...env, PREVIEW_SESSION_ISSUER: 'uts', ENVIRONMENT: 'development' };
+  const selected = { ...env, ENVIRONMENT: 'development' };
   const entry = new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`);
   expect((await handlePreviewRequest(entry, selected, deps)).status).toBe(401);
   expect(
@@ -634,26 +634,26 @@ describe('preview proxy denials that never reach the resolver or stub', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('retries a retryable resolver error and proxies once it succeeds', async () => {
+  it('answers 503 after one retryable resolver error without an application retry', async () => {
     const { deps, resolvePreviewTarget, getSessionStub, fetchUpstream } = fixture();
     resolvePreviewTarget.mockRejectedValueOnce(
       Object.assign(new Error('DO reset'), { retryable: true })
     );
     const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
-    expect(response.status).toBe(200);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
-    expect(getSessionStub).toHaveBeenCalledTimes(2);
-    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+    expect(getSessionStub).toHaveBeenCalledTimes(1);
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('answers 503 once retryable resolver errors exhaust the retries', async () => {
+  it('answers 503 once a retryable resolver error is reported', async () => {
     const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
     resolvePreviewTarget.mockRejectedValue(
       Object.assign(new Error('DO reset'), { retryable: true })
     );
     const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
     expect(response.status).toBe(503);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 

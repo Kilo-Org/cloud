@@ -29,7 +29,7 @@ import {
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   browserSessionSetup,
@@ -281,14 +281,10 @@ export async function revokePendingWorkGrants(
   if (!setup) throw unavailable();
   const request = { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE } as const;
   try {
-    let token: string;
-    if (setup.environment === 'development') {
-      const localSts = process.env.STS_URL;
-      if (!localSts) throw unavailable();
-      token = await stsServiceTokenFrom(localSts, request);
-    } else {
-      token = await stsServiceToken(setup.environment, request);
-    }
+    const token =
+      setup.environment === 'development'
+        ? await stsCallerToken('development', request)
+        : await stsServiceToken(setup.environment, request);
     for (const { grant_id, target } of pending) {
       const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
         method: 'POST',

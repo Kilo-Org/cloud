@@ -116,7 +116,7 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
 beforeEach(() => {
   jest.clearAllMocks();
   mockedEnsureAttempt.mockResolvedValue({ id: 'attempt-1' } as never);
-  mockedReset.mockResolvedValue(1);
+  mockedReset.mockResolvedValue({ outcome: 'reset', count: 1 });
   mockedCreateAttempt.mockResolvedValue({ id: 'attempt-2' } as never);
   mockedGetReview.mockResolvedValue(makeReview({ status: 'queued' }));
   mockedUpdateCheckRunId.mockResolvedValue(undefined);
@@ -228,7 +228,7 @@ describe('retryFailedCodeReview', () => {
   });
 
   it('answers already_in_flight without recording or dispatching when the reset matches no row', async () => {
-    mockedReset.mockResolvedValue(0);
+    mockedReset.mockResolvedValue({ outcome: 'reset', count: 0 });
     // A concurrent retrigger (not a newer push) holds the review.
     mockedGetReview.mockResolvedValue(makeReview({ status: 'pending', terminal_reason: null }));
 
@@ -242,6 +242,21 @@ describe('retryFailedCodeReview', () => {
     expect(mockedGetReview).toHaveBeenCalledWith('review-1');
     expect(mockedCreateAttempt).not.toHaveBeenCalled();
     expect(mockedDispatch).not.toHaveBeenCalled();
+  });
+
+  it('answers active_review when another review holds the pull request active slot', async () => {
+    mockedReset.mockResolvedValue({ outcome: 'active_publisher_conflict' });
+
+    const result = await retryFailedCodeReview({
+      review: makeReview(),
+      owner: OWNER,
+      retryReason: 'manual_retrigger',
+    });
+
+    expect(result).toEqual({ outcome: 'active_review' });
+    expect(mockedCreateAttempt).not.toHaveBeenCalled();
+    expect(mockedDispatch).not.toHaveBeenCalled();
+    expect(mockedUpdateCheckRunId).not.toHaveBeenCalled();
   });
 
   it('refuses a review a newer push replaced without resetting it', async () => {
@@ -272,7 +287,7 @@ describe('retryFailedCodeReview', () => {
   );
 
   it('answers refused/superseded when a newer push superseded the review before the reset', async () => {
-    mockedReset.mockResolvedValue(0);
+    mockedReset.mockResolvedValue({ outcome: 'reset', count: 0 });
     mockedGetReview.mockResolvedValue(
       makeReview({ status: 'cancelled', terminal_reason: 'superseded' })
     );

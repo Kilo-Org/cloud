@@ -96,6 +96,13 @@ describe('deployed e2e Worker fence', () => {
     );
   });
 
+  it('does not inherit a Session Ingest binding', () => {
+    const config = render(PROBE_HOST);
+    expect(config.services ?? []).not.toContainEqual(
+      expect.objectContaining({ binding: 'SESSION_INGEST' })
+    );
+  });
+
   it('sends model traffic and validation only to the fake-LLM Access hostname', () => {
     expect(render(PROBE_HOST).vars).toMatchObject({
       E2E_FAKE_LLM_URL: `https://${FAKE_HOST}`,
@@ -259,7 +266,10 @@ describe('deployed e2e Worker fence', () => {
   });
 
   it('flags every key outside the allowlist and every production queue or secret', () => {
-    const found = violations(prepared, production);
+    const found = violations(
+      { ...prepared, secrets_store_secrets: [{ secret_name: 'INTERNAL_API_SECRET_PROD' }] },
+      production
+    );
     for (const expected of [
       'workers_dev: must be false',
       'triggers.crons: must be present and empty',

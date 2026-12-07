@@ -41,6 +41,8 @@ All templates use a light-mode design system aligned with the Customer.io market
 
 One element can need several classes (e.g. `class="kc-divider kc-muted"`). Keep the inline styles unchanged — they are the light theme; the classes let dark clients override them. Never set `background-color`/`background` to `#ffffff` or `#fff`; leave the page background unset so the client's own (light or dark) background shows through, with `kc-page` only supplying the dark override. Any new inline palette value requires a corresponding class and dark rule.
 
+The dark stylesheet and `escapeHtml` live in `@kilocode/app-shared/email-theme`, shared with the UTS Worker, whose emails (`services/uts/src/notices/email-layout.ts`) follow this layout. A change to the palette or the layout here must be made there too.
+
 ## Content Guidelines
 
 All templates in this directory are **transactional** emails sent via `app.kilocode.ai`. Keep content factual and account-status focused:
@@ -130,6 +132,8 @@ Every template must include this branding footer below the content table:
 | `dataExportDownloadCode.html` | `code`, `email`, `expires_in`, `year` | — |
 | `creditsTopUp.html` | `heading`, `intro`, `amount_label`, `amount_usd`, `service_fee_section`, `credits_row_section`, `purchase_date`, `credit_expiry_section`, `credits_url`, `receipt_section`, `year`. `amount_label` is `Amount` when there is no service fee and `Credits added` when `serviceFeeCents > 0`. `service_fee_section` and `credits_row_section` are escaped RawHtml built in `email.ts`: fee-free top-ups keep the current Amount/Credits/Date summary, and a charged fee replaces that with Credits added / Service fee (5%) / Total paid / Date. `credit_expiry_section` is escaped RawHtml from `buildCreditsTopUpExpirySection`: the persisted purchased-credit deadline, a no-expiration row for nonexpiring purchases, or empty when unknown. Do not put exemption or fee-failure reasons in this email. Org variants render org-specific copy into `intro` before template rendering; when provided, the organization name is interpolated there rather than passed as a separate template variable. | — |
 | `kiloClawSubscriptionStarted.html` | `plan_name`, `price_usd`, `billing_period`, `next_billing_date`, `manage_url`, `year` | — |
+| `maintenanceNotice.html` | `user_first_name`, `maintenance_title`, `window_starts_at_display`, `window_ends_at_display`, `affected_services_section`, `admin_message_section`, `year`. Both sections are escaped RawHtml built in `email.ts`; the window instants render in UTC. | — |
+| `maintenanceCancelled.html` | `user_first_name`, `maintenance_title`, `window_starts_at_display`, `window_ends_at_display`, `year` | — |
 | `securityFindingNew.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `action_url`, `manage_notifications_url`, `year` | — |
 | `securityFindingSlaWarning.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `sla_deadline`, `action_url`, `manage_notifications_url`, `year` | — |
 | `securityFindingSlaBreach.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `sla_deadline`, `action_url`, `manage_notifications_url`, `year` | — |

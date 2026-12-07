@@ -7,19 +7,6 @@
 let mutationTail: Promise<void> | null = null;
 const NOOP = (): void => undefined;
 
-let reconnectEpoch: number | undefined = undefined;
-
-export function pauseActivityUpserts(epoch: number): () => void {
-  reconnectEpoch = epoch;
-  return () => {
-    reconnectEpoch = undefined;
-  };
-}
-
-export function activityUpsertsPaused(epoch: number): boolean {
-  return reconnectEpoch === epoch;
-}
-
 export async function enqueueTokenMutation<T>(op: () => Promise<T>): Promise<T> {
   const previous = mutationTail;
   let release: () => void = NOOP;

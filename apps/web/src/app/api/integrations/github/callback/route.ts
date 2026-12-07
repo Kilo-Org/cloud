@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { botGrantEnrollmentEnabled, enrollBotGrant } from '@/lib/bot-grants';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -146,10 +146,9 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
   }
 
   if (
-    botGrantEnrollmentEnabled() &&
-    (state.platformIntegrationId !== integration.id ||
-      !rawState ||
-      !(await consumeGitHubBotConsent(rawState, integration.owned_by_organization_id)))
+    state.platformIntegrationId !== integration.id ||
+    !rawState ||
+    !(await consumeGitHubBotConsent(rawState, integration.owned_by_organization_id))
   ) {
     return htmlPage('Link Failed', 'Request a fresh GitHub account link.', 400);
   }
@@ -159,7 +158,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
 
   const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();
-  if (botGrantEnrollmentEnabled()) {
+  {
     const enrolled = await enrollBotGrant(request, {
       platform: 'github',
       integrationId: integration.id,
@@ -207,7 +206,6 @@ export async function GET(request: NextRequest) {
     const setupAction = searchParams.get('setup_action');
     const rawState = searchParams.get('state');
     if (
-      botGrantEnrollmentEnabled() &&
       request.nextUrl.origin === 'https://app.kilocode.ai' &&
       request.nextUrl.origin !== new URL(APP_URL).origin &&
       searchParams.has('code') &&

@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -11,13 +10,12 @@ import {
  * resolve from `/shared`; every other name resolves from `/workloads/git-token-service`.
  * services/sts/policy/git-token-service.yaml grants them all.
  *
- * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID` and the
- * active key ids and public keys name no credential.
+ * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID`, the
+ * public `BITBUCKET_CLIENT_ID` and the active key ids and public keys name no credential.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-  BITBUCKET_CLIENT_ID: 'BITBUCKET_CLIENT_ID',
   BITBUCKET_CLIENT_SECRET: 'BITBUCKET_CLIENT_SECRET',
   GITHUB_APP_PRIVATE_KEY: 'GITHUB_APP_PRIVATE_KEY',
   GITHUB_LITE_APP_PRIVATE_KEY: 'GITHUB_LITE_APP_PRIVATE_KEY',
@@ -39,9 +37,6 @@ export type GitTokenServiceSecretsEnv = Partial<
   STS?: BundleBinding;
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * The raw dev profile reads its existing bindings. Production and the isolated dev renderer
  * read only STS. The request's `ctx` keeps bundle revalidation alive.
@@ -59,13 +54,5 @@ export async function readGitTokenServiceSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }

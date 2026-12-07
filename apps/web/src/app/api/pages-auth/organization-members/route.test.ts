@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
 import type { Organization, User } from '@kilocode/db/schema';
 import {
@@ -9,18 +10,38 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  verifyServiceToken,
+  webStsDeployment,
+  type WebStsDeployment,
+} from '@/lib/internal-api-auth';
 import { POST } from './route';
 
 jest.mock('@vercel/firewall');
+jest.mock('@sentry/nextjs');
+jest.mock('@/lib/internal-api-auth', () => ({
+  webStsDeployment: jest.fn(),
+  verifyServiceToken: jest.fn(),
+  internalMetadataUrl: (origin: string) =>
+    `${origin}/.well-known/oauth-protected-resource/api/internal`,
+}));
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
+const mockCaptureMessage = jest.mocked(captureMessage);
 
-const PAGES = 'pages';
+/** The retired production deployment; no longer a client. */
+const PAGES_RETIRED = 'pages';
 const PAGES_DEV = 'pages-dev';
+/** The retired production secret, kept configured to prove it buys nothing. */
 const SECRET = 'p'.repeat(40);
+/** The configured pages-dev deployment secret. */
 const DEV_SECRET = 'd'.repeat(40);
 
-function call(body: unknown, secret: string | null = SECRET) {
+function call(
+  body: unknown,
+  secret: string | null = DEV_SECRET,
+  extraHeaders: Record<string, string> = {}
+) {
   return POST(
     new NextRequest('http://localhost:3000/api/pages-auth/organization-members', {
       method: 'POST',
@@ -28,6 +49,7 @@ function call(body: unknown, secret: string | null = SECRET) {
       headers: {
         'Content-Type': 'application/json',
         ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }),
+        ...extraHeaders,
       },
     })
   );
@@ -39,10 +61,10 @@ let colleague: User;
 
 async function searchBody(overrides: Record<string, unknown> = {}) {
   return {
-    audience: PAGES,
+    audience: PAGES_DEV,
     searcher_id: searcher.id,
     organization_id: organization.id,
-    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES }),
+    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
     query: 'jes',
     ...overrides,
   };
@@ -51,9 +73,9 @@ async function searchBody(overrides: Record<string, unknown> = {}) {
 function setMemberSearch(value: string | undefined) {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    PAGES_AUTH_SECRET: SECRET,
     PAGES_DEV_AUTH_SECRET: DEV_SECRET,
     PAGES_MEMBER_SEARCH_ENABLED: value,
+    PAGES_AUTH_ACCEPT: 'legacy-only',
   });
 }
 
@@ -72,28 +94,35 @@ describe('POST /api/pages-auth/organization-members', () => {
     jest.clearAllMocks();
     rateLimitTest.resetReportThrottle();
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
-    setMemberSearch('true');
+    setMemberSearch(undefined);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test.each([undefined, '', 'false', 'TRUE', '1'])(
-    'answers 404 to every call while the setting is %j',
+  test('answers 404 to every call while the setting is "false"', async () => {
+    setMemberSearch('false');
+
+    for (const [body, secret] of [
+      [await searchBody(), DEV_SECRET],
+      [await searchBody(), null],
+      ['not json', DEV_SECRET],
+    ] as const) {
+      const response = await call(body, secret);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  test.each([undefined, '', 'true', 'FALSE', '0'])(
+    'stays enabled when the setting is %j',
     async value => {
       setMemberSearch(value);
 
-      for (const [body, secret] of [
-        [await searchBody(), SECRET],
-        [await searchBody(), null],
-        ['not json', SECRET],
-      ] as const) {
-        const response = await call(body, secret);
-        expect(response.status).toBe(404);
-        expect(await response.json()).toEqual({ error: 'not_found' });
-      }
-      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+      const response = await call(await searchBody());
+      expect(response.status).toBe(200);
     }
   );
 
@@ -150,10 +179,11 @@ describe('POST /api/pages-auth/organization-members', () => {
   });
 
   test.each([
-    ['no secret', null, PAGES],
-    ['a wrong secret', 'w'.repeat(40), PAGES],
-    ['another deployment secret', DEV_SECRET, PAGES],
-    ['an unknown audience', SECRET, 'pages-other'],
+    ['no secret', null, PAGES_DEV],
+    ['a wrong secret', 'w'.repeat(40), PAGES_DEV],
+    ['the retired production secret', SECRET, PAGES_DEV],
+    ['the retired production deployment', DEV_SECRET, PAGES_RETIRED],
+    ['an unknown audience', DEV_SECRET, 'pages-other'],
   ])(
     'refuses %s with 401 invalid_client before any rate limit',
     async (_label, secret, audience) => {
@@ -165,11 +195,93 @@ describe('POST /api/pages-auth/organization-members', () => {
     }
   );
 
+  describe('pages-auth acceptance', () => {
+    const STS_DEPLOYMENT: WebStsDeployment = {
+      environment: 'production',
+      issuer: 'https://sts.test',
+      origin: 'http://localhost:3000',
+    };
+    const STS_GRANT = {
+      scope: 'web:pages-auth.organization-members.read',
+      workload: 'pages-dev',
+      caller: 'pages',
+    } as const;
+
+    beforeEach(() => {
+      jest.mocked(webStsDeployment).mockReset();
+      jest.mocked(verifyServiceToken).mockReset();
+      process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
+    });
+
+    test('accepts an STS token for the members scope beside the legacy secret', async () => {
+      jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+      jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant: STS_GRANT });
+
+      const response = await call(await searchBody(), 'sts-bearer');
+
+      expect(response.status).toBe(200);
+      expect(verifyServiceToken).toHaveBeenCalledWith(
+        expect.anything(),
+        STS_DEPLOYMENT,
+        [
+          expect.objectContaining({
+            scope: 'web:pages-auth.organization-members.read',
+            workload: 'pages-dev',
+          }),
+        ],
+        expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+      );
+    });
+
+    test('sts-only refuses the shared secret and checks STS instead', async () => {
+      process.env.PAGES_AUTH_ACCEPT = 'sts-only';
+      jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+      jest.mocked(verifyServiceToken).mockResolvedValue({
+        ok: false,
+        response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
+        status: 401,
+        error: 'invalid_credential',
+        reason: 'invalid',
+      });
+
+      const response = await call(await searchBody(), DEV_SECRET);
+
+      expect(response.status).toBe(401);
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+
+    test('fails closed with 503 when the STS deployment is not configured', async () => {
+      jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
+
+      const response = await call(await searchBody(), 'sts-bearer');
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+
+    test('an unknown acceptance mode refuses every request with 503 before the endpoint switch', async () => {
+      process.env.PAGES_AUTH_ACCEPT = 'dual';
+      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';
+
+      const response = await call(await searchBody(), DEV_SECRET);
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(webStsDeployment).not.toHaveBeenCalled();
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+  });
+
   test('refuses a proof for another person, another deployment, or another purpose', async () => {
     const proofs = [
-      await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES }),
-      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
-      await createPagesAuthCode({ userId: searcher.id, audience: PAGES, state: 'A'.repeat(43) }),
+      await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES_DEV }),
+      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_RETIRED }),
+      await createPagesAuthCode({
+        userId: searcher.id,
+        audience: PAGES_DEV,
+        state: 'A'.repeat(43),
+      }),
     ];
 
     for (const proof of proofs) {
@@ -185,7 +297,7 @@ describe('POST /api/pages-auth/organization-members', () => {
     const response = await call(
       await searchBody({
         searcher_id: kiloAdmin.id,
-        proof: await createPagesMemberSearchProof({ userId: kiloAdmin.id, audience: PAGES }),
+        proof: await createPagesMemberSearchProof({ userId: kiloAdmin.id, audience: PAGES_DEV }),
       })
     );
 
@@ -199,9 +311,9 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(mockCheckRateLimit.mock.calls).toEqual([
       [
         'pages-member-search-searcher',
-        expect.objectContaining({ rateLimitKey: `${PAGES}:${searcher.id}` }),
+        expect.objectContaining({ rateLimitKey: `${PAGES_DEV}:${searcher.id}` }),
       ],
-      ['pages-member-search-deployment', expect.objectContaining({ rateLimitKey: PAGES })],
+      ['pages-member-search-deployment', expect.objectContaining({ rateLimitKey: PAGES_DEV })],
     ]);
   });
 
@@ -238,6 +350,72 @@ describe('POST /api/pages-auth/organization-members', () => {
 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+  });
+
+  test('passes only routing headers to checkRateLimit without authorization, cookie, or request', async () => {
+    const response = await call(await searchBody(), DEV_SECRET, {
+      host: 'app.kilo.ai',
+      'x-real-ip': '203.0.113.15',
+      'x-forwarded-for': '203.0.113.15, 10.0.0.2',
+      cookie: 'session=secret-cookie',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
+    for (const [, options] of mockCheckRateLimit.mock.calls) {
+      expect(options).not.toHaveProperty('request');
+      expect(options?.headers).toEqual({
+        host: 'app.kilo.ai',
+        'x-real-ip': '203.0.113.15',
+        'x-forwarded-for': '203.0.113.15, 10.0.0.2',
+      });
+      expect(options?.headers).not.toHaveProperty('authorization');
+      expect(options?.headers).not.toHaveProperty('cookie');
+    }
+  });
+
+  test('fails closed with 503 and reports to Sentry when checkRateLimit throws', async () => {
+    mockCheckRateLimit.mockRejectedValueOnce(
+      new Error("Unexpected rate-limit API response status 'pages-member-search-searcher': 500")
+    );
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-searcher' request failed",
+      { level: 'error', tags: { source: 'pages_member_search_searcher' } }
+    );
+
+    mockCheckRateLimit
+      .mockResolvedValueOnce({ rateLimited: false })
+      .mockRejectedValueOnce(new Error('network error'));
+
+    const deploymentFailed = await call(await searchBody());
+
+    expect(deploymentFailed.status).toBe(503);
+    expect(deploymentFailed.headers.get('retry-after')).toBeNull();
+    expect(await deploymentFailed.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-deployment' request failed",
+      { level: 'error', tags: { source: 'pages_member_search_deployment' } }
+    );
+  });
+
+  test('fails closed with 503 without Retry-After when the firewall responds blocked', async () => {
+    mockCheckRateLimit.mockResolvedValueOnce({ rateLimited: true, error: 'blocked' });
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-searcher' could not be evaluated",
+      { level: 'error', tags: { source: 'pages_member_search_searcher' } }
+    );
   });
 
   test('spends no rate limit on an invalid proof', async () => {

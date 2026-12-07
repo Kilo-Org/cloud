@@ -9,10 +9,9 @@ import {
   getSessionShareExpiresAt,
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import type * as SessionAccess from '../services/session-access';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
-import { api } from './api';
+import { api, SESSION_DELETE_CLEANUP_BUDGET_MS, SESSION_DELETE_CONFIRM_BUDGET_MS } from './api';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -35,8 +34,7 @@ vi.mock('../ingest/metadata', () => ({
   applyMetadataChanges: vi.fn(async () => undefined),
 }));
 
-vi.mock('../services/session-access', async importOriginal => ({
-  ...(await importOriginal<typeof SessionAccess>()),
+vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: vi.fn(),
 }));
 
@@ -60,6 +58,7 @@ import { applyMetadataChanges } from '../ingest/metadata';
 import { notifyUserSessionEvent } from '../session-events';
 import { resolveAccessibleKiloSession } from '../services/session-access';
 import { verifySessionShareToken } from '../services/session-share-token';
+import type * as SessionAccessModule from '../services/session-access';
 import type * as SessionEvents from '../session-events';
 
 vi.mock('../session-events', async importOriginal => {
@@ -88,8 +87,6 @@ type TestBindings = {
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
-  USER_BEARER_ACCEPT?: string;
-  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
 };
@@ -122,6 +119,7 @@ function makeApiApp(options?: {
   deletionAudience?: boolean;
   internalAssertion?: boolean;
   userBearer?: 'uts';
+  deviceSessionId?: string;
 }) {
   const app = new Hono<{
     Bindings: TestBindings;
@@ -130,10 +128,12 @@ function makeApiApp(options?: {
       deletionAudience?: boolean;
       internalAssertion?: boolean;
       userBearer?: 'uts';
+      device_session_id?: string;
     };
   }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
+    c.set('device_session_id', options?.deviceSessionId);
     c.set('deletionAudience', options?.deletionAudience === true);
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
@@ -159,6 +159,8 @@ function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
   return {
     isDeleted: async () => false,
     isRetired: async () => false,
+    markDeleted: async () => undefined,
+    clear: async () => undefined,
     stageR2Object: async (
       params: { key: string },
       body: ReadableStream<Uint8Array> | Uint8Array
@@ -342,6 +344,11 @@ describe('api routes', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
+  });
+
+  afterEach(() => {
+    // A failed test must not leave fake timers active for the next one.
+    vi.useRealTimers();
   });
 
   it('returns 400 for invalid sessionId on ingest/delete/share/unshare', async () => {
@@ -632,6 +639,52 @@ describe('api routes', () => {
       );
     }
   );
+
+  it('POST /session bounds the tombstone probe retry window by its deadline', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: 'ses_12345678901234567890123456',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: vi.fn(async () => false) } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      putValidated: vi.fn(async () => undefined),
+    } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    expect(getSessionIngestDO).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(getSessionIngestDO).mock.calls) {
+      const retry = call[2]?.retry;
+      // A 2-second probe budget: the runtime may not retry past it.
+      if (retry === undefined || !('timeoutMs' in retry)) {
+        throw new Error('Expected a deadline-bounded retry window');
+      }
+      expect(retry.timeoutMs).toBeGreaterThan(0);
+      expect(retry.timeoutMs).toBeLessThanOrEqual(2_000);
+    }
+  });
 
   it('POST /session does not compensate with a separate delete when the final probe fails', async () => {
     const { db, fns } = makeDbFakes();
@@ -2293,11 +2346,10 @@ describe('api routes', () => {
       new Error("Durable Object's isolate exceeded its memory limit and was reset."),
       { retryable: true }
     );
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      readKiloSdkMessages: vi.fn(async () => {
-        throw reset;
-      }),
-    } as never);
+    const readKiloSdkMessages = vi.fn(async () => {
+      throw reset;
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
 
     const res = await makeApiApp().fetch(
       new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
@@ -2314,6 +2366,14 @@ describe('api routes', () => {
       history: { kind: 'retryable_failure', phase: 'message_scan' },
       sessionMetadata: null,
     });
+    // The caller makes one attempt: retries are the runtime's, on a marked read.
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
+    // The runtime retry window is bounded by the read budget, never open-ended.
+    expect(getSessionIngestDO).toHaveBeenCalledWith(
+      expect.anything(),
+      { kiloUserId: 'usr_test', sessionId: 'ses_12345678901234567890123456' },
+      { retry: { timeoutMs: expect.any(Number) } }
+    );
   });
 
   it('answers an unreadable read outcome as retryable instead of claiming the history is gone', async () => {
@@ -2949,10 +3009,6 @@ describe('api routes', () => {
     [
       { route: 'legacy', stages: ['access_checks'] },
       { route: 'legacy', stages: ['access_checks', 'delete_transaction'] },
-      {
-        route: 'legacy',
-        stages: ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
-      },
       { route: 'scoped personal', stages: ['delete_transaction', 'erase_worklist'] },
       { route: 'scoped personal retry', stages: ['delete_transaction', 'retirement_lookup'] },
       {
@@ -2999,8 +3055,6 @@ describe('api routes', () => {
         vi.mocked(resolveAccessibleKiloSession).mockImplementationOnce(stall);
       } else if (stalledStage === 'delete_transaction') {
         fns.transaction.mockImplementationOnce(stall);
-      } else if (stalledStage === 'durable_object_cleanup') {
-        vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove: stall } as never);
       } else if (stalledStage === 'retirement_lookup') {
         fns.retirementResult.mockImplementationOnce(stall);
       } else if (stalledStage === 'erase_worklist') {
@@ -3072,6 +3126,518 @@ describe('api routes', () => {
       }
     }
   );
+
+  function prepareLegacyTreeDelete(sessionId: string) {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    // The worktree lookup finds no workspace to check.
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: null, scopeId: null }]);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        parent_session_id: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        created_on_platform: null,
+        cloud_agent_session_scope_id: null,
+      },
+    ]);
+    return { db, fns };
+  }
+
+  function legacyDeleteRequest(sessionId: string) {
+    return new Request(`http://local/session/${sessionId}`, {
+      method: 'DELETE',
+      headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID() },
+    });
+  }
+
+  it('DELETE /session/:sessionId answers cleanupPending when access eviction misses its budget', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const cachedSessions = new Set([sessionId]);
+    const retryEviction = Promise.withResolvers<void>();
+    let evictionAttempts = 0;
+    const sessionCache = {
+      remove: vi.fn(async (id: string) => {
+        evictionAttempts += 1;
+        if (evictionAttempts === 1) await new Promise(() => {});
+        else await retryEviction.promise;
+        cachedSessions.delete(id);
+      }),
+      has: (id: string) => cachedSessions.has(id),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    } as never);
+    const connectionStub = { clearSession: vi.fn(async () => undefined) };
+    vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const responsePromise = Promise.resolve(
+        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+          waitUntil,
+        } as unknown as ExecutionContext)
+      );
+      // Let the request reach the eviction call before advancing its budget.
+      for (let i = 0; i < 100 && sessionCache.remove.mock.calls.length === 0; i += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(sessionCache.remove).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
+      const res = await responsePromise;
+
+      // The answer arrives at the confirmation budget, not at the wider cleanup
+      // bound.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true, cleanupPending: true });
+      // The cache entry is still there when the caller is told about the delete.
+      expect(sessionCache.has(sessionId)).toBe(true);
+
+      // The handoff retries the eviction, so a cached read is refused afterwards.
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      retryEviction.resolve();
+      await waitUntil.mock.calls[0]?.[0];
+      expect(sessionCache.has(sessionId)).toBe(false);
+      expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
+
+      const stages = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_ingest_delete_stage_entered'));
+      expect(stages).toHaveLength(3);
+      expect(warnLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_pending',
+        code: 'eviction_budget_exceeded',
+        sessionCount: 1,
+      });
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'access_cache', code: 'deadline_exceeded', count: 1 }],
+      });
+    } finally {
+      vi.useRealTimers();
+      retryEviction.resolve();
+      log.mockRestore();
+      warnLog.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId answers success only after access eviction, then hands off the rest', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const eviction = Promise.withResolvers<void>();
+    const sessionCache = { remove: vi.fn(() => eviction.promise) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestClear = Promise.withResolvers<void>();
+    const ingestStub = {
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(() => ingestClear.promise),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const connectionClear = Promise.withResolvers<void>();
+    const connectionStub = { clearSession: vi.fn(() => connectionClear.promise) };
+    vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const responsePromise = Promise.resolve(
+        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+          waitUntil,
+        } as unknown as ExecutionContext)
+      );
+      let settled = false;
+      void responsePromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      // The access eviction still holds the answer, and the rest has not started.
+      expect(settled).toBe(false);
+      expect(ingestStub.clear).not.toHaveBeenCalled();
+      expect(waitUntil).not.toHaveBeenCalled();
+
+      eviction.resolve();
+      const res = await responsePromise;
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
+      expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
+      expect(
+        log.mock.calls
+          .map(([line]) => String(line))
+          .filter(line => line.includes('session_ingest_delete_stage_entered'))
+          .map(line => JSON.parse(line).stage)
+      ).toEqual(['access_checks', 'delete_transaction', 'durable_object_cleanup']);
+
+      ingestClear.resolve();
+      connectionClear.resolve();
+      await waitUntil.mock.calls[0]?.[0];
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      eviction.resolve();
+      ingestClear.resolve();
+      connectionClear.resolve();
+      log.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId keeps the cleanup handoff running after an early clear failure', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestStub = {
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => {
+        throw new Error('ingest unavailable');
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const connectionClear = Promise.withResolvers<void>();
+    const connectionStub = { clearSession: vi.fn(() => connectionClear.promise) };
+    vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+
+      const cleanup = waitUntil.mock.calls[0]?.[0] ?? Promise.resolve();
+      let settled = false;
+      void cleanup.then(() => {
+        settled = true;
+      });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      // The failed ingest clear did not end the handoff while the connection
+      // clear still runs.
+      expect(settled).toBe(false);
+      expect(connectionStub.clearSession).toHaveBeenCalledTimes(1);
+
+      connectionClear.resolve();
+      await cleanup;
+      expect(settled).toBe(true);
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'ingest', code: 'do_error', count: 1 }],
+      });
+      // The structured line carries a fixed code, never the exception text.
+      expect(errorLog.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        'ingest unavailable'
+      );
+    } finally {
+      connectionClear.resolve();
+      warnLog.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId ends the cleanup handoff at its deadline', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestStub = {
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(() => new Promise<void>(() => {})),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+
+      const cleanup = waitUntil.mock.calls[0]?.[0] ?? Promise.resolve();
+      let settled = false;
+      void cleanup.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(SESSION_DELETE_CLEANUP_BUDGET_MS);
+      await cleanup;
+
+      expect(settled).toBe(true);
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'ingest', code: 'deadline_exceeded', count: 1 }],
+      });
+    } finally {
+      vi.useRealTimers();
+      warnLog.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId answers success only after the ingest marker is written', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const marker = Promise.withResolvers<void>();
+    const ingestStub = {
+      markDeleted: vi.fn(() => marker.promise),
+      clear: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const responsePromise = Promise.resolve(
+        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+          waitUntil,
+        } as unknown as ExecutionContext)
+      );
+      let settled = false;
+      void responsePromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      // The marker write holds the answer, and physical cleanup has not started.
+      expect(settled).toBe(false);
+      expect(ingestStub.markDeleted).toHaveBeenCalledWith('usr_test', sessionId);
+      expect(ingestStub.clear).not.toHaveBeenCalled();
+
+      marker.resolve();
+      const res = await responsePromise;
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
+      await waitUntil.mock.calls[0]?.[0];
+    } finally {
+      marker.resolve();
+      log.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId answers cleanupPending when the ingest marker misses its budget', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const ingestStub = {
+      markDeleted: vi.fn(() => new Promise<void>(() => {})),
+      clear: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as never);
+
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const responsePromise = Promise.resolve(
+        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+          waitUntil,
+        } as unknown as ExecutionContext)
+      );
+      for (let i = 0; i < 100 && ingestStub.markDeleted.mock.calls.length === 0; i += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(ingestStub.markDeleted).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
+      const res = await responsePromise;
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true, cleanupPending: true });
+      // The physical clear still runs in the handoff and writes the marker again.
+      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
+      await waitUntil.mock.calls[0]?.[0];
+
+      expect(warnLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_pending',
+        code: 'marker_budget_exceeded',
+        sessionCount: 1,
+      });
+      expect(errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        type: 'session_delete_cleanup_failed',
+        sessionCount: 1,
+        failedCount: 1,
+        failures: [{ object: 'ingest_marker', code: 'deadline_exceeded', count: 1 }],
+      });
+    } finally {
+      vi.useRealTimers();
+      warnLog.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId revokes read access while the stored content remains', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const actualSessionAccess = await vi.importActual<typeof SessionAccessModule>(
+      '../services/session-access'
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockImplementation(
+      actualSessionAccess.resolveAccessibleKiloSession
+    );
+    const cachedSessions = new Map<
+      string,
+      { sessionId: string; organizationId: string | null; cloudAgentSessionScopeId: string | null }
+    >();
+    const sessionCache = {
+      getAccess: vi.fn(async (id: string) => cachedSessions.get(id) ?? null),
+      putValidated: vi.fn(
+        async (entry: {
+          sessionId: string;
+          organizationId: string | null;
+          cloudAgentSessionScopeId: string | null;
+        }) => {
+          cachedSessions.set(entry.sessionId, entry);
+        }
+      ),
+      remove: vi.fn(async (id: string) => {
+        cachedSessions.delete(id);
+      }),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const clearStall = Promise.withResolvers<void>();
+    const ingestState = { content: true };
+    const ingestStub = {
+      readSessionDiff: vi.fn(async () => ({ kind: 'value' as const, files: [] })),
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => {
+        await clearStall.promise;
+        ingestState.content = false;
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as never);
+    // Warm access answers from the database and fills the cache.
+    fns.selectResult
+      .mockResolvedValueOnce([
+        {
+          kiloSessionId: sessionId,
+          organizationId: null,
+          cloudAgentSessionScopeId: null,
+        },
+      ])
+      // Delete: the worktree lookup, then the deleted rows.
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ]);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    try {
+      const warm = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/diff`, { method: 'GET' }),
+        makeTestEnv()
+      );
+      expect(warm.status).toBe(200);
+      expect(cachedSessions.has(sessionId)).toBe(true);
+      expect(ingestStub.readSessionDiff).toHaveBeenCalledTimes(1);
+
+      const removed = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext);
+      expect(removed.status).toBe(200);
+      expect(await removed.json()).toEqual({ success: true });
+      expect(cachedSessions.has(sessionId)).toBe(false);
+      expect(ingestStub.markDeleted).toHaveBeenCalledWith('usr_test', sessionId);
+      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
+      // Physical cleanup is stalled, so the stored content is still there.
+      expect(ingestState.content).toBe(true);
+
+      const denied = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/diff`, { method: 'GET' }),
+        makeTestEnv()
+      );
+      expect(denied.status).toBe(404);
+      expect(await denied.json()).toEqual({ success: false, error: 'session_not_found' });
+      // Access resolution refused the read before the stored content was read.
+      expect(ingestStub.readSessionDiff).toHaveBeenCalledTimes(1);
+      expect(ingestState.content).toBe(true);
+
+      clearStall.resolve();
+      await waitUntil.mock.calls[0]?.[0];
+      expect(ingestState.content).toBe(false);
+    } finally {
+      clearStall.resolve();
+      log.mockRestore();
+    }
+  });
 
   it.each([undefined, 'not-an-opaque-attempt-id'])(
     'DELETE /session/:sessionId does not log a missing or invalid attempt ID (%s)',
@@ -3149,6 +3715,7 @@ describe('api routes', () => {
     );
 
     const ingestStub = {
+      markDeleted: vi.fn(async () => undefined),
       clear: vi.fn(async () => undefined),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
@@ -4236,6 +4803,33 @@ describe('api routes', () => {
     });
   });
 
+  it.each([
+    ['cli', undefined],
+    ['web', undefined],
+    ['cli', '11111111-1111-4111-8111-111111111111'],
+    ['web', '11111111-1111-4111-8111-111111111111'],
+  ] as const)(
+    'GET /user/%s uses only the authenticated device context (%s)',
+    async (kind, deviceSessionId) => {
+      const stubFetch = vi.fn(async (_req: Request) => new Response(null, { status: 101 }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ fetch: stubFetch } as unknown as ReturnType<
+        typeof getUserConnectionDO
+      >);
+      await makeApiApp({ deviceSessionId }).fetch(
+        new Request(
+          `http://local/user/${kind}?deviceSessionId=client-value&connectionId=viewer-1`,
+          {
+            headers: { Upgrade: 'websocket' },
+          }
+        ),
+        makeTestEnv()
+      );
+      const forwarded = new URL(stubFetch.mock.calls[0][0].url);
+      expect(forwarded.searchParams.get('deviceSessionId')).toBe(deviceSessionId ?? null);
+      expect(forwarded.searchParams.get('connectionId')).toBe('viewer-1');
+    }
+  );
+
   it('POST /user/web-ticket mints seconds for the body and milliseconds for the DO store', async () => {
     const mint = vi.fn(async () => undefined);
     const ticketStub = { mint };
@@ -4271,52 +4865,53 @@ describe('api routes', () => {
     );
   });
 
-  it('POST /user/web-ticket retries a retryable Durable Object error', async () => {
+  it('POST /user/web-ticket attempts an unmarked mint once and stays retryable', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
       retryable: true,
     });
     const mint = vi
       .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-      .mockRejectedValueOnce(reset)
-      .mockResolvedValueOnce(undefined);
+      .mockRejectedValue(reset);
     const env = makeTestEnv();
     env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'b'.repeat(64) });
     env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const res = await makeApiApp().fetch(
+        new Request('http://local/user/web-ticket', { method: 'POST' }),
+        env
+      );
 
-    const res = await makeApiApp().fetch(
-      new Request('http://local/user/web-ticket', { method: 'POST' }),
-      env
-    );
-
-    expect(res.status).toBe(200);
-    expect(mint).toHaveBeenCalledTimes(2);
-    expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
-    const [[firstTicket, firstCorrelation], [secondTicket, secondCorrelation]] = mint.mock.calls;
-    expect(secondTicket).toEqual(firstTicket);
-    expect(firstCorrelation).toEqual({ mintId: expect.any(String), attempt: 1 });
-    expect(secondCorrelation).toEqual({ mintId: firstCorrelation.mintId, attempt: 2 });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
+      expect(mint.mock.calls[0]?.[1]).toEqual({ mintId: expect.any(String), attempt: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'web_ticket_mint_unavailable',
+          outcome: 'transient_failure',
+          attempts: [expect.objectContaining({ attempt: 1 })],
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it.each([
-    { route: '/user/web-ticket', status: 503 },
-    { route: '/user/web-subscription-ticket', status: 200 },
-  ])(
-    'POST $route retains both attempts when a slow mint returns $status',
-    async ({ route, status }) => {
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s answers retryable after one slow mint settles inside the budget',
+    async route => {
       const reset = Object.assign(new Error('test reset'), { retryable: true });
-      const retry = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementationOnce(
+        .mockImplementation(
           () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
-        )
-        .mockReturnValueOnce(retry.promise);
+        );
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
-      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const jitter = vi.spyOn(Math, 'random').mockReturnValue(0.5);
       vi.useFakeTimers();
       try {
         const start = Date.now();
@@ -4324,56 +4919,61 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
-        await vi.advanceTimersByTimeAsync(2_600);
-        const succeeded = status === 200;
-        if (succeeded) retry.resolve();
-        else await vi.advanceTimersByTimeAsync(400);
+        await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
-        expect(res.status).toBe(status);
-        if (!succeeded) {
-          expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
-          retry.resolve();
-          await retry.promise;
-        }
-        expect(mint).toHaveBeenCalledTimes(2);
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+        expect(mint).toHaveBeenCalledTimes(1);
         const mintId = mint.mock.calls[0][1].mintId;
-        expect(mint.mock.calls.map(([, correlation]) => correlation)).toEqual([
-          { mintId, attempt: 1 },
-          { mintId, attempt: 2 },
-        ]);
-        const timing = {
+        expect(warn).toHaveBeenCalledWith({
+          event: 'web_ticket_mint_unavailable',
+          stage: 'web_ticket_do_mint',
+          budget: 'session_ingest_web_ticket_mint',
+          outcome: 'transient_failure',
           mintId,
-          attempts: [
-            { attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 },
-            {
-              attempt: 2,
-              dispatchedAtMs: start + 2_550,
-              settledAtMs: succeeded ? start + 2_600 : null,
-            },
-          ],
-          observedAtMs: start + (succeeded ? 2_600 : 3_000),
-        };
-        if (succeeded) {
-          expect(info).toHaveBeenCalledExactlyOnceWith({
-            event: 'web_ticket_mint_slow',
-            ...timing,
-          });
-        } else {
-          expect(warn).toHaveBeenCalledWith({
-            event: 'web_ticket_mint_unavailable',
-            stage: 'web_ticket_do_mint',
-            budget: 'session_ingest_web_ticket_mint',
-            outcome: 'timeout',
-            ...timing,
-          });
-        }
+          attempts: [{ attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 }],
+          observedAtMs: start + 2_500,
+        });
       } finally {
-        retry.resolve();
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s logs one slow successful mint',
+    async route => {
+      const mint = vi
+        .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
+        .mockImplementation(() => new Promise<void>(resolve => setTimeout(resolve, 2_500)));
+      const env = makeTestEnv();
+      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'd'.repeat(64) });
+      env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const start = Date.now();
+        const pending = makeApiApp().fetch(
+          new Request(`http://local${route}`, { method: 'POST' }),
+          env
+        );
+        await vi.advanceTimersByTimeAsync(2_500);
+
+        const res = await pending;
+        expect(res.status).toBe(200);
+        expect(mint).toHaveBeenCalledTimes(1);
+        const mintId = mint.mock.calls[0][1].mintId;
+        expect(info).toHaveBeenCalledExactlyOnceWith({
+          event: 'web_ticket_mint_slow',
+          mintId,
+          attempts: [{ attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 }],
+          observedAtMs: start + 2_500,
+        });
+      } finally {
         vi.useRealTimers();
         info.mockRestore();
-        warn.mockRestore();
-        jitter.mockRestore();
       }
     }
   );
@@ -4509,8 +5109,6 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
     const cutoverEnv = () =>
       makeTestEnv({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       });
@@ -4684,8 +5282,8 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
 
     it('returns 200 {delivered} from the UserConnectionDO RPC', async () => {
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -4699,7 +5297,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ delivered: true });
-      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, 'From Web');
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, 'From Web');
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId })
@@ -4708,8 +5306,8 @@ describe('api routes', () => {
 
     it('returns 404 when the session is not accessible', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
-      const notifySessionRenamed = vi.fn();
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+      const notifyPersonalSessionRenamed = vi.fn();
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -4722,7 +5320,7 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(404);
-      expect(notifySessionRenamed).not.toHaveBeenCalled();
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
     it('returns 400 for invalid sessionId or body', async () => {
@@ -4750,10 +5348,12 @@ describe('api routes', () => {
 
     it('returns 400 for a title over 200 characters', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
-        kind: 'owned',
-      } as never);
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -4766,15 +5366,17 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(400);
-      expect(notifySessionRenamed).not.toHaveBeenCalled();
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
     it('bounds the body the route parses', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
-        kind: 'owned',
-      } as never);
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -4787,7 +5389,7 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(413);
-      expect(notifySessionRenamed).not.toHaveBeenCalled();
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
     it('accepts a maximally escaped valid title with the tenant field inside the bound', async () => {
@@ -4798,10 +5400,12 @@ describe('api routes', () => {
       expect(new TextEncoder().encode(body).length).toBeGreaterThan(1024);
 
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
-        kind: 'owned',
-      } as never);
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -4815,7 +5419,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ delivered: true });
-      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, maximal);
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, maximal);
     });
   });
 

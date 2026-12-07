@@ -1,17 +1,35 @@
 import type { ConsentStep } from '../third-party/consent';
+import type { SelectedOrganizationSession } from '../bff/issuer-session';
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
 } from '@kilocode/uts-contracts';
-import type { AuthorizationHandoff } from '../oauth/authorize';
+import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
-import { base64url, sha256 } from '../token/credentials';
+import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
+import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
-import { returnPathOf, signInChoices } from './flows';
-import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
-import { isSameOriginPost } from './requests';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
+import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
+import { anonymousWriteRetryAfter } from './limits';
+import { requestNetwork } from './network';
+import {
+  cliOrgSsoPage,
+  confirmAppPage,
+  idpSsoPage,
+  messagePage,
+  signInPage,
+  unavailablePage,
+} from './pages';
+import type { SsoConfig } from './providers/config';
+import type { SsoConnectionCard } from './providers/flow-store';
+import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
 
@@ -19,16 +37,256 @@ import type { BrowserSession } from './store';
 export async function requestSession(
   request: Request,
   deps: SignInDeps,
-  selectedOrganizationId?: string
+  selectedOrganization?: SelectedOrganizationSession
 ): Promise<BrowserSession | null> {
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
   return await deps.signIn(store =>
-    selectedOrganizationId === undefined
+    selectedOrganization === undefined
       ? store.readSession(tokenHash)
-      : store.readSession(tokenHash, selectedOrganizationId)
+      : store.readSession(tokenHash, selectedOrganization)
   );
+}
+
+/** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
+type IdpChoice = { card: SsoConnectionCard; binding: string; alternative: string };
+
+/**
+ * The connection an IdP-initiated sign-in named, with the card that offers it and the binding the
+ * card's form posts back. Null when this issuer must not offer it (unknown, inactive, policy off or
+ * a failed store): the caller then shows the ordinary, selector-free sign-in page.
+ *
+ * The hand-off charges a lookup window before this read and charges none for a browser that already
+ * holds the named connection's live session, so a shared egress address never blocks a completed
+ * WorkOS return.
+ */
+async function idpChoice(
+  request: Request,
+  deps: SignInDeps,
+  connectionId: string,
+  session: BrowserSession | null
+): Promise<IdpChoice | null> {
+  try {
+    const card = await deps.methods.store(store => store.ssoConnectionCard(connectionId));
+    if (card === undefined) return null;
+    const url = new URL(request.url);
+    const alternative = new URL(url);
+    alternative.searchParams.delete('connection_id');
+    // An explicit choice: the picker must show even when this browser holds an issuer session.
+    alternative.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
+    return {
+      card,
+      binding: await idpConfirmationBinding(
+        {
+          connectionId,
+          sessionId: session?.sessionId ?? 'anonymous',
+          organizationId: card.organizationId,
+          domains: card.domains,
+        },
+        request
+      ),
+      alternative: `${alternative.pathname}${alternative.search}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the session signed in through the connection an IdP-initiated request named, for the
+ * exact WorkOS organization that connection is bound to.
+ */
+function sessionMatchesConnection(session: BrowserSession, card: SsoConnectionCard): boolean {
+  return (
+    session.amr.includes('sso') &&
+    session.ssoConnectionId === card.connectionId &&
+    session.ssoOrganizationId === card.organizationId
+  );
+}
+
+/**
+ * The answer a named connection shows before anything starts: a same-origin confirmation card on
+ * a GET, and on its form's POST a re-validated start of exactly that connection's SSO flow. The
+ * start re-checks the organization and verified domains the card showed: a change there re-renders
+ * the card instead of starting WorkOS for authority the employee never confirmed.
+ *
+ * A POST whose confirmation does not bind re-renders the card for the state read now: the browser
+ * signed into another issuer account, or the connection's organization or domains changed, between
+ * the card and the click. Nothing starts from a stale card.
+ *
+ * A tile click reaches the issuer as a cross-site GET, so nothing starts without this page: a
+ * third-party page cannot plant an attacker-organization session.
+ */
+async function idpResponse(
+  request: Request,
+  deps: SignInDeps,
+  sso: Extract<SsoConfig, { status: 'on' }>,
+  choice: IdpChoice,
+  returnTo: string,
+  session: BrowserSession | null
+): Promise<Response | null> {
+  const signedIn = session !== null;
+  if (request.method === 'POST') {
+    if (!isSameOriginPost(request)) return null;
+    const body = await readBoundedText(request.body, 256);
+    const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+    if (values.length === 1 && values[0] === choice.binding) {
+      const started = await beginConnectionFlow(
+        request,
+        deps.methods,
+        sso,
+        choice.card,
+        returnTo,
+        'page'
+      );
+      if (started.kind === 'started') return started.response;
+      if (started.kind !== 'changed') return null;
+      // Authority sync changed the organization or domains between the card and its POST: show
+      // the card for what the connection is now, never start WorkOS for unshown authority.
+      const fresh = await idpChoice(request, deps, choice.card.connectionId, session);
+      if (fresh === null) return null;
+      return idpSsoPage({
+        domains: fresh.card.domains,
+        binding: fresh.binding,
+        alternative: fresh.alternative,
+        signedIn,
+      });
+    }
+    return idpSsoPage({
+      domains: choice.card.domains,
+      binding: choice.binding,
+      alternative: choice.alternative,
+      signedIn,
+    });
+  }
+  if (request.method !== 'GET') return null;
+  return idpSsoPage({
+    domains: choice.card.domains,
+    binding: choice.binding,
+    alternative: choice.alternative,
+    signedIn,
+  });
+}
+
+/**
+ * The answer to a request whose return target the issuer must not round-trip: the page never
+ * echoes it, so the user returns to the app and starts again.
+ */
+function tooLongSignInRequest(): { status: 'interaction'; response: Response } {
+  return {
+    status: 'interaction',
+    response: messagePage(
+      'Sign-in request too long',
+      'Return to the app and start sign-in again.',
+      400,
+      null
+    ),
+  };
+}
+
+async function cliOrgHandoff(
+  request: Request,
+  pending: PendingAuthorization,
+  deps: SignInDeps,
+  orgId: string
+): Promise<HandoffResult> {
+  const url = new URL(request.url);
+  const sessionToken = sessionCookieValue(request);
+  const resumed = url.searchParams.has(CLI_ORG_SSO_CONTINUATION);
+  const refused = { status: 'refused', error: 'access_denied' } as const;
+  if (resumed) {
+    const continuation = sessionToken === null ? null : cliOrgSsoContinuation(url, sessionToken);
+    if (continuation === null || continuation === 'refused') return refused;
+    if (continuation === 'denied') return { status: 'denied' };
+    if (continuation === 'unavailable')
+      return { status: 'refused', error: 'temporarily_unavailable' };
+  }
+  try {
+    const preflight =
+      sessionToken === null
+        ? ({ kind: 'anonymous' } as const)
+        : await deps.signIn(async store =>
+            store.cliOrgPreflight(await sha256(sessionToken), orgId)
+          );
+    if (preflight.kind === 'not_member') return refused;
+    if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
+    if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
+    const requested = `${url.pathname}${url.search}`;
+    if (preflight.kind === 'anonymous') {
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      return {
+        status: 'interaction',
+        response: signInPage(signInChoices(deps.methods, request, returnTo)),
+      };
+    }
+    const { session } = preflight;
+    const stage = preflight.kind === 'needs_sso' ? `sso:${preflight.activation}` : 'consent';
+    const binding = await authorizationFormBinding(`${stage}:${session.sessionId}`, request);
+    if (!isSameOriginPost(request)) {
+      return {
+        status: 'interaction',
+        response:
+          preflight.kind === 'needs_sso'
+            ? cliOrgSsoPage(orgId, binding, pending.redirectUri)
+            : confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes, {
+                organizationId: orgId,
+                binding,
+                allowDenial: true,
+              }),
+      };
+    }
+    const body = await readBoundedText(request.body, 256);
+    const form = new URLSearchParams(body ?? '');
+    const confirmations = form.getAll('confirmation');
+    const decisions = form.getAll('decision');
+    if (confirmations.length !== 1 || confirmations[0] !== binding) return refused;
+    if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
+    if (decisions.length !== 0) return refused;
+    if (preflight.kind === 'needs_sso') {
+      const sso = deps.methods.settings.sso;
+      if (sso.status !== 'on') {
+        return {
+          status: 'refused',
+          error: sso.status === 'unavailable' ? 'temporarily_unavailable' : 'server_error',
+        };
+      }
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      const start = await beginConnectionFlow(
+        request,
+        deps.methods,
+        sso,
+        { orgId, sessionId: session.sessionId, activation: preflight.activation },
+        returnTo,
+        'page'
+      );
+      if (start.kind === 'started') return { status: 'interaction', response: start.response };
+      return start.kind === 'changed'
+        ? refused
+        : { status: 'refused', error: 'temporarily_unavailable' };
+    }
+    return {
+      status: 'approved',
+      approval: {
+        clientKind: 'first_party',
+        accountId: session.accountId,
+        browserSessionId: session.sessionId,
+        authTime: session.authTime,
+        amr: session.amr,
+        orgId,
+      },
+    };
+  } catch (error) {
+    return {
+      status: 'refused',
+      error:
+        classifyFailure(error, 'authorize') === 'retryable'
+          ? 'temporarily_unavailable'
+          : 'server_error',
+    };
+  }
 }
 
 /**
@@ -37,6 +295,16 @@ export async function requestSession(
  * approved for the session's account, with the organization it asked for (the identity store
  * checks the membership). A third-party client goes on to the consent screen (`consent`,
  * src/third-party/consent.ts, design 5.9); without one it is denied.
+ *
+ * An IdP-initiated sign-in names an enterprise connection (`connection_id`, forwarded by the app's
+ * sign-in endpoint). A session is reused for it only when that session signed in through the same
+ * connection and an exact, known WorkOS organization; every other browser sees a one-click
+ * confirmation card that starts the connection's SSO flow only from its same-origin form POST. A
+ * cross-site GET never starts anything. The card's alternative link names
+ * `UTS_SIGNIN_CHOICE_PARAM` on the selector-free request, and that request always shows the method
+ * picker because the employee is switching away from the session the browser holds. A connection
+ * this issuer cannot offer (unknown, inactive, policy off or a rate-limited lookup) also leaves the
+ * ordinary, selector-free page, so neither the page nor its return targets keep the hint.
  *
  * RFC 8252 section 8.6: a native client cannot be identified by its redirect. Another app can
  * claim the same private-use scheme, and any local process can listen on a loopback port and start
@@ -49,15 +317,31 @@ export async function requestSession(
  */
 export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): AuthorizationHandoff {
   return async (request, pending) => {
+    if (
+      pending.orgHint !== null &&
+      isCliOrgPermissionPolicy(pending.client.clientId, pending.orgHint, pending.scopes)
+    ) {
+      return cliOrgHandoff(request, pending, deps, pending.orgHint);
+    }
     if (pending.client.kind === 'third_party' && consent === null) return { status: 'denied' };
     let session: BrowserSession | null;
-    const selectedOrganization =
-      pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
-      pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
-        ? pending.orgHint
-        : null;
+    // Only the extension and the mobile/MCP pending-interaction scopes name an organization here.
+    // The extension accepts a non-SSO organization's membership; the others always prove SSO.
+    const selectedOrganization: SelectedOrganizationSession | undefined =
+      pending.orgHint !== null &&
+      (pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
+        pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
+        pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE))
+        ? {
+            organizationId: pending.orgHint,
+            requireSso:
+              pending.client.clientId !== KILO_EXTENSION_CLIENT_ID ||
+              pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
+              pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+          }
+        : undefined;
     try {
-      session = await requestSession(request, deps, selectedOrganization ?? undefined);
+      session = await requestSession(request, deps, selectedOrganization);
     } catch (error) {
       return {
         status: 'interaction',
@@ -65,28 +349,92 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       };
     }
     const freshAfter = pending.freshAfterMs;
-    if (
-      session === null ||
-      (freshAfter !== undefined &&
-        (session.authTime.getTime() <= freshAfter ||
-          session.authTime.getTime() <= Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000))
-    ) {
-      // A provider, SSO or email sign-in returns to this authorization request.
-      const { pathname, search } = new URL(request.url);
-      const requested = `${pathname}${search}`;
-      const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) {
-        return {
-          status: 'interaction',
-          response: messagePage(
-            'Sign-in request too long',
-            'Return to the app and start sign-in again.',
-            400,
-            null
-          ),
-        };
+    const sessionIsFresh =
+      session !== null &&
+      (freshAfter === undefined ||
+        (session.authTime.getTime() > freshAfter &&
+          session.authTime.getTime() > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
+    const sso = deps.methods.settings.sso;
+    const ssoOn = sso.status === 'on' ? sso : null;
+    const url = new URL(request.url);
+    // The card's "Use another sign-in method" link names this signal. Its request is the named
+    // connection's own authorization URL without the hint, and the picker must show even for a
+    // browser that holds a live issuer session: the employee is switching away from that account.
+    const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
+    const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
+    // A browser that already holds the named connection's live SSO session verifies its GET return
+    // without an anonymous lookup window, so a shared egress address never blocks a completed
+    // WorkOS return. Only that GET is exempt: every request that could read the card is charged.
+    const matchingSession =
+      session !== null &&
+      namedConnection !== undefined &&
+      session.amr.includes('sso') &&
+      session.ssoConnectionId === namedConnection;
+    // A card's same-origin POST is its confirmation. A named connection's POST from another site
+    // is never one: it falls back to the ordinary selector-free page before any card read, and its
+    // session never approves the request.
+    const cardPost = isSameOriginPost(request);
+    const namedPostRejected =
+      namedConnection !== undefined && request.method === 'POST' && !cardPost;
+    // Only a named connection this issuer serves reads its card, and only that read spends a
+    // window: an ordinary request never uses up the IdP lookup or confirmation budget. A matching
+    // session exempts only its own GET return; every POST pays the confirmation window.
+    const cardLookupCharged = () => {
+      const address = requestNetwork(request).clientIp;
+      if (cardPost) return anonymousWriteRetryAfter(address, 'sso_connection_confirm') === null;
+      return (
+        (request.method === 'GET' && matchingSession) ||
+        anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null
+      );
+    };
+    const choice =
+      namedConnection !== undefined && ssoOn !== null && !namedPostRejected && cardLookupCharged()
+        ? await idpChoice(request, deps, namedConnection, session)
+        : null;
+    // The named connection is authoritative: a session is reused only when it signed in through
+    // that exact connection and WorkOS organization. A card's POST is never approved by that
+    // automatic reuse: its confirmation is verified against the state read now, so a card opened
+    // before another tab signed into the same connection can never approve that newer session.
+    // A connection this issuer cannot offer, an explicit choice, and a cross-site named POST leave
+    // the ordinary selector-free page, never a silent code for whatever session the browser holds.
+    const ordinaryOnly =
+      explicitChoice ||
+      namedPostRejected ||
+      (pending.ssoConnectionId !== undefined && choice === null);
+    // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
+    // return path is built, so an invalid or repeated value never reaches it.
+    const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
+    const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
+    if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
+    const reuse =
+      ordinaryOnly || (cardPost && choice !== null)
+        ? false
+        : namedConnection === undefined
+          ? true
+          : session !== null && choice !== null && sessionMatchesConnection(session, choice.card);
+    if (session === null || !sessionIsFresh || !reuse) {
+      if (!ordinaryOnly && choice !== null && ssoOn !== null) {
+        // A provider, SSO or email sign-in returns to this authorization request.
+        const requested = `${url.pathname}${url.search}`;
+        const returnTo = returnPathOf(requested);
+        if (returnTo !== requested) return tooLongSignInRequest();
+        const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
+        if (response !== null) return { status: 'interaction', response };
       }
-      const choices = signInChoices(deps.methods, returnTo);
+      // The ordinary page's own return target is this request without the connection hint or the
+      // explicit choice, so completing a sign-in lands on a request that can be approved.
+      url.searchParams.delete('connection_id');
+      url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
+      const requested = `${url.pathname}${url.search}`;
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      const choices = signInChoices(
+        deps.methods,
+        request,
+        returnTo,
+        pending.signInHint,
+        signUpMode ? 'signup' : undefined
+      );
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {
@@ -102,12 +450,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     } as const;
     // The web BFF's exact HTTPS callback identifies it; it never shows the confirm page.
     if (pending.client.kind === 'confidential_web') return { status: 'approved', approval };
+    const selectedOrganizationId = selectedOrganization?.organizationId;
     const selected =
-      selectedOrganization === null
+      selectedOrganizationId === undefined
         ? undefined
         : {
-            organizationId: selectedOrganization,
-            binding: base64url(await sha256(JSON.stringify([session.sessionId, request.url]))),
+            organizationId: selectedOrganizationId,
+            binding: await authorizationFormBinding(session.sessionId, request),
           };
     if (!isSameOriginPost(request)) {
       return {

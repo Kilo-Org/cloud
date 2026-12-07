@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-contracts';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
-import { inject } from 'vitest';
-import { identityStoreTypes } from '../../src/db/client';
+import { expect, inject, vi } from 'vitest';
+import { IdentityStore, identityStoreTypes } from '../../src/db/client';
+import { renewReadiness } from '../../src/subjects/readiness-store';
 import { type LoginRole, databaseUrl, withAdmin } from './connection';
 
 /**
@@ -62,6 +64,22 @@ export class TestDatabase {
     await waitForNoBackends(this.name);
     await dropDatabase(this.name);
   }
+}
+
+export async function waitForLockWaiters(observer: pg.Client, blockerPid: number, count: number) {
+  await vi.waitFor(async () => {
+    const { rows } = await observer.query<{ count: number }>(
+      `WITH RECURSIVE waiters(pid) AS (
+         SELECT $1::int
+         UNION
+         SELECT backend.pid FROM pg_stat_activity AS backend JOIN waiters
+           ON waiters.pid = ANY(pg_blocking_pids(backend.pid))
+         WHERE backend.datname = current_database() AND backend.wait_event_type = 'Lock'
+       ) SELECT (count(*) - 1)::int AS count FROM waiters`,
+      [blockerPid]
+    );
+    expect(rows[0].count).toBe(count);
+  });
 }
 
 /** How many times a drop retries after a backend appears once the wait saw none. */
@@ -136,13 +154,19 @@ export function loginPassword(): string {
 }
 
 export async function renewWebReadiness(client: pg.Client, environment: string): Promise<void> {
-  const { rows } = await client.query<{ ready: boolean }>(
-    `SELECT ready FROM uts.renew_web_authority_readiness(
-      $1, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000, txid_current()
-    )`,
-    [environment]
+  const { rows } = await client.query<{ accept_by: string; generation: string }>(
+    `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000 AS accept_by,
+            txid_current()::text AS generation`
   );
-  if (!rows[0]?.ready) throw new Error('The fixture could not renew Web authority readiness');
+  const acceptBy = Number(rows[0]?.accept_by);
+  const generation = Number(rows[0]?.generation);
+  if (
+    !(await renewReadiness(new IdentityStore(client), environment as UtsEnvironment, {
+      accept_by: acceptBy,
+      generation,
+    }))
+  )
+    throw new Error('The fixture could not renew Web authority readiness');
 }
 
 /**

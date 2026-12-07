@@ -164,4 +164,41 @@ describe('POST /internal/v1/glanceable-refresh in production', () => {
     expect(refreshes).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it('refuses the AI gateway low-balance token on the refresh route', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === JWKS_URL) return Response.json(signer.jwks);
+        return new Response('unexpected', { status: 599 });
+      })
+    );
+    const { post, refreshes } = setupRoute({
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: ORIGIN,
+    });
+    const token = await signToken(
+      signer,
+      serviceClaims({
+        issuer: STS_ISSUERS.production,
+        workload: 'ai-gateway',
+        audience: 'notifications',
+        scope: 'notifications:low-balance.dispatch',
+      })
+    );
+
+    const refused = await post({
+      authorization: `Bearer ${token}`,
+      body: { userId: 'user-a', organizationId: null },
+    });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({
+      error: 'insufficient_scope',
+      scope: 'notifications:internal.call',
+    });
+    expect(refreshes).toEqual([]);
+  });
 });

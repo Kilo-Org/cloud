@@ -116,6 +116,24 @@ it('answers null only for the Worker\'s "Message not found", once, with no secon
   expect(mockMint).toHaveBeenCalledTimes(2);
 });
 
+it('preserves the Worker 503 and its safe message without retrying the web request', async () => {
+  const message = 'Message result is temporarily unavailable';
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    Response.json(
+      {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+      { status: 503 }
+    )
+  );
+  await expect(queryScopedMessageResult(ctx, input, unavailable)).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message,
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(mockMint).toHaveBeenCalledTimes(1);
+});
+
 it.each([
   ['scope', { scope: 'cloud-agent-next:sessions.read' }],
   ['browser session', { sid: randomUUID() }],

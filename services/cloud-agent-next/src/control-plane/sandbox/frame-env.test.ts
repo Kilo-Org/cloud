@@ -62,6 +62,26 @@ describe('buildFrameEnv', () => {
     expect(result.secretEnvKeys).toEqual([]);
   });
 
+  it('restores the grant GLAB_SEND_TELEMETRY over a same-named secret', () => {
+    const result = buildFrameEnv({
+      specEnv: { GLAB_SEND_TELEMETRY: 'false' },
+      encryptedSecrets: { GLAB_SEND_TELEMETRY: secret('true') },
+      privateKey,
+    });
+    expect(result.env?.GLAB_SEND_TELEMETRY).toBe('false');
+    expect(result.secretEnvKeys).toEqual([]);
+  });
+
+  it('keeps a GLAB_SEND_TELEMETRY the grant did not project', () => {
+    const result = buildFrameEnv({
+      specEnv: {},
+      encryptedSecrets: { GLAB_SEND_TELEMETRY: secret('true') },
+      privateKey,
+    });
+    expect(result.env?.GLAB_SEND_TELEMETRY).toBe('true');
+    expect(result.secretEnvKeys).toEqual(['GLAB_SEND_TELEMETRY']);
+  });
+
   it('keeps a plaintext GH_TOKEN the grant left in place when a different secret overlays', () => {
     const result = buildFrameEnv({
       specEnv: { GH_TOKEN: 'grant-gh', GITHUB_TOKEN: 'grant-gh' },

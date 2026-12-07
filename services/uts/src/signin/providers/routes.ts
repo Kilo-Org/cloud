@@ -9,7 +9,6 @@ import {
   refusalPage,
   returnPathOf,
 } from '../flows';
-import { handleGuidedCallback } from '../guided-routes';
 import { messagePage, unavailablePage } from '../pages';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
@@ -70,17 +69,6 @@ export async function handleProviderRequest(
   }
   const params = formPost ? await readForm(request) : new URL(request.url).searchParams;
   if (params === null) return refusalPage('invalid_state', null);
-  if (methods.guided !== undefined) {
-    const guided = await handleGuidedCallback(
-      request,
-      methods,
-      provider.data,
-      credentials.clientId,
-      params,
-      (code, secrets) => providerIdentity(spec, credentials, { code, redirectUri, ...secrets })
-    );
-    if (guided !== null) return guided;
-  }
   const code = params.get('code');
   if (params.get('error') !== null || code === null) {
     // The user cancelled at the provider, or the provider refused; the flow expires unused.

@@ -6,7 +6,6 @@ import { addUtsAttestation } from './uts-attestation';
 
 const native = vi.hoisted(() => ({
   platform: { OS: 'ios' },
-  webBaseUrl: 'http://localhost:3000',
   storedKeys: new Map<string, string>(),
   generateKey: vi.fn(),
   attestKey: vi.fn(),
@@ -40,19 +39,13 @@ vi.mock('expo-crypto', () => ({
     return createHash('sha256').update(input).digest('hex');
   }),
 }));
-vi.mock('@/lib/config', () => ({
-  get WEB_BASE_URL() {
-    return native.webBaseUrl;
-  },
-}));
+vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 
 const code = 'A'.repeat(43);
 const challenge = createHash('sha256').update(`kilo-uts-attestation-v1:${code}`).digest('hex');
 
 beforeEach(() => {
   vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
-  vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_ANDROID_ATTESTATION', 'false');
-  native.webBaseUrl = 'http://localhost:3000';
   native.platform.OS = 'ios';
   native.generateKey.mockReset().mockResolvedValue('new-apple-key');
   native.attestKey.mockReset().mockResolvedValue('attestation');
@@ -99,25 +92,4 @@ describe('mobile UTS native attestation adapter', () => {
       attestation: 'integrity-token',
     });
   });
-
-  it('sends a code-bound fixture proof to the local issuer in a dev client', async () => {
-    native.platform.OS = 'android';
-    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_ANDROID_ATTESTATION', 'true');
-    const params = new URLSearchParams();
-    await addUtsAttestation(params, code);
-    expect(params.get('attestation')).toBe(`uts-dev-android.${challenge}`);
-    expect(native.playIntegrity).not.toHaveBeenCalled();
-  });
-
-  it.each(['https://app.kilo.ai', 'https://staging-app.kilo.ai'])(
-    'uses hardware attestation for hosted origin %s even with the fixture flag set',
-    async origin => {
-      native.webBaseUrl = origin;
-      native.platform.OS = 'android';
-      vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_ANDROID_ATTESTATION', 'true');
-      const params = new URLSearchParams();
-      await addUtsAttestation(params, code);
-      expect(params.get('attestation')).toBe('integrity-token');
-    }
-  );
 });

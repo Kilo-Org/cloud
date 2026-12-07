@@ -12,7 +12,6 @@ import type {
   ContainersObservation,
   SandboxContainers,
 } from '../sandbox-containers/SandboxContainers.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   decodeCloudflareProviderRef,
   encodeCloudflareProviderRef,
@@ -31,6 +30,15 @@ import type {
 import { ProviderCreationError, ProviderSnapshotCreationError } from './provider.js';
 
 const LOG_MAX_BYTES = 1024 * 1024;
+
+export class NativeStartupProbeTimeoutError extends Error {
+  readonly code = 'native_startup_probe_timeout';
+
+  constructor() {
+    super('wrapper exec timed out');
+    this.name = 'NativeStartupProbeTimeoutError';
+  }
+}
 
 function mapObservation(
   observation: ContainersObservation,
@@ -94,12 +102,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
     }
     let admission: SandboxBillingAdmissionResult;
     try {
-      admission = await withDORetry(
-        () => deps.getContainer(deps.logicalSandboxId),
-        async (stub): Promise<SandboxBillingAdmissionResult> =>
-          stub.ensureBillingAdmission(input, instance),
-        'ensureSandboxContainersBillingAdmission'
-      );
+      admission = await deps
+        .getContainer(deps.logicalSandboxId)
+        .ensureBillingAdmission(input, instance);
     } catch (error) {
       if (getContainerCapacityFailureReason(error)) throw error;
       admission = {
@@ -173,7 +178,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
       // One launch selection (amendment "cold session without a snapshot"): a
       // trusted descriptor installs the verified runtime before the supervisor,
       // also on a snapshot start; no descriptor runs the baked supervisor.
-      const { startSource, snapshotFailed, snapshotFailureReason } = await container.launchWrapper({
+      const result = await container.launchWrapper({
         allocationRef: ref,
         command,
         instance,
@@ -202,6 +207,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
           WRAPPER_LOG_PATH: CONTROL_WRAPPER_LOG_PATH,
         },
       });
+      const { startSource, snapshotFailed, snapshotFailureReason, startupFailure } = result;
+      if (startupFailure === 'native_startup_probe_timeout')
+        throw new NativeStartupProbeTimeoutError();
       if (snapshotFailed)
         return {
           startSource,
@@ -228,11 +236,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
       const providerRef = resolveProviderRef(ref, intent);
       if (providerRef === null) return { status: 'unknown' };
       try {
-        const observation = await withDORetry(
-          () => deps.getContainer(deps.logicalSandboxId),
-          stub => stub.observe(providerRef),
-          'observeSandboxContainers'
-        );
+        const observation = await deps.getContainer(deps.logicalSandboxId).observe(providerRef);
         return { status: mapObservation(observation, providerRef, intent), providerRef };
       } catch {
         return { status: 'unknown', providerRef };
@@ -283,11 +287,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
         });
         return;
       }
-      await withDORetry(
-        () => deps.getContainer(deps.logicalSandboxId),
-        stub => stub.ensureLeaseAtLeast(ref, ms),
-        'ensureSandboxContainersLease'
-      );
+      await deps.getContainer(deps.logicalSandboxId).ensureLeaseAtLeast(ref, ms);
       logControlDiagnostic('native_lease', {
         provider: 'cloudflare-containers',
         allocationName: deps.logicalSandboxId,

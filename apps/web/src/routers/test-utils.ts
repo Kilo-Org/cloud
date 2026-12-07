@@ -48,7 +48,8 @@ export async function createSessionCallerForUser(
   }
   return createCaller({
     user,
-    credential: 'session',
+    // A UTS browser session authenticates as `uts_session`, not `session`.
+    credential: opts?.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
@@ -64,7 +65,7 @@ export async function createSessionCallerForUser(
 /** Test-only caller for the mobile app's UTS access-token bearer. */
 export async function createUtsBearerCallerForUser(
   userId: string,
-  opts?: { headers?: Record<string, string> }
+  opts?: { headers?: Record<string, string>; userBearerClientId?: string }
 ) {
   const user = await findUserById(userId);
   if (!user) {
@@ -75,6 +76,9 @@ export async function createUtsBearerCallerForUser(
     credential: 'human_bearer',
     authViaToken: true,
     userBearerFamily: 'uts' as const,
+    ...(opts?.userBearerClientId !== undefined && {
+      userBearerClientId: opts.userBearerClientId,
+    }),
     headersList: new Headers(
       opts?.headers ?? {
         Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,

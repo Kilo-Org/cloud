@@ -10,13 +10,14 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 export type PagesDirectoryCapability = 'member_search';
 
 /**
- * Organization member search for Pages, behind an operator setting that is off
- * unless exactly `true`. Turn it on only after both of the route's Vercel
- * Firewall rules exist: while it's off, the exchange mints no proof and the
- * route answers 404, so Pages keeps its picker hidden.
+ * Organization member search for Pages, on by default with an operator kill
+ * switch (`PAGES_MEMBER_SEARCH_ENABLED=false`). Relies on both of the route's
+ * Vercel Firewall rules (`pages-member-search-searcher` and
+ * `pages-member-search-deployment`); while disabled, the exchange mints no
+ * proof and the route answers 404, so Pages keeps its picker hidden.
  */
 export function isPagesMemberSearchEnabled(): boolean {
-  return getEnvVariable('PAGES_MEMBER_SEARCH_ENABLED') === 'true';
+  return getEnvVariable('PAGES_MEMBER_SEARCH_ENABLED') !== 'false';
 }
 
 export function pagesDirectoryCapabilities(): PagesDirectoryCapability[] {

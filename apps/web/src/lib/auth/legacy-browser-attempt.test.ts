@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import AppleProvider from 'next-auth/providers/apple';
 import { decode, encode } from 'next-auth/jwt';
+import { POST as nextAuthCallback } from '@/app/api/auth/[...nextauth]/route';
+import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import {
   LEGACY_BROWSER_CONFIRM_PATH,
   LEGACY_OAUTH_PKCE_COOKIE,
@@ -23,7 +25,12 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 
+jest.mock('@/lib/user/next-auth-options', () => ({ nextAuthHttpHandler: jest.fn() }));
+jest.mock('@/lib/auth/web-sign-in-device', () => ({
+  withWebSignInDevice: (_request: NextRequest, run: () => Promise<Response>) => run(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
@@ -33,6 +40,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   reserveBrowserAuthority: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
   storeBrowserContinuation: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
+  getBrowserSessionState: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
@@ -137,7 +148,7 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' | 'migration' = 'issue',
+  mode: 'issue' | 'reauth' = 'issue',
   cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
@@ -237,11 +248,11 @@ function finish(
   );
 }
 
-test('an OAuth callback preserves the recorded migration intent instead of issuing a session', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
-  const state = 'previous-method-state';
-  const path = '/users/move-account';
-  const started = await start('github', state, path, 'migration');
+test('a stored signup OAuth attempt restarts at the create entry without a session', async () => {
+  const state = 'retired-signup-state';
+  const started = await start('github', state);
+  const [row] = [...stored.values()];
+  row.facts = { ...(row.facts as Record<string, unknown>), mode: 'signup' };
   const callback = await finish(
     'github',
     state,
@@ -249,12 +260,9 @@ test('an OAuth callback preserves the recorded migration intent instead of issui
     true,
     'link'
   );
-  expect(callback.status).toBe(302);
-  expect(callback.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
-  expect(callback.headers.getSetCookie()).toEqual([
-    expect.stringContaining('kilo-web-sign-in-proof-'),
-  ]);
-  expect([...stored.values()][0]?.facts).toMatchObject({ guidedProof: true, returnPath: path });
+  expect(callback.status).toBe(303);
+  expect(callback.headers.get('location')).toBe('/users/sign_up');
+  expect(callback.headers.getSetCookie()).toEqual([]);
 });
 
 test.each(['old first', 'old last'])(
@@ -316,6 +324,35 @@ test.each(['old first', 'old last'])(
     );
   }
 );
+
+test('Apple dispatches a saved link without the original rollout cookie or Web session', async () => {
+  const state = 'cross-site-link-state';
+  const started = await start('apple', state);
+  for (const row of stored.values()) {
+    row.facts = { ...(row.facts as object), mode: 'link', linkFingerprint: 'a'.repeat(64) };
+  }
+  jest.mocked(nextAuthHttpHandler).mockImplementation(async (_request, _context, options) => {
+    const attempt = legacyBrowserAttempt();
+    expect(attempt).toMatchObject({ mode: 'link', linkFingerprint: 'a'.repeat(64) });
+    expect(options).toBeDefined();
+    return Response.redirect(app);
+  });
+  const cookies = started.headers.getSetCookie().map(pair);
+  const invoke = (cookie: string) =>
+    nextAuthCallback(
+      request(
+        'callback/apple',
+        { cookie, origin: 'https://issuer.example.test', 'sec-fetch-site': 'cross-site' },
+        new URLSearchParams({ state, code: 'synthetic-code' })
+      ),
+      { params: Promise.resolve({ nextauth: ['callback', 'apple'] }) }
+    );
+  expect((await invoke(cookies.join('; '))).status).toBe(302);
+  expect((await invoke(cookies.filter(value => value.includes('-state=')).join('; '))).status).toBe(
+    503
+  );
+  expect(nextAuthHttpHandler).toHaveBeenCalledTimes(1);
+});
 
 test('Apple refuses expired, mismatched and duplicated state without parking', async () => {
   const first = await start('apple', 'first-synthetic-state');
@@ -401,6 +438,36 @@ test('an inconsistent reservation refuses the provider start before calling the 
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
+test.each([
+  ['/organizations/new?from=fallback', '/organizations/new?from=fallback'],
+  ['https://other.example/signed-in', '/users/after-sign-in'],
+])(
+  'a scoped credentials fallback parks a safe return path (%s)',
+  async (callbackUrl, returnPath) => {
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'ended',
+      authority: { ...authority, state: 'ended' },
+    });
+    jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+    const facts = verifiedFacts('apple');
+    const response = await withLegacyBrowserAttempt(
+      request('callback/fake-login', {}, new URLSearchParams({ callbackUrl })),
+      ['callback', 'fake-login'],
+      async () => {
+        const location = await parkLegacyBrowserVerification(
+          { ...facts, account: { ...facts.account, provider: 'fake-login' } },
+          null,
+          null
+        );
+        return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+      },
+      'reauth'
+    );
+    expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+    expect([...stored.values()][0]?.facts).toMatchObject({ scopedReauth: true, returnPath });
+  }
+);
+
 test('switch-off accepts only an ended generation and its own Apple attempt', async () => {
   const handle = jest.fn(async () => Response.redirect(authorization));
   const oldState = 'first-synthetic-state';
@@ -437,6 +504,84 @@ test('switch-off accepts only an ended generation and its own Apple attempt', as
   expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
     expect.objectContaining({ returnPath: '/users/after-sign-in', scopedReauth: true })
   );
+});
+
+// The browser kept a live NextAuth generation whose session was revoked elsewhere (a rotated
+// pepper): the app answers it as signed out, so the sign-in page offers a provider again.
+const staleGeneration = '5b8f0f8e-7a43-4b4e-9b1c-3f2d6f1e9a01';
+const stale = {
+  ...authority,
+  generation: staleGeneration,
+  state: 'live',
+  family: 'nextauth',
+  user_id: 'synthetic-user',
+  credential_hash: 'synthetic-credential-hash',
+} as const;
+const staleCookie = `__Host-kilo-web-authority-${staleGeneration}=synthetic-stale`;
+const staleClear = `__Host-kilo-web-authority-${staleGeneration}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+
+test('a reauth ends a signed-out NextAuth generation, then a Google sign-in finishes', async () => {
+  const selected = { kind: 'current', authority: stale, credential: 'synthetic-stale' } as const;
+  const ended = { ...authority, state: 'ended' } as const;
+  jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
+  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest
+    .mocked(recoverBrowserAuthority)
+    .mockResolvedValue({ authority: ended, setCookies: [staleClear] });
+
+  const state = 'stale-google-synthetic-state';
+  const started = await start('google', state, '/profile', 'reauth', staleCookie);
+  expect(started.headers.getSetCookie()).toEqual([expect.stringContaining('-state='), staleClear]);
+  expect(recoverBrowserAuthority).toHaveBeenCalledWith(selected, staleCookie, true);
+  expect([...stored.values()]).toEqual([
+    expect.objectContaining({
+      kind: 'oauth_start',
+      generation: ended.generation,
+      facts: expect.objectContaining({ provider: 'google', mode: 'reauth' }),
+    }),
+  ]);
+
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+  const stateCookie = started.headers.getSetCookie().filter(header => header.includes('-state='));
+  const finished = await finish('google', state, stateCookie.map(pair).join('; '), true, 'reauth');
+  expect(finished.status).toBe(302);
+  expect(finished.headers.get('location')).toContain(`${LEGACY_BROWSER_CONFIRM_PATH}?attempt=`);
+  expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
+    expect.objectContaining({ scopedReauth: true, returnPath: '/profile' })
+  );
+});
+
+test.each([
+  ['a session that still answers', 'nextauth', { status: 'signed_in' }],
+  ['an unchecked session', 'nextauth', { status: 'unavailable', retryAfterSeconds: null }],
+  ['a UTS generation', 'uts', { status: 'signed_out' }],
+] as const)('a reauth never replaces %s', async (_case, family, sessionState) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority: { ...stale, family },
+    credential: 'synthetic-stale',
+  });
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue(
+      sessionState.status === 'signed_in'
+        ? { status: 'signed_in', family, expires: '2027-01-01T00:00:00.000Z', isNewUser: false }
+        : sessionState
+    );
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const response = await withLegacyBrowserAttempt(
+    request('signin/google', { cookie: staleCookie }),
+    ['signin', 'google'],
+    handle,
+    'reauth'
+  );
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    url: `${app}/users/sign_in?error=SIGN-IN-UNFINISHED`,
+  });
+  expect(handle).not.toHaveBeenCalled();
+  expect(recoverBrowserAuthority).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
 test('a winning legacy recovery settles all responses but issues only on a saved start or proof', async () => {

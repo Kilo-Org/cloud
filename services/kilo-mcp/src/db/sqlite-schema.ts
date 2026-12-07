@@ -69,7 +69,11 @@ export const oauthRefreshTokenHistory = sqliteTable(
     previous: integer('previous', { mode: 'boolean' }).notNull().default(false),
     expires_at: text('expires_at').notNull(),
   },
-  table => [index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id)]
+  table => [
+    index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id),
+    // Housekeeping arms its next alarm from the earliest expiry; the index answers it in order.
+    index('idx_oauth_refresh_token_history_expires_at').on(table.expires_at),
+  ]
 );
 
 /**
@@ -148,5 +152,7 @@ export const mcpProtectedRequests = sqliteTable(
       table.status,
       table.expires_at
     ),
+    // Housekeeping arms its next alarm from the earliest expiry; the index answers it in order.
+    index('idx_mcp_protected_requests_expires_at').on(table.expires_at),
   ]
 );

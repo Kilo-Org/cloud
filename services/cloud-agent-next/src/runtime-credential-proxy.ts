@@ -8,11 +8,7 @@ import {
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
-import {
-  localCredentialIssuer,
-  requestUtsLocalCredential,
-  type UtsLocalCredentialsEnv,
-} from './uts-local-credentials.js';
+import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -185,7 +181,7 @@ export async function issueRuntimeCredentialProxyHandle(
 export class RuntimeHandleVerificationUnavailable extends Error {}
 
 export function isUtsRuntimeHandle(value: string): boolean {
-  if (value.length > 4096) return false;
+  if (typeof value !== 'string' || value.length > 4096) return false;
   try {
     const { typ, alg } = decodeProtectedHeader(value);
     return typ === 'uts-runtime-handle' && alg === 'UTS-opaque';
@@ -195,34 +191,30 @@ export function isUtsRuntimeHandle(value: string): boolean {
 }
 
 /**
- * The verifier a presented handle needs. With UTS handles selected, a UTS handle verifies at UTS;
- * any other verifies with this Worker's key and serves only when it is signed as a bot runtime's.
- * The owning session still admits a handle only from the issuer its own runtime kind uses.
+ * The grant a backing-token lookup may use. A draining Worker-signed handle carries no UTS
+ * grant, so it keeps its legacy session token even while the session selects UTS for new handles.
  */
-function handleVerifier(
-  env: UtsLocalCredentialsEnv,
-  value: string
-): 'legacy' | 'uts' | 'bot' | null {
-  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
-  return issuer === 'uts' && !isUtsRuntimeHandle(value) ? 'bot' : issuer;
+export function backingTokenGrantScope(
+  admittedIssuer: 'legacy' | 'uts' | undefined,
+  grantScope: string | null
+): string | null {
+  return admittedIssuer === 'legacy' ? null : grantScope;
 }
 
+/**
+ * A UTS handle verifies at UTS; a Worker-signed handle verifies with this Worker's key. Both stay
+ * valid until their own expiry, so a wrapper draining through the issuer flip can finish on the
+ * handle it already holds. The owning session still checks the handle's grant fence before use.
+ */
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
   value: string,
-  ctx?: SecretsExecutionContext,
-  onSecretReadStart?: () => void
+  ctx?: SecretsExecutionContext
 ): Promise<RuntimeProxyHandleClaims | null> {
-  const issuer = handleVerifier(env, value);
-  if (issuer === 'uts') return verifyUtsRuntimeHandle(env, value, ctx);
-  if (issuer === null) return null;
-  const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
-    onSecretReadStart?.();
-    return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  });
-  if (issuer === 'bot' && claims !== null && !('runtime' in claims && claims.runtime === 'bot'))
-    return null;
-  return claims;
+  if (isUtsRuntimeHandle(value)) return verifyUtsRuntimeHandle(env, value, ctx);
+  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
+    readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
+  );
 }
 
 async function verifyUtsRuntimeHandle(
@@ -289,18 +281,15 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  const issuer = handleVerifier(env, value);
-  if (issuer === 'uts') {
+  if (isUtsRuntimeHandle(value)) {
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;
   }
-  if (issuer === null) return null;
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret || value.length > 4096) return null;
   try {
     const verified = jwt.verify(value, secret, { algorithms: ['HS256'], ignoreExpiration: true });
     const claims = sessionClaimsSchema.safeParse(verified);
-    if (issuer === 'bot' && claims.success && claims.data.runtime !== 'bot') return null;
     return claims.success ? claims.data.exp * 1000 : null;
   } catch {
     return null;

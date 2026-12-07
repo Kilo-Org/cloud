@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { modelNameWithRetirement } from './retirement-note';
 export {
   fetchKiloGatewayChatCompletionStream,

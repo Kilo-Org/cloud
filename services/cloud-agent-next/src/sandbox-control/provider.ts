@@ -6,6 +6,7 @@ import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   vercelSandboxResourcesSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { z } from 'zod';
 import { AgentSandboxUnavailableError } from '../agent-sandbox/protocol.js';
@@ -81,7 +82,9 @@ export class SandboxNetworkPolicyError extends Error {
 }
 
 export const sandboxProviderConfigurationSchema = z.discriminatedUnion('provider', [
-  z.object({ provider: z.literal('aws-ec2') }).strict(),
+  z
+    .object({ provider: z.literal('aws-ec2'), instanceType: awsEc2InstanceTypeSchema.optional() })
+    .strict(),
   z.object({ provider: z.literal('cloudflare') }).strict(),
   z
     .object({ provider: z.literal('vercel'), resources: vercelSandboxResourcesSchema.optional() })

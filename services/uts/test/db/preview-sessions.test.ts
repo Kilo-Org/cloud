@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { previewTicketResource, UTS_PREVIEW_TICKET_AUDIENCE } from '@kilocode/uts-contracts';
+import {
+  PreviewSessionBindingSchema,
+  previewTicketResource,
+  UTS_PREVIEW_TICKET_AUDIENCE,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { issueWebSessionTicket } from '../../src/bff/session-tickets';
+import { IdentityStore } from '../../src/db/client';
+import {
+  inspectPreviewEntry,
+  issuePreviewSession,
+  verifyPreviewSession,
+} from '../../src/local-credentials/preview-session-store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 let db: TestDatabase;
@@ -41,60 +52,73 @@ async function entry() {
     allocationRef: randomUUID(),
   };
   const resource = previewTicketResource(binding);
-  const issued = await app.query<{ outcome: string }>(
-    `
-    SELECT outcome FROM uts.issue_web_session_ticket(
-      'development', $1, $2, $3, now() + interval '1 minute', $4, 'preview', $5, $6,
-      'cloud-agent-next:sessions.preview', NULL)
-  `,
-    [handle, randomHash(), randomUUID(), ticket, UTS_PREVIEW_TICKET_AUDIENCE, resource]
+  const issued = await new IdentityStore(app).transaction(tx =>
+    issueWebSessionTicket(tx, {
+      environment: 'development',
+      handleHash: handle,
+      assertion: { jkt: randomHash(), jti: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+      ticketHash: ticket,
+      purpose: 'preview',
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      resource,
+      scope: 'cloud-agent-next:sessions.preview',
+      orgId: null,
+    })
   );
-  expect(issued.rows).toEqual([{ outcome: 'issued' }]);
+  expect(issued.outcome).toBe('issued');
   return { userId, browserId: browser.id, binding, ticket, resource };
 }
 
-async function issue(ticket: Buffer, hash: Buffer, resource: string, binding: object) {
-  const result = await app.query<{ expires: number | null }>(
-    "SELECT uts.issue_preview_session('development', $1, $2, $3, $4) AS expires",
-    [ticket, hash, resource, binding]
-  );
-  return result.rows[0].expires;
-}
-
-async function verify(hash: Buffer, host: string) {
-  const result = await app.query<{ claims: unknown }>(
-    'SELECT uts.verify_preview_session($1, $2) AS claims',
-    [hash, host]
-  );
-  return result.rows[0].claims;
-}
-
-it('inspects without consuming and issues only once for the exact target and port', async () => {
+it('inspects without consuming and issues only once', async () => {
   const { userId, browserId, ticket, resource, binding } = await entry();
   const cookieHash = randomHash();
-  const inspect = () =>
-    app.query<{ owner: unknown }>('SELECT uts.inspect_preview_entry($1, $2) AS owner', [
-      ticket,
-      resource,
-    ]);
-  expect((await inspect()).rows).toEqual([{ owner: { userId } }]);
-  expect(await issue(ticket, cookieHash, `${resource}1`, { ...binding, port: 30001 })).toBeNull();
-  expect((await inspect()).rows).toEqual([{ owner: { userId } }]);
-  const deadline = await issue(ticket, cookieHash, resource, binding);
+  const store = new IdentityStore(app);
+  const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource));
+  const mint = (hash: Buffer, input: typeof binding) =>
+    store.transaction(tx =>
+      issuePreviewSession(tx, 'development', ticket, hash, PreviewSessionBindingSchema.parse(input))
+    );
+  const read = (host: string) => store.drizzle(db => verifyPreviewSession(db, cookieHash, host));
+  expect(await inspect()).toEqual({ userId });
+  expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
+  expect(await inspect()).toEqual({ userId });
+  const deadline = await mint(cookieHash, binding);
   expect(deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
   expect(deadline).toBeLessThan(Math.floor(Date.now() / 1000) + 3600);
-  expect(await issue(ticket, randomHash(), resource, binding)).toBeNull();
-  expect((await inspect()).rows).toEqual([{ owner: null }]);
-  expect(await verify(cookieHash, binding.host)).toEqual({
+  expect(await mint(randomHash(), binding)).toBeNull();
+  expect(await inspect()).toBeNull();
+  expect(await read(binding.host)).toEqual({
     ...binding,
     userId,
     expiresAt: deadline,
   });
-  expect(await verify(cookieHash, 'app.preview.example')).toBeNull();
-  expect(await verify(cookieHash, 'other.preview.example:8443')).toBeNull();
+  expect(await read('app.preview.example')).toBeNull();
+  expect(await read('other.preview.example:8443')).toBeNull();
   await owner.query(
     "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
     [browserId]
   );
-  expect(await verify(cookieHash, binding.host)).toBeNull();
+  expect(await read(binding.host)).toBeNull();
+});
+
+it('redeems the ticket once and bounds the deadline at the parent session and one hour', async () => {
+  const { ticket, binding, browserId } = await entry();
+  await owner.query(
+    `UPDATE uts.browser_sessions
+     SET expires_at = now() + interval '2 hours', idle_expires_at = now() + interval '2 hours'
+     WHERE id = $1`,
+    [browserId]
+  );
+  const store = new IdentityStore(app);
+  const expiry = await store.transaction(tx =>
+    issuePreviewSession(tx, 'development', ticket, randomHash(), binding)
+  );
+  expect(expiry).toBeGreaterThan(Math.floor(Date.now() / 1000));
+  expect(expiry).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 3600);
+  // Issuance consumes the ticket, so it issues at most once.
+  expect(
+    await store.transaction(tx =>
+      issuePreviewSession(tx, 'development', ticket, randomHash(), binding)
+    )
+  ).toBeNull();
 });

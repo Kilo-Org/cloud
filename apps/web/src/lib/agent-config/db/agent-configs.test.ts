@@ -5,7 +5,11 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 
-import { resetCodeReviewConfigForOwner, upsertAgentConfigForOwner } from './agent-configs';
+import {
+  resetCodeReviewConfigForOwner,
+  setAgentEnabledForOwner,
+  upsertAgentConfigForOwner,
+} from './agent-configs';
 import {
   runWithConcurrentAgentConfigWrite,
   waitForAgentConfigLockWaiters,
@@ -250,4 +254,33 @@ describe('upsertAgentConfigForOwner code-review exclusion preservation', () => {
       })
     );
   });
+});
+
+it('cannot reuse a GitLab project grant revision after removing a project or turning reviews off', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user', id: user.id } as const;
+  const selection = { repository_selection_mode: 'selected', selected_repository_ids: [42] };
+  await seedConfig(user.id, 'gitlab', selection);
+  const save = (config: Record<string, unknown>) =>
+    upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'gitlab',
+      config,
+      createdBy: user.id,
+    });
+  const before = await readConfig(user.id, 'gitlab');
+  await save({ ...selection, focus_areas: ['security'] });
+  expect((await readConfig(user.id, 'gitlab'))?.config_revision).toBe(before?.config_revision);
+  await save({ ...selection, selected_repository_ids: [] });
+  await save(selection);
+  const reselected = await readConfig(user.id, 'gitlab');
+  expect(reselected?.config_revision).not.toBe(before?.config_revision);
+  expect(reselected?.config).toMatchObject(selection);
+
+  await setAgentEnabledForOwner(owner, 'code_review', 'gitlab', false);
+  await setAgentEnabledForOwner(owner, 'code_review', 'gitlab', true);
+  const reenabled = await readConfig(user.id, 'gitlab');
+  expect(reenabled?.is_enabled).toBe(true);
+  expect(reenabled?.config_revision).not.toBe(reselected?.config_revision);
 });

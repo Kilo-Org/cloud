@@ -5,6 +5,7 @@ import {
   BALANCE_BYPASS,
   CLOUD_AGENT_NEXT_STS_AUDIENCE,
   INTERNAL_PROCEDURES,
+  ORG_PENDING_INTERACTIONS_FORWARD,
   verifyServiceToken,
 } from './internal-service-auth.js';
 import {
@@ -28,6 +29,7 @@ afterEach(() => {
 const CONTRACTS = [
   ...Object.values(INTERNAL_PROCEDURES),
   BALANCE_BYPASS,
+  ORG_PENDING_INTERACTIONS_FORWARD,
   ...Object.values(INTERNAL_ROUTES),
 ];
 

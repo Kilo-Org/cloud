@@ -7,7 +7,6 @@ import { AppState, Platform } from 'react-native';
 import { addUserInteractionListener } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
-import { getManagedAuthOwner, subscribeManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { subscribeGlanceableTerminalEnd } from '@/lib/glanceable/cleanup';
 import {
   getGlanceableDelivery,
@@ -22,11 +21,11 @@ import {
   subscribeNotificationPermissionGranted,
 } from '@/lib/glanceable/live-activity-switch';
 
-import { adoptPushStartedActivity } from './adopt-activity';
+import { adoptPushStartedActivity, restoreStoredSessionCards } from './adopt-activity';
 import { refreshActiveAgentsLiveActivityCopy } from './active-agents-live-activity';
 import { refreshActiveAgentsWidgetCopy } from './active-agents-widget';
 import { handleGlanceableInteraction } from './interaction';
-import { iosSink, republishAggregateCard } from './ios-sink';
+import { iosSink, republishAggregateCard, sweepStrayActivities } from './ios-sink';
 import { endAllSessionCards, subscribeSessionFollows } from './session-follow';
 import { refreshSessionLiveActivityCopy } from './session-live-activity';
 import { registerWidgetActionHandling } from './widget-actions';
@@ -95,12 +94,10 @@ if (Platform.OS === 'ios') {
   // language listener below re-writes it once the stored language applies.
   refreshActiveAgentsWidgetCopy();
 
+  // Claim a card raised by a push-to-start before anything else runs. iOS grants
+  // this process background run time for exactly that, and the server cannot
+  // update or end the card until its update token arrives.
   void adoptPushStartedActivity();
-  subscribeManagedAuthOwner(() => {
-    if (getManagedAuthOwner().kind !== 'unresolved') {
-      void adoptPushStartedActivity();
-    }
-  });
 
   // A card outlives the process that raised it, so a session that ends while
   // the app is suspended leaves it on the Lock Screen at its frozen counts.
@@ -109,7 +106,10 @@ if (Platform.OS === 'ios') {
   // sink's own foreground hook retries its surface.
   AppState.addEventListener('change', state => {
     if (state === 'active') {
-      void adoptPushStartedActivity();
+      sweepStrayActivities();
+      // Followed cards can end or change by push while the app is away, and a
+      // token registration that failed retries here.
+      void restoreStoredSessionCards();
     }
   });
 

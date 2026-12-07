@@ -7,6 +7,7 @@ import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
@@ -146,8 +147,9 @@ export type TRPCContext = {
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
-  utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
   utsVerifiedScope?: KiloApiUtsScope;
   /**
    * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
@@ -159,6 +161,16 @@ export type TRPCContext = {
    * `userBearerFamily`, and only when the token carries one.
    */
   userBearerSid?: string;
+  /**
+   * The verified UTS user bearer's OAuth `client_id`: the same token the gate verified. Set only
+   * with `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerClientId?: string;
+  /**
+   * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
+   * route's own organization. Absent for a personal UTS token and every legacy credential.
+   */
+  organizationId?: string;
   /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
@@ -402,7 +414,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    orgPendingInteractionsGrant,
+    organizationId,
     userBearerSid,
+    userBearerClientId,
     utsGrant,
     authFailedResponse,
     utsRefusal,
@@ -459,7 +474,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
+    ...(organizationId !== undefined && { organizationId }),
     ...(userBearerSid !== undefined && { userBearerSid }),
+    ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&
       opts?.uts &&
@@ -484,6 +502,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
  */
 export type TRPCMeta = {
   adminAudit?: AdminAuditSpec;
+  uts?: KiloApiUtsScope;
+  utsAlternate?: KiloApiUtsScope;
+  /** The procedure compares its input organization with the verified token before access. */
+  utsOrganizationBound?: true;
 };
 
 // Avoid exporting the entire t-object

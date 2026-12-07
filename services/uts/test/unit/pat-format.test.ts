@@ -1,13 +1,8 @@
+import { Buffer } from 'node:buffer';
+import { parseBotKey, parsePat } from '@kilocode/verify';
 import { describe, expect, it } from 'vitest';
-import {
-  createSecret,
-  hashOfHex,
-  hexOfHash,
-  isWellFormedSecret,
-  lastFour,
-  secretHash,
-  secretOfBytes,
-} from '../../src/pat/format';
+import { createSecret, hashOfHex, lastFour, secretHash } from '../../src/pat/format';
+import { hexOfHash, isWellFormedSecret } from '../pat-format-support';
 import { credentialScopeCheck } from '../../src/scopes/policy';
 
 /**
@@ -15,6 +10,35 @@ import { credentialScopeCheck } from '../../src/scopes/policy';
  * `zlib.crc32` and `crypto.createHash('sha256')`, apart from this code, from synthetic bytes.
  */
 const SEQUENTIAL = Uint8Array.from({ length: 32 }, (_, index) => index);
+
+const PREFIXES = { pat: 'kilo_pat_', bot_key: 'kilo_bot_' } as const;
+
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(text: string): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < text.length; i++) {
+    crc = (CRC_TABLE[(crc ^ text.charCodeAt(i)) & 0xff] ?? 0) ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function checksum(prefixAndBody: string): string {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(crc32(prefixAndBody));
+  return bytes.toString('base64url');
+}
+
+function secretOfBytes(kind: keyof typeof PREFIXES, randomBytes: Uint8Array): string {
+  if (randomBytes.byteLength !== 32) throw new Error('expected 32 random bytes');
+  const head = `${PREFIXES[kind]}${Buffer.from(randomBytes).toString('base64url')}`;
+  return `${head}${checksum(head)}`;
+}
+
 const VECTORS = [
   {
     kind: 'pat',
@@ -38,7 +62,9 @@ const VECTORS = [
 
 describe('PAT and bot key format', () => {
   it.each(VECTORS)('builds and accepts the $kind vector', async vector => {
-    expect(secretOfBytes(vector.kind, vector.bytes)).toBe(vector.value);
+    const value = secretOfBytes(vector.kind, vector.bytes);
+    expect(value).toBe(vector.value);
+    expect(vector.kind === 'pat' ? parsePat(value).ok : parseBotKey(value).ok).toBe(true);
     expect(isWellFormedSecret(vector.kind, vector.value)).toBe(true);
     expect(hexOfHash(await secretHash(vector.value))).toBe(vector.sha256);
     expect(hashOfHex(vector.sha256)).toEqual(await secretHash(vector.value));
@@ -77,7 +103,7 @@ describe('PAT and bot key format', () => {
 
 describe('credential scope check', () => {
   it('allows a registered PAT-eligible scope and refuses every other', () => {
-    expect(credentialScopeCheck('uts:probe.read', null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck('kilo-gateway:inference', null)).toEqual({ status: 'allowed' });
     expect(credentialScopeCheck('uts:pats.manage', null)).toEqual({ status: 'not_pat_eligible' });
     expect(credentialScopeCheck('gateway:models.read', null)).toEqual({ status: 'unknown_scope' });
   });

@@ -23,22 +23,19 @@ vi.mock('expo-secure-store', () => ({ getItemAsync }));
 function Probe({
   fence,
   restoredFromStorage,
-  offlineUserId,
   onValue,
 }: {
   fence: number;
   restoredFromStorage: boolean;
-  offlineUserId?: string;
   onValue: (value: string | null) => void;
 }): null {
-  onValue(useRestoredAccountId(fence, restoredFromStorage, offlineUserId));
+  onValue(useRestoredAccountId(fence, restoredFromStorage));
   return null;
 }
 
 function mount(
   fence = 7,
-  restoredFromStorage = true,
-  offlineUserId?: string
+  restoredFromStorage = true
 ): {
   latest: () => string | null;
   update: (nextFence: number, nextRestored?: boolean) => Promise<void>;
@@ -50,7 +47,6 @@ function mount(
     ref.renderer = TestRenderer.create(
       createElement(Probe, {
         fence,
-        offlineUserId,
         restoredFromStorage,
         onValue: value => {
           current.value = value;
@@ -125,15 +121,6 @@ beforeEach(() => {
 });
 
 describe('useRestoredAccountId', () => {
-  it('uses the offline grant binding instead of cached identity or a mutable keychain hint', async () => {
-    getMe.data = { id: 'previous-account' };
-    getItemAsync.mockResolvedValue('also-not-the-owner');
-    const probe = mount(7, true, 'bound-account');
-    await settle();
-    expect(probe.latest()).toBe('bound-account');
-    expect(getItemAsync).not.toHaveBeenCalled();
-  });
-
   it('answers with the confirmed account without reading the persisted hint', async () => {
     getMe.data = { id: 'user-live' };
     getItemAsync.mockResolvedValue('user-hint');

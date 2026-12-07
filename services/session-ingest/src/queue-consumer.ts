@@ -12,7 +12,6 @@ import {
 } from './util/ingest-limits';
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
 import { confirmPersonalDiffUpload, hasDiffOrganizationHint } from './services/session-access';
-import { withDORetry } from '@kilocode/worker-utils';
 import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
 export { createItemExtractor } from './ingest/item-extractor';
@@ -375,34 +374,29 @@ function createIngestChunker(
     chunkBytes = 0;
     const diff = eligible ? items.find(item => item.type === 'session_diff') : undefined;
 
-    const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
-      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-      async stub =>
-        msg.expectedOrganizationId === undefined
-          ? stub.ingest(
-              items,
-              kiloUserId,
-              sessionId,
-              ingestVersion,
-              ingestedAt,
-              r2References,
-              diff?.orgId === null ? { uploadKey: r2Key } : undefined
-            )
-          : stub.ingestScoped(
-              items,
-              kiloUserId,
-              sessionId,
-              ingestVersion,
-              ingestedAt,
-              msg.expectedOrganizationId,
-              r2References,
-              diff && msg.expectedOrganizationId === null ? { uploadKey: r2Key } : undefined
-            ),
-      'SessionIngestDO.ingest',
+    const ingestStub = getSessionIngestDO(env, { kiloUserId, sessionId });
+    // Ingest writes, so no native retry can redeliver it: one attempt.
+    const ingestResult: IngestResult =
       msg.expectedOrganizationId === undefined
-        ? undefined
-        : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+        ? await ingestStub.ingest(
+            items,
+            kiloUserId,
+            sessionId,
+            ingestVersion,
+            ingestedAt,
+            r2References,
+            diff?.orgId === null ? { uploadKey: r2Key } : undefined
+          )
+        : await ingestStub.ingestScoped(
+            items,
+            kiloUserId,
+            sessionId,
+            ingestVersion,
+            ingestedAt,
+            msg.expectedOrganizationId,
+            r2References,
+            diff && msg.expectedOrganizationId === null ? { uploadKey: r2Key } : undefined
+          );
     if (ingestResult.accepted === false) {
       accepted = false;
       return;
@@ -506,17 +500,15 @@ function createIngestChunker(
         : `${ingestedAt}${retrySuffix}`;
       const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${digest ? 'replayable/' : ''}${version}`;
       if (digest) replayableDiffs = true;
-      const staged = await withDORetry(
-        () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-        async stub =>
-          stub.stageR2Object(
-            { kiloUserId, sessionId, key: itemR2Key, ...(digest && { replayableFrom: r2Key }) },
-            await toRpcBody(itemBytes, itemBytes.byteLength)
-          ),
-        'SessionIngestDO.stageR2Object',
-        msg.expectedOrganizationId === undefined
-          ? undefined
-          : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
+      const itemBytes = encoder.encode(itemDataJson);
+      const staged = await getSessionIngestDO(env, { kiloUserId, sessionId }).stageR2Object(
+        {
+          kiloUserId,
+          sessionId,
+          key: itemR2Key,
+          ...(digest && { replayableFrom: r2Key }),
+        },
+        await toRpcBody(itemBytes, itemBytes.byteLength)
       );
       if (!staged) {
         accepted = false;
@@ -544,10 +536,9 @@ function createIngestChunker(
       accepted &&
       eligible &&
       (await confirmPersonalDiffUpload(env, kiloUserId, sessionId));
-    await withDORetry(
-      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-      stub => stub.publishPersonalDiff(stored.receipt, authorized ? stored.version : null),
-      'SessionIngestDO.publishPersonalDiff'
+    await getSessionIngestDO(env, { kiloUserId, sessionId }).publishPersonalDiff(
+      stored.receipt,
+      authorized ? stored.version : null
     );
   };
 
@@ -555,11 +546,10 @@ function createIngestChunker(
     stage,
     retainOrganizationFence: async () => {
       if (!accepted || !supersededOrganizationDiff) return;
-      await withDORetry(
-        () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-        async stub => stub.fencePersonalDiffForOrganization(),
-        'SessionIngestDO.fencePersonalDiffForOrganization'
-      );
+      await getSessionIngestDO(env, {
+        kiloUserId,
+        sessionId,
+      }).fencePersonalDiffForOrganization();
     },
     stageFinalDiff: async () => {
       if (accepted && finalDiff) {
@@ -815,16 +805,17 @@ export async function queue(
 const QUEUE_DELIVERY_ATTEMPTS = 4;
 
 async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promise<void> {
-  await withDORetry(
-    () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
-    stub => stub.abandonPendingPersonalDiff(msg.r2Key),
-    'SessionIngestDO.abandonPendingPersonalDiff'
-  ).catch((error: unknown) => {
-    console.error('Failed to settle an abandoned diff proof', {
-      r2Key: msg.r2Key,
-      error: error instanceof Error ? error.message : String(error),
+  await getSessionIngestDO(env, {
+    kiloUserId: msg.kiloUserId,
+    sessionId: msg.sessionId,
+  })
+    .abandonPendingPersonalDiff(msg.r2Key)
+    .catch((error: unknown) => {
+      console.error('Failed to settle an abandoned diff proof', {
+        r2Key: msg.r2Key,
+        error: error instanceof Error ? error.message : String(error),
+      });
     });
-  });
 }
 
 async function deleteStagedObject(env: Env, msg: IngestQueueMessage, replayableDiffs: boolean) {
@@ -834,9 +825,8 @@ async function deleteStagedObject(env: Env, msg: IngestQueueMessage, replayableD
 }
 
 function releaseReplayableDiffObjects(env: Env, msg: IngestQueueMessage) {
-  return withDORetry(
-    () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
-    stub => stub.releaseReplayableDiffObjects(msg.r2Key),
-    'SessionIngestDO.releaseReplayableDiffObjects'
-  );
+  return getSessionIngestDO(env, {
+    kiloUserId: msg.kiloUserId,
+    sessionId: msg.sessionId,
+  }).releaseReplayableDiffObjects(msg.r2Key);
 }

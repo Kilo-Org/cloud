@@ -515,7 +515,7 @@ describe('security analysis durable database invariants', () => {
     });
   });
 
-  it('reclaims a same-command pending row that holds the command-derived token', async () => {
+  it('upgrades a same-command pending row that holds the command-derived token to a random proof', async () => {
     const findingId = await insertFinding('active-restart-pending-redelivery', null);
     const commandId = randomUUID();
     const claimToken = `manual-restart:${commandId}`;
@@ -530,13 +530,21 @@ describe('security analysis durable database invariants', () => {
       claim_token: claimToken,
     });
 
-    await expect(
-      prepareActiveAnalysisRestart(client.db as never, {
-        findingId,
-        owner: { type: 'user', id: testUserId },
-        commandId,
-      })
-    ).resolves.toEqual({ status: 'ready', claimToken, oldCloudAgentSessionId: null });
+    const result = await prepareActiveAnalysisRestart(client.db as never, {
+      findingId,
+      owner: { type: 'user', id: testUserId },
+      commandId,
+    });
+    if (result.status !== 'ready') throw new Error('expected a ready restart');
+    expect(result.claimToken).toMatch(
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+    );
+    expect(result.claimToken).not.toBe(claimToken);
+    const [row] = await client.db
+      .select({ claimToken: security_analysis_queue.claim_token })
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.finding_id, findingId));
+    expect(row?.claimToken).toBe(result.claimToken);
   });
 
   it('settles a stale scheduled prepare claim without returning it to the launch queue', async () => {

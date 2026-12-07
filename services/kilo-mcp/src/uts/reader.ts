@@ -1,11 +1,13 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
   resourceOriginOf,
   type UtsEnvironment,
@@ -37,6 +39,7 @@ export type KiloMcpUtsDeployment = {
   issuer: string;
   sources: { jwks: JwksSource; revocation: RevocationFeedSource; bootstrap?: UtsBootstrapSource };
   scopeRegistry: (scope: string) => UtsScopeEntry | null;
+  orgPendingInteractionsEnabled?: boolean;
   delegation: KiloApiDelegation;
 };
 
@@ -187,11 +190,12 @@ export function createKiloMcpUts<ReaderEnv>(
       const presentedScope = utsTokenScope(token);
       const catalogScope =
         presentedScope === KILO_MCP_CATALOG_READ_SCOPE ||
-        presentedScope === KILO_MCP_CATALOG_INVOKE_SCOPE
+        presentedScope === KILO_MCP_CATALOG_INVOKE_SCOPE ||
+        (deployment.orgPendingInteractionsEnabled === true &&
+          presentedScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
           ? presentedScope
           : null;
       if (catalogScope === null) return challenged(401, 'invalid_token', 'scope_unregistered');
-      const canInvoke = catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE;
 
       // The organization header picks the context; the token's `org` claim must equal it.
       const requestOrg = request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
@@ -224,6 +228,9 @@ export function createKiloMcpUts<ReaderEnv>(
       if (requestOrg !== undefined && caller.org !== requestOrg) {
         return refused(403, 'org_mismatch', 'org_mismatch');
       }
+      if (catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE && caller.org === null) {
+        return challenged(401, 'invalid_token', 'organization_required', catalogScope);
+      }
 
       // Registry state: the scope must still be the read-only, non-PAT scope agreed with phase 3,
       // and this client must be one it allows.
@@ -250,7 +257,7 @@ export function createKiloMcpUts<ReaderEnv>(
           tokenId: result.claims.jti,
           expiresAt: result.claims.exp,
           sid: caller.sessionId,
-          canInvoke,
+          catalogScope,
         },
       };
     },
@@ -264,18 +271,31 @@ export function createKiloMcpUts<ReaderEnv>(
         credential: 'uts',
         kiloUserId: props.kiloUserId,
         clientId: props.clientId,
-        canInvoke: props.canInvoke,
+        catalogScope: props.catalogScope,
         ...(props.organizationId !== null && { organizationId: props.organizationId }),
         kiloApiAuthorization: target =>
           authorizer.authorization(
             props,
             async request => {
-              if (props.canInvoke !== (target !== undefined)) return { status: 'failed' };
-              const exchanged = await deployment.delegation(request);
+              if (
+                (props.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE) !==
+                (target !== undefined)
+              ) {
+                return { status: 'failed' };
+              }
+              const orgPending = props.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+              const exchanged = await deployment.delegation(
+                orgPending
+                  ? { ...request, scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE }
+                  : request
+              );
               if (exchanged.status !== 'issued') return exchanged;
               request.signal.throwIfAborted();
-              const scope =
-                target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE;
+              const scope = orgPending
+                ? KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                : target === undefined
+                  ? KILO_API_MCP_READ_SCOPE
+                  : KILO_API_MCP_CALL_SCOPE;
               const verified = await verifierFor(deployment, 'kilo-api', resource).verify(
                 `Bearer ${exchanged.accessToken}`,
                 { issuer: 'uts', scope, requiresSession: true },

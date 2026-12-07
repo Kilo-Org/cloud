@@ -44,7 +44,8 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    "WEB_INTERNAL_AUTH": "sts",
+    // Production pins the dispatch credential to STS; WEB_INTERNAL_AUTH governs the development
+    // environment below only.
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
   },
@@ -92,21 +93,13 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
-    // The production runtime reads INTERNAL_API_SECRET over this binding. The same binding
-    // also serves scoped Web service tokens when the sender is configured to use them.
+    // The production runtime mints scoped Web service tokens over this binding (and bundles no
+    // secret: the shared internal secret is granted to no policy).
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "cloudflare-security-sync" },
-    },
-  ],
-  // Retain this binding for rollback; production no longer reads it.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "env": {

@@ -214,16 +214,30 @@ describe('the internal routes', () => {
     expect(response.status).toBe(500);
   });
 
-  it('keeps the shared secret on /health', async () => {
-    const { env } = makeEnv(PRODUCTION);
-    expect(
-      (await call(testApp(), { method: 'GET', path: '/health' }, env, bearer(LEGACY_SECRET))).status
-    ).toBe(200);
-    expect((await call(testApp(), { method: 'GET', path: '/health' }, env)).status).toBe(401);
+  it('serves /health as public static liveness without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const health = { method: 'GET', path: '/health' };
+    expect((await call(testApp(), health, env)).status).toBe(200);
+    expect((await call(testApp(), health, env, bearer(LEGACY_SECRET))).status).toBe(200);
+    expect(secretReads()).toBe(0);
   });
 });
 
 describe('STS token checks', () => {
+  it('limits preview to the gateway decide credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const hono = testApp();
+    const preview = { method: 'POST', path: '/preview' };
+
+    expect((await call(hono, preview, env, bearer(await token('decide')))).status).toBe(200);
+    expect((await call(hono, preview, env, bearer(await token('adminRead')))).status).toBe(403);
+    expect((await call(hono, preview, env, bearer(await token('decide', {}, 'web')))).status).toBe(
+      403
+    );
+    expect((await call(hono, preview, env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect(secretReads()).toBe(0);
+  });
+
   const now = Math.floor(Date.now() / 1000);
   const cases: [string, () => Promise<string>, number][] = [
     ['a wrong audience', () => token('decide', { aud: 'o11y' }), 403],
@@ -240,11 +254,11 @@ describe('STS token checks', () => {
     expect(response.status).toBe(status);
     expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
-    // The refusal line alone names the route family and its scope.
-    const refusal = logs.find(line => line.includes('"auto_routing_sts_refused"'));
+    // The refusal line alone names the route and the rule.
+    const refusal = logs.find(line => line.includes('"internal_receiver_sts_refused"'));
     expect(JSON.parse(refusal ?? '{}')).toMatchObject({
-      family: 'decide',
-      scope: 'auto-routing:decide',
+      receiver: 'auto-routing',
+      route: 'decide',
       status,
     });
   });
@@ -257,28 +271,33 @@ describe('STS token checks', () => {
 });
 
 describe('unregistered paths', () => {
-  it('are refused without reaching a handler, whatever the credential', async () => {
+  it('answer 404 without reaching a handler or reading the secret, whatever the credential', async () => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const hono = testApp();
     for (const route of [
       { method: 'GET', path: '/admin/unregistered' },
       { method: 'GET', path: '/decide' },
     ]) {
-      expect((await call(hono, route, env)).status).toBe(401);
-      expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(401);
-      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(401);
+      expect((await call(hono, route, env)).status).toBe(404);
+      expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(404);
+      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(404);
     }
     expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
   });
 });
 
 describe('route table', () => {
-  it('names every registered /admin and /decide route of the worker, and nothing else', () => {
+  it('names every registered /admin, /decide and /preview route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
         workerApp.routes
-          .filter(r => r.method !== 'ALL' && (r.path.startsWith('/admin/') || r.path === '/decide'))
+          .filter(
+            r =>
+              r.method !== 'ALL' &&
+              (r.path.startsWith('/admin/') || r.path === '/decide' || r.path === '/preview')
+          )
           .map(r => `${r.method} ${r.path}`)
       ),
     ].sort();

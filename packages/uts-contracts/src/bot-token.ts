@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { GATEWAY_CI_BOT_SLUGS, type GatewayCiBot } from './ci';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -25,12 +26,28 @@ export const UTS_BOT_TOKEN_PATH = '/internal/bot-tokens';
 /** The STS scope (audience `uts`) a caller's service token must carry. */
 export const UTS_BOT_TOKEN_MINT_SCOPE = 'uts:bot-token.mint';
 
-export const UTS_CI_BOT_ACCOUNT_PATH = '/internal/ci-bot-account';
 export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-export const CiBotAccountInputSchema = z.strictObject({
-  organizationId: z.uuid().transform(id => id.toLowerCase()),
+
+/**
+ * The internal bots the admin ensure may provision, each a fixed account and payer organization.
+ * A caller names only the key; the account, organization and `member` role are never inputs.
+ * The per-job Gateway CI bots join the two fixed internal bots under their registry slugs.
+ */
+export const UTS_INTERNAL_BOT_ACCOUNT_PATH = '/internal/internal-bot-account';
+export const InternalBotAccountInputSchema = z.strictObject({
+  bot: z.enum(['bouncer-watch', 'benchmark', ...GATEWAY_CI_BOT_SLUGS] as [
+    'bouncer-watch',
+    'benchmark',
+    ...GatewayCiBot['slug'][],
+  ]),
 });
-export const CiBotAccountResponseSchema = z.strictObject({ outcome: z.literal('ensured') });
+export type EnsurableInternalBot = z.infer<typeof InternalBotAccountInputSchema>['bot'];
+export const InternalBotAccountResponseSchema = z.strictObject({
+  outcome: z.literal('ensured'),
+  accountCreated: z.boolean(),
+  membershipCreated: z.boolean(),
+});
+export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountResponseSchema>;
 
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;

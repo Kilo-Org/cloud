@@ -15,7 +15,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { GET } from './route';
+import { GET, maxDuration } from './route';
 
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server');
@@ -349,7 +349,7 @@ describe('GET /admin/api/provider-metadata/download', () => {
     const send = fakeR2.send.bind(fakeR2);
     jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
       if (command instanceof GetObjectCommand && command.input.Key === `${rows[0].id}.json`) {
-        offsetMs = 800_000;
+        offsetMs = maxDuration * 1000;
       }
       return send(command);
     });

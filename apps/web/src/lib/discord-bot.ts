@@ -40,9 +40,6 @@ import { buildDiscordMessageLink } from '@/lib/discord-bot/discord-utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { formatPlatformConversationContext } from '@/lib/bot/platforms/shared';
 import type { PlatformIntegration } from '@kilocode/db';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import {
   botCloudAgentToken,
   BotCloudAgentReconnectRequired,
@@ -229,9 +226,8 @@ async function spawnCloudAgentSession(
   }
 
   let authToken: string;
-  let ticketSubject = ticketUserId;
   try {
-    const utsToken = await botCloudAgentToken({
+    authToken = await botCloudAgentToken({
       platform: 'discord',
       integrationId: sessionRequester.integrationId,
       providerAccountId: sessionRequester.discordUserId,
@@ -239,24 +235,6 @@ async function spawnCloudAgentSession(
       organizationId: kilocodeOrganizationId ?? null,
       operation: 'launch',
     });
-    if (utsToken) {
-      authToken = utsToken;
-      // The receiver registers a UTS session under the linked human, so the
-      // stream ticket must name that subject, not the bot account.
-      ticketSubject = sessionRequester.kiloUserId;
-    } else {
-      const user = await findUserById(ticketUserId);
-      if (!user) {
-        return { response: 'Error: The Discord integration account is unavailable.' };
-      }
-      authToken = await generateCloudAgentWorkflowToken(await prepareCloudAgentWorkflowUser(user), {
-        organizationId: kilocodeOrganizationId,
-        tokenSource: 'discord-bot',
-        botId: owner.type === 'org' ? 'discord-bot' : undefined,
-        createdOnPlatform: 'discord',
-        expiresIn: TOKEN_EXPIRY.oneHour,
-      });
-    }
   } catch (error) {
     if (error instanceof BotCloudAgentReconnectRequired) {
       try {
@@ -316,10 +294,6 @@ async function spawnCloudAgentSession(
       githubToken,
       kilocodeOrganizationId,
       createdOnPlatform: 'discord',
-    },
-    ticketPayload: {
-      userId: ticketSubject,
-      organizationId: owner.type === 'org' ? owner.id : undefined,
     },
     logPrefix: '[DiscordBot]',
   });

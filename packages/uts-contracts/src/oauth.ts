@@ -15,6 +15,9 @@ export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
 
+/** Maximum scopes a registered public first-party client can authorize in one grant. */
+export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
+
 export const UTS_GRANT_TYPES = {
   authorizationCode: 'authorization_code',
   refreshToken: 'refresh_token',
@@ -60,7 +63,9 @@ export function resourceOfAudience(audience: string): string {
  * targets and `apps/web/ai-gateway-rewrites.mjs` name: `https://ai-gateway.kilo.ai` and
  * `https://staging-ai-gateway.kilo.ai`. A request that reaches the gateway through a web app
  * rewrite (`/api/gateway`, `/api/openrouter`) or under another host still names this origin: the
- * table is fixed here and never read from a request's `Host`.
+ * table is fixed here and never read from a request's `Host`. Its public inference endpoints are
+ * resources of their own on that origin, at the fixed paths in `KILO_GATEWAY_ENDPOINT_PATHS`; they
+ * are not listed here, and `audienceOfResource` accepts only their exact URLs.
  */
 export const UTS_RESOURCE_ORIGINS: Readonly<
   Record<UtsEnvironment, Readonly<Record<string, string>>>
@@ -73,6 +78,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
     'https://events.kiloapps.io': 'event-service',
+    'https://latency.kiloapps.io': 'latency-ingest',
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
@@ -96,6 +102,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',
     'http://localhost:8809': 'event-service',
+    'http://localhost:8816': 'latency-ingest',
     'http://localhost:8808': 'kilo-chat',
     'http://localhost:8821': 'session-ingest',
     'http://localhost:8818': 'user-data-export',
@@ -104,6 +111,23 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
   },
 };
+
+/**
+ * The AI gateway's public inference endpoints. Each one is an RFC 9728 protected resource of its
+ * own: the gateway serves the endpoint's metadata at
+ * `/.well-known/oauth-protected-resource<path>`, names that exact endpoint URL there, and a client
+ * sends it back as its RFC 8707 resource indicator. The list is canonical, so the gateway never
+ * derives a resource path from a request; an endpoint that is not listed has no metadata.
+ */
+export const KILO_GATEWAY_ENDPOINT_PATHS = [
+  '/api/v1/chat/completions',
+  '/api/v1/responses',
+  '/api/v1/messages',
+  '/api/v1/embeddings',
+  '/api/v1/audio/transcriptions',
+  '/api/v1/fim/completions',
+  '/api/v1/systemone',
+] as const;
 
 /** The resource origin of `audience` in `environment`, or null when the table names none. */
 export function resourceOriginOf(environment: UtsEnvironment, audience: string): string | null {
@@ -114,14 +138,32 @@ export function resourceOriginOf(environment: UtsEnvironment, audience: string):
 }
 
 /**
+ * The exact resource identifier an AI gateway endpoint path names in `environment`, or null when
+ * the path is not one of `KILO_GATEWAY_ENDPOINT_PATHS`.
+ */
+export function gatewayEndpointResource(environment: UtsEnvironment, path: string): string | null {
+  if (!(KILO_GATEWAY_ENDPOINT_PATHS as readonly string[]).includes(path)) return null;
+  const origin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  return origin === null ? null : `${origin}${path}`;
+}
+
+/**
  * The audience a resource indicator names in `environment`, or null when it names no Kilo service
- * there. Two forms, each an exact string: `urn:kilo:service:<audience>`, and an origin of the
- * environment's `UTS_RESOURCE_ORIGINS` table. Another environment's origin, a path, a trailing
- * slash or a query names nothing.
+ * there. Three forms, each an exact string: `urn:kilo:service:<audience>`, an origin of the
+ * environment's `UTS_RESOURCE_ORIGINS` table, and an AI gateway endpoint URL
+ * (`gatewayEndpointResource`). Another environment's origin, an unlisted path, a trailing slash or
+ * a query names nothing.
  */
 export function audienceOfResource(resource: string, environment: UtsEnvironment): string | null {
   const origins = UTS_RESOURCE_ORIGINS[environment];
   if (Object.hasOwn(origins, resource)) return origins[resource] ?? null;
+  const gatewayOrigin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (
+    gatewayOrigin !== null &&
+    gatewayEndpointResource(environment, resource.slice(gatewayOrigin.length)) === resource
+  ) {
+    return KILO_GATEWAY_AUDIENCE;
+  }
   if (!resource.startsWith(UTS_RESOURCE_PREFIX)) return null;
   const audience = UtsAudienceSchema.safeParse(resource.slice(UTS_RESOURCE_PREFIX.length));
   return audience.success ? audience.data : null;
@@ -165,7 +207,6 @@ export const OAuthErrorSchema = z.strictObject({
   error: z.enum(OAUTH_ERROR_CODES),
   error_description: z.string().optional(),
 });
-export type OAuthError = z.infer<typeof OAuthErrorSchema>;
 
 /** One access token of a token response: one audience and one scope. */
 export const IssuedTokenSchema = z.strictObject({

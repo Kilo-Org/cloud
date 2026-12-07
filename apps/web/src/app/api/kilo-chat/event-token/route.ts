@@ -7,8 +7,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 /**
  * POST /api/kilo-chat/event-token
  *
- * With `KILO_CHAT_EVENT_TOKEN_ISSUER=uts`, mints a subscription-only credential from
- * the live browser session. Otherwise, the server keeps issuing the legacy credential.
+ * Mints a subscription-only credential from the live browser session.
  */
 export async function POST() {
   const auth = await getUserFromAuth({ adminOnly: false });
@@ -17,6 +16,7 @@ export async function POST() {
 
   const issuance = await issueKiloChatEventServiceToken({
     user: auth.user,
+    deviceSessionId: auth.deviceSessionId,
     browserSessionFamily: auth.browserSessionFamily,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,

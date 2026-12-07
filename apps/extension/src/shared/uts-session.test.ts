@@ -1,7 +1,15 @@
+/* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { TestContext } from 'vitest';
-import { checkUtsSession, signInUts, signOutUts } from './uts-session';
+import {
+  UTS_CHECK_IN_SCOPES,
+  checkUtsSession,
+  signInUts,
+  signOutUts,
+  utsAccessToken,
+} from './uts-session';
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
 import type { readSession, writeSession } from './uts-session-store';
@@ -31,17 +39,21 @@ const identity = {
   },
 };
 
-function accessToken(environment = 'development', sid: string = crypto.randomUUID()): string {
+function accessToken(
+  environment = 'development',
+  sid: string = crypto.randomUUID(),
+  tokenScope: string = scope
+): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
-    aud: 'kilo-api',
+    aud: tokenScope.slice(0, tokenScope.indexOf(':')),
     client_id: 'kilo-extension',
     env: environment,
     exp: now + 600,
     iat: now,
     iss: issuer,
     jti: crypto.randomUUID(),
-    scope,
+    scope: tokenScope,
     sid,
     sub: subject,
   };
@@ -53,15 +65,23 @@ function tokenResponse(
   refreshToken: string | undefined,
   sid: string = crypto.randomUUID()
 ): Response {
-  const token = {
-    access_token: accessToken('development', sid),
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
+    access_token: accessToken('development', sid, tokenScope),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
     expires_in: 600,
-    scope,
-    token_type: 'Bearer',
-  };
+    scope: tokenScope,
+    token_type: 'Bearer' as const,
+  }));
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
   return Response.json({
-    ...token,
-    issued_tokens: [{ ...token, audience: 'kilo-api' }],
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    scope: first.scope,
+    token_type: 'Bearer',
     ...(refreshToken === undefined
       ? {}
       : { refresh_token: refreshToken, refresh_token_expires_in: 3600 }),
@@ -135,6 +155,7 @@ function lockRequest(
 }
 
 const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
+const attributesSchema = z.object({ aud: z.string(), scope: z.string() }).loose();
 
 function setup(context: TestContext): void {
   vi.resetAllMocks();
@@ -187,13 +208,18 @@ describe('extension account session commitment', () => {
     await offline.arrived;
     controller.abort();
     offline.respond(tokenResponse(canonical));
-    await expect(signingIn).resolves.toStrictEqual({ kind: 'revocationPending' });
-    const pending = { kind: 'revoking', refreshToken: canonical } satisfies Parameters<
-      typeof writeSession
-    >[1];
+    await expect(signingIn).resolves.toStrictEqual({
+      grantId: null,
+      kind: 'revocationPending',
+    });
+    const pending = {
+      grantId: null,
+      kind: 'revoking',
+      refreshToken: canonical,
+    } satisfies Parameters<typeof writeSession>[1];
     expect(store.writeSession.mock.calls).toStrictEqual([['development', pending]]);
     const online = installNetwork();
-    await expect(signOutUts(dev)).resolves.toStrictEqual({ kind: 'signedOut' });
+    await expect(signOutUts(dev, null)).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(online.revocations).toStrictEqual([canonical]);
     expect(store.writeSession.mock.calls).toStrictEqual([
       ['development', pending],
@@ -215,6 +241,108 @@ describe('extension account session commitment', () => {
     expect(sessions.has('production')).toBe(false);
   });
 
+  it('serves the profile read the sign-in minted', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    const signed = await signingIn;
+    expect(signed.kind).toBe('signedIn');
+    if (signed.kind !== 'signedIn') {
+      throw new Error('expected a signed-in status');
+    }
+    const requestsAfterSignIn = network.urls.length;
+
+    const profile = await utsAccessToken(dev, 'kilo-api:profile.read', {
+      account: { grantId: signed.grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(network.urls).toHaveLength(requestsAfterSignIn);
+    const [, encoded] = z
+      .tuple([z.literal('header'), z.string(), z.literal('signature')])
+      .parse(profile.split('.'));
+    const payload = attributesSchema.parse(
+      JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+    );
+    expect(payload).toMatchObject({
+      aud: 'kilo-api',
+      scope: 'kilo-api:profile.read',
+    });
+  });
+
+  it('mints one scope from its own resource when the cached token enters its window', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    const signed = await signingIn;
+    expect(signed.kind).toBe('signedIn');
+    if (signed.kind !== 'signedIn') {
+      throw new Error('expected a signed-in status');
+    }
+    const account = { grantId: signed.grantId, subject };
+    store.writeSession.mockClear();
+    const requests: URLSearchParams[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      requests.push(body);
+      const tokenScope = 'kilo-gateway:inference';
+      const token = accessToken('development', account.grantId, tokenScope);
+      return Response.json({
+        access_token: token,
+        expires_in: 600,
+        issued_tokens: [
+          {
+            access_token: token,
+            audience: 'kilo-gateway',
+            expires_in: 600,
+            scope: tokenScope,
+            token_type: 'Bearer',
+          },
+        ],
+        scope: tokenScope,
+        token_type: 'Bearer',
+      });
+    });
+    vi.useFakeTimers({ now: Date.now() + 10 * 60 * 1000 });
+    const token = await utsAccessToken(dev, 'kilo-gateway:inference', {
+      account,
+      signal: new AbortController().signal,
+    });
+    vi.useRealTimers();
+
+    expect(requests[0]?.getAll('resource')).toStrictEqual([dev.gatewayResource]);
+    expect(requests[0]?.get('scope')).toBe('kilo-gateway:inference');
+    const [, encoded] = z
+      .tuple([z.literal('header'), z.string(), z.literal('signature')])
+      .parse(token.split('.'));
+    expect(
+      attributesSchema.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')))
+    ).toMatchObject({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' });
+    // A first-party refresh keeps its grant, so it never rewrites the stored refresh credential.
+    expect(store.writeSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token for a grant that is no longer the stored one', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
+
+    await expect(
+      utsAccessToken(dev, 'kilo-gateway:inference', {
+        account: { grantId: crypto.randomUUID(), subject },
+        signal: new AbortController().signal,
+      })
+    ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
   it('refreshes at the selected environment’s issuer only', async context => {
     setup(context);
     const grantId = crypto.randomUUID();
@@ -232,6 +360,17 @@ describe('extension account session commitment', () => {
     );
     expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
     expect(store.writeSession).not.toHaveBeenCalled();
+  });
+
+  it('returns a recoverable storage outcome when the credential store cannot be read', async context => {
+    setup(context);
+    store.readSession.mockRejectedValueOnce(new Error('indexedDB unavailable'));
+
+    await expect(checkUtsSession(dev, new AbortController().signal)).resolves.toStrictEqual({
+      canSignOut: false,
+      kind: 'unavailable',
+      storage: 'unreadable',
+    });
   });
 
   it('cannot see or refresh the other environment’s grant', async context => {
@@ -252,12 +391,48 @@ describe('extension account session commitment', () => {
     expect(sessions.has('production')).toBe(true);
   });
 
+  it('leaves a newer grant untouched when a stale sign-out names another grant', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    const newer = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: newer, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const network = installNetwork();
+    await expect(signOutUts(dev, crypto.randomUUID())).resolves.toStrictEqual({
+      kind: 'signedOut',
+    });
+    expect(network.urls).toStrictEqual([]);
+    expect(store.writeSession).not.toHaveBeenCalled();
+    expect(sessions.get('development')).toMatchObject({ kind: 'active' });
+  });
+
+  it('revokes the grant the transition signed out', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const network = installNetwork();
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(network.urls).toStrictEqual([`${dev.issuer}/revoke`]);
+    expect(network.revocations).toStrictEqual([canonical]);
+    expect(sessions.has('development')).toBe(false);
+  });
+
   it('revokes through the selected environment’s issuer only', async context => {
     setup(context);
     sessions.set('development', { kind: 'revoking', refreshToken: canonical });
     sessions.set('production', { kind: 'revoking', refreshToken: canonical });
     const network = installNetwork();
-    await expect(signOutUts(production)).resolves.toStrictEqual({ kind: 'signedOut' });
+    await expect(signOutUts(production, null)).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(network.urls).toStrictEqual([`${production.issuer}/revoke`]);
     expect(sessions.has('production')).toBe(false);
     expect(sessions.has('development')).toBe(true);

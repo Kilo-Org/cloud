@@ -25,19 +25,27 @@ import {
   type UtsPublicJwk,
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
+import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
+import {
+  GATEWAY_CI_BOTS,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotAccountId,
+  isGatewayCiBotWorkload,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+} from './ci';
+import { InternalBotAccountInputSchema } from './bot-token';
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
   aaguidOrNull,
-  AppUserCreatedEventSchema,
   reasonAllowed,
   SsoDomainSchema,
   SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
-  UTS_CREATED_ACCOUNT_ID,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
 import {
@@ -77,8 +85,13 @@ import {
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
   UTS_REFRESH_TOKEN_TYPE_URN,
 } from './home-widget';
-import { audienceOfResource, resourceOriginOf } from './oauth';
-import { isKiloWebLoopbackRedirect } from './clients';
+import {
+  audienceOfResource,
+  gatewayEndpointResource,
+  KILO_GATEWAY_ENDPOINT_PATHS,
+  resourceOriginOf,
+} from './oauth';
+import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -130,6 +143,13 @@ describe('the development web loopback redirect', () => {
   });
 });
 
+describe('BFF attribution resource scopes', () => {
+  it('offers attribution only with a registered origin', () => {
+    expect(bffAttributionResourceScopes(false)).toEqual([]);
+    expect(bffAttributionResourceScopes(true)).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+  });
+});
+
 describe('UTS endpoints', () => {
   it('fixes the issuer and key set URL of each environment', () => {
     expect(UTS_ENDPOINTS).toEqual({
@@ -176,6 +196,45 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+
+  it.each([
+    ['production', 'https://ai-gateway.kilo.ai'],
+    ['staging', 'https://staging-ai-gateway.kilo.ai'],
+    ['development', 'http://localhost:3010'],
+  ] as const)(
+    'names each public inference endpoint of %s as its own exact resource',
+    (environment, origin) => {
+      for (const path of KILO_GATEWAY_ENDPOINT_PATHS) {
+        expect(gatewayEndpointResource(environment, path)).toBe(`${origin}${path}`);
+        expect(audienceOfResource(`${origin}${path}`, environment)).toBe('kilo-gateway');
+      }
+      for (const near of [
+        `${origin}/`,
+        `${origin}/api/v1`,
+        `${origin}/api/v1/chat`,
+        `${origin}/api/v1/chat/completions/`,
+        `${origin}/api/v1/chat/completions?stream=true`,
+        `${origin}/api/v1/internal/benchmark/case-inference`,
+        `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}`.toUpperCase(),
+      ]) {
+        expect(audienceOfResource(near, environment)).toBeNull();
+      }
+      expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBe(
+        `${origin}/api/v1/systemone`
+      );
+      expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
+    }
+  );
+
+  it('accepts an endpoint resource only in the environment that serves its origin', () => {
+    const path = KILO_GATEWAY_ENDPOINT_PATHS[0];
+    expect(audienceOfResource(`https://ai-gateway.kilo.ai${path}`, 'staging')).toBeNull();
+    expect(
+      audienceOfResource(`https://staging-ai-gateway.kilo.ai${path}`, 'production')
+    ).toBeNull();
+    expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
+    expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
   });
 });
 
@@ -903,25 +962,6 @@ describe('subject operation contracts', () => {
       expect(SsoDomainSchema.safeParse(domain).success, domain).toBe(false);
     }
   });
-
-  it('describe the user-created event the app consumes', () => {
-    expect(
-      AppUserCreatedEventSchema.parse({
-        event_id: '00000000-0000-4000-8000-000000000002',
-        type: 'user.created',
-        occurred_at: '2026-11-26T12:00:00.000Z',
-        account: { id: `uts_${'a'.repeat(26)}`, primary_email: 'new@example.com' },
-      }).account.id
-    ).toMatch(UTS_CREATED_ACCOUNT_ID);
-    expect(
-      AppUserCreatedEventSchema.safeParse({
-        event_id: '00000000-0000-4000-8000-000000000002',
-        type: 'user.created',
-        occurred_at: '2026-11-26T12:00:00.000Z',
-        account: { id: 'oauth/google:1', primary_email: 'new@example.com' },
-      }).success
-    ).toBe(false);
-  });
 });
 
 describe('the home-widget exchange', () => {
@@ -1042,5 +1082,67 @@ describe('the account check contract', () => {
     ]) {
       expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
     }
+  });
+});
+
+describe('the Gateway CI bot workloads', () => {
+  const workloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
+
+  it('register one exact internal bot per job under the fixed Kilo payer', () => {
+    expect(KILO_CI_BOT_PAYER_ORGANIZATION_ID).toBe('9d278969-5453-4ae3-a51f-a8d2274a7b56');
+    expect(workloads).toEqual([
+      'ci-kilocode-docs-sync',
+      'ci-kilocode-v2-port-tracker',
+      'ci-kilocode-landing-review-bot',
+      'ci-kilocode-publish-version',
+      'ci-kilo-bench-eval',
+      'ci-kilo-bench-deepswe',
+      'ci-kilo-bench-frontier',
+      'ci-kilo-bench-smoke',
+      'ci-handbook-weekly-digest',
+      'ci-handbook-kilo-review',
+    ]);
+    const bench = [
+      'ci-kilo-bench-eval',
+      'ci-kilo-bench-deepswe',
+      'ci-kilo-bench-frontier',
+      'ci-kilo-bench-smoke',
+    ];
+    for (const workload of workloads) {
+      const bot = GATEWAY_CI_BOTS[workload];
+      expect(isGatewayCiBotWorkload(workload)).toBe(true);
+      expect(bot.accountId).toBe(`bot-internal-${bot.slug}`);
+      expect(bot.accountId.length).toBeLessThanOrEqual(40);
+      expect(bot.email).toBe(`${bot.slug}-internal-bot@kilocode.internal`);
+      expect(gatewayCiBotAccountId(workload)).toBe(bot.accountId);
+      expect(isGatewayCiBotAccountId(bot.accountId)).toBe(true);
+      expect(gatewayCiBotMaxLifetimeSeconds(workload)).toBe(bench.includes(workload) ? 3600 : 600);
+      expect(InternalBotAccountInputSchema.safeParse({ bot: bot.slug }).success).toBe(true);
+    }
+    expect(GATEWAY_CI_BOTS['ci-kilocode-landing-review-bot']).toMatchObject({
+      slug: 'ci-kilocode-landing-review',
+      accountId: 'bot-internal-ci-kilocode-landing-review',
+    });
+    expect(isGatewayCiBotWorkload('ci-kilo-bench-unknown')).toBe(false);
+    expect(gatewayCiBotAccountId('ci-kilo-bench-unknown')).toBeUndefined();
+    expect(gatewayCiBotMaxLifetimeSeconds('ci-kilo-bench-unknown')).toBe(0);
+    expect(isGatewayCiBotAccountId('bot-internal-ci-kilo-bench-unknown')).toBe(false);
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'bouncer-watch' }).success).toBe(true);
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'benchmark' }).success).toBe(true);
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'ci' }).success).toBe(false);
+  });
+});
+
+describe('the first-party clients', () => {
+  it('register kilo-pi as a desktop device-grant client without attestation', () => {
+    expect(firstPartyClient(KILO_PI_CLIENT_ID)).toEqual({
+      kind: 'public_native',
+      clientId: 'kilo-pi',
+      name: 'Kilo Pi',
+      clientClass: 'desktop',
+      redirect: { kind: 'loopback', path: '/callback' },
+      deviceGrant: true,
+      attestation: 'none',
+    });
   });
 });

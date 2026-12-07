@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -277,7 +278,7 @@ const readStoredServersJson = (page: Page): Promise<string> =>
         // The WXT `local:` prefix is dropped by chrome.storage; the bare key is stored.
         const bareKey = storageKey.replace(/^local:/u, '');
 
-        storage.get([bareKey], items => {
+        storage.get([bareKey, `${bareKey}:user-1`], items => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {
@@ -285,7 +286,7 @@ const readStoredServersJson = (page: Page): Promise<string> =>
             return;
           }
 
-          resolve(JSON.stringify(items[bareKey] ?? null));
+          resolve(JSON.stringify(items[`${bareKey}:user-1`] ?? items[bareKey] ?? null));
         });
       }),
     REMOTE_MCP_STORAGE_KEY
@@ -318,7 +319,7 @@ const writeStoredServers = (page: Page, store: unknown): Promise<void> =>
 
         const bareKey = storageKey.replace(/^local:/u, '');
 
-        storage.set({ [bareKey]: value }, () => {
+        storage.set({ [bareKey]: value, [`${bareKey}:user-1`]: value }, () => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {
@@ -438,7 +439,7 @@ const openSidePanel = async (context: BrowserContext, extensionId: string): Prom
  * Connect control with no tools, so the caller seeds tokens before the turn.
  */
 const addOAuthServerAndAllowInSafeMode = async (sidePanel: Page, url: string): Promise<void> => {
-  await sidePanel.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(sidePanel);
   await sidePanel.getByRole('button', { name: 'Add server' }).click();
   await sidePanel.getByLabel('Name').fill('Fixture MCP');
   await sidePanel.getByLabel('URL').fill(url);
@@ -480,7 +481,7 @@ const reloadUntilToolCached = async (sidePanel: Page): Promise<void> => {
     )
     .toBe('connected');
 
-  await sidePanel.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(sidePanel);
   await expect(sidePanel.getByText('1 tool')).toBeVisible({ timeout: 60_000 });
   await expect(sidePanel.getByRole('button', { name: 'Refresh' })).toBeVisible();
 };

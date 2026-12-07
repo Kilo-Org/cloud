@@ -1,5 +1,11 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import {
+  cloudAgentWorktreeIdSchema,
+  sessionIdSchema as kiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
+import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { getWorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
 import type { SessionId, Env } from '../../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -10,6 +16,7 @@ import {
   protectedProcedure,
 } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
+import { readPendingInteractions } from '../../sandbox-session/session-rpc.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
 import type { ResolvedPayer } from '../../session/prompt-balance.js';
@@ -19,8 +26,12 @@ import {
 } from '../../session/queue-message.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
+
+const expectedOrgSession = z.object({
+  expectedKiloSessionId: kiloSessionIdSchema,
+  expectedWorktreeId: cloudAgentWorktreeIdSchema,
+});
 
 /**
  * Forwards one question/permission reply through the shared answer admission.
@@ -268,7 +279,12 @@ export function createSessionQuestionHandlers() {
      */
     getPendingInteractions: cloudAgentPendingInteractionsReadProcedure
       .input(
-        z.object({ cloudAgentSessionId: sessionIdSchema, organizationId: z.string().optional() })
+        z.object({
+          cloudAgentSessionId: sessionIdSchema,
+          organizationId: z.string().optional(),
+          expectedKiloSessionId: z.unknown().optional(),
+          expectedWorktreeId: z.unknown().optional(),
+        })
       )
       .output(
         z.object({
@@ -277,20 +293,44 @@ export function createSessionQuestionHandlers() {
         })
       )
       .query(async ({ input, ctx }) => {
-        const { env, utsSessionReaderUserId } = ctx;
+        const {
+          env,
+          utsSessionReaderUserId,
+          utsOrgPendingInteractionsOrganizationId: organizationId,
+        } = ctx;
         const userId = utsSessionReaderUserId ?? ctx.userId;
         const sessionId = input.cloudAgentSessionId as SessionId;
-        await requireCurrentSessionAccess({
-          env,
-          kiloUserId: userId,
-          cloudAgentSessionId: sessionId,
-          ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
-        });
-        const pending = await withDORetry(
-          () => getSandboxSessionStub(env, userId, sessionId),
-          (session): Promise<{ questions: unknown[]; permissions: unknown[] }> =>
-            session.getPendingInteractions(),
-          'getPendingInteractions'
+        if (utsSessionReaderUserId !== undefined && organizationId !== undefined) {
+          const expected = expectedOrgSession.safeParse(input);
+          if (!expected.success || input.organizationId !== organizationId) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+          const session = await queryOrgPendingInteractionsTarget(
+            getWorkerDb(env.HYPERDRIVE.connectionString),
+            { kiloUserId: userId, cloudAgentSessionId: sessionId, organizationId }
+          ).catch(cause => {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Session access is temporarily unavailable',
+              cause,
+            });
+          });
+          if (
+            session?.kiloSessionId !== expected.data.expectedKiloSessionId ||
+            session.worktreeId !== expected.data.expectedWorktreeId
+          ) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+        } else {
+          await requireCurrentSessionAccess({
+            env,
+            kiloUserId: userId,
+            cloudAgentSessionId: sessionId,
+            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+          });
+        }
+        const pending = await readPendingInteractions(
+          getSandboxSessionStub(env, userId, sessionId)
         );
         return ctx.cloudAgentAuthority ? { ...pending, permissions: [] } : pending;
       }),

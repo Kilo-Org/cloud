@@ -3,6 +3,7 @@ import { AwsRequestError, createAwsClient, readAwsResponse } from './aws-client'
 import { createAwsQueryXmlReader } from './aws-query-xml';
 import {
   AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_INSTANCE_TYPES,
   AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2AccountIdSchema,
@@ -15,6 +16,7 @@ import {
   awsEc2SubnetIdSchema,
   awsEc2VolumeIdSchema,
   type AwsEc2ByocConfiguration,
+  type AwsEc2InstanceType,
 } from './aws-ec2';
 
 const version = '2016-11-15';
@@ -147,13 +149,14 @@ export function assertAwsEc2Instance(
   vm: AwsEc2Instance,
   config: AwsEc2ByocConfiguration,
   generation: string,
-  imageId: string = config.imageId
+  imageId: string = config.imageId,
+  instanceType: AwsEc2InstanceType = AWS_EC2_INSTANCE_TYPE
 ) {
   assertAwsEc2Ownership(vm, config, generation);
   if (vm.state === 'terminated' || vm.state === 'shutting-down') return;
   if (
     vm.imageId !== imageId ||
-    vm.type !== AWS_EC2_INSTANCE_TYPE ||
+    vm.type !== instanceType ||
     vm.subnetId !== config.subnetId ||
     vm.securityGroups.length !== 1 ||
     vm.securityGroups[0] !== config.securityGroupId ||
@@ -225,7 +228,7 @@ function assertLaunchTemplate(root: XmlNode, config: AwsEc2ByocConfiguration) {
     scalar(row, 'launchTemplateId') !== config.launchTemplateId ||
     scalar(row, 'versionNumber') !== String(config.launchTemplateVersion) ||
     scalar(data, 'imageId') !== config.imageId ||
-    scalar(data, 'instanceType') !== AWS_EC2_INSTANCE_TYPE ||
+    !(AWS_EC2_INSTANCE_TYPES as readonly string[]).includes(scalar(data, 'instanceType')) ||
     scalar(data, 'instanceInitiatedShutdownBehavior') !== 'stop' ||
     scalar(metadata, 'httpEndpoint') !== 'disabled' ||
     scalar(metadata, 'httpProtocolIpv6') !== 'disabled' ||
@@ -335,7 +338,12 @@ export function createAwsEc2Client(
       assertLaunchTemplate(root, config);
     },
     /** Launches from the template image, or from an environment image of this installation. */
-    async runInstance(config: AwsEc2ByocConfiguration, generation: string, imageId?: string) {
+    async runInstance(
+      config: AwsEc2ByocConfiguration,
+      generation: string,
+      imageId?: string,
+      instanceType: AwsEc2InstanceType = AWS_EC2_INSTANCE_TYPE
+    ) {
       const ownership = {
         [AWS_EC2_TAGS.installation]: config.installation,
         [AWS_EC2_TAGS.generation]: z.uuid().parse(generation),
@@ -344,6 +352,7 @@ export function createAwsEc2Client(
         MinCount: '1',
         MaxCount: '1',
         ClientToken: generation,
+        ...(instanceType === AWS_EC2_INSTANCE_TYPE ? {} : { InstanceType: instanceType }),
         'LaunchTemplate.LaunchTemplateId': config.launchTemplateId,
         'LaunchTemplate.Version': String(config.launchTemplateVersion),
         ...tagSpecification('instance', 1, ownership),
@@ -352,7 +361,7 @@ export function createAwsEc2Client(
       });
       const vms = instances(root);
       if (vms.length !== 1) invalid();
-      assertAwsEc2Instance(vms[0], config, generation, imageId);
+      assertAwsEc2Instance(vms[0], config, generation, imageId, instanceType);
       return vms[0];
     },
     async describeInstance(id: string, signal?: AbortSignal) {

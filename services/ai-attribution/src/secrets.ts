@@ -1,14 +1,14 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). Both values resolve from `/shared`; services/sts/policy/
- * kilo-ai-attribution.yaml grants both names.
+ * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared` and services/sts/policy/
+ * kilo-ai-attribution.yaml grants it. `AI_ATTRIBUTION_ADMIN_SECRET` has no production reader, so
+ * the policy does not grant it; only the development Secrets Store binding serves it.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
@@ -25,24 +25,6 @@ export type AiAttributionSecretsEnv = {
   ADMIN_SECRET?: DevSecretBinding;
   STS?: BundleBinding;
 };
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
-/**
- * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
- * routes. A missing context only costs the `waitUntil` keep-alive for a bundle revalidation; it
- * never changes which secret a read returns.
- */
-export function requestContext(c: {
-  executionCtx: SecretsExecutionContext;
-}): SecretsExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * The named dev profile keeps its existing bindings. Production reads only STS. The Worker
@@ -61,13 +43,5 @@ export async function readAiAttributionSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }

@@ -21,6 +21,7 @@ export const callerRoleFields = {
 } as const;
 
 const callerRoleWithOrganizationFields = {
+  membershipOrganizationId: organization_memberships.organization_id,
   ...callerRoleFields,
   organization: organizations,
 } as const;
@@ -29,8 +30,10 @@ export type CallerRoleRow = {
   role: OrganizationRole;
   organizationId: Organization['id'];
 };
-
-type CallerRoleRowWithOrganization = CallerRoleRow & { organization: Organization };
+type CallerRoleRowWithOrganization = CallerRoleRow & {
+  organization: Organization;
+  membershipOrganizationId: Organization['id'];
+};
 
 /**
  * The caller's membership roles in the organizations matched by
@@ -112,11 +115,13 @@ export async function loadEffectiveMembershipRows(
 
 export async function loadEffectiveMembershipRowsWithOrganization(
   userId: string,
-  organizationId: Organization['id']
+  organizationId: Organization['id'],
+  fromDb: MembershipReader = db
 ): Promise<CallerRoleRowWithOrganization[]> {
   return selectCallerRoleRows(
     userId,
     column => eq(column, organizationId),
-    callerRoleWithOrganizationFields
+    callerRoleWithOrganizationFields,
+    fromDb
   );
 }

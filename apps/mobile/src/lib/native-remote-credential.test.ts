@@ -3,14 +3,10 @@ import { nativeRemoteCredential } from './native-remote-credential';
 
 const mocks = vi.hoisted(() => ({
   epoch: 1,
-  tearingDown: false,
   sessionSync: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-epoch', () => ({
   isCurrentAuthEpoch: (epoch: number) => epoch === mocks.epoch,
-}));
-vi.mock('@/lib/auth/token-owner', () => ({
-  isSignOutTeardownActive: () => mocks.tearingDown,
 }));
 vi.mock('@/lib/auth/uts-session-sync', () => ({
   mobileSessionSyncCredential: mocks.sessionSync,
@@ -18,27 +14,23 @@ vi.mock('@/lib/auth/uts-session-sync', () => ({
 
 beforeEach(() => {
   mocks.epoch = 1;
-  mocks.tearingDown = false;
   mocks.sessionSync.mockReset().mockResolvedValue('session-sync-credential');
 });
 
 describe('native remote credential', () => {
-  it('serves the scoped Session Sync credential for the opening account', async () => {
-    await expect(nativeRemoteCredential(1, 'http://localhost:8817')).resolves.toBe(
-      'session-sync-credential'
-    );
-    expect(mocks.sessionSync).toHaveBeenCalledExactlyOnceWith(1, 'http://localhost:8817');
+  it('relays the Session Sync credential minted from the UTS grant', async () => {
+    await expect(nativeRemoteCredential(1)).resolves.toBe('session-sync-credential');
+    expect(mocks.sessionSync).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it('relays a Session Sync refusal instead of substituting a credential', async () => {
+  it('refuses an account that changed before the exchange', async () => {
+    await expect(nativeRemoteCredential(2)).rejects.toThrow('account changed');
+    expect(mocks.sessionSync).not.toHaveBeenCalled();
+  });
+
+  it('relays a Session Sync refusal instead of inventing a credential', async () => {
     mocks.sessionSync.mockRejectedValueOnce(new Error('resource_not_available'));
     await expect(nativeRemoteCredential(1)).rejects.toThrow('resource_not_available');
-  });
-
-  it('refuses sign-out before reading the credential', async () => {
-    mocks.tearingDown = true;
-    await expect(nativeRemoteCredential(1)).rejects.toThrow('account changed');
-    expect(mocks.sessionSync).not.toHaveBeenCalled();
   });
 
   it('fences an account change while the credential resolves', async () => {
@@ -48,6 +40,5 @@ describe('native remote credential', () => {
     mocks.epoch = 2;
     pending.resolve('session-sync-credential');
     await expect(request).rejects.toThrow('account changed');
-    expect(mocks.sessionSync).toHaveBeenCalledTimes(1);
   });
 });

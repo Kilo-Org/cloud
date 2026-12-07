@@ -16,6 +16,7 @@ import {
   type PaidBenchmarkProgress,
 } from '@kilocode/auto-routing-contracts';
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import { trpcRetryAfterMs } from './benchmark-display';
 
 export const BASE_ROUTER_OPTIONS: Array<{ value: AutoRouter; label: string }> = [
   { value: 'efficient', label: 'Efficient' },
@@ -29,6 +30,38 @@ export const MODE_OPTIONS: Array<{ value: AutoRoutingMode; label: string }> = [
 ];
 
 export const CUSTOM_ROUTERS_POLL_INTERVAL_MS = 15_000;
+
+/**
+ * How often a card whose entries still need a measurement re-reads the pool's request while
+ * nothing says it is live. The list poll can only observe an entry's routing status, so a
+ * request another viewer started and paused while every entry stayed `not-benchmarked` is
+ * invisible to it; this bounded slow read is what discovers that state. An idle card still
+ * costs one read per two minutes instead of one per fifteen seconds.
+ */
+export const CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS = 120_000;
+
+/**
+ * How often the card re-reads its pool's benchmark request. While it stages or measures the
+ * cadence is fast; a settled, paused or failed one still refreshes slowly (cross-tab discovery
+ * even when no entry status moved). Only a card that needs no progress at all returns `false`.
+ * A failed first read keeps retrying at the fast cadence, and an overload answer raises the
+ * chosen cadence to at least the wait the worker named.
+ */
+export function customRouterProgressRefetchInterval(
+  progress: PaidBenchmarkProgress | undefined,
+  { isError = false, error }: { isError?: boolean; error?: unknown } = {}
+): number | false {
+  const interval =
+    progress === undefined
+      ? isError
+        ? CUSTOM_ROUTERS_POLL_INTERVAL_MS
+        : false
+      : progress.status === 'preparing' || progress.status === 'active'
+        ? CUSTOM_ROUTERS_POLL_INTERVAL_MS
+        : CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS;
+  const retryAfterMs = trpcRetryAfterMs(error);
+  return interval === false || retryAfterMs === null ? interval : Math.max(interval, retryAfterMs);
+}
 
 export function customRoutersQueryKey(organizationId: string | undefined) {
   return ['auto-routing-custom-routers', organizationId ?? 'personal'] as const;

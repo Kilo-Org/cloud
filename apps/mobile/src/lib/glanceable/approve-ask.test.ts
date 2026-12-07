@@ -751,10 +751,10 @@ describe('runGlanceableApprove', () => {
     }
   );
 
-  it('stays retryable when the stream ticket answers 401', async () => {
-    // The route answers 401 before it can decide ownership, so the scoped
-    // credential cannot be repaired by a refresh here. The next tap resolves
-    // the grant again and reports its own answer.
+  it('stays retryable when the stream ticket answers 401: the grant renews its own token', async () => {
+    // The route answers 401 before it can decide ownership, so this is a stale
+    // background credential, not a gone ask. The UTS grant renews its own token
+    // on the next request, so the tap stays retryable and never ends the ask.
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     fetchCloudAgentStreamTicket.mockRejectedValue(new StreamTicketHttpError(401, 'Unauthorized'));
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
@@ -762,14 +762,7 @@ describe('runGlanceableApprove', () => {
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
 
-  it('is retryable when the session read answers UNAUTHORIZED', async () => {
-    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    getSessionQuery.mockRejectedValue(withCode('UNAUTHORIZED'));
-    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
-    expect(recordWaitingAsk).not.toHaveBeenCalled();
-  });
-
-  it('is retryable when the scoped read is refused: an unauthenticated tap never proves the ask is gone', async () => {
+  it('stays retryable when an unauthorized read proves nothing about the ask', async () => {
     // The headless contexts have no app root, so the first tap after a cold
     // start lands here with the ask still waiting. Ending the ask would hide a
     // pending permission from the shade and leave no way to answer it.

@@ -26,7 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import {
   isGatewayUserByokProviderId,
-  OpenRouterInferenceProviderIdSchema,
+  normalizeInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   applyMoonshotModelSettings,
@@ -35,7 +35,12 @@ import {
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
+import type {
+  ByokOnlyProvidersConfig,
+  PreferredProviderOrderConfig,
+} from '@kilocode/db/schema-types';
+import { resolveByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import {
   ReasoningDetailsTransform,
   type BYOKResult,
@@ -78,24 +83,16 @@ import {
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 
 /**
- * Claude goes to Anthropic and OpenAI models go to Amazon Bedrock only for
- * non-trial enterprise organizations; everyone else is served by the other
- * providers of the model.
+ * The providers in `only` that `ignoredProviders` leaves, or null when `only` does not restrict
+ * the providers. An empty result means Kilo's route has no provider left to serve the request.
  */
-export function getIgnoredProviders(
-  requestedModel: string,
-  isNonTrialEnterprise: boolean
-): string[] {
-  if (isNonTrialEnterprise) {
-    return [];
-  }
-  if (isClaudeModel(requestedModel)) {
-    return [OpenRouterInferenceProviderIdSchema.enum.anthropic];
-  }
-  if (isOpenAiModel(requestedModel)) {
-    return [OpenRouterInferenceProviderIdSchema.enum['amazon-bedrock']];
-  }
-  return [];
+export function remainingOnlyProviders(
+  only: readonly string[] | undefined,
+  ignoredProviders: readonly string[]
+): string[] | null {
+  if (!only || only.length === 0) return null;
+  const ignored = new Set(ignoredProviders);
+  return only.filter(provider => !ignored.has(normalizeInferenceProviderId(provider)));
 }
 
 export function withIgnoredProviders(
@@ -110,6 +107,7 @@ export function withIgnoredProviders(
 
 export function applyPreferredProvider(
   preferredProviderOrderConfig: PreferredProviderOrderConfig,
+  byokOnlyProvidersConfig: ByokOnlyProvidersConfig,
   requestedModel: string,
   requestToMutate:
     | OpenRouterChatCompletionRequest
@@ -121,7 +119,11 @@ export function applyPreferredProvider(
     preferredProviderOrderConfig,
     requestedModel
   );
-  const ignoredProviders = getIgnoredProviders(requestedModel, isNonTrialEnterprise);
+  const ignoredProviders = resolveByokOnlyProviders(
+    byokOnlyProvidersConfig,
+    requestedModel,
+    isNonTrialEnterprise
+  );
   if (preferredProviderOrder.length === 0 && ignoredProviders.length === 0) {
     return;
   }
@@ -363,6 +365,7 @@ export async function applyProviderSpecificLogic({
   if (payer === 'kilo' && isGatewayBackend(provider.type)) {
     applyPreferredProvider(
       await getPreferredProviderOrderConfig(),
+      await getByokOnlyProvidersConfig(),
       requestedModel,
       requestToMutate.body,
       isNonTrialEnterprise

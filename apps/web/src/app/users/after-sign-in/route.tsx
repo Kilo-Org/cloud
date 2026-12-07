@@ -30,8 +30,6 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { isOpenclawAdvisorCallback } from '@/lib/signup-source';
 import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-campaigns';
-import { guidedMigrationEnvironment, MOVE_ACCOUNT_PATH } from '@/lib/auth/guided-migration-config';
-import { shouldGuideLegacySignIn } from '@/lib/auth/guided-migration';
 
 /**
  * Resolves a product identifier from the signup entry point. Returns null when
@@ -158,14 +156,6 @@ export async function GET(request: NextRequest) {
       }
     } else {
       responsePath = maybeInterceptWithSurvey(user, responsePath);
-    }
-    if (
-      user.has_validation_stytch !== null &&
-      !callbackPath &&
-      !url.searchParams.has('source') &&
-      guidedMigrationEnvironment() !== null
-    ) {
-      if (await shouldGuideLegacySignIn(user.id, responsePath)) responsePath = MOVE_ACCOUNT_PATH;
     }
   }
 

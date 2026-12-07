@@ -320,7 +320,8 @@ describe('refreshHostedWorkspacePullRequest', () => {
       expect(vi.mocked(stsSender.readStsToken)).toHaveBeenLastCalledWith(
         STS,
         WEB_HOSTED_WORKSPACE_PR_REFRESH,
-        executionCtx
+        executionCtx,
+        { signal: undefined }
       );
       expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
         'content-type': 'application/json',
@@ -347,6 +348,66 @@ describe('refreshHostedWorkspacePullRequest', () => {
         });
       }
     );
+
+    it('pins STS in production even when the deployment switch says legacy', async () => {
+      fetchMock.mockResolvedValueOnce(backendResponse({ status: 'refreshed', retryAt: null }));
+      const STS = stsBinding('issued');
+      const test = fixture({
+        summary: pullRequest(),
+        env: {
+          ENVIRONMENT: 'production',
+          PR_REFRESH_SENDER_AUTH: 'legacy',
+          STS,
+          KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        },
+      });
+
+      await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_HOSTED_WORKSPACE_PR_REFRESH] });
+      expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+        'content-type': 'application/json',
+        authorization: `Bearer ${MINTED}`,
+      });
+    });
+
+    it('never falls back to the secret in production without the STS binding', async () => {
+      const test = fixture({
+        summary: pullRequest(),
+        env: {
+          ENVIRONMENT: 'production',
+          PR_REFRESH_SENDER_AUTH: 'legacy',
+          KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        },
+      });
+
+      const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(result.refresh).toEqual({ status: 'unavailable', retryAt: null });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the deployment switch outside production', async () => {
+      fetchMock.mockResolvedValueOnce(backendResponse({ status: 'refreshed', retryAt: null }));
+      const STS = stsBinding('issued');
+      const test = fixture({
+        summary: pullRequest(),
+        env: {
+          ENVIRONMENT: 'e2e',
+          PR_REFRESH_SENDER_AUTH: 'legacy',
+          STS,
+          KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        },
+      });
+
+      await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+      expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+        'content-type': 'application/json',
+        'x-internal-api-key': 'internal-secret',
+      });
+    });
 
     it('never mints for a backend outside the web production origins', async () => {
       const STS = stsBinding('issued');

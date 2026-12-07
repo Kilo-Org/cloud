@@ -5,10 +5,8 @@ import {
   browserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import {
-  cookieValues,
-  utsBrowserSessionEnvironment,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   endInitialBrowserSession,
   hasBrowserBinding,
@@ -34,7 +32,7 @@ export async function POST(request: Request) {
     async () => {
       if (bound) {
         attempt.failureReason = 'browser_action_unavailable';
-        if (utsBrowserSessionEnvironment() !== null || request.headers.has('authorization')) {
+        if (servesUtsBrowserSignIn() || request.headers.has('authorization')) {
           return refused();
         }
         try {
@@ -95,7 +93,7 @@ export async function POST(request: Request) {
 
       if (user) {
         attempt.userId = user.id;
-        await revokeWebSessions(user.id);
+        await revokeWebSessions(user.id, undefined, true);
       } else {
         // The browser still signs out locally; the call had no session to end.
         attempt.failureReason = 'no_session';

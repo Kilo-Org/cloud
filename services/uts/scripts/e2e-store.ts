@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
@@ -44,6 +45,15 @@ export function localDatabaseUrl(name: string, fallback?: string): URL {
     throw new Error(`${name} needs the login and its password`);
   }
   return url;
+}
+
+export async function lookupInferencePatId(admin: pg.Client, pat: string): Promise<string | null> {
+  const hash = createHash('sha256').update(pat).digest();
+  const { rows } = await admin.query<{ pat_id: string }>(
+    'SELECT pat_id FROM uts.lookup_pat($1) WHERE audience = $2 AND scope = $3',
+    [hash, KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE]
+  );
+  return rows[0]?.pat_id ?? null;
 }
 
 function loginUrl(base: URL, login: string, password: string): string {

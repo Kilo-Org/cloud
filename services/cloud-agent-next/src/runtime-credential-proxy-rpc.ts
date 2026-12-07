@@ -115,15 +115,17 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
       ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
       : input.issuer;
   let claims;
-  if (issuer === 'uts') {
-    // Only a UTS handle: a Worker-signed one is a bot runtime's, never this session's.
-    claims = isUtsRuntimeHandle(input.handle)
-      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
-      : null;
-  } else if (issuer === 'legacy') {
+  if (issuer === 'uts' && isUtsRuntimeHandle(input.handle)) {
+    claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
+  } else if (issuer !== null) {
     const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx);
-    if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
-    claims = verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle);
+    if (issuer === 'legacy' && secret.length === 0) {
+      throw new Error('Runtime proxy signing secret is empty');
+    }
+    claims =
+      secret.length === 0
+        ? null
+        : verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle);
   }
   if (!claims) return null;
 
@@ -396,7 +398,11 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   inferenceToken?: (custody: RuntimeDelegationCustody) => Promise<string | null>;
   allowUtsInference?: boolean;
   fence: () => Promise<RuntimeProxyFence | null>;
-  token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
+  token: (
+    secret: string,
+    beforeRenew: () => Promise<boolean>,
+    issuer: 'legacy' | 'uts'
+  ) => Promise<string | null>;
   /**
    * The token is minted fresh for this request (a C5 sandbox grant destination): the fence is read
    * before it, and the request mints exactly once and reuses that token.
@@ -415,11 +421,13 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     input.issuer === undefined
       ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
       : input.issuer;
+  // A wrapper draining through the issuer flip still presents its unexpired Worker handle, so a
+  // UTS-selected session admits a legacy-signed handle until that handle expires.
   const claims =
     issuer === 'uts'
       ? isUtsRuntimeHandle(input.handle)
         ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
-        : null
+        : verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
       : issuer === 'legacy'
         ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
         : null;
@@ -427,6 +435,10 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     logRuntimeProxyRequestFailed({ upstreamAttempted: false, rejectionStage: 'handle' });
     return null;
   }
+  // A draining Worker-signed handle carries no UTS grant, so its backing credential follows the
+  // admitted mode rather than the session's current issuer preference.
+  const admittedIssuer = isUtsRuntimeHandle(input.handle) ? 'uts' : 'legacy';
+  const mintsPerRequest = input.mintsPerRequest && admittedIssuer === 'uts';
   const [metadata, authorization, grant, custody] = await Promise.all([
     input.metadata(),
     input.authorization(),
@@ -539,8 +551,8 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     renewalStarted = current !== null;
     return renewalStarted;
   };
-  const readToken = () => input.token(secret, beforeRenew);
-  if (input.mintsPerRequest) {
+  const readToken = () => input.token(secret, beforeRenew, admittedIssuer);
+  if (mintsPerRequest) {
     grantFence = readGrantFence();
     if (!(await grantFence)) return null;
   }
@@ -561,14 +573,14 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     context: current,
     token: backingToken,
     now,
-    renew: input.mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
+    renew: mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
   });
   if (!resolved?.token) return reject('resolve', { metadata, fence });
 
   const latestFence =
-    renewalStarted || input.mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
+    renewalStarted || mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
   // A per-request mint is used only if the fence it was minted under still holds.
-  if (input.mintsPerRequest && JSON.stringify(latestFence) !== JSON.stringify(fence)) {
+  if (mintsPerRequest && JSON.stringify(latestFence) !== JSON.stringify(fence)) {
     return reject('fence', { metadata, fence: latestFence });
   }
   const [latestMetadata, latestAuthorization, latestGrant] = await Promise.all([

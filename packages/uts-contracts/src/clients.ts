@@ -23,6 +23,11 @@ export type UtsFirstPartyClient =
         | { kind: 'private_use_scheme'; uri: string }
         | { kind: 'https' };
       /**
+       * Whether the client may sign in with the RFC 8628 device grant (design 5.5). The Worker's
+       * `FIRST_PARTY_CLIENTS` is the authority; this copy lets a test hold the two lists equal.
+       */
+      deviceGrant: boolean;
+      /**
        * `required`: design 5.5 asks the client for device attestation (`attestation.ts`), so the
        * authorization endpoint serves it only where the environment's attestation config is
        * complete, or in development with no attestation config at all (decision Q67).
@@ -47,6 +52,9 @@ export const KILO_WEB_CLIENT_ID = 'kilo-web';
 /** The mobile app, which signs in through the system browser (design 5.5). */
 export const KILO_MOBILE_CLIENT_ID = 'kilo-mobile';
 
+/** The Pi provider, which signs in through the device grant (design 5.5). */
+export const KILO_PI_CLIENT_ID = 'kilo-pi';
+
 export const KILO_EXTENSION_CLIENT_ID = 'kilo-extension';
 export const KILO_EXTENSION_CALLBACK_PATH = 'kilo-account';
 
@@ -67,7 +75,6 @@ export function isKiloExtensionRedirect(uri: string): boolean {
  * run enrolls the local opt-in build's own read-back callback instead (`UTS_EXTENSION_REDIRECT_URIS`).
  */
 export const KILO_EXTENSION_RELEASE_CHROME_ID = 'fpihhpdjnlhjpefblefklcegfmnmbmib';
-export const KILO_EXTENSION_RELEASE_FIREFOX_ID = 'browser-agent@kilo.ai';
 
 /** The exact callbacks the two released builds receive. */
 export const KILO_EXTENSION_RELEASE_REDIRECT_URIS: readonly string[] = [
@@ -120,6 +127,16 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     name: 'Kilo CLI',
     clientClass: 'desktop',
     redirect: { kind: 'loopback', path: '/callback' },
+    deviceGrant: true,
+    attestation: 'none',
+  },
+  {
+    kind: 'public_native',
+    clientId: KILO_PI_CLIENT_ID,
+    name: 'Kilo Pi',
+    clientClass: 'desktop',
+    redirect: { kind: 'loopback', path: '/callback' },
+    deviceGrant: true,
     attestation: 'none',
   },
   {
@@ -139,6 +156,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     name: 'Kilo mobile app',
     clientClass: 'mobile',
     redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
+    deviceGrant: false,
     attestation: 'required',
   },
   {
@@ -147,6 +165,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     name: 'Kilo browser extension',
     clientClass: 'desktop',
     redirect: { kind: 'https' },
+    deviceGrant: false,
     attestation: 'none',
   },
 ];

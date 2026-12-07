@@ -29,23 +29,17 @@ import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
  * session moves, so an id read before a sign-out can never scope the next
  * account's local data.
  */
-export function useRestoredAccountId(
-  fence: number,
-  restoredFromStorage: boolean,
-  offlineUserId?: string
-): string | null {
+export function useRestoredAccountId(fence: number, restoredFromStorage: boolean): string | null {
   // Only a restored session reads the hint, so only one asks for `user.getMe`
   // here. A signed-out launch must not start that request from the root layout.
-  const { userId } = useCurrentUserId({
-    enabled: restoredFromStorage && offlineUserId === undefined,
-  });
+  const { userId } = useCurrentUserId({ enabled: restoredFromStorage });
   const [hintedUserId, setHintedUserId] = useState<string | null>(null);
 
   useEffect(() => {
     // The confirmed account already answered: there is no hint to read. A
     // fresh sign-in's credentials must be confirmed before the hint may scope
     // anything, so the read is skipped entirely until the session is restored.
-    if (offlineUserId !== undefined || userId !== undefined || !restoredFromStorage) {
+    if (userId !== undefined || !restoredFromStorage) {
       setHintedUserId(null);
       return undefined;
     }
@@ -68,7 +62,7 @@ export function useRestoredAccountId(
     return () => {
       cancelled = true;
     };
-  }, [fence, userId, restoredFromStorage, offlineUserId]);
+  }, [fence, userId, restoredFromStorage]);
 
-  return offlineUserId ?? userId ?? hintedUserId ?? null;
+  return userId ?? hintedUserId ?? null;
 }

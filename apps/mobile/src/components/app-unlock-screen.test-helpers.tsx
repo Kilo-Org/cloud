@@ -231,10 +231,7 @@ vi.mock('react-native-gesture-handler', () => ({
   GestureHandlerRootView: 'GestureHandlerRootView',
 }));
 vi.mock('sonner-native', () => ({ Toaster: 'Toaster' }));
-vi.mock('@/lib/auth/auth-context', () => ({
-  AuthProvider: 'AuthProvider',
-  useAuth: () => ({ utsUserId: undefined, isSigningOut: false, token: undefined }),
-}));
+vi.mock('@/lib/auth/auth-context', () => ({ AuthProvider: 'AuthProvider' }));
 // The PR-review layouts host the one-time feedback prompt through
 // `FeedbackPromptProvider`, whose real `@/lib/feedback` module loads
 // expo-application and expo-store-review — root imports that need `__DEV__`

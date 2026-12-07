@@ -1,7 +1,6 @@
 import {
   type AccountImportContinuity,
   type AccountImportRequest,
-  type GuidedImportEvidence,
   type ImportContinuityAttestation,
   ImportContinuityAttestationSchema,
   ImportContinuityProviderSchema,
@@ -15,7 +14,6 @@ import {
 import { z } from 'zod';
 import type { Env, UtsConfig } from '../env';
 import type { UtsSecrets } from '../secrets';
-import { guidedRegistrationCurrent } from '../signin/guided-registration';
 import { type ProviderConfig, type SignInEnv, signInConfigFor } from '../signin/providers/config';
 
 const AttestationsSchema = z.partialRecord(
@@ -58,27 +56,20 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
     );
   }
   if (legacy.teamId !== null || uts.teamId !== null) return false;
-  if (provider === 'anthropic')
-    return basis === 'same_registration' && legacy.clientId === uts.clientId;
+  // One client is one subject namespace, the strongest evidence. GitLab needs its REST ID basis.
+  if (basis === 'same_registration')
+    return provider !== 'gitlab' && legacy.clientId === uts.clientId;
+  // Claude and LinkedIn subjects are per client, so only the same client carries one.
+  if (provider === 'anthropic' || provider === 'linkedin') return false;
   const expected = provider === 'gitlab' ? 'gitlab_rest_id_equals_oidc_sub' : 'public_oidc_subject';
   return basis === expected && legacy.clientId !== uts.clientId;
 }
 
 export type ImportContinuityAdmission = 'admitted' | 'refused' | 'unavailable';
 
-/** Only the guided route can supply these; SQL must verify the underlying attempt and mailbox. */
-export type ImportAdmissionContext = {
-  guidedReplay?: true;
-  exactMailboxReplay?: true;
-  guidedImport?: GuidedImportEvidence;
-};
-
 export type ImportContinuity = {
   read: () => Promise<AccountImportContinuity>;
-  admits: (
-    request: AccountImportRequest,
-    context?: ImportAdmissionContext
-  ) => Promise<ImportContinuityAdmission>;
+  admits: (request: AccountImportRequest) => Promise<ImportContinuityAdmission>;
 };
 
 /** Both the authenticated readback and the actual write read the mint Worker's sign-in settings. */
@@ -92,15 +83,6 @@ export function importContinuityFor(
   config: UtsConfig,
   secrets: () => Promise<UtsSecrets>
 ): ImportContinuity {
-  async function readSettings() {
-    const current = await secrets();
-    return signInConfigFor(
-      env,
-      current.status === 'read' && current.stale ? { status: 'unavailable' } : current,
-      config
-    );
-  }
-
   async function read(): Promise<AccountImportContinuity> {
     if (config.environment !== 'production') return {};
     const attestations = AttestationsSchema.safeParse(
@@ -157,41 +139,21 @@ export function importContinuityFor(
     return statuses;
   }
 
-  async function admits(
-    request: AccountImportRequest,
-    context?: ImportAdmissionContext
-  ): Promise<ImportContinuityAdmission> {
+  async function admits(request: AccountImportRequest): Promise<ImportContinuityAdmission> {
     let registrations: AccountImportContinuity | undefined;
-    let claimedAliases: Set<string> | undefined;
-    if (context?.guidedImport !== undefined) {
-      const settings = await readSettings();
-      claimedAliases = new Set();
-      for (const attempt of context.guidedImport.attempts) {
-        const configured =
-          attempt.provider === 'workos' ? settings.sso : settings.providers[attempt.provider];
-        if (configured.status === 'unavailable') return 'unavailable';
-        if (!guidedRegistrationCurrent(settings, attempt)) return 'refused';
-        claimedAliases.add(`${attempt.provider}\u0000${attempt.legacy_provider_subject}`);
-      }
-    }
     let scoped = false;
     for (const identity of request.verified_identities) {
       const provider = importContinuityProvider(identity.provider);
       const claim = identity.continuity;
-      if (context?.guidedReplay && identity.legacy_provider_subject !== undefined) {
-        if (claimedAliases?.has(`${identity.provider}\u0000${identity.legacy_provider_subject}`)) {
-          // The SQL import checks this exact reference before invoking the canonical importer.
-          if (claim === undefined) continue;
-        } else if (
-          claim === undefined ||
+      if (
+        'mode' in request &&
+        identity.legacy_provider_subject !== undefined &&
+        (claim === undefined ||
           (provider !== 'openai' && provider !== 'anthropic') ||
-          identity.legacy_provider_subject !== `${claim.legacy.issuer}#${identity.provider_subject}`
-        ) {
-          // A portable identity can still carry the canonical Web prefix, but an arbitrary alias
-          // doesn't become portable just because the provider has historical registration proof.
-          return 'refused';
-        }
-      }
+          identity.legacy_provider_subject !==
+            `${claim.legacy.issuer}#${identity.provider_subject}`)
+      )
+        return 'refused';
       if (claim === undefined) {
         if (provider === undefined || config.environment !== 'production') continue;
         // Keep the legacy GitLab path only before either registration setting names GitLab.
@@ -235,12 +197,14 @@ export function importContinuityFor(
         return 'refused';
       }
     }
-    // A scoped identity normally must carry the primary mailbox. The exact mailbox replay is the
-    // one exception: its route-gated header is the mailbox evidence, and SQL 0035 attests that
-    // intent. Nothing else here changes, so every registration and pair check still runs.
-    return !scoped ||
-      context?.exactMailboxReplay === true ||
-      request.verified_identities.some(method => method.verified_email === request.primary_email)
+    if (!scoped) return 'admitted';
+    // Web's mirror snapshot admits an SSO account, or a blocked one, without a verified primary:
+    // a WorkOS SSO identity carries no mailbox claim and a blocked account may lack one.
+    if ('mode' in request && (request.sso_authority !== null || request.status === 'blocked'))
+      return 'admitted';
+    return request.verified_identities.some(
+      method => method.verified_email === request.primary_email
+    )
       ? 'admitted'
       : 'refused';
   }

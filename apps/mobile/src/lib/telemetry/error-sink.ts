@@ -12,6 +12,13 @@ type TelemetryLevel = 'warning' | 'error';
 export type TelemetryEvent = {
   error?: unknown;
   message?: string;
+  /**
+   * Send a message as a plain event with no synthetic exception. Use it for a
+   * diagnostic whose body is complete by itself: a message capture attaches a
+   * stack-based exception, and the error-screenshot integration then attaches
+   * the current screen to the hint. Defaults to a message capture.
+   */
+  captureAsEvent?: boolean;
   level: TelemetryLevel;
   tags?: Record<string, string | number | boolean>;
   contexts?: Record<string, Record<string, unknown>>;

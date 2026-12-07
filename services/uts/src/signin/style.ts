@@ -53,7 +53,7 @@ body {
   background: var(--background);
 }
 
-.auth-shell { inline-size: min(100%, 28rem); }
+.auth-shell { inline-size: min(100%, 28rem); min-inline-size: 0; }
 .brand {
   display: flex;
   align-items: center;
@@ -84,12 +84,40 @@ strong { color: var(--foreground); font-weight: 600; }
 .field { display: grid; gap: 0.5rem; }
 .field label, dt { font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
 .providers, .app-list { padding: 0; list-style: none; }
-.providers { gap: 0.5rem; }
+.providers { gap: 0.75rem; }
 .providers .button { inline-size: 100%; }
-[data-page='sign-in'] .card > form, .app-list > li {
+[data-page='sign-in'] .card > :is(form, [data-passkey]), .app-list > li {
   padding-block-start: 1rem;
   border-block-start: 1px solid var(--border);
 }
+.icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
+.more-providers > summary { list-style: none; inline-size: 100%; }
+.more-providers > summary::-webkit-details-marker { display: none; }
+.more-providers > summary .icon { transition: transform 150ms ease-out; }
+.more-providers[open] > summary .icon { transform: rotate(180deg); }
+.more-providers > .providers { margin-block-start: 0.75rem; }
+.hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
+.hint .icon { inline-size: 1rem; block-size: 1rem; }
+[data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
+/* The "Last used" badge hangs off its tile's top-right corner rather than sitting in its row:
+   showing or hiding it never moves the tile's mark or label by a pixel. */
+.badge {
+  position: absolute;
+  inset-block-start: -0.5625rem;
+  inset-inline-end: 0.625rem;
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.legal { font-size: 0.75rem; line-height: 1.5; }
+.legal a { color: var(--muted-foreground); text-decoration: underline; }
+.legal a:hover { color: var(--foreground); }
 
 input:not([type='checkbox'], [type='hidden']) {
   inline-size: 100%;
@@ -109,9 +137,12 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
 #device-user-code { font-size: 1.125rem; font-weight: 600; letter-spacing: 0.08em; }
 
 button, .button {
+  position: relative;
+  overflow: visible;
   display: inline-flex;
   justify-content: center;
   align-items: center;
+  gap: 0.5rem;
   min-block-size: var(--control-height);
   padding: 0.5rem 0.875rem;
   border: 1px solid transparent;
@@ -160,7 +191,7 @@ a:hover { color: var(--link-hover); }
   min-inline-size: var(--control-size-touch);
   min-block-size: var(--control-size-touch);
 }
-:is(a, button, input):focus-visible {
+:is(a, button, input, summary):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -174,6 +205,9 @@ a:hover { color: var(--link-hover); }
 }
 .notice-warning { border-color: var(--warning-border); background: var(--warning-surface); color: var(--warning); }
 .notice-error { border-color: var(--error-border); background: var(--error-surface); color: var(--error); }
+/* A notice's own paragraphs keep the notice's color on the dark card; its <strong> keeps the
+   foreground emphasis. The card's spacing rule skips [hidden], so a hidden notice adds none. */
+.notice > p { color: inherit; }
 .account { padding-block-end: 0; }
 
 .details {
@@ -203,12 +237,19 @@ a:hover { color: var(--link-hover); }
 .app-list ul { padding-inline-start: 1rem; }
 .app-list button { justify-self: start; }
 
+@media (prefers-reduced-motion: reduce) {
+  .more-providers > summary .icon { transition: none; }
+}
 @media (max-width: 30rem) {
   .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']) { font-size: 1rem; }
 }
+/* Mouse screens get 40px sign-in tiles; any touch pointer keeps the 44px touch target. */
+@media (pointer: fine) {
+  [data-page='sign-in'] .card { --control-height: 2.5rem; }
+}
 @media (any-pointer: coarse) {
-  :root { --control-height: var(--control-size-touch); }
+  :root, [data-page='sign-in'] .card { --control-height: var(--control-size-touch); }
 }
 `;
 

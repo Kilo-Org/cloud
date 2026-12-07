@@ -14,6 +14,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { FEED_DEPLOYMENTS } from '../../src/env';
+import { IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -120,9 +121,8 @@ const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
 };
 
 /**
- * The identity store's three Hyperdrive configs in each deployed environment (README "Deploys"):
- * the primary, the PAT lookup config and the read replica. A deployed block binds exactly these,
- * never a local connection string.
+ * The identity store's deployed Hyperdrive configs (README "Deploys"). Each deployed block binds
+ * exactly these, never a local connection string.
  */
 export const IDENTITY_STORE_HYPERDRIVE: Readonly<
   Record<'production' | 'staging', Readonly<Record<string, string>>>
@@ -130,11 +130,13 @@ export const IDENTITY_STORE_HYPERDRIVE: Readonly<
   production: {
     IDENTITY_STORE: '314ea5eee7314e09b59728ff5453e9d9',
     IDENTITY_STORE_PAT: 'f041609cd77043d7b81bdd9265f46cec',
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
     IDENTITY_STORE_REPLICA: '4194e3ece2b442e381ec6d82f9bc0dcf',
   },
   staging: {
     IDENTITY_STORE: '5dd523ea0fa447ebaf442a0300d8f848',
     IDENTITY_STORE_PAT: '48227f1c669742618bb7bc6adf9a416c',
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.staging,
     IDENTITY_STORE_REPLICA: '5fa4d303a52e4274a9750b20e2f507f0',
   },
 };
@@ -720,20 +722,13 @@ function devConfigProblems(dev: WorkerConfig): string[] {
 }
 
 /**
- * The feed Worker's HTTPS switch and STS issuer in one block: `FEED_HTTPS_ENABLED` is absent (off)
- * or exactly `true`, and `STS_URL`, when set, is the STS issuer of the block's own environment, so
- * a deployed block can never accept another environment's service tokens. The local block alone may
- * name the loopback stand-in its end-to-end runs serve, never a deployed one.
+ * The feed Worker's STS issuer in one block: `STS_URL`, when set, is the STS issuer of the block's
+ * own environment, so a deployed block can never accept another environment's service tokens. The
+ * local block alone may name the loopback stand-in its end-to-end runs serve, never a deployed one.
  */
 function feedHttpsProblems(block: Block): string[] {
   const problems: string[] = [];
   const vars = block.bindings.vars ?? {};
-  const enabled = vars.FEED_HTTPS_ENABLED;
-  if (enabled !== undefined && enabled !== 'true') {
-    problems.push(
-      `${block.where}: FEED_HTTPS_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`
-    );
-  }
   const stsUrl = vars.STS_URL;
   const environment = WRANGLER_ENVIRONMENTS.get(block.env);
   if (
@@ -773,23 +768,6 @@ function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: strin
   if (block.env !== 'local') return false;
   const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl;
-}
-
-/**
- * The home-widget exchange's switch in one mint block: `HOME_WIDGET_GRANT_ENABLED` is absent (off)
- * or exactly `true`, and production keeps it off until the widget moves to UTS (phase 4).
- */
-function homeWidgetSwitchProblems(block: Block, environment: UtsEnvironment | undefined): string[] {
-  const enabled = block.bindings.vars?.HOME_WIDGET_GRANT_ENABLED;
-  if (enabled === undefined) return [];
-  if (enabled !== 'true') {
-    return [
-      `${block.where}: HOME_WIDGET_GRANT_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`,
-    ];
-  }
-  return environment === 'production'
-    ? [`${block.where}: HOME_WIDGET_GRANT_ENABLED stays off in production`]
-    : [];
 }
 
 /**
@@ -862,15 +840,14 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
  * could only look like a rollback to the legacy Worker secrets, which is a revert instead; every
  * mint block of `wrangler.jsonc` runs the deployed entry, keeps its objects in the `eu`
  * jurisdiction, places its fetch handler next to the identity store, keeps query strings (a
- * provider callback's authorization code) out of its logs, binds its own environment's STS as
- * caller `uts`, and offers the home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly
- * `true`, never in production;
+ * provider callback's authorization code) out of its logs, and binds its own environment's STS as
+ * caller `uts`;
  * the development config is one block that runs the development entry under the development name,
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
- * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and turns its HTTPS feed on only with
- * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment, the local block
- * alone naming its loopback stand-in; and every jose-verifying config lists
+ * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and names the STS issuer of its own
+ * environment, the local block alone naming its loopback stand-in; and every jose-verifying config
+ * lists
  * `unhandled_rejection_after_microtask_checkpoint` exactly when its compatibility date is before
  * 2026-03-03, the date the flag became workerd's default (jose#892).
  */
@@ -934,7 +911,6 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
       }
-      problems.push(...homeWidgetSwitchProblems(block, environment));
     }
   }
   const dev = byPath.get(MINT_DEV_CONFIG);

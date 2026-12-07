@@ -2997,6 +2997,132 @@
       "when": 1796320751512,
       "tag": "0427_work_grant_retirement_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 428,
+      "version": "7",
+      "when": 1796323648036,
+      "tag": "0428_github_forge_grant_retirement",
+      "breakpoints": true
+    },
+    {
+      "idx": 429,
+      "version": "7",
+      "when": 1796323673390,
+      "tag": "0429_bitbucket_code_review_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 430,
+      "version": "7",
+      "when": 1796375118447,
+      "tag": "0430_usage_daily",
+      "breakpoints": true
+    },
+    {
+      "idx": 431,
+      "version": "7",
+      "when": 1796387655122,
+      "tag": "0431_uts_web_account_copy",
+      "breakpoints": true
+    },
+    {
+      "idx": 432,
+      "version": "7",
+      "when": 1796572970074,
+      "tag": "0432_passkey-management-uts-sid",
+      "breakpoints": true
+    },
+    {
+      "idx": 433,
+      "version": "7",
+      "when": 1796587163642,
+      "tag": "0433_careless_namorita",
+      "breakpoints": true
+    },
+    {
+      "idx": 434,
+      "version": "7",
+      "when": 1796606891414,
+      "tag": "0434_premium_runaways",
+      "breakpoints": true
+    },
+    {
+      "idx": 435,
+      "version": "7",
+      "when": 1796615073376,
+      "tag": "0435_shiny_iron_monger",
+      "breakpoints": true
+    },
+    {
+      "idx": 436,
+      "version": "7",
+      "when": 1796635331087,
+      "tag": "0436_usage_vacuum_freeze_tuning",
+      "breakpoints": true
+    },
+    {
+      "idx": 437,
+      "version": "7",
+      "when": 1796637699671,
+      "tag": "0437_enkrypt_usage_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 438,
+      "version": "7",
+      "when": 1796646416304,
+      "tag": "0438_drop_legacy_enkrypt_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 439,
+      "version": "7",
+      "when": 1796654447345,
+      "tag": "0439_maintenance_windows_notices",
+      "breakpoints": true
+    },
+    {
+      "idx": 440,
+      "version": "7",
+      "when": 1796658131348,
+      "tag": "0440_byok_only_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 441,
+      "version": "7",
+      "when": 1796660497333,
+      "tag": "0441_github_review_repository_assignments",
+      "breakpoints": true
+    },
+    {
+      "idx": 442,
+      "version": "7",
+      "when": 1796662129765,
+      "tag": "0442_organizations_directory_adopted_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 443,
+      "version": "7",
+      "when": 1796663133344,
+      "tag": "0443_organization_sso_domains",
+      "breakpoints": true
+    },
+    {
+      "idx": 444,
+      "version": "7",
+      "when": 1796665556630,
+      "tag": "0444_cli_sessions_v2_live_roster_fence_search_path",
+      "breakpoints": true
+    },
+    {
+      "idx": 445,
+      "version": "7",
+      "when": 1796683709163,
+      "tag": "0445_cli_session_ingest_scope_revision",
+      "breakpoints": true
     }
   ]
 }

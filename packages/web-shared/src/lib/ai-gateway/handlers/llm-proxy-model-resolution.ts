@@ -1,3 +1,7 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
@@ -39,6 +43,7 @@ import {
   collectDeniedAutoRoutingModelIds,
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
+  policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import {
@@ -113,7 +118,7 @@ type ModelResolution =
        */
       routingTarget: string | null;
       /**
-       * Efficient/balanced and custom routers pick from a pool, so a policy denial of the picked
+       * Efficient/balanced, Frontier and custom routers pick from a pool, so a policy denial of the picked
        * model is an auto-routing failure rather than a plain model-not-allowed error.
        */
       poolRouted: boolean;
@@ -148,7 +153,7 @@ type ModelResolutionContext = {
   feature: string | null;
 };
 
-type RoutingCaller = { userId: string; organizationId: string | null };
+type RoutingCaller = { userId: string; organizationId: string | null; botId?: string };
 
 function rejected(
   failure: AutoRoutingFailure,
@@ -156,6 +161,13 @@ function rejected(
   classifierCostUsd = 0
 ): ModelResolution {
   return { kind: 'rejected', failure, autoModel, classifierCostUsd };
+}
+
+/** The principal every personal accounting field of this request names. */
+function routingPrincipalKiloUserId(caller: RoutingCaller): string {
+  return isOrganizationBot(caller.botId) && caller.organizationId
+    ? organizationBotUsageUserId(caller.organizationId)
+    : caller.userId;
 }
 
 // Custom routers and signed CLI decisions bill an account, so they never fall through to
@@ -167,7 +179,13 @@ async function authenticatedRoutingCaller(
   if (caller.kind === 'rejected')
     return { failure: { kind: 'caller_rejected', response: caller.response } };
   if (caller.kind === 'anonymous') return { failure: { kind: 'auth_required' } };
-  return { caller: { userId: caller.user.id, organizationId: caller.organizationId ?? null } };
+  return {
+    caller: {
+      userId: caller.user.id,
+      organizationId: caller.organizationId ?? null,
+      botId: caller.botId,
+    },
+  };
 }
 
 /**
@@ -272,6 +290,7 @@ async function resolveSignedDecision(
     userId: auth.caller.userId,
     organizationId: auth.caller.organizationId,
     model: ctx.request.body.model,
+    organizationBot: isOrganizationBot(auth.caller.botId),
   });
   if (check.kind === 'rejected') {
     return rejected({ kind: 'invalid_auto_decision', reason: check.reason });
@@ -313,15 +332,32 @@ async function resolveAutoModelId(
     // The classifier uses Kilo's paid credential. Unauthenticated callers
     // must never spend classification without a user to attribute it to.
     if (caller.kind !== 'signed-in') return null;
-    const owner = { userId: caller.user.id, organizationId: caller.organizationId ?? null };
+    const routingCaller = {
+      userId: caller.user.id,
+      organizationId: caller.organizationId ?? null,
+      botId: caller.botId,
+    };
+    const owner = {
+      userId: routingPrincipalKiloUserId(routingCaller),
+      organizationId: caller.organizationId ?? null,
+    };
+    // The candidates the denials evaluated, set only when one of them reads the routing table.
+    let tableCandidateIds: Promise<string[]> | undefined;
+    const getTableCandidateIds = () =>
+      (tableCandidateIds ??= getCachedRoutingTable(router)
+        .then(candidateModelIdsFromTable)
+        .catch(() => []));
     const deniedModelIds = await autoRoutingDenials(
       ctx,
-      policy => collectDeniedAutoRoutingModelIds(policy, router),
-      options => collectDataCollectionRequiredAutoRoutingModelIds(router, options),
-      {
-        routing: getGatewaySettingsRouting,
-        candidateIds: async () => candidateModelIdsFromTable(await getCachedRoutingTable(router)),
-      }
+      policy => {
+        if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
+        return collectDeniedAutoRoutingModelIds(policy, router);
+      },
+      options => {
+        void getTableCandidateIds();
+        return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
+      },
+      { routing: getGatewaySettingsRouting, candidateIds: getTableCandidateIds }
     );
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
@@ -333,13 +369,19 @@ async function resolveAutoModelId(
     builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
     const decision = result?.decision ?? null;
     if (!decision || isVirtualAutoModelId(decision.model)) return decision;
+    if (deniedModelIds.includes(decision.model)) return null;
     // The worker can pick from a newer routing table than the gateway's cached copy, or from
     // any table when the gateway's is unavailable, so the denials above may not cover its pick.
-    const routing = await getGatewaySettingsRouting();
-    if (routing && (await gatewaySettingsIneligibleCandidates(routing, [decision.model])).length) {
-      return null;
-    }
-    return decision;
+    if (tableCandidateIds && (await tableCandidateIds).includes(decision.model)) return decision;
+    const pick = [decision.model];
+    const pickDenied = await autoRoutingDenials(
+      ctx,
+      policy => deniedAutoRoutingCandidates(policy, pick),
+      options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
+      { routing: getGatewaySettingsRouting, candidateIds: async () => pick }
+    );
+    // The policy denials also list the organization's whole deny list, so only the pick itself counts.
+    return pickDenied.includes(decision.model) ? null : decision;
   };
   const customRouterDecision = async (reference: CustomRouterReference) => {
     const auth = await authenticatedRoutingCaller(ctx.callerPromise);
@@ -354,6 +396,7 @@ async function resolveAutoModelId(
     return await decideCustomRouter({
       reference,
       ...caller,
+      organizationBot: isOrganizationBot(caller.botId),
       // The gateway serves an entry stored with a bespoke id of a catalog-mode key under its catalog
       // id, so that id is what policy checks; the worker still knows the entry by its stored id.
       deniedModelIds: async candidateIds => {
@@ -376,7 +419,10 @@ async function resolveAutoModelId(
       },
       decide: async (router, deniedModelIds, aliasTargets) => {
         const outcome = await fetchCustomRouterDecision({
-          ...decisionRequest(ctx, caller),
+          ...decisionRequest(ctx, {
+            ...caller,
+            userId: routingPrincipalKiloUserId(caller),
+          }),
           router: router.baseRouter,
           customRouter: reference,
           // The same definition the deny policy above was derived from, so the worker cannot
@@ -444,7 +490,10 @@ async function resolveAutoModelId(
         kind: 'routed',
         autoModel,
         routingTarget: result.routingTarget ?? null,
-        poolRouted: isAutoEfficientId || isCustomRouterModelId(autoModel),
+        poolRouted:
+          isAutoEfficientId ||
+          autoModel === KILO_AUTO_FRONTIER_MODEL.id ||
+          isCustomRouterModelId(autoModel),
         classifierCostUsd,
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
       };

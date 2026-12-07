@@ -140,6 +140,23 @@ describe('projectSettledMessageFailure', () => {
     });
   });
 
+  it('projects an IP allow-list clone refusal to the legacy authentication subtype with the specific sentence', () => {
+    const failure = projectSettledMessageFailure(
+      message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      { workspaceSubtype: 'git_ip_allow_list_blocked' }
+    );
+
+    // Code Review maps the legacy authentication subtype to repository_auth_failed and
+    // treats it as non-retryable; the message keeps the actionable copy.
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_authentication_failed',
+    });
+    expect(failure?.message).toContain('IP allow list');
+    expect(failure?.message).toContain('AWS compute');
+  });
+
   it('keeps the internal report on the specific subtype and its diagnostic', () => {
     const report = buildControlPlaneMessageReport({
       cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
@@ -161,6 +178,32 @@ describe('projectSettledMessageFailure', () => {
     expect(projectSettledMessageFailure(message({ state: 'queued' }), {})).toBeUndefined();
     expect(projectSettledMessageFailure(message({ state: 'accepted' }), {})).toBeUndefined();
   });
+});
+
+describe('interrupted report classification', () => {
+  it.each([
+    ['interrupted', 'user_interrupt'],
+    ['queued_message_cancelled', 'user_interrupt'],
+    ['sandbox_stopped', 'system_interrupt'],
+    ['execution_limit', 'system_interrupt'],
+  ] as const)(
+    'stores the interruption code for a cancelled message with reason %s',
+    (reason, code) => {
+      const report = buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: message({ state: 'cancelled', acceptedAt: 1, reason }),
+      });
+
+      expect(report?.run).toMatchObject({
+        status: 'interrupted',
+        failureStage: 'interruption',
+        failureCode: code,
+      });
+      // Responsibility stays off an interrupted report by contract; the outcome
+      // aggregate derives it from this code when it reads the run row.
+      expect(report?.run.failureResponsibility).toBeUndefined();
+    }
+  );
 });
 
 describe('buildControlPlaneMessageReport container metadata', () => {

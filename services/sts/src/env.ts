@@ -1,9 +1,16 @@
 import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import {
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+} from './constants';
+import { isLoopbackHost, type DbMigrationTargetConfig } from './db-migration-leases/postgres';
+import type { DbMigrationLeaseDO } from './dos/DbMigrationLeaseDO';
 import { z } from 'zod';
 import type { BundleDO } from './dos/BundleDO';
 import type { DenialDO } from './dos/DenialDO';
 import type { DeployTokenDO } from './dos/DeployTokenDO';
-import type { LeaseDO } from './dos/LeaseDO';
+import type { GithubAppTokenDO } from './dos/GithubAppTokenDO';
 import type { RefresherDO } from './dos/RefresherDO';
 import type { SignerDO } from './dos/SignerDO';
 import type { TokenKeySetDO } from './dos/TokenKeySetDO';
@@ -28,31 +35,100 @@ const RevokedKidsSchema = z
   .pipe(z.array(KidSchema));
 
 /**
- * The audience a GitHub job's token for the migration proxy carries (README "Migration run
- * attestation"): the proxy's own URL, so such a token never verifies on another route, and a token
- * for STS never attests a run. Empty: this environment attests no run.
+ * Base URL of `services/github-app-relay` for GitHub App installation calls (e.g.
+ * `https://github-app-relay.kiloapps.io/sts-github-app`), whose fixed address is on the Kilo-Org IP
+ * allow list. Empty calls `https://api.github.com` directly (local dev and tests only).
  */
-const MigrationProxyAudienceSchema = z.union([
+const GithubAppRelayUrlSchema = z.union([
   z.literal(''),
   z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
 ]);
 
-/**
- * The Hyperdrive bindings of the replicas the lease object sweeps (README "Replica sessions"): a
- * comma list of binding names, each `LEASE_SWEEP_` and capitals, digits or `_`; empty sweeps none.
- * Each named binding must exist in the same block of `wrangler.jsonc` (repo check).
- */
-const ReplicaSweepBindingsSchema = z
-  .string()
-  .transform(value =>
-    value
-      .split(',')
-      .map(name => name.trim())
-      .filter(name => name.length > 0)
-  )
-  .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
-  .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
+const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
 
+const DbMigrationTargetConfigSchema = z
+  .discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('hyperdrive'),
+      binding: z.string().regex(/^DB_MIGRATION_LEASE_[A-Z0-9_]{1,40}$/),
+      clientHost: z.string().min(1).max(255),
+      clientPort: z.number().int().min(1).max(65535).default(5432),
+      clientDatabase: z.string().min(1).max(63).default('postgres'),
+      sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
+    }),
+    z.strictObject({
+      mode: z.literal('direct'),
+      host: z.string().min(1).max(255),
+      port: z.number().int().min(1).max(65535).default(5432),
+      database: z.string().min(1).max(63).default('postgres'),
+      user: z.string().min(1).max(128),
+      passwordSecret: z.enum([
+        DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+        DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+      ]),
+      clientHost: z.string().min(1).max(255).optional(),
+      clientPort: z.number().int().min(1).max(65535).optional(),
+      sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
+    }),
+  ])
+  .refine(
+    target => {
+      const clientHost =
+        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
+      return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
+    },
+    { message: 'sslMode must be verify-full for non-loopback hosts' }
+  )
+  .refine(
+    target => {
+      const clientHost =
+        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const issuerHost = target.mode === 'direct' ? target.host : null;
+      return (
+        !SUPABASE_POOLER_HOST_PATTERN.test(clientHost) &&
+        (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
+      );
+    },
+    {
+      message: 'DB migration lease targets must connect directly, not through a Supabase pooler',
+    }
+  );
+
+const DbMigrationTargetsMapSchema = z.strictObject({
+  app: DbMigrationTargetConfigSchema.optional(),
+  uts: DbMigrationTargetConfigSchema.optional(),
+  'app-readonly': DbMigrationTargetConfigSchema.optional(),
+  'app-dml': DbMigrationTargetConfigSchema.optional(),
+});
+
+/**
+ * JSON map of configured DB migration lease targets (`{ "app": ..., "uts": ... }`), or empty when
+ * no target is enabled in this environment yet.
+ */
+const DbMigrationLeaseTargetsSchema = z
+  .string()
+  .default('')
+  .transform((value, ctx): Partial<Record<DbMigrationLeaseTarget, DbMigrationTargetConfig>> => {
+    const trimmed = value.trim();
+    if (trimmed === '') return {};
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'DB_MIGRATION_LEASE_TARGETS must be valid JSON' });
+      return z.NEVER;
+    }
+    const result = DbMigrationTargetsMapSchema.safeParse(parsed);
+    if (!result.success) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `DB_MIGRATION_LEASE_TARGETS is invalid: ${result.error.message}`,
+      });
+      return z.NEVER;
+    }
+    return result.data;
+  });
 /** The non-empty JWS `kid` of the key that signs `/.well-known/jwks-snapshot`. */
 export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
@@ -62,13 +138,14 @@ export const EnvVarsSchema = z.object({
   STS_ISSUER: z.url().transform(withoutTrailingSlash),
   MANAGER_BASE_URL: z.url().transform(withoutTrailingSlash),
   MANAGER_PROJECT_ID: z.string().min(1),
-  /**
-   * The project's slug, which the Infisical lease API takes instead of its id. Empty: this
-   * environment has no lease (every lease request answers `unavailable`).
-   */
-  MANAGER_PROJECT_SLUG: z.union([z.literal(''), z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)]),
   MANAGER_ENVIRONMENT_SLUG: z.string().min(1),
   MANAGER_IDENTITY_ID: z.string().min(1),
+  /**
+   * The identity the mint objects read `/ci/minting` as, one per environment
+   * (`sts-minting-production`, `sts-minting-staging`); every mint read uses it (README
+   * "Cloudflare deploy tokens").
+   */
+  MINTING_MANAGER_IDENTITY_ID: z.string().min(1),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -76,16 +153,22 @@ export const EnvVarsSchema = z.object({
    * Empty: this environment mints none.
    */
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
-  LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
-  MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
+  DB_MIGRATION_LEASE_TARGETS: DbMigrationLeaseTargetsSchema,
+  GITHUB_APP_RELAY_URL: GithubAppRelayUrlSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
-  JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
   JWKS_SNAPSHOT_PUBLIC_KEY: z
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
     .optional(),
 });
+
+/**
+ * The two manager identities STS logs in as: `refresher` for every folder read but `/ci/minting`,
+ * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
+ * tokens").
+ */
+export type ManagerPrincipal = 'refresher' | 'minting';
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
@@ -97,8 +180,6 @@ export type ManagerLoginClaims = {
 export type ManagerConfig = {
   baseUrl: string;
   projectId: string;
-  /** Null when this environment has no lease. */
-  projectSlug: string | null;
   environmentSlug: string;
   identityId: string;
   login: ManagerLoginClaims;
@@ -108,24 +189,29 @@ export type StsConfig = {
   environment: StsEnvironment;
   issuer: string;
   jurisdiction: 'eu' | 'none';
+  /** The refresher identity's login: every folder read but `/ci/minting`. */
   manager: ManagerConfig;
+  /** The mint objects' own login, the `/ci/minting` read alone. */
+  minting: ManagerConfig;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
-  /** The audience `attestGithubRun` verifies with, or null when this environment attests none. */
-  migrationProxyAudience: string | null;
+  /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
+  githubAppRelayUrl: string | null;
   /**
    * The Cloudflare account STS mints CI deploy tokens in, or null when this environment mints
    * none (every deploy-token request answers `unavailable`).
    */
   cloudflareDeployAccountId: string | null;
-  /** The Hyperdrive binding names of the replicas the lease object sweeps; empty for none. */
-  replicaSweepBindings: readonly string[];
+  /** Per-target connection config for CI database migration leases; empty when disabled. */
+  dbMigrationLeaseTargets: Readonly<
+    Partial<Record<DbMigrationLeaseTarget, DbMigrationTargetConfig>>
+  >;
   /**
    * The JWS `kid` of the dedicated key that signs the key-set snapshot, or null when this
    * environment serves no snapshot (the route answers 404).
    */
   jwksSnapshotKeyVersion: string | null;
-  jwksSnapshotSigner: 'worker' | 'key-set';
+  /** The public half of the snapshot signing key; the object pins a bootstrap import to it. */
   jwksSnapshotPublicKey: string | undefined;
 };
 
@@ -134,16 +220,15 @@ export type Env = {
   STS_ISSUER: string;
   MANAGER_BASE_URL: string;
   MANAGER_PROJECT_ID: string;
-  MANAGER_PROJECT_SLUG: string;
   MANAGER_ENVIRONMENT_SLUG: string;
   MANAGER_IDENTITY_ID: string;
+  MINTING_MANAGER_IDENTITY_ID: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
-  MIGRATION_PROXY_AUDIENCE: string;
+  GITHUB_APP_RELAY_URL: string;
   CF_DEPLOY_ACCOUNT_ID: string;
-  LEASE_REPLICA_SWEEP_BINDINGS: string;
+  DB_MIGRATION_LEASE_TARGETS?: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
-  JWKS_SNAPSHOT_SIGNER?: string;
   JWKS_SNAPSHOT_PUBLIC_KEY?: string;
   /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
@@ -153,8 +238,11 @@ export type Env = {
   STS_DENIAL_DO: DurableObjectNamespace<DenialDO>;
   STS_TOKEN_SIGNER_DO: DurableObjectNamespace<TokenSignerDO>;
   STS_TOKEN_KEY_SET_DO: DurableObjectNamespace<TokenKeySetDO>;
-  STS_LEASE_DO: DurableObjectNamespace<LeaseDO>;
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
+  STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
+  STS_DB_MIGRATION_LEASE_DO: DurableObjectNamespace<DbMigrationLeaseDO>;
+  DB_MIGRATION_LEASE_APP?: Hyperdrive;
+  DB_MIGRATION_LEASE_UTS?: Hyperdrive;
   AUDIT_QUEUE: Queue;
 };
 
@@ -162,38 +250,42 @@ export type Env = {
 export const MANAGER_AUTH_PATH = '/manager-auth';
 export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
 
+/** The manager config one identity logs in with; its subject names the principal that signs. */
+function managerConfig(
+  vars: z.infer<typeof EnvVarsSchema>,
+  identityId: string,
+  principal: ManagerPrincipal
+): ManagerConfig {
+  return {
+    baseUrl: vars.MANAGER_BASE_URL,
+    projectId: vars.MANAGER_PROJECT_ID,
+    environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
+    identityId,
+    login: {
+      issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
+      audience: `${vars.MANAGER_BASE_URL}/identities/${identityId}`,
+      subject: `sts:${vars.STS_ENVIRONMENT}:${principal}`,
+    },
+  };
+}
+
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): StsConfig {
   const vars = EnvVarsSchema.parse(env);
-  if (vars.MIGRATION_PROXY_AUDIENCE === vars.STS_ISSUER) {
-    throw new Error('MIGRATION_PROXY_AUDIENCE must differ from STS_ISSUER');
-  }
   return {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
     jurisdiction: vars.DO_JURISDICTION,
-    manager: {
-      baseUrl: vars.MANAGER_BASE_URL,
-      projectId: vars.MANAGER_PROJECT_ID,
-      projectSlug: vars.MANAGER_PROJECT_SLUG === '' ? null : vars.MANAGER_PROJECT_SLUG,
-      environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
-      identityId: vars.MANAGER_IDENTITY_ID,
-      login: {
-        issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
-        audience: `${vars.MANAGER_BASE_URL}/identities/${vars.MANAGER_IDENTITY_ID}`,
-        subject: `sts:${vars.STS_ENVIRONMENT}:refresher`,
-      },
-    },
+    manager: managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher'),
+    minting: managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
-    migrationProxyAudience:
-      vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,
+    githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
-    replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
+    dbMigrationLeaseTargets: vars.DB_MIGRATION_LEASE_TARGETS,
     jwksSnapshotKeyVersion:
       vars.JWKS_SNAPSHOT_KEY_VERSION === undefined || vars.JWKS_SNAPSHOT_KEY_VERSION === ''
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
-    jwksSnapshotSigner: vars.JWKS_SNAPSHOT_SIGNER,
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
   };
 }

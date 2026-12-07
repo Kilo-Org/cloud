@@ -8,7 +8,10 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 let admin: User;
 let nonAdmin: User;
 
-const config: CustomPricingConfig = { free_models: ['vendor/model-a', 'vendor/model-b:free'] };
+const config: CustomPricingConfig = {
+  free_models: ['vendor/model-a', 'vendor/model-b:free'],
+  expensive_models: ['vendor/model-pro'],
+};
 
 beforeEach(async () => {
   await cleanupDbForTest();
@@ -49,7 +52,10 @@ describe('adminCustomPricingRouter', () => {
     expect((await caller.admin.customPricing.get()).config).toEqual(config);
 
     await caller.admin.customPricing.set({ config: { free_models: [] } });
-    expect((await caller.admin.customPricing.get()).config).toEqual({ free_models: [] });
+    expect((await caller.admin.customPricing.get()).config).toEqual({
+      free_models: [],
+      expensive_models: [],
+    });
 
     await caller.admin.customPricing.set({ config: null });
     expect((await caller.admin.customPricing.get()).config).toBeNull();

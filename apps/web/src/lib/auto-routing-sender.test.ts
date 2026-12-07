@@ -3,7 +3,6 @@
 // the real token client: only the network (the STS mint and the Worker call) and the Vercel
 // identity are faked. Do not import `jest` from '@jest/globals': the SWC transform hoists these
 // `jest.mock` calls only with the global `jest`.
-const mockSwitches: Record<string, string | undefined> = {};
 const mockWorkerUrl = { value: 'https://auto-routing.kiloapps.io' };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
@@ -11,19 +10,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockWorkerUrl.value;
   },
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
-  // Read at each call, so a test sets a switch through `mockSwitches`.
-  get AUTO_ROUTING_ADMIN_SENDER_AUTH() {
-    return mockSwitches.AUTO_ROUTING_ADMIN_SENDER_AUTH;
-  },
-  get AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH() {
-    return mockSwitches.AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH;
-  },
-  get WEB_ROUTING_TABLES_SENDER_AUTH() {
-    return mockSwitches.WEB_ROUTING_TABLES_SENDER_AUTH;
-  },
-  get GATEWAY_ROUTING_TABLES_SENDER_AUTH() {
-    return mockSwitches.GATEWAY_ROUTING_TABLES_SENDER_AUTH;
-  },
 }));
 jest.mock('@vercel/functions', () => ({
   getCache: jest.fn(() => ({})),
@@ -44,6 +30,7 @@ import {
 } from '@kilocode/sts-contracts';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const MINT_URL = `${STS_ISSUERS.production}/v1/token`;
 const nativeFetch = globalThis.fetch;
 // Every client here calls `fetch` with a string URL.
@@ -87,12 +74,12 @@ type WebClients = {
 };
 
 /** Fresh modules, so each test starts with a cold token client and installs its own sender. */
-async function loadWeb(): Promise<WebClients> {
+async function loadWeb(runtime: Record<string, string> = PRODUCTION): Promise<WebClients> {
   jest.resetModules();
   const { installAutoRoutingSender } =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-sender');
   const { createWebAutoRoutingSender } = await import('./auto-routing-sender');
-  installAutoRoutingSender(createWebAutoRoutingSender(PRODUCTION));
+  installAutoRoutingSender(createWebAutoRoutingSender(runtime));
   const admin = await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client');
   const benchmark =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client');
@@ -107,7 +94,6 @@ async function loadWeb(): Promise<WebClients> {
 
 type Edge = {
   name: string;
-  variable: string;
   request: { audience: string; scope: string };
   workerUrl: string;
   call: (clients: WebClients) => Promise<unknown>;
@@ -116,28 +102,24 @@ type Edge = {
 const EDGES: Edge[] = [
   {
     name: 'auto-routing GET /admin/classifier-model',
-    variable: 'AUTO_ROUTING_ADMIN_SENDER_AUTH',
     request: STS_AUTO_ROUTING_ADMIN_READ,
     workerUrl: 'https://auto-routing.kiloapps.io/admin/classifier-model',
     call: clients => clients.autoRoutingRead(),
   },
   {
     name: 'auto-routing PUT /admin/classifier-model',
-    variable: 'AUTO_ROUTING_ADMIN_SENDER_AUTH',
     request: STS_AUTO_ROUTING_ADMIN_WRITE,
     workerUrl: 'https://auto-routing.kiloapps.io/admin/classifier-model',
     call: clients => clients.autoRoutingWrite(),
   },
   {
     name: 'benchmark GET /admin/config',
-    variable: 'AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH',
     request: STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
     workerUrl: 'https://auto-routing-benchmark.kiloapps.io/admin/config?router=efficient',
     call: clients => clients.benchmarkRead(),
   },
   {
     name: 'benchmark POST /admin/runs/:runId/cancel',
-    variable: 'AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH',
     request: STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
     workerUrl:
       'https://auto-routing-benchmark.kiloapps.io/admin/runs/run-1/cancel?router=efficient',
@@ -145,7 +127,6 @@ const EDGES: Edge[] = [
   },
   {
     name: 'benchmark GET /admin/routing-table',
-    variable: 'WEB_ROUTING_TABLES_SENDER_AUTH',
     request: STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
     workerUrl: 'https://auto-routing-benchmark.kiloapps.io/admin/routing-table?router=efficient',
     call: clients => clients.routingTable(),
@@ -176,7 +157,6 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];
   mintAnswer = 'issue';
   minted = 0;
   fetchMock.mockReset();
@@ -195,18 +175,7 @@ afterEach(() => {
 });
 
 describe.each(EDGES)('the web sender on $name', edge => {
-  it('sends the internal secret and mints nothing while the switch is unset', async () => {
-    const clients = await loadWeb();
-    await edge.call(clients);
-
-    expect(mintCalls()).toHaveLength(0);
-    expect(workerCalls()).toHaveLength(1);
-    expect(workerCalls()[0]?.[0]).toBe(edge.workerUrl);
-    expect(sentAuthorization()).toBe('Bearer legacy-internal-secret');
-  });
-
-  it('sends exactly one STS token of the route scope, and no secret, under sts', async () => {
-    mockSwitches[edge.variable] = 'sts';
+  it('mints one token in production', async () => {
     const clients = await loadWeb();
     await edge.call(clients);
 
@@ -219,7 +188,6 @@ describe.each(EDGES)('the web sender on $name', edge => {
   });
 
   it('holds the token: two calls, one mint', async () => {
-    mockSwitches[edge.variable] = 'sts';
     const clients = await loadWeb();
     await edge.call(clients);
     await edge.call(clients);
@@ -229,16 +197,7 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(sentAuthorization(1)).toBe('Bearer minted-token-1');
   });
 
-  it.each(['STS', 'dual', 'true'])('sends nothing for the switch value %j', async value => {
-    mockSwitches[edge.variable] = value;
-    const clients = await loadWeb();
-
-    await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it('sends nothing, and never the secret, when STS refuses the token', async () => {
-    mockSwitches[edge.variable] = 'sts';
     mintAnswer = 'deny';
     const clients = await loadWeb();
 
@@ -246,35 +205,17 @@ describe.each(EDGES)('the web sender on $name', edge => {
     expect(mintCalls()).toHaveLength(1);
     expect(workerCalls()).toHaveLength(0);
   });
+
+  it('sends nothing outside production: neither receiver has a staging deployment', async () => {
+    const clients = await loadWeb(PREVIEW);
+
+    await expect(edge.call(clients)).resolves.toMatchObject({ status: 500 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('the web sender', () => {
-  it('never reads the gateway routing-table switch', async () => {
-    mockSwitches.GATEWAY_ROUTING_TABLES_SENDER_AUTH = 'sts';
-    const clients = await loadWeb();
-    await clients.routingTable();
-
-    expect(mintCalls()).toHaveLength(0);
-    expect(sentAuthorization()).toBe('Bearer legacy-internal-secret');
-  });
-
-  it('refuses sts on staging', async () => {
-    mockSwitches.AUTO_ROUTING_ADMIN_SENDER_AUTH = 'sts';
-    jest.resetModules();
-    const { installAutoRoutingSender } =
-      await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-sender');
-    const { createWebAutoRoutingSender } = await import('./auto-routing-sender');
-    installAutoRoutingSender(
-      createWebAutoRoutingSender({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' })
-    );
-    const admin = await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client');
-
-    await expect(admin.getAutoRoutingClassifierModel()).resolves.toMatchObject({ status: 500 });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('refuses sts to any https host other than the receiver origin', async () => {
-    mockSwitches.AUTO_ROUTING_ADMIN_SENDER_AUTH = 'sts';
+  it('refuses any https host other than the receiver origin', async () => {
     mockWorkerUrl.value = 'https://auto-routing.example.com';
     try {
       const clients = await loadWeb();
@@ -287,15 +228,5 @@ describe('the web sender', () => {
     } finally {
       mockWorkerUrl.value = 'https://auto-routing.kiloapps.io';
     }
-  });
-
-  it('logs a refused switch once, not on every request', async () => {
-    mockSwitches.AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH = 'STS';
-    const clients = await loadWeb();
-
-    await expect(clients.benchmarkRead()).resolves.toMatchObject({ status: 500 });
-    await expect(clients.benchmarkWrite()).resolves.toMatchObject({ status: 500 });
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledTimes(1);
   });
 });

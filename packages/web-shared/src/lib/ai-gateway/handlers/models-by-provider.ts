@@ -1,13 +1,14 @@
 import { connection, NextResponse } from 'next/server';
 import { MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getGatewayCatalogAuth } from './gateway-bearer';
+import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { CATALOG_CACHE_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
   isModelAllowedForProviderKey,
   isModelRouteAllowed,
+  resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
@@ -24,7 +25,8 @@ export async function handleModelsByProviderRequest(request: Request) {
     );
   }
 
-  const auth = await getGatewayCatalogAuth(request.headers);
+  const bearer = await resolveGatewayBearer(request.headers);
+  const auth = await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
   if (auth?.organizationId && auth.user) {
     // Filter to the caller's own member-effective access so the catalog agrees
@@ -32,11 +34,14 @@ export async function handleModelsByProviderRequest(request: Request) {
     // and billing managers see their own access too; the policy editor uses the
     // dedicated `organizations.groups.getPolicyEditorData` endpoint for the full
     // catalog + ceiling instead of this one.
-    const policy = await resolveOrganizationMemberModelPolicy({
-      organizationId: auth.organizationId,
-      kiloUserId: auth.user.id,
-      fromDb: readDb,
-    });
+    const policy =
+      bearer?.kind === 'uts-org-bot'
+        ? await resolveOrganizationDefaultModelPolicy({ organizationId: auth.organizationId })
+        : await resolveOrganizationMemberModelPolicy({
+            organizationId: auth.organizationId,
+            kiloUserId: auth.user.id,
+            fromDb: readDb,
+          });
     const providers = [];
     for (const provider of snapshot.providers) {
       const models = [];

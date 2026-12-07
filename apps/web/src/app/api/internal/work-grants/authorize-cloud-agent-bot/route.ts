@@ -2,6 +2,7 @@ import { validateBotGrant } from '@/lib/bot-grants';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE } from '@kilocode/sts-contracts';
 import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -12,7 +13,7 @@ import { TRPCError } from '@trpc/server';
 
 const grants = [
   {
-    scope: 'web:cloud-agent-bot.authorize',
+    scope: STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
     workload: 'cloud-agent-next',
     caller: 'cloud-agent-next',
   },

@@ -18,12 +18,14 @@ import {
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
 } from '@kilocode/sts-contracts';
 import {
+  isConfirmedProductionRuntime,
   NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
   NOTIFICATIONS_SENDER_AUTH,
   NOTIFICATIONS_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -41,6 +43,12 @@ type InternalWorkerEndpointSpec = {
   tag: string;
   /** One attempt's timeout; the first attempt shares it with the credential read. */
   timeoutMs: number;
+  /**
+   * Whether a mint the token client classifies `unavailable` is an expected, retry-safe result
+   * here: a dispatch answers its caller "not accepted" and logs the closed reason, while a
+   * one-shot refresh has no answer to give and keeps its report.
+   */
+  suppressUnavailableCredential: boolean;
 };
 
 const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
@@ -49,6 +57,7 @@ const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
   failureLabel: 'Notifications worker dispatch failed',
   tag: 'dispatch',
   timeoutMs: 30_000,
+  suppressUnavailableCredential: true,
 };
 
 // The registration mutation awaits a refresh. The worker's refresh is one
@@ -62,6 +71,7 @@ const GLANCEABLE_REFRESH_ENDPOINT: InternalWorkerEndpointSpec = {
   failureLabel: 'Notifications worker glanceable refresh failed',
   tag: 'glanceable-refresh',
   timeoutMs: 10_000,
+  suppressUnavailableCredential: false,
 };
 
 type InternalWorkerEndpoint = {
@@ -77,24 +87,24 @@ type InternalWorkerEndpoint = {
 // Production custom domain and STS resource origin in services/notifications/wrangler.jsonc.
 const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 
-const resolvedNotificationsSender = resolveServiceSenderAuth({
-  auth: NOTIFICATIONS_SENDER_AUTH,
-  url: NOTIFICATIONS_WORKER_URL,
-  runtime: process.env,
-});
-
 /**
  * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
  * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * The Worker admits only the `web` workload, so an ai-gateway build (`next.config.mjs` inlines
- * `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured gateway low-balance
- * switch selects the separate edge below.
+ * Confirmed Vercel production always resolves `sts` and mints only for the Worker's production
+ * origin. The Worker admits only the `web` workload, so `webOnly` refuses `sts` in an ai-gateway
+ * build (`next.config.mjs` inlines `KILO_STS_WORKLOAD`). Only an explicitly configured gateway
+ * low-balance switch, or the confirmed production ai-gateway build, selects the separate edge
+ * below.
  */
-const notificationsSender: ServiceSenderAuth =
-  resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
-    ? { kind: 'refused', reason: 'not_web_workload' }
-    : resolvedNotificationsSender;
+const notificationsSender: ServiceSenderAuth = resolveServiceSenderAuth({
+  auth: NOTIFICATIONS_SENDER_AUTH,
+  url: NOTIFICATIONS_WORKER_URL,
+  // Under production STS the token reaches the Worker's production origin only.
+  productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
+  runtime: process.env,
+  webOnly: true,
+});
 
 /** One dispatch edge: its switch, the variable that names it in logs, and its scope. */
 type DispatchEdge = {
@@ -110,26 +120,19 @@ const WEB_DISPATCH_EDGE: DispatchEdge = {
 };
 
 function resolveLowBalanceSender(): ServiceSenderAuth {
-  if (NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH === 'sts') {
-    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
-      return { kind: 'refused', reason: 'sts_production_only' };
-    }
-    if (
-      NOTIFICATIONS_WORKER_URL !== NOTIFICATIONS_PRODUCTION_ORIGIN &&
-      NOTIFICATIONS_WORKER_URL !== `${NOTIFICATIONS_PRODUCTION_ORIGIN}/`
-    ) {
-      return { kind: 'refused', reason: 'insecure_url' };
-    }
-  }
+  // Confirmed production resolves `sts` itself, so the gateway's low-balance push cannot fall back
+  // to the shared secret there, whatever the switch says.
   return resolveServiceSenderAuth({
     auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
     url: NOTIFICATIONS_WORKER_URL,
+    productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
 }
 
 const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge | undefined =
-  process.env.KILO_STS_WORKLOAD === 'ai-gateway' && NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH
+  process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
+  (Boolean(NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH) || isConfirmedProductionRuntime())
     ? {
         sender: resolveLowBalanceSender(),
         variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
@@ -152,9 +155,12 @@ type InternalPostResult =
  * Resolves one worker endpoint behind its three configuration gates, in the
  * order the worker's logs and tests expect: a configured base URL, a base URL
  * that parses as https or loopback http, then its credential. Returns `null`
- * after logging which gate skipped the call, or after capturing a credential
- * that could not be read (a rejected secret read, a refused switch, no STS
- * token), so the caller only has to return its never-rejects value.
+ * after logging which gate skipped the call, or after a credential read that
+ * failed: on the dispatch, a mint the token client classifies `unavailable` is
+ * logged and counted as this client's own event; every other failure (a
+ * rejected secret read, a refused switch, an unexpected mint failure, and any
+ * credential failure on the one-shot refresh) is captured. The caller then only
+ * has to return its never-rejects value.
  */
 async function resolveInternalWorkerEndpoint(
   spec: InternalWorkerEndpointSpec,
@@ -182,18 +188,35 @@ async function resolveInternalWorkerEndpoint(
     spec.timeoutMs
   );
   let credential: Record<string, string>;
+  const read = serviceSenderHeaders({
+    sender: edge.sender,
+    variable: edge.variable,
+    label: 'notifications worker client',
+    request: edge.request,
+    legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
+  });
+  // A credential read that rejects after the deadline won must not surface as unhandled.
+  void read.catch(() => undefined);
   try {
-    credential = await Promise.race([
-      serviceSenderHeaders({
-        sender: edge.sender,
-        variable: edge.variable,
-        label: 'notifications worker client',
-        request: edge.request,
-        legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
-      }),
-      expired.promise,
-    ]);
+    credential = await Promise.race([read, expired.promise]);
   } catch (error) {
+    const credentialFailure = retryableServiceCredentialFailure(error);
+    if (spec.suppressUnavailableCredential && credentialFailure?.reason === 'unavailable') {
+      // The token client classified the mint `unavailable`: a timeout, a transport failure or the
+      // signing service's own answer. A dispatch has a retry-safe answer for its caller, so this
+      // line keeps the failure countable without opening an issue; any other endpoint and any
+      // other failure stay reportable.
+      console.warn(
+        `[notifications-worker-client] credential unavailable; skipping ${spec.skipSubject}`,
+        {
+          event: 'notifications_worker_credential_unavailable',
+          endpoint: spec.tag,
+          variable: edge.variable,
+          reason: credentialFailure.reason,
+        }
+      );
+      return null;
+    }
     captureException(error, {
       tags: { source: 'notifications-worker-client', endpoint: spec.tag },
     });

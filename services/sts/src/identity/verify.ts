@@ -1,9 +1,4 @@
-import {
-  AttestedGithubRunSchema,
-  type AttestedGithubRun,
-  type StsEnvironment,
-  type WorkloadName,
-} from '@kilocode/sts-contracts';
+import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
 import {
   createRemoteJWKSet,
   customFetch,
@@ -59,11 +54,6 @@ export type VerifyOutcome =
       attestationIat: number;
       /** A GitHub token's `job_workflow_ref`, `run_id` and `run_attempt`, for the delivery row only; refusals omit them. */
       run: GithubRun | null;
-      /**
-       * A GitHub token's verified repository, environment, ref, sha, event and run claims; set only
-       * by a verifier built with `githubClaims: true` (the migration attestation), else null.
-       */
-      github: AttestedGithubRun | null;
     }
   | { status: 'denied'; reason: DeniedReason; subject?: VerifiedSubject }
   /** A provider's discovery document or key set could not be fetched; the caller retries. */
@@ -74,6 +64,15 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 /** Every supported provider signs workload tokens with RS256. */
 const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
+
+/**
+ * Whether an attestation's `exp` has reached the clock tolerance `jwtVerify` allows: `jose` refuses
+ * a claim when `exp <= now - tolerance`, so `now === exp + tolerance` is already expired. A route
+ * that rechecks a verified token after an await refuses exactly when a new verification would fail.
+ */
+export function attestationExpired(attestationExp: number, nowSeconds: number): boolean {
+  return nowSeconds >= attestationExp + CLOCK_TOLERANCE_SECONDS;
+}
 /** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
 const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -140,22 +139,6 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
   const run = { jobWorkflowRef, runId };
   const runAttempt = claim(payload, 'run_attempt');
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
-}
-
-/** The claims `attestGithubRun` returns, or null when one is missing or malformed. */
-function attestedGithubRun(payload: JWTPayload): AttestedGithubRun | null {
-  const parsed = AttestedGithubRunSchema.safeParse({
-    repositoryId: claim(payload, 'repository_id'),
-    repositoryOwnerId: claim(payload, 'repository_owner_id'),
-    environment: claim(payload, 'environment'),
-    ref: claim(payload, 'ref'),
-    sha: claim(payload, 'sha'),
-    eventName: claim(payload, 'event_name'),
-    jobWorkflowRef: claim(payload, 'job_workflow_ref'),
-    runId: claim(payload, 'run_id'),
-    runAttempt: claim(payload, 'run_attempt'),
-  });
-  return parsed.success ? parsed.data : null;
 }
 
 function isKnownProviderIssuer(issuer: string): boolean {
@@ -327,8 +310,7 @@ function isDependencyFailure(error: unknown): boolean {
 /**
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
- * the verifier is built with: this STS's issuer for every route, and the migration proxy's own
- * audience for `attestGithubRun` alone. Discovery (where used) and key sets are cached for the
+ * the verifier is built with: this STS's issuer. Discovery (where used) and key sets are cached for the
  * isolate; a failed lookup is not cached (design 7).
  *
  * Only a finished discovery is cached, never its promise: workerd ties a promise to the request
@@ -345,8 +327,6 @@ export class IdentityVerifier {
       environment: StsEnvironment;
       /** The only `aud` a token may carry. */
       audience: string;
-      /** Expose a verified GitHub token's claims as `github` (the migration attestation only). */
-      githubClaims?: boolean;
       fetch: typeof fetch;
     }
   ) {}
@@ -361,11 +341,19 @@ export class IdentityVerifier {
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
     if (response.status !== 200) {
-      await response.body?.cancel();
+      // Cancelling an errored body can itself reject; that must not turn a provider outage into a
+      // rejection. Same as `vercelJwksResponse`.
+      void response.body?.cancel().catch(() => undefined);
       throw new ProviderUnavailableError();
     }
-    // Preserve Fly and GitHub's rejection on a body-stream TypeError after 200 headers.
-    return providerJsonResponse(await response.text());
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
+      throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+    }
+    return providerJsonResponse(text);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
@@ -405,10 +393,10 @@ export class IdentityVerifier {
     }, timeoutMs);
     try {
       // Fetch can resolve at headers. Race the full read as well as aborting the outbound request.
-      return await Promise.race([
-        expiry.promise,
-        this.vercelJwksResponse(url, { ...init, signal: controller.signal }),
-      ]);
+      const response = this.vercelJwksResponse(url, { ...init, signal: controller.signal });
+      // The abort after the timeout can still reject the read after the race below settled.
+      void response.catch(() => undefined);
+      return await Promise.race([expiry.promise, response]);
     } finally {
       clearTimeout(timer);
     }
@@ -523,8 +511,6 @@ export class IdentityVerifier {
       attestationExp: exp,
       attestationIat: iat,
       run: null,
-      github:
-        provider === 'github' && this.options.githubClaims ? attestedGithubRun(payload) : null,
     });
     const rejected = (
       workload: string | null,
@@ -565,11 +551,9 @@ export class IdentityVerifier {
           if (claim(payload, 'repository_owner_id') !== identity.repositoryOwnerId) continue;
           // The loader admits one policy per repository, GitHub environment and workflow file, so
           // at most one policy gets past these two checks.
-          const callerWorkflowRef = claim(payload, 'workflow_ref');
           const jobWorkflowRef =
-            (identity.directWorkflow === true || identity.callerWorkflowRefs !== undefined) &&
-            payload.job_workflow_ref === undefined
-              ? callerWorkflowRef
+            identity.directWorkflow === true && payload.job_workflow_ref === undefined
+              ? claim(payload, 'workflow_ref')
               : claim(payload, 'job_workflow_ref');
           if (
             claim(payload, 'environment') !== (identity.environment ?? null) ||
@@ -587,19 +571,21 @@ export class IdentityVerifier {
           ) {
             return rejected(policy.workload, 'identity_rejected');
           }
-          if (
-            identity.callerWorkflowRefs !== undefined &&
-            (callerWorkflowRef === null ||
-              !identity.callerWorkflowRefs.includes(callerWorkflowRef) ||
-              !callerWorkflowRef.endsWith(`@${claim(payload, 'ref')}`))
-          ) {
-            return rejected(
-              policy.workload,
-              'identity_rejected',
-              callerWorkflowRef === null ? 'missing' : 'mismatch'
-            );
+          if (identity.callerWorkflowRefs !== undefined) {
+            const callerWorkflowRef = claim(payload, 'workflow_ref');
+            if (
+              callerWorkflowRef === null ||
+              !identity.callerWorkflowRefs.includes(callerWorkflowRef)
+            ) {
+              return rejected(
+                policy.workload,
+                'identity_rejected',
+                callerWorkflowRef === null ? 'missing' : 'mismatch'
+              );
+            }
           }
           if (identity.repoContextRef !== undefined) {
+            const callerWorkflowRef = claim(payload, 'workflow_ref');
             if (callerWorkflowRef !== identity.repoContextRef.callerWorkflowRef) {
               return rejected(
                 policy.workload,

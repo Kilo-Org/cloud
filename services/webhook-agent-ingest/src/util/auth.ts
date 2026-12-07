@@ -8,7 +8,10 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
+  STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -47,11 +50,26 @@ const API_ROUTE: InternalRouteContract = {
   legacyHeader: 'X-Internal-API-Key',
 };
 
-export const internalReceiver = createInternalServiceReceiver({
+const receiverConfig = {
   receiver: 'webhook-agent-ingest',
   audience: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.audience,
+} as const;
+
+export const internalReceiver = createInternalServiceReceiver({
+  ...receiverConfig,
   routes: [API_ROUTE],
+  resourceOrigins: { production: 'https://hooks.kilosessions.ai' },
+  localOrigin: 'http://localhost:8793',
 });
+
+/**
+ * The root metadata document's scopes: the internal API's, and the execution callback's alongside
+ * it once the callback route admits STS. Both are protected resources of this Worker's origin.
+ */
+export const DISCOVERY_SCOPES = [
+  API_ROUTE.scope,
+  STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK.scope,
+] as const;
 
 async function developmentRefusal(c: Context<HonoContext>): Promise<Response | null> {
   const given = c.req.header(API_ROUTE.legacyHeader) ?? null;

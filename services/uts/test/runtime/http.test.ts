@@ -10,7 +10,7 @@ import { createLocalJWKSet, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { handleDevRequest } from '../../src/dev';
-import { runtimeDelegationSurface, type Env } from '../../src/env';
+import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { claims, keySet } from './support';
 import { config, env } from './test-env';
@@ -75,21 +75,10 @@ describe('authorization-server metadata', () => {
 });
 
 describe.each(['/internal/accounts/import', '/internal/authority/email'])(
-  '%s authority sync mode',
+  '%s authority sync',
   path => {
-    it.each([undefined, '', 'off', 'ON', 'onn'])('pauses with mode %j', async mode => {
-      const target = { ...unprovisionedEnv };
-      if (mode !== undefined) target.UTS_AUTHORITY_SYNC_MODE = mode;
-      const response = await fetchMint(request(path, { method: 'POST' }), target);
-      expect(response.status).toBe(503);
-      expect(response.headers.get('Retry-After')).toBe('60');
-    });
-
-    it('reaches normal admission only with mode on', async () => {
-      const response = await fetchMint(request(path, { method: 'POST' }), {
-        ...unprovisionedEnv,
-        UTS_AUTHORITY_SYNC_MODE: 'on',
-      });
+    it('reaches normal admission', async () => {
+      const response = await fetchMint(request(path, { method: 'POST' }), unprovisionedEnv);
       expect(response.status).toBe(401);
       expect(response.headers.get('Retry-After')).toBeNull();
     });
@@ -145,18 +134,11 @@ describe('development signing route', () => {
 
 describe('Cloud Agent runtime delegation routes', () => {
   it.each(Object.values(UTS_RUNTIME_DELEGATION_PATHS))(
-    'serve %s only when UTS_RUNTIME_DELEGATION_MODE is on',
+    'serve %s and ask the caller for its STS credential',
     async path => {
-      const post = () => request(path, { method: 'POST' });
-      const off = await fetchMint(post());
-      expect(off.status).toBe(404);
-      expect(await off.json()).toEqual({ error: 'not_found' });
-      const disabled = await fetchMint(post(), { ...env, UTS_RUNTIME_DELEGATION_MODE: 'off' });
-      expect(disabled.status).toBe(404);
-      // On, the route exists and asks the caller for its STS credential.
-      const on = await fetchMint(post(), { ...env, UTS_RUNTIME_DELEGATION_MODE: 'on' });
-      expect(on.status).toBe(401);
-      expect(await on.json()).toEqual({ error: 'invalid_client' });
+      const response = await fetchMint(request(path, { method: 'POST' }));
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'invalid_client' });
     }
   );
 });
@@ -164,104 +146,29 @@ describe('Cloud Agent runtime delegation routes', () => {
 describe('bot runtime lease routes', () => {
   const post = (path: string) => request(path, { method: 'POST' });
 
-  it('keeps the workspace revoke fence available with only the runtime selector on', () => {
-    expect(runtimeDelegationSurface({}, 'production')).toEqual({
-      runtime: false,
-      botStore: false,
-      botIssue: false,
-      workspaceRevoke: false,
-    });
-    expect(runtimeDelegationSurface({ UTS_RUNTIME_DELEGATION_MODE: 'on' }, 'production')).toEqual({
-      runtime: true,
-      botStore: false,
-      botIssue: false,
-      workspaceRevoke: true,
-    });
-    expect(runtimeDelegationSurface({ UTS_BOT_RUNTIME_DELEGATIONS: 'on' }, 'production')).toEqual({
-      runtime: false,
-      botStore: true,
-      botIssue: false,
-      workspaceRevoke: true,
-    });
-    const all = {
-      UTS_RUNTIME_DELEGATION_MODE: 'on',
-      UTS_BOT_RUNTIME_DELEGATIONS: 'on',
-      UTS_WORK_SOURCES: 'on',
-    };
-    expect(runtimeDelegationSurface(all, 'production')).toEqual({
-      runtime: true,
-      botStore: true,
-      botIssue: true,
-      workspaceRevoke: true,
-    });
-    expect(runtimeDelegationSurface(all, 'staging')).toEqual({
-      runtime: true,
-      botStore: false,
-      botIssue: false,
-      workspaceRevoke: false,
-    });
+  it('serves bot lease issuance and asks for the caller credential', async () => {
+    const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'invalid_client' });
   });
 
-  it.each(Object.values(UTS_RUNTIME_DELEGATION_PATHS))(
-    'keeps %s for bot leases with the Cloud Agent and work-source selectors off',
-    async path => {
-      const botOnly = await fetchMint(post(path), { ...env, UTS_BOT_RUNTIME_DELEGATIONS: 'on' });
-      expect(botOnly.status).toBe(401);
-      expect(await botOnly.json()).toEqual({ error: 'invalid_client' });
-    }
-  );
-
-  it('serves bot lease issuance only with all three selectors on', async () => {
-    const all = {
+  it('keeps bot lease issuance off in staging', async () => {
+    const staging = {
       ...env,
-      UTS_RUNTIME_DELEGATION_MODE: 'on',
-      UTS_BOT_RUNTIME_DELEGATIONS: 'on',
-      UTS_WORK_SOURCES: 'on',
+      UTS_ENVIRONMENT: 'staging',
+      DO_JURISDICTION: 'eu',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts-staging.kiloapps.io',
     };
-    for (const off of [
-      'UTS_RUNTIME_DELEGATION_MODE',
-      'UTS_BOT_RUNTIME_DELEGATIONS',
-      'UTS_WORK_SOURCES',
-    ] as const) {
-      const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), { ...all, [off]: 'off' });
-      expect(response.status).toBe(404);
-      expect(await response.json()).toEqual({ error: 'not_found' });
-    }
-    expect((await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), all)).status).toBe(401);
-  });
-
-  it('does not expose automation issuance when any automation prerequisite is off', async () => {
-    const automation = {
-      ...env,
-      UTS_RUNTIME_DELEGATION_MODE: 'on',
-      UTS_WORK_SOURCES: 'on',
-      UTS_AUTOMATION_RUNTIME_DELEGATIONS: 'on',
-    };
-    for (const selector of [
-      'UTS_RUNTIME_DELEGATION_MODE',
-      'UTS_WORK_SOURCES',
-      'UTS_AUTOMATION_RUNTIME_DELEGATIONS',
-    ] as const) {
-      const requestEnv = { ...automation, [selector]: 'off' };
-      const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), requestEnv);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toEqual({ error: 'not_found' });
-    }
-    const admitted = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), automation);
-    expect(admitted.status).toBe(401);
-    expect(await admitted.json()).toEqual({ error: 'invalid_client' });
+    const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), staging);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not_found' });
   });
 });
 
 describe('work grant revoke route', () => {
-  it('answers 404 before any caller check or SQL while work sources are off', async () => {
-    const post = () => request(UTS_WORK_GRANT_REVOKE_PATH, { method: 'POST' });
-    for (const target of [env, { ...env, UTS_WORK_SOURCES: 'off' }]) {
-      const response = await fetchMint(post(), target);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toEqual({ error: 'not_found' });
-    }
-    const on = await fetchMint(post(), { ...env, UTS_WORK_SOURCES: 'on' });
-    expect(on.status).toBe(401);
+  it('answers the caller check', async () => {
+    const response = await fetchMint(request(UTS_WORK_GRANT_REVOKE_PATH, { method: 'POST' }));
+    expect(response.status).toBe(401);
   });
 });

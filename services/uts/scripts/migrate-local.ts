@@ -1,12 +1,16 @@
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
-import { applyMigrations, loadMigrations } from './migrator';
+import { applyMigrations, loadLegacyMigrations, loadMigrations } from './migrator';
 
-const { values } = parseArgs({ options: { apply: { type: 'boolean' } } });
+const { values } = parseArgs({
+  options: { apply: { type: 'boolean' }, 'legacy-only': { type: 'boolean' } },
+});
 const portSchema = z.coerce.number().int().min(1).max(65535).default(55432);
 const port = portSchema.parse(process.env.UTS_PG_PORT);
-const migrations = await loadMigrations();
+const migrations = values['legacy-only']
+  ? (await loadLegacyMigrations()).filter(({ name }) => !name.endsWith('_drizzle_baseline.sql'))
+  : await loadMigrations();
 const client = new pg.Client({
   host: '127.0.0.1',
   port,

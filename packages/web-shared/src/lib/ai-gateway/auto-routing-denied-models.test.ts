@@ -10,9 +10,11 @@ import {
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
+  getModelInferenceUserByokProviders,
   getOrganizationByokProviderIds,
   getStoredByokKeys,
   hasInferenceProviderUserByokForModel,
+  type ByokKeyState,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
@@ -53,6 +55,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   getOrganizationByokProviderIds: jest.fn(async () => []),
   getStoredByokKeys: jest.fn(),
   hasInferenceProviderUserByokForModel: jest.fn(async () => false),
+  getModelInferenceUserByokProviders: jest.fn(async () => []),
+  getModelGatewayUserByokProviders: jest.fn(async () => []),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'),
@@ -182,6 +186,8 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     });
 
     beforeEach(() => {
+      // A non-trial enterprise may route Claude to Anthropic on Kilo's accounts.
+      jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
       jest.mocked(getCachedRoutingTable).mockReset();
       jest.mocked(getCachedRoutingTable).mockImplementation(
         async router =>
@@ -223,6 +229,8 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
   ] as const;
 
   beforeEach(() => {
+    // A non-trial enterprise may route Claude to Anthropic on Kilo's accounts.
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
     jest.mocked(getOrganizationByokProviderIds).mockClear().mockResolvedValue(['openai']);
     jest
       .mocked(getDirectByokCatalogModelIds)
@@ -324,6 +332,115 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
 
     expect(denied).toEqual(['moonshotai/kimi-k2.6']);
     expect(hasInferenceProviderUserByokForModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('deniedAutoRoutingCandidates with providers Kilo does not route to', () => {
+  const GPT = 'openai/gpt-5';
+  const CLAUDE = 'anthropic/claude-sonnet-4.6';
+  const ceilingPolicy = (organizationProviderCeiling: string[]) =>
+    policy({ memberGrant: { mode: 'organization_baseline' }, organizationProviderCeiling });
+
+  function useOrganizationKeys(...providerIds: string[]) {
+    jest.mocked(getStoredByokKeys as unknown as () => Promise<StoredByokKeys>).mockResolvedValue({
+      keys: providerIds.map(
+        providerId => ({ providerId, serveCatalogModels: false, isEnabled: true }) as ByokKeyState
+      ),
+      decrypt: async () => Promise.reject(new Error('not used')),
+    });
+  }
+
+  beforeEach(() => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockReset().mockResolvedValue(false);
+    jest.mocked(getOrganizationByokProviderIds).mockResolvedValue([]);
+    jest.mocked(hasInferenceProviderUserByokForModel).mockReset().mockResolvedValue(false);
+    jest.mocked(getStoredByokKeys).mockReset();
+    useOrganizationKeys();
+    jest
+      .mocked(getModelInferenceUserByokProviders)
+      .mockImplementation(async modelId =>
+        modelId === GPT ? ['openai', 'bedrock'] : ['anthropic', 'bedrock']
+      );
+    jest
+      .mocked(getProviderSlugsForModel)
+      .mockImplementation(async modelId =>
+        modelId === GPT
+          ? new Set(['openai', 'azure', 'amazon-bedrock'])
+          : new Set(['anthropic', 'amazon-bedrock', 'google-vertex'])
+      );
+  });
+
+  afterEach(() => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockReset().mockResolvedValue(false);
+    jest.mocked(hasInferenceProviderUserByokForModel).mockReset().mockResolvedValue(false);
+    jest.mocked(getModelInferenceUserByokProviders).mockReset().mockResolvedValue([]);
+    jest.mocked(getStoredByokKeys).mockReset();
+  });
+
+  it('denies an OpenAI model that the provider allow-list admits only through Amazon Bedrock', async () => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock']), [GPT])
+    ).resolves.toEqual([GPT]);
+    // Amazon Bedrock never serves OpenAI models on Kilo's accounts, whatever the plan.
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
+  });
+
+  it('admits that model when the organization’s own Amazon Bedrock key serves it', async () => {
+    useOrganizationKeys('bedrock');
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock']), [GPT])
+    ).resolves.toEqual([]);
+    expect(jest.mocked(getStoredByokKeys).mock.calls).toEqual([
+      [readDb, { type: 'organization', id: 'org-1' }],
+    ]);
+  });
+
+  it('keeps denying it when the organization’s key is for a provider the allow-list excludes', async () => {
+    useOrganizationKeys('openai');
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock']), [GPT])
+    ).resolves.toEqual([GPT]);
+  });
+
+  it('admits Claude allowed only through Anthropic when the organization’s Anthropic key serves it', async () => {
+    useOrganizationKeys('anthropic');
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic']), [CLAUDE])
+    ).resolves.toEqual([]);
+  });
+
+  it('admits an OpenAI model that another allowed provider serves', async () => {
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock', 'azure']), [GPT])
+    ).resolves.toEqual([]);
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
+  });
+
+  it('denies Claude allowed only through Anthropic for an organization that is not a non-trial enterprise', async () => {
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic']), [CLAUDE, GPT])
+    ).resolves.toEqual([CLAUDE, GPT]);
+    expect(jest.mocked(isNonTrialEnterpriseOrganization).mock.calls).toEqual([['org-1', readDb]]);
+  });
+
+  it('admits Claude allowed only through Anthropic for a non-trial enterprise', async () => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic']), [CLAUDE])
+    ).resolves.toEqual([]);
+  });
+
+  it('does not read the enterprise status when another allowed provider serves Claude', async () => {
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic', 'google-vertex']), [CLAUDE])
+    ).resolves.toEqual([]);
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
   });
 });
 

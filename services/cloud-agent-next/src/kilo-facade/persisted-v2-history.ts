@@ -10,7 +10,6 @@ import { decodeSessionHistoryCursor } from '../control-plane/session/history.js'
 import type { GetCloudAgentRootSessionMessagesParams } from '../session-ingest-binding.js';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { projectPublicStoredMessages } from './public-sdk-projection.js';
 
 const MAX_PUBLIC_HISTORY_BYTES = 8 * 1024 * 1024;
@@ -63,18 +62,17 @@ export async function readPublicV2History(input: HistoryRequest): Promise<Histor
   for (let pageIndex = 0; pageIndex < MAX_PUBLIC_HISTORY_PAGES; pageIndex++) {
     let rawPage: unknown;
     try {
-      rawPage = await withDORetry(
-        () => getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId),
-        async (stub): Promise<unknown> =>
-          stub.getSessionMessagesPage({
-            expectedRootKiloSessionId: input.kiloSessionId,
-            kiloSessionId: input.kiloSessionId,
-            cursor,
-            limit: bounded ? input.query.limit : 100,
-            toolDisplay: 'full',
-          }),
-        'getSessionMessagesPage'
-      );
+      rawPage = await getSandboxSessionStub(
+        input.env,
+        input.userId,
+        input.cloudAgentSessionId
+      ).getSessionMessagesPage({
+        expectedRootKiloSessionId: input.kiloSessionId,
+        kiloSessionId: input.kiloSessionId,
+        cursor,
+        limit: bounded ? input.query.limit : 100,
+        toolDisplay: 'full',
+      });
     } catch {
       return { kind: 'retryable_failure' };
     }

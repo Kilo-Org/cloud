@@ -10,29 +10,11 @@ import { sendMagicLink } from '@/lib/auth/send-magic-link';
 import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
-import { UTS_GUIDED_WEB_PATH } from '@kilocode/uts-contracts';
 import { UtsSignInContext } from '@/lib/auth/browser-sign-out';
 import { startUtsBrowserSignIn } from '@/lib/auth/uts-browser-start';
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
-
-/**
- * Guided OAuth proofs only accept the previous-method callback, so an SSO requirement found
- * during guided signup continues there with the same issuer flow.
- */
-function guidedPreviousCallbackUrl(
-  guidedCallbackPath: string | undefined,
-  callbackUrl: string
-): string {
-  if (guidedCallbackPath === undefined) return callbackUrl;
-  const parsed = URL.parse(guidedCallbackPath, 'http://localhost');
-  if (parsed?.pathname !== `${UTS_GUIDED_WEB_PATH}/signup`) return callbackUrl;
-  const flows = parsed.searchParams.getAll('flow');
-  return flows.length === 1
-    ? `${UTS_GUIDED_WEB_PATH}?${new URLSearchParams({ flow: flows[0] })}`
-    : UTS_GUIDED_WEB_PATH;
-}
 
 const callbackAuthErrors = new Set([
   'BLOCKED',
@@ -77,7 +59,6 @@ export type SignInFlowProps = {
   error?: string;
   ssoMode?: boolean; // If true, automatically show email input for SSO flow
   isSignUp?: boolean; // If true, never show "returning user" tier - always show all providers
-  guidedCallbackPath?: string;
   storybookInitialState?: SignInFormInitialState;
 };
 
@@ -125,31 +106,22 @@ export function useSignInFlow({
   error: initialError,
   ssoMode = false,
   isSignUp = false,
-  guidedCallbackPath,
   storybookInitialState,
 }: SignInFlowProps): SignInFlowReturn {
   const params = searchParams;
-  const callbackUrl = guidedCallbackPath ?? getSignInCallbackUrl(params);
-  const prepareProof = useCallback(async () => {
-    if (guidedCallbackPath === undefined) return;
-    const response = await fetch('/api/auth/guided-migration/prepare', { method: 'POST' });
-    if (!response.ok) throw new Error('Browser proof could not start');
-  }, [guidedCallbackPath]);
+  const callbackUrl = getSignInCallbackUrl(params);
   const utsSignIn = useContext(UtsSignInContext);
   const startProvider = useCallback(
-    async (provider: AuthProviderId, organization?: string, providerCallbackUrl?: string) => {
-      // `UTS_BROWSER_SESSIONS` selects the path up front: a guided proof and the NextAuth sign-in
-      // use the chosen provider; only an ordinary UTS sign-in starts the UTS authorization.
-      if (utsSignIn && guidedCallbackPath === undefined) {
+    async (provider: AuthProviderId, organization?: string) => {
+      if (utsSignIn && (!isSignUp || provider === 'workos')) {
         startUtsBrowserSignIn(callbackUrl);
         return;
       }
-      await prepareProof();
-      const options = { callbackUrl: providerCallbackUrl ?? callbackUrl };
+      const options = { callbackUrl };
       if (organization) await signIn(provider, options, { organization });
       else await signIn(provider, options);
     },
-    [utsSignIn, guidedCallbackPath, callbackUrl, prepareProof]
+    [utsSignIn, isSignUp, callbackUrl]
   );
   const realHint = useSignInHint();
   // Use storybook hint if provided, otherwise use real hint from localStorage
@@ -323,7 +295,6 @@ export function useSignInFlow({
 
       setIsDeliveringMagicLink(true);
       try {
-        await prepareProof();
         const result = await sendMagicLink(email, callbackUrl);
         if (!isCurrentDiscoveryRequest(generation)) return false;
 
@@ -348,11 +319,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          await startProvider(
-            'workos',
-            result.ssoOrganizationId,
-            guidedPreviousCallbackUrl(guidedCallbackPath, callbackUrl)
-          );
+          await startProvider('workos', result.ssoOrganizationId);
           return true;
         }
         setIsVerifying(false);
@@ -383,16 +350,7 @@ export function useSignInFlow({
         }
       }
     },
-    [
-      email,
-      isCurrentDiscoveryRequest,
-      isSignUp,
-      callbackUrl,
-      guidedCallbackPath,
-      prepareProof,
-      saveHint,
-      startProvider,
-    ]
+    [email, isCurrentDiscoveryRequest, isSignUp, callbackUrl, saveHint, startProvider]
   );
 
   useEffect(
@@ -770,7 +728,7 @@ export function useSignInFlow({
         }
 
         // Handle email lookup - only when no explicit provider was selected
-        if (guidedCallbackPath !== undefined && isSignUp) {
+        if (utsSignIn && isSignUp) {
           await deliverMagicLink(discoveryGeneration);
           return;
         }
@@ -803,7 +761,7 @@ export function useSignInFlow({
       turnstileAttemptId,
       activeTurnstileAttemptRef,
       email,
-      guidedCallbackPath,
+      utsSignIn,
       isSignUp,
       startProvider,
       pendingSignIn,

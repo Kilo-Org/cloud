@@ -1,12 +1,15 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   type OAuthErrorCode,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
+  WorkosConnectionIdSchema,
   audienceOfScope,
   firstPartyClient,
 } from '@kilocode/uts-contracts';
@@ -30,6 +33,8 @@ import {
   orgScopeRefusal,
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
+import { isMailDomain } from '../signin/email/address';
+import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import type { ThirdPartyClients } from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
@@ -47,13 +52,7 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import {
-  audiencesOfResources,
-  MAX_PUBLIC_CLIENT_GRANT_SCOPES,
-  paramsOf,
-  parseScopes,
-  targetMismatch,
-} from './params';
+import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
 import { CodeChallengeSchema } from './pkce';
 
 /**
@@ -97,17 +96,31 @@ export type AuthorizingClient =
    */
   | { kind: 'confidential_web'; clientId: string; name: string };
 
+/** The SSO routing hint a Web sign-in may carry: context only, never authority. */
+export type AuthorizationSignInHint = {
+  /** A lower-case company domain, or null when the hint named none (or an invalid one). */
+  domain: string | null;
+};
+
 /** What the hand-off shows and decides on. */
 export type PendingAuthorization = {
   client: AuthorizingClient;
   redirectUri: string;
   /** Canonical: unique and in ascending byte order. */
   scopes: readonly string[];
-  audiences: readonly string[];
+  audiences: string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
   /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
   freshAfterMs?: number;
+  /** The `kilo-web` sign-in's SSO routing hint, shown first on the sign-in page. */
+  signInHint?: AuthorizationSignInHint;
+  /**
+   * The WorkOS connection an IdP-initiated sign-in names (`connection_id` on the Web sign-in
+   * endpoint). The hand-off may start that connection's SSO flow at once; the callback still
+   * checks the profile's connection, organization and verified domain.
+   */
+  ssoConnectionId?: string;
 };
 
 type ApprovalSubject = {
@@ -126,6 +139,7 @@ export type AuthorizationApproval = ApprovalSubject &
 export type HandoffResult =
   | { status: 'approved'; approval: AuthorizationApproval }
   | { status: 'denied' }
+  | { status: 'refused'; error: 'access_denied' | 'temporarily_unavailable' | 'server_error' }
   /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
   | { status: 'interaction'; response: Response };
 
@@ -231,9 +245,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
-    // The Web sign-in is served only with its cutover (`UTS_BROWSER_SESSIONS=on`): otherwise an
-    // unknown identity could create a UTS-only account Web cannot admit.
-    if (deps.config.guidedMigration === undefined) return webClientUnavailable();
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready') return webClientUnavailable();
     webKeys = keySet.keys;
@@ -279,7 +290,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
 
   const scopeParam = params.one('scope');
   const maxScopes =
-    client.kind === 'first_party' ? MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
+    client.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const requested =
     scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {
@@ -337,12 +348,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'org must be one organization id');
   }
   const isExtension = client.clientId === KILO_EXTENSION_CLIENT_ID;
-  if (isExtension && orgHint !== null && deps.config.extensionSelectedOrg !== true) {
-    return refuse('invalid_request', 'extension authorization is personal only');
-  }
-  if (orgHint !== null && orgScopeRefusal(scopes, orgHint, undefined, deps.scopes) !== null) {
-    return refuse('invalid_scope', 'a requested scope is personal only');
-  }
+  const cliOrgPermissionPolicy = isCliOrgPermissionPolicy(client.clientId, orgHint, scopes);
+  const cannotAuthorize = () =>
+    back({
+      error: 'access_denied',
+      error_description: 'the account cannot authorize',
+      ...(cliOrgPermissionPolicy ? { error_reason: 'account_cannot_authorize' } : {}),
+    });
   if (isExtension && orgHint !== null && (state === null || state.length === 0)) {
     return refuse('invalid_request', 'organization authorization requires state');
   }
@@ -358,15 +370,29 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     );
   }
   if (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (client.kind !== 'third_party' || scopes.length !== 1 || orgHint === null)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'request organization pending interactions separately for one organization'
+    );
+  }
+  if (
     scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    (orgHint === null || scopes.length !== 1)
+    orgHint !== null &&
+    scopes.length !== 1
   ) {
     return refuse(
       'invalid_scope',
       'this scope requires one selected organization and no other scope'
     );
   }
-  if (scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) && !state?.trim()) {
+  if (
+    orgHint !== null &&
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    !state?.trim()
+  ) {
     return refuse('invalid_request', 'state is required for selected organization authorization');
   }
 
@@ -403,6 +429,31 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
+  // Routing context only (design §4.3): the Web sign-in may ask the page to show the company form
+  // first. A malformed or repeated hint is dropped; it never changes the issuer, audience,
+  // organization, callback or return host.
+  let signInHint: AuthorizationSignInHint | undefined;
+  let ssoConnectionId: string | undefined;
+  if (client.kind === 'confidential_web') {
+    const sso = params.one('sso');
+    const domain = params.one('domain');
+    if ((sso.status === 'present' && sso.value === 'true') || domain.status === 'present') {
+      signInHint = {
+        domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+      };
+    }
+    // The IdP-initiated sign-in (`connection_id`): the shape is checked here, and the store checks
+    // whether the connection is one its synced SSO authority serves. Only this client may name a
+    // connection: a public client cannot prove it, and a repeated or malformed value is dropped.
+    const connection = params.one('connection_id');
+    if (
+      connection.status === 'present' &&
+      WorkosConnectionIdSchema.safeParse(connection.value).success
+    ) {
+      ssoConnectionId = connection.value;
+    }
+  }
+
   const decision = await deps.handoff(request, {
     client,
     redirectUri,
@@ -410,9 +461,16 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     audiences,
     orgHint,
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
+    ...(signInHint === undefined ? {} : { signInHint }),
+    ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
+  if (decision.status === 'refused') {
+    return cliOrgPermissionPolicy && decision.error === 'access_denied'
+      ? cannotAuthorize()
+      : refuse(decision.error, 'the authorization could not be completed');
+  }
   const { approval } = decision;
   if (
     freshAfterMs !== undefined &&
@@ -423,10 +481,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (isExtension && approval.orgId !== orgHint) {
     return fail('access_denied', 'the approved organization must match the request');
   }
+  if (
+    cliOrgPermissionPolicy &&
+    (approval.orgId !== orgHint || approval.browserSessionId === null)
+  ) {
+    return cannotAuthorize();
+  }
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');
   }
+  // A scope whose entry forbids an organization claim stays personal: an approval that selected
+  // an organization cannot mint it, so no code is stored for it.
   if (
     approval.orgId !== null &&
     orgScopeRefusal(scopes, approval.orgId, undefined, deps.scopes) !== null
@@ -489,12 +555,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome !== 'issued') {
-    return fail(
-      'access_denied',
-      outcome.outcome === 'consent_required'
-        ? 'consent is required'
-        : 'the account cannot authorize'
-    );
+    return outcome.outcome === 'consent_required'
+      ? fail('access_denied', 'consent is required')
+      : cannotAuthorize();
   }
   return back({ code });
 }

@@ -1,8 +1,13 @@
 import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BrowserInheritedMembershipSchema,
+  type BrowserInheritedMembership,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   SessionHandleSchema,
   type TicketResponse,
+  UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
@@ -49,8 +54,8 @@ import type { HandleInput } from './store';
  * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
  * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
  * that vouches for its list took the entries, else 503 with `Retry-After`; a repeat returns the
- * entries still in the feed, so the retry publishes them. `token` binds its token to the `org` it
- * names only when the minting statement finds the subject an active member there (design 5.8).
+ * entries still in the feed, so the retry publishes them. An org-bound `token` needs a live
+ * direct membership or an effective membership vouched for by the authenticated BFF.
  */
 
 const BROWSER_SESSION_PATHS = [
@@ -91,6 +96,22 @@ function orgOf(params: Params): { ok: true; orgId: string | null } | { ok: false
   const parsed = OrgSchema.safeParse(param.value);
   return parsed.success ? { ok: true, orgId: parsed.data } : { ok: false };
 }
+
+const InheritedMembershipSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid inherited membership' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserInheritedMembershipSchema);
+const inheritedMembershipScopes = new Set<string>([
+  ...BFF_ORG_RESOURCE_SCOPES,
+  ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+]);
 
 /** The answer to a statement that refused the call. */
 function refusal(
@@ -158,8 +179,30 @@ async function mintSessionToken(
   ) {
     return oauthError('invalid_target', 400, "resource must be the scope's service origin");
   }
+  let inheritedMembership: BrowserInheritedMembership | undefined;
+  const membershipParam = params.one(UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM);
+  if (membershipParam.status !== 'absent') {
+    const parsed =
+      membershipParam.status === 'present'
+        ? InheritedMembershipSchema.safeParse(membershipParam.value)
+        : null;
+    if (!parsed?.success || orgId === null || !inheritedMembershipScopes.has(scope.data)) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'inherited membership needs an organization resource scope'
+      );
+    }
+    inheritedMembership = parsed.data;
+  }
   const result = await deps.sessions(sessions =>
-    sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
+    sessions.mint({
+      ...input,
+      scope: scope.data,
+      stepUp: entry.stepUp,
+      orgId,
+      ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
   if (control && !hasInteractiveBrowserSignIn(result.amr)) {

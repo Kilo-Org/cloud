@@ -21,8 +21,6 @@ const EventServiceContext = createContext<EventServiceContextValue | null>(null)
 
 type EventServiceProviderProps = {
   children: ReactNode;
-  /** Server hint for a cold start; token trust still comes only from the mint's issuer fields. */
-  chatIssuer?: 'legacy' | 'uts';
 };
 
 /**
@@ -31,7 +29,7 @@ type EventServiceProviderProps = {
  * so platform-, instance-, and conversation-level presence subscriptions
  * (and the kilo-chat UI) all share one WebSocket.
  */
-export function EventServiceProvider({ children, chatIssuer }: EventServiceProviderProps) {
+export function EventServiceProvider({ children }: EventServiceProviderProps) {
   const eventService = useMemo(
     () =>
       new EventServiceClient({
@@ -53,7 +51,7 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
       new KiloChatClient({
         eventService,
         baseUrl: KILO_CHAT_URL,
-        getToken: () => getKiloChatToken(chatIssuer ?? null),
+        getToken: getKiloChatToken,
         // The Chat service rejected its token: drop only the Chat credential, so
         // the Event client keeps its own token.
         onUnauthorized: () => {
@@ -61,7 +59,7 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
           return 'retry';
         },
       }),
-    [eventService, chatIssuer]
+    [eventService]
   );
 
   // Connect on mount, disconnect on unmount.

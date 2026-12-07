@@ -31,6 +31,7 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
+import { resultReadSelector } from './session-result.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -115,6 +116,8 @@ Provide a markdown analysis with:
 type StartSecurityAnalysisParams = {
   db: WorkerDb;
   env: CloudflareEnv;
+  /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
+  ctx?: ExecutionContext;
   findingId: string;
   actorUser: {
     id: string;
@@ -279,7 +282,7 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    const selector = params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+    const selector = resultReadSelector(params.env);
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,
@@ -405,7 +408,7 @@ export async function startSecurityAnalysis(
 
     let prepareHeaders: HeadersInit;
     try {
-      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken);
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken, params.ctx);
     } catch (error) {
       if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
       return {

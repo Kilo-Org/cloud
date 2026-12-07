@@ -1,10 +1,14 @@
 import { SignJWT, base64url, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import type { CryptoKey as JoseKey } from 'jose';
-import type { RevocationListWire } from '@kilocode/verify';
+import type { RevocationListWire, PatRecord } from '@kilocode/verify';
+import { createPatString, hashPat } from '@kilocode/verify';
+import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_SCOPES,
   type KiloApiUtsTransport,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+
+export type { PatRecord };
 
 /**
  * A local UTS for tests: real Ed25519 token and feed keys, a signed feed head over the list bytes,
@@ -26,8 +30,11 @@ async function signingKey(kidPrefix: string): Promise<SigningKey> {
   return { kid, privateKey, jwk: { ...exported, kid, alg: 'EdDSA', use: 'sig' } };
 }
 
-/** The feed a fixture serves; tests change `list` or `available` before the first request. */
-export type UtsFixtureFeed = { list: RevocationListWire; available: boolean };
+/** The feed a fixture serves; tests change `list` or `available` before a request. */
+export type UtsFixtureFeed = {
+  list: RevocationListWire;
+  available: boolean;
+};
 
 export function emptyRevocationList(): RevocationListWire {
   return {
@@ -36,6 +43,31 @@ export function emptyRevocationList(): RevocationListWire {
     revoked_kids: [],
     revoked_pat_ids: [],
     blocked_accounts: [],
+  };
+}
+
+/** A PAT string and the lowercase-hex hash the mint Worker answers lookups by. */
+export async function newFixturePat(): Promise<{ pat: string; hash: string }> {
+  const pat = createPatString();
+  return { pat, hash: await hashPat(pat) };
+}
+
+/**
+ * A `PatLookupBinding` over `pats`, answering as the mint Worker does for one deployment: `found`
+ * for a hash it holds, `not_found` for every other, and each hash it was asked for in `looked`. A
+ * test that needs another answer assigns `lookup`, and one that needs a feed revocation writes the
+ * record's id into the feed list.
+ */
+export function fixturePatLookup(
+  pats: Map<string, PatRecord>,
+  looked: string[] = []
+): PatLookupBinding {
+  return {
+    lookup: async hash => {
+      looked.push(hash);
+      const found = pats.get(hash);
+      return found === undefined ? { status: 'not_found' } : { status: 'found', record: found };
+    },
   };
 }
 
@@ -55,8 +87,14 @@ export type UtsFixtureScopePolicy = (
 
 export async function createUtsFixture(
   registeredScopes: readonly string[],
-  scopePolicy?: UtsFixtureScopePolicy
+  scopePolicy?: UtsFixtureScopePolicy,
+  /**
+   * The registered scopes the fixture marks ineligible for a PAT, as the owner registry marks the
+   * session-bound and credential scopes. Every other registered scope is PAT-eligible.
+   */
+  patIneligibleScopes: readonly string[] = []
 ): Promise<UtsFixture> {
+  const patEligibleScopes = registeredScopes.filter(scope => !patIneligibleScopes.includes(scope));
   const tokenKey = await signingKey('uts-token-00-');
   const feedKey = await signingKey('uts-feed-0-');
   const foreignKey = await signingKey('uts-token-00-');
@@ -121,7 +159,7 @@ export async function createUtsFixture(
           scopePolicy !== undefined
             ? scopePolicy(audience, scope)
             : audience === 'kilo-api' && registeredScopes.includes(scope)
-              ? { requiresSession: false, patEligible: true }
+              ? { requiresSession: false, patEligible: patEligibleScopes.includes(scope) }
               : null,
         // The fixture's feed needs no workload token.
         prewarmFeedToken: () => {},

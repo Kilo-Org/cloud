@@ -1,3 +1,7 @@
+import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
+
+export { ServiceFetchTimeoutError };
+
 /**
  * Time budget for one internal-service (control-plane upstream) fetch.
  *
@@ -11,45 +15,22 @@
 export const CONTROL_PLANE_UPSTREAM_BUDGET_MS = 8_000;
 
 /**
- * Raised when an internal-service fetch does not settle inside its budget.
- *
- * Carries only budgets: the request URL (and its query string), the
- * `Authorization` header and the internal-service token are never attached to
- * this error or written to a log.
- */
-export class ServiceFetchTimeoutError extends Error {
-  /** Time the timed phase had left when it expired. */
-  readonly budgetMs: number;
-
-  /**
-   * Budget the phase was configured with. Equal to {@link budgetMs} unless the
-   * phase had already spent part of its budget before the timed operation
-   * started — a body read arms its timer with what the headers left, so
-   * reporting `budgetMs` alone would show a few milliseconds instead of the
-   * read's actual budget in logs and Sentry.
-   */
-  readonly totalBudgetMs: number;
-
-  constructor(
-    budgetMs: number,
-    totalBudgetMs: number = budgetMs,
-    readonly stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation'
-  ) {
-    super(`Internal service did not respond within ${totalBudgetMs}ms`);
-    this.name = 'ServiceFetchTimeoutError';
-    this.budgetMs = budgetMs;
-    this.totalBudgetMs = totalBudgetMs;
-  }
-}
-
-/**
  * `work` if it settles within `budgetMs`, else a `ServiceFetchTimeoutError`
  * naming the whole budget: a cold STS mint counts against the same upstream
  * budget as the fetch it precedes.
  */
-export async function withinBudget<T>(work: Promise<T>, budgetMs: number): Promise<T> {
+export async function withinBudget<T>(
+  work: Promise<T>,
+  budgetMs: number,
+  stage: 'operation' | 'credential' = 'operation'
+): Promise<T> {
   const expired = Promise.withResolvers<never>();
-  const timer = setTimeout(() => expired.reject(new ServiceFetchTimeoutError(budgetMs)), budgetMs);
+  const timer = setTimeout(
+    () => expired.reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, stage)),
+    budgetMs
+  );
+  // A work that rejects after the deadline won must not surface as an unhandled rejection.
+  void work.catch(() => undefined);
   try {
     return await Promise.race([work, expired.promise]);
   } finally {
@@ -66,6 +47,8 @@ export async function untilAborted<T>(
   const onAbort = () => aborted.reject(reason());
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) onAbort();
+  // A work that rejects after the abort won must not surface as an unhandled rejection.
+  void work.catch(() => undefined);
   try {
     return await Promise.race([work, aborted.promise]);
   } finally {

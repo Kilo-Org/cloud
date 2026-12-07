@@ -2,6 +2,7 @@ const mockSyncWebhooksForRepositories = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
+const mockEnrollSelectedGitLabProjects = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
@@ -10,6 +11,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
+  enrollSelectedGitLabProjects: (...args: unknown[]) => mockEnrollSelectedGitLabProjects(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
@@ -23,6 +25,7 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
 // that hoist, so the mocks below would register AFTER `createCallerForUser`
 // pulls in the real gitlab-service. Using global `jest` keeps the mocks hoisted.
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { createCallerForUser } from '@/routers/test-utils';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -35,6 +38,7 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 const createdOrganizationIds: string[] = [];
@@ -397,6 +401,83 @@ describe('organization review agent router: patchReviewConfig', () => {
     );
   });
 
+  it('updates per-repository settings without changing the review scope', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgGithubConfig(organization, owner);
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      repositoryModelOverrides: [
+        {
+          repositoryId: 202,
+          repoFullName: 'acme/web',
+          modelSlug: 'openai/gpt-5',
+          thinkingEffort: 'high',
+        },
+      ],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 202, repoFullName: 'acme/web', branches: ['release'] },
+      ],
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101, 202],
+        manually_added_repositories: [
+          { id: 9, name: 'manual', full_name: 'manual/repo', private: true },
+        ],
+        repository_model_overrides: [
+          {
+            repository_id: 202,
+            repo_full_name: 'acme/web',
+            model_slug: 'openai/gpt-5',
+            thinking_effort: 'high',
+          },
+        ],
+        repository_excluded_base_branches: [
+          { repository_id: 202, repo_full_name: 'acme/web', branches: ['release'] },
+        ],
+        council_enabled_repository_ids: [101, 202],
+      })
+    );
+  });
+
+  it('keeps saved per-repository settings when the review scope changes', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgGithubConfig(organization, owner);
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [101],
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+        repository_model_overrides: [
+          {
+            repository_id: 101,
+            repo_full_name: 'acme/api',
+            model_slug: 'openai/gpt-5',
+            thinking_effort: 'high',
+          },
+        ],
+        // The other repository left the review scope but its council opt-in
+        // is preserved, so the setting applies again if it returns.
+        council_enabled_repository_ids: [101, 202],
+      })
+    );
+  });
+
   it('preserves council when the patch edits an unrelated field (entitlement gate NOT triggered)', async () => {
     // The fixture org is entitled, but the assertion here is behavioral:
     // an unrelated field edit (reviewStyle) must NOT re-evaluate the
@@ -715,6 +796,503 @@ describe('organization review agent router: patchReviewConfig', () => {
       {},
       'https://gitlab.example.com'
     );
+  });
+
+  it('rolls a GitLab patch back and fails retryably when deferred work-grant settlement fails', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      // Malformed grant state makes the deferred settlement transaction fail when it
+      // reconciles `runtime_state`; the patch must not report success over stale grants.
+      runtime_state: {
+        uts_work_grants: { [`review-installation:${crypto.randomUUID()}`]: 'not-a-uuid' },
+      },
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryDelta: { add: [303], remove: [101] },
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Code review settings could not finish applying. Try saving again.',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(before?.config);
+    expect(stored?.config_revision).toBe(before?.config_revision);
+  });
+
+  it('keeps the previous reviewer grant active when GitLab enrolment fails', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const grantId = crypto.randomUUID();
+    const target = `review-installation:${crypto.randomUUID()}`;
+    const runtimeState = {
+      uts_work_grants: { [target]: grantId },
+      uts_work_grant_integrations: { [target]: crypto.randomUUID() },
+      uts_work_grant_authorizers: { [target]: owner.id },
+    };
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      runtime_state: runtimeState,
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'CONFLICT',
+        message: 'GitLab authorization changed. Reload the integration and try again.',
+      })
+    );
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryDelta: { add: [303], remove: [101] },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(before?.config);
+    expect(stored?.config_revision).toBe(before?.config_revision);
+    // The settlement runs inside enrolment's binding transaction, so a failed enrolment
+    // staged no grant swap and inserted no outbox retirement: the previous grant stays active.
+    expect(stored?.runtime_state).toEqual(runtimeState);
+    expect(
+      await db
+        .select()
+        .from(work_grant_root_retirements)
+        .where(eq(work_grant_root_retirements.grant_id, grantId))
+    ).toEqual([]);
+  });
+
+  it('commits the reviewer grant swap inside the enrolment transaction and stages the old grant retirement', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const grantId = crypto.randomUUID();
+    const target = `review-installation:${crypto.randomUUID()}`;
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      runtime_state: {
+        uts_work_grants: { [target]: grantId },
+        uts_work_grant_integrations: { [target]: crypto.randomUUID() },
+        uts_work_grant_authorizers: { [target]: owner.id },
+      },
+    });
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        expect(await onCommitInTx(tx)).toBe(true);
+      });
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      selectedRepositoryDelta: { add: [303], remove: [101] },
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [202, 303] })
+    );
+    expect(stored?.runtime_state?.uts_work_grants).toEqual({});
+    const retirements = await db
+      .select()
+      .from(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+    expect(retirements).toHaveLength(1);
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  });
+
+  it('refuses a GitLab patch superseded by a newer save without rolling the newer save back', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const newerConfig = {
+      review_style: 'balanced',
+      focus_areas: [],
+      model_slug: 'test-model',
+      repository_selection_mode: 'selected',
+      selected_repository_ids: [555],
+    };
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async () => {
+      await db
+        .update(agent_configs)
+        .set({ config: newerConfig, config_revision: 99 })
+        .where(
+          and(
+            eq(agent_configs.owned_by_organization_id, organization.id),
+            eq(agent_configs.platform, 'gitlab')
+          )
+        );
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryDelta: { add: [303], remove: [101] },
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Code review settings were changed by a newer save. Reload and try again.',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(newerConfig);
+    expect(stored?.config_revision).toBe(99);
+  });
+
+  // A webhook sync can fail after the selection is already stored. The form
+  // retries by re-sending the stored selection unchanged, so a patch that
+  // repeats the stored ids must still run the sync and report its errors.
+  it('re-runs GitLab webhook sync for a patch that repeats the stored selection', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+        review_memory_enabled: true,
+        review_analytics_enabled: true,
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: {
+        created: [],
+        updated: [],
+        deleted: [],
+        errors: [{ projectId: 202, error: 'Permission denied', operation: 'create' }],
+      },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      selectedRepositoryIds: [101, 202],
+      autoConfigureWebhooks: true,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [101, 202],
+      {},
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync?.errors).toEqual([
+      { projectId: 202, error: 'Permission denied', operation: 'create' },
+    ]);
+  });
+
+  it('sets up GitLab webhooks from the stored selection and leaves the config unchanged', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: {
+        created: [{ projectId: 101, hookId: 1 }],
+        updated: [],
+        deleted: [],
+        errors: [],
+      },
+      updatedWebhooks: { 101: { hook_id: 1, created_at: '2026-01-01T00:00:00.000Z' } },
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [101, 202],
+      {},
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync).toEqual({ created: 1, updated: 0, deleted: 0, errors: [] });
+    const after = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(after?.config).toEqual(before?.config);
+  });
+
+  it('reconciles the newer stored selection after another save changed it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    // A newer save from another page replaces the stored scope.
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'test-model',
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [202],
+        },
+      })
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organization.id),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'gitlab')
+        )
+      );
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: { created: [], updated: [], deleted: [], errors: [] },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [202],
+      [202],
+      {},
+      'https://gitlab.example.com'
+    );
+  });
+
+  it('sets up from a legacy GitLab row stored as all without rewriting it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: { created: [], updated: [], deleted: [], errors: [] },
+      updatedWebhooks: {},
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    // GitLab reads clamp a legacy `all` row to `selected`.
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101],
+      [101],
+      {},
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 0, errors: [] });
+    const after = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(after?.config).toEqual(before?.config);
+  });
+
+  it('removes tracked hooks when the saved scope is empty', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {
+          '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: {
+        created: [],
+        updated: [],
+        deleted: [{ projectId: 101, hookId: 7 }],
+        errors: [],
+      },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [],
+      [],
+      { '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' } },
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 1, errors: [] });
   });
 
   afterAll(async () => {
@@ -1733,6 +2311,42 @@ describe('organization review agent router: source branch exclusions', () => {
         ],
       })
     );
+  });
+
+  it('keeps the revision when a settings patch preserves a concurrently written GitLab selection', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'test-model',
+      selectedRepositoryIds: [101],
+      autoConfigureWebhooks: false,
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+
+    // The settings patch reads [101] before the selection write commits, then queues on the row
+    // lock. Its request config keeps the stale [101], but the stored row ends with [202], so the
+    // revision must not move: [202] was not enrolled by this write.
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'org', id: organization.id },
+      platform: 'gitlab',
+      concurrentConfigPatch: { selected_repository_ids: [202] },
+      settingsCall: () =>
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          focusAreas: ['security'],
+        }),
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [202], focus_areas: ['security'] })
+    );
+    expect(stored?.config_revision).toBe(before?.config_revision);
   });
 
   // The Bitbucket save keeps `preserveCodeReviewFeatureSettings` false, so this covers the

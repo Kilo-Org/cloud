@@ -3,10 +3,8 @@ import { UNCONFIRMED_INITIAL_ADMISSION_MESSAGE } from '@kilocode/app-shared/clou
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
-const ADDED_WAIT_BUDGET_MS = 500;
-const TIMER_DISPATCH_RESERVE_MS = 25;
 type AdmissionStub = Pick<SandboxSessionV2, 'createSessionWithInitialAdmission'>;
 type AdmissionInput = Parameters<AdmissionStub['createSessionWithInitialAdmission']>[0];
 
@@ -37,8 +35,9 @@ export async function createWithInitialAdmissionReplay(
   utsPrepareBearer?: string,
   sidebarAdmission?: string
 ) {
+  const admit = () => admitOnce(getStub(), input, utsPrepareBearer, sidebarAdmission);
   try {
-    return await admitOnce(getStub(), input, utsPrepareBearer, sidebarAdmission);
+    return await admit();
   } catch (firstError) {
     const rejectedAt = Date.now();
     const cfKind = confirmedTransientCloudflareErrorKind(firstError);
@@ -50,47 +49,24 @@ export async function createWithInitialAdmissionReplay(
       throw unconfirmedAdmission(firstError);
     }
 
-    const deadlineAt = rejectedAt + ADDED_WAIT_BUDGET_MS - TIMER_DISPATCH_RESERVE_MS;
-    let replay: Awaited<ReturnType<AdmissionStub['createSessionWithInitialAdmission']>>;
-    try {
-      replay = await withDORetry(
-        getStub,
-        async stub => {
-          await new Promise(resolve => setTimeout(resolve, 25 + Math.random() * 75));
-          signal?.throwIfAborted();
-          if (Date.now() >= deadlineAt)
-            throw new Error('Initial admission replay deadline exceeded');
-          try {
-            return await admitOnce(stub, input, utsPrepareBearer, sidebarAdmission);
-          } catch (cause) {
-            throw new Error('Initial admission replay RPC failed', { cause });
-          }
-        },
-        'createSessionWithInitialAdmission replay',
-        { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0, scope: { deadlineAt, signal } }
-      );
-    } catch (cause) {
-      const outcome = signal?.aborted
-        ? 'cancelled'
-        : Date.now() >= deadlineAt
-          ? 'timed_out'
-          : 'failed';
+    const replay = await createDOReplayBudget(signal).replay(admit, rejectedAt);
+    const replayFields = { ...fields, addedWaitMs: replay.addedWaitMs };
+    if (replay.outcome !== 'recovered') {
       logger
-        .withFields({ ...fields, outcome, addedWaitMs: Date.now() - rejectedAt })
+        .withFields({ ...replayFields, outcome: replay.outcome })
         .warn('Initial admission replay unconfirmed');
-      throw unconfirmedAdmission(cause);
+      throw unconfirmedAdmission(replay.cause ?? firstError);
     }
 
-    const replayFields = { ...fields, addedWaitMs: Date.now() - rejectedAt };
-    if (replay.success) {
+    if (replay.value.success) {
       logger
         .withFields({ ...replayFields, outcome: 'recovered' })
         .info('Initial admission replay confirmed');
-      return replay;
+      return replay.value;
     }
     // A replay rejection does not prove that the first attempt did not commit.
     logger
-      .withFields({ ...replayFields, outcome: 'rejected', resultCode: replay.code })
+      .withFields({ ...replayFields, outcome: 'rejected', resultCode: replay.value.code })
       .warn('Initial admission replay unconfirmed');
     throw unconfirmedAdmission(firstError);
   }

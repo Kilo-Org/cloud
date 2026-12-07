@@ -259,7 +259,6 @@ it('rejects a misspelled mode in the catalog before publication lookup', () => {
 
 it('keeps verified downloaded runtime selection in deployed E2E configuration', () => {
   const source = parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
-  source.vars.RUNTIME_TOKEN_AUDIENCE_MODE = 'per-destination';
   const prepared = renderRuntimeTarget({
     config: source,
     environment: 'production',
@@ -273,9 +272,7 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
     RUNTIME_STARTUP_MODE: 'downloaded',
     NATIVE_RUNTIME_IMAGE: 'runtime-free',
     RUNTIME_RELEASE_DESCRIPTOR: release.descriptorSha256,
-    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
   });
-  expect(prepared.vars).toHaveProperty('RUNTIME_TOKEN_AUDIENCE_MODE', 'per-destination');
   expect(prepared.vars).toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED', 'true');
   expect(output.vars).not.toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED');
   expect(output.containers[0].images).toEqual({
@@ -291,8 +288,6 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
   expect(prepared.vars).toHaveProperty('CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST', 'sts');
   // The E2E Worker cannot mint STS credentials for outbound calls.
   for (const name of [
-    'BYOC_LOOKUP_SENDER_AUTH',
-    'PR_REFRESH_SENDER_AUTH',
     'CALLBACK_SENDER_AUTH_WEB',
     'CALLBACK_SENDER_AUTH_CODE_REVIEW',
     'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',

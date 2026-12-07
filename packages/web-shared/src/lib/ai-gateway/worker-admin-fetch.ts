@@ -1,4 +1,3 @@
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import * as z from 'zod';
 import { autoRoutingCredential, type AutoRoutingSenderRoute } from './auto-routing-sender';
@@ -6,7 +5,39 @@ import { autoRoutingCredential, type AutoRoutingSenderRoute } from './auto-routi
 export type WorkerAdminResult<T> = {
   status: number;
   body: T;
+  /** Whole seconds a worker asked the caller to wait, from a valid `Retry-After` reply. */
+  retryAfterSeconds?: number;
 };
+
+/** The longest wait a worker admin reply may ask a caller to honour. */
+const MAX_RETRY_AFTER_SECONDS = 3600;
+
+/**
+ * The validated `Retry-After` of a worker admin reply: whole seconds in `[1, 3600]`. Any other
+ * value (an HTTP date, zero, a huge number) is ignored, so a malformed header never becomes a
+ * bogus client delay.
+ */
+export function parseRetryAfterSeconds(
+  headers: { get?: (name: string) => string | null } | undefined
+): number | undefined {
+  const raw = headers?.get?.('retry-after') ?? null;
+  if (raw === null || !/^\d+$/.test(raw)) return undefined;
+  const seconds = Number(raw);
+  return seconds >= 1 && seconds <= MAX_RETRY_AFTER_SECONDS ? seconds : undefined;
+}
+
+/**
+ * The response init an admin route returns for a worker reply: the worker's `Retry-After` is
+ * forwarded so a busy service stays retryable through the web proxy.
+ */
+export function workerAdminResponseInit(result: { status: number; retryAfterSeconds?: number }): {
+  status: number;
+  headers?: HeadersInit;
+} {
+  return result.retryAfterSeconds === undefined
+    ? { status: result.status }
+    : { status: result.status, headers: { 'retry-after': String(result.retryAfterSeconds) } };
+}
 
 export const ErrorBodySchema = z.object({ error: z.string(), message: z.string().optional() });
 export type ErrorBody = z.infer<typeof ErrorBodySchema>;
@@ -28,15 +59,15 @@ export type WorkerAdminCredential =
       /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
       redirect?: 'error';
     }
-  /** No secret (or an unreadable one) under `legacy`, or a refused `sts` configuration. */
+  /** A refused `sts` configuration. */
   | { kind: 'unconfigured' }
   /** `sts` without a token before `signal` aborted, or STS gave none. */
   | { kind: 'token_unavailable' };
 
 /**
- * The `Authorization` header of one admin request to `endpoint` in route family `route`: the
- * internal secret while the app's switch for the route is `legacy`, or an STS token under `sts`
- * (`auto-routing-sender.ts`). Nothing is sent without one, and `sts` never falls back to the secret.
+ * The `Authorization` header of one admin request to `endpoint` in route family `route`: an STS
+ * token (`auto-routing-sender.ts`). Nothing is sent without one, and it never falls back to the
+ * secret.
  */
 export async function workerAdminCredential(
   endpoint: URL,
@@ -45,14 +76,6 @@ export async function workerAdminCredential(
 ): Promise<WorkerAdminCredential> {
   const sender = await autoRoutingCredential(route, { url: endpoint, signal });
   switch (sender.kind) {
-    case 'legacy': {
-      // A secret that cannot be read sends nothing and answers like a missing one, without its
-      // reason.
-      const secret = await readInternalApiSecret().catch(() => '');
-      return secret
-        ? { kind: 'ready', authorization: `Bearer ${secret}` }
-        : { kind: 'unconfigured' };
-    }
     case 'sts':
       return { kind: 'ready', authorization: sender.authorization, redirect: 'error' };
     case 'unavailable':
@@ -116,9 +139,11 @@ export function createWorkerAdminFetch(options: {
             return undefined;
           })
         );
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
         return {
           status: response.status,
           body: parsed.success ? parsed.data : { error: `Request failed: ${response.status}` },
+          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
         };
       }
       return { status: response.status, body: schema.parse(await response.json()) };

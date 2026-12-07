@@ -774,6 +774,9 @@ describe('sessionStatusErrorMessage', () => {
     ['Workspace setup failed'],
     ['Repository authentication failed'],
     [
+      "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
+    ],
+    [
       'GitHub repository authentication failed. Check that the GitHub App is installed and has access to this repository.',
     ],
     ['Could not connect to the sandbox'],

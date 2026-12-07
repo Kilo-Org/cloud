@@ -72,6 +72,12 @@ export type ConnectBitbucketWorkspaceAccessTokenInput = {
   organizationId: string;
   actorUserId: string;
   accessToken: string;
+  createWorkflowGrant?: (organizationId: string) => Promise<string>;
+  /**
+   * Ends a grant `createWorkflowGrant` returned when the connection transaction then fails, so a
+   * failed connect leaves no consent behind. Its failure never hides the transaction's own.
+   */
+  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type RotateBitbucketWorkspaceAccessTokenInput = {
@@ -79,6 +85,10 @@ export type RotateBitbucketWorkspaceAccessTokenInput = {
   actorUserId: string;
   integrationId: string;
   accessToken: string;
+  /** Fresh consent for the replacement token; the previous grant is ended after it commits. */
+  createWorkflowGrant?: (organizationId: string) => Promise<string>;
+  /** Ends the previous grant once the replacement commits, or the new one when it fails. */
+  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type DisconnectBitbucketWorkspaceAccessTokenInput = {
@@ -92,6 +102,11 @@ export type DisconnectBitbucketWorkspaceAccessTokenInput = {
    * outside the credential transaction; the locked recheck still gates the delete.
    */
   beforeDisconnect?: () => Promise<void>;
+  /**
+   * Ends the `git-forge` grant the integration's metadata names. It runs before the delete, so a
+   * failure aborts the disconnect with the integration and its grant id still there to retry.
+   */
+  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type BitbucketWorkspaceAccessTokenMutationResult = {
@@ -234,6 +249,32 @@ export async function disconnectBitbucketWorkspaceAccessToken(
 ): Promise<{ integrationId: string }> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
   await preauthorizeOrganizationManager(organizationId, input.actorUserId, input.authority);
+  // The binding row is what UTS admits a release against, so the grant must be dead before the
+  // row goes. A failed retirement throws here, leaving both for the retry to find again.
+  if (input.retireWorkflowGrant !== undefined) {
+    const [observed] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.id, input.integrationId),
+          eq(platform_integrations.owned_by_organization_id, organizationId),
+          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+          eq(
+            platform_integrations.integration_type,
+            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+          )
+        )
+      );
+    if (!observed) {
+      throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
+    }
+    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(observed.metadata);
+    const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
+    if (workflowGrantId !== undefined) {
+      await input.retireWorkflowGrant(workflowGrantId);
+    }
+  }
   await input.beforeDisconnect?.();
 
   return db.transaction(async tx => {
@@ -351,128 +392,171 @@ export async function rotateBitbucketWorkspaceAccessToken(
     organizationId,
     credentialVersion,
   });
-  const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
-    displayName: validation.workspace.displayName,
-  });
   const repositories = cacheRepositories(validation.repositories);
 
-  return db.transaction(async tx => {
-    await acquireOrganizationCredentialLock(tx, organizationId);
-    const actor = await requireOrganizationManager(tx, organizationId, input.actorUserId, 'member');
-    const [current] = await tx
-      .select({
-        integrationId: platform_integrations.id,
-        workspaceUuid: platform_integrations.platform_account_id,
-        workspaceSlug: platform_integrations.platform_account_login,
-        credentialId: platform_access_token_credentials.id,
-        credentialVersion: platform_access_token_credentials.credential_version,
-        repositories: platform_integrations.repositories,
-      })
-      .from(platform_integrations)
-      .innerJoin(
-        platform_access_token_credentials,
-        eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
-      )
-      .where(
-        and(
-          eq(platform_integrations.id, input.integrationId),
-          eq(platform_integrations.owned_by_organization_id, organizationId),
-          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-          eq(
-            platform_integrations.integration_type,
-            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+  // A replacement token is a new consent: the old grant is ended only once the replacement
+  // commits, and a grant created for a transaction that then fails is ended right away.
+  let createdWorkflowGrantId: string | undefined;
+  let previousWorkflowGrantId: string | undefined;
+  let result: BitbucketWorkspaceAccessTokenMutationResult;
+  try {
+    result = await db.transaction(async tx => {
+      await acquireOrganizationCredentialLock(tx, organizationId);
+      const actor = await requireOrganizationManager(
+        tx,
+        organizationId,
+        input.actorUserId,
+        'member'
+      );
+      const [current] = await tx
+        .select({
+          integrationId: platform_integrations.id,
+          workspaceUuid: platform_integrations.platform_account_id,
+          workspaceSlug: platform_integrations.platform_account_login,
+          credentialId: platform_access_token_credentials.id,
+          credentialVersion: platform_access_token_credentials.credential_version,
+          repositories: platform_integrations.repositories,
+          metadata: platform_integrations.metadata,
+        })
+        .from(platform_integrations)
+        .innerJoin(
+          platform_access_token_credentials,
+          eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
+        )
+        .where(
+          and(
+            eq(platform_integrations.id, input.integrationId),
+            eq(platform_integrations.owned_by_organization_id, organizationId),
+            eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+            eq(
+              platform_integrations.integration_type,
+              BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+            )
           )
         )
-      )
-      .for('update');
-    if (!current) {
-      throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
-    }
-    if (
-      current.credentialId !== observed.credentialId ||
-      current.credentialVersion !== observed.credentialVersion ||
-      current.workspaceUuid !== observedWorkspaceUuid ||
-      current.workspaceSlug !== observedWorkspaceSlug
-    ) {
-      throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
-    }
+        .for('update');
+      if (!current) {
+        throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
+      }
+      if (
+        current.credentialId !== observed.credentialId ||
+        current.credentialVersion !== observed.credentialVersion ||
+        current.workspaceUuid !== observedWorkspaceUuid ||
+        current.workspaceSlug !== observedWorkspaceSlug
+      ) {
+        throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
+      }
 
-    const [updatedCredential] = await tx
-      .update(platform_access_token_credentials)
-      .set({
-        token_encrypted: tokenEncrypted,
-        expires_at: null,
-        provider_credential_type: validation.providerCredentialType,
-        provider_scopes: validation.providerScopes,
-        provider_verified_at: validatedAt,
-        credential_version: credentialVersion,
-        last_validated_at: validatedAt,
-        updated_at: validatedAt,
-      })
-      .where(
-        and(
-          eq(platform_access_token_credentials.id, observed.credentialId),
-          eq(platform_access_token_credentials.platform_integration_id, observed.integrationId),
-          eq(platform_access_token_credentials.credential_version, observed.credentialVersion)
+      previousWorkflowGrantId = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(
+        current.metadata
+      ).data?.workflowGrantId;
+      // Consent is created only once this replacement is known to be writable, so a refused
+      // replace never leaves a grant that no integration row binds.
+      createdWorkflowGrantId = await input.createWorkflowGrant?.(organizationId);
+      const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
+        displayName: validation.workspace.displayName,
+        ...(createdWorkflowGrantId === undefined
+          ? {}
+          : {
+              workflowGrantId: createdWorkflowGrantId,
+              workflowGrantSubjectId: input.actorUserId,
+            }),
+      });
+
+      const [updatedCredential] = await tx
+        .update(platform_access_token_credentials)
+        .set({
+          token_encrypted: tokenEncrypted,
+          expires_at: null,
+          provider_credential_type: validation.providerCredentialType,
+          provider_scopes: validation.providerScopes,
+          provider_verified_at: validatedAt,
+          credential_version: credentialVersion,
+          last_validated_at: validatedAt,
+          updated_at: validatedAt,
+        })
+        .where(
+          and(
+            eq(platform_access_token_credentials.id, observed.credentialId),
+            eq(platform_access_token_credentials.platform_integration_id, observed.integrationId),
+            eq(platform_access_token_credentials.credential_version, observed.credentialVersion)
+          )
         )
-      )
-      .returning({ id: platform_access_token_credentials.id });
-    if (!updatedCredential) {
-      throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
-    }
+        .returning({ id: platform_access_token_credentials.id });
+      if (!updatedCredential) {
+        throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
+      }
 
-    const [updatedIntegration] = await tx
-      .update(platform_integrations)
-      .set({
-        platform_account_login: validation.workspace.slug,
-        metadata,
-        repositories,
-        repositories_synced_at: validatedAt,
-        auth_invalid_at: null,
-        auth_invalid_reason: null,
-        updated_at: validatedAt,
-      })
-      .where(
-        and(
-          eq(platform_integrations.id, observed.integrationId),
-          eq(platform_integrations.owned_by_organization_id, organizationId),
-          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-          eq(
-            platform_integrations.integration_type,
-            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-          ),
-          eq(platform_integrations.platform_account_id, observedWorkspaceUuid)
+      const [updatedIntegration] = await tx
+        .update(platform_integrations)
+        .set({
+          platform_account_login: validation.workspace.slug,
+          // A replacement token needs new consent; never carry the previous grant forward.
+          metadata,
+          repositories,
+          repositories_synced_at: validatedAt,
+          auth_invalid_at: null,
+          auth_invalid_reason: null,
+          updated_at: validatedAt,
+        })
+        .where(
+          and(
+            eq(platform_integrations.id, observed.integrationId),
+            eq(platform_integrations.owned_by_organization_id, organizationId),
+            eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+            eq(
+              platform_integrations.integration_type,
+              BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+            ),
+            eq(platform_integrations.platform_account_id, observedWorkspaceUuid)
+          )
         )
-      )
-      .returning({ id: platform_integrations.id });
-    if (!updatedIntegration) {
-      throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
-    }
-    await fenceInstallationWorkGrants(
-      tx,
-      [updatedIntegration.id],
-      removedWorkGrantRepositories(current.repositories, repositories)
-    );
+        .returning({ id: platform_integrations.id });
+      if (!updatedIntegration) {
+        throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
+      }
+      await fenceInstallationWorkGrants(
+        tx,
+        [updatedIntegration.id],
+        removedWorkGrantRepositories(current.repositories, repositories)
+      );
 
-    await writeAudit({
-      tx,
-      actor,
-      organizationId,
-      action: 'rotated',
-      integrationId: observed.integrationId,
-      workspaceUuid: validation.workspace.uuid,
-      workspaceSlug: validation.workspace.slug,
+      await writeAudit({
+        tx,
+        actor,
+        organizationId,
+        action: 'rotated',
+        integrationId: observed.integrationId,
+        workspaceUuid: validation.workspace.uuid,
+        workspaceSlug: validation.workspace.slug,
+      });
+
+      return {
+        integrationId: observed.integrationId,
+        workspace: validation.workspace,
+        credentialVersion,
+        repositoryCount: repositories.length,
+        validatedAt,
+        unexpectedScopes: getUnexpectedBitbucketWorkspaceAccessTokenScopes(
+          validation.providerScopes
+        ),
+      };
     });
-
-    return {
-      integrationId: observed.integrationId,
-      workspace: validation.workspace,
-      credentialVersion,
-      repositoryCount: repositories.length,
-      validatedAt,
-      unexpectedScopes: getUnexpectedBitbucketWorkspaceAccessTokenScopes(validation.providerScopes),
-    };
-  });
+  } catch (error) {
+    if (createdWorkflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
+      await input.retireWorkflowGrant(createdWorkflowGrantId).catch(() => undefined);
+    }
+    throw error;
+  }
+  // The replacement committed: the previous consent no longer names this connection.
+  if (
+    previousWorkflowGrantId !== undefined &&
+    previousWorkflowGrantId !== createdWorkflowGrantId &&
+    input.retireWorkflowGrant !== undefined
+  ) {
+    await input.retireWorkflowGrant(previousWorkflowGrantId).catch(() => undefined);
+  }
+  return result;
 }
 
 export async function connectBitbucketWorkspaceAccessToken(
@@ -496,12 +580,12 @@ export async function connectBitbucketWorkspaceAccessToken(
     organizationId,
     credentialVersion,
   });
-  const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
-    displayName: validation.workspace.displayName,
-  });
   const repositories = cacheRepositories(validation.repositories);
 
-  return db.transaction(async tx => {
+  // A grant UTS created is ended if the transaction below fails; the row that would bind it then
+  // never existed, so leaving it live would be consent no connection names.
+  let createdWorkflowGrantId: string | undefined;
+  const connection = db.transaction(async tx => {
     await acquireOrganizationCredentialLock(tx, organizationId);
     const actor = await requireOrganizationManager(tx, organizationId, input.actorUserId, 'member');
 
@@ -518,6 +602,19 @@ export async function connectBitbucketWorkspaceAccessToken(
     if (currentBitbucketIntegration) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
     }
+
+    // Consent is created only once this connection is known to be writable, so a refused
+    // connect never leaves a grant that no integration row binds.
+    createdWorkflowGrantId = await input.createWorkflowGrant?.(organizationId);
+    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
+      displayName: validation.workspace.displayName,
+      ...(createdWorkflowGrantId === undefined
+        ? {}
+        : {
+            workflowGrantId: createdWorkflowGrantId,
+            workflowGrantSubjectId: input.actorUserId,
+          }),
+    });
 
     await tx.insert(platform_integrations).values({
       id: integrationId,
@@ -571,4 +668,16 @@ export async function connectBitbucketWorkspaceAccessToken(
       unexpectedScopes: getUnexpectedBitbucketWorkspaceAccessTokenScopes(validation.providerScopes),
     };
   });
+  try {
+    return await connection;
+  } catch (error) {
+    if (createdWorkflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
+      await input.retireWorkflowGrant(createdWorkflowGrantId).catch(() => {
+        console.error(
+          JSON.stringify({ event: 'bitbucket_workspace_grant.retirement_unavailable' })
+        );
+      });
+    }
+    throw error;
+  }
 }

@@ -39,28 +39,7 @@ function dismissForeignSessionCards(ctx: SessionFollowContext | null): void {
  * nothing is cancelled then, and the caller must not read the empty set as
  * "not followed".
  */
-export async function restoreFollowedSessionCardsFromStorage(
-  readReconnectScope?: () => Promise<{
-    ctx: SessionFollowContext | undefined;
-    isCurrent: () => boolean;
-  }>
-): Promise<boolean> {
-  if (readReconnectScope !== undefined) {
-    if (!(await ensureAndroidNotificationChannels())) {
-      return false;
-    }
-    let scope = await readReconnectScope();
-    while (!scope.isCurrent()) {
-      // eslint-disable-next-line no-await-in-loop -- an organization choice superseded this read
-      scope = await readReconnectScope();
-    }
-    if (scope.ctx === undefined) {
-      return false;
-    }
-    dismissForeignSessionCards(scope.ctx);
-    restoreFollowedSessionCards(scope.ctx);
-    return true;
-  }
+export async function restoreFollowedSessionCardsFromStorage(): Promise<boolean> {
   const ctx = await readStoredContext();
   if (ctx === 'unavailable') {
     return false;

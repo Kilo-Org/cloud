@@ -141,7 +141,7 @@ async function main() {
   if (checkMode) {
     const result = await checkEnvVars(repoRoot, targets.length > 0 ? targets : undefined);
     if (!result.envLocalExists) {
-      console.error('✗ .env.local not found. Create it by hand (see DEVELOPMENT.md).');
+      console.error('✗ .env.local not found. Run pnpm dev:setup-env.');
       process.exit(1);
     }
     if (!result.ok) {

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { validateKiloToken } from './jwt';
 import { KILO_TOKEN_VERSION } from '../config';
@@ -185,15 +185,49 @@ describe('C15 deviceSessionId compatibility', () => {
       apiTokenPepper: 'pepper_abc',
       version: KILO_TOKEN_VERSION,
       env: 'development',
-      deviceSessionId: 'session-xyz-456',
+      deviceSessionId: '11111111-1111-4111-8111-111111111111',
     });
 
     const result = await validateKiloToken(token, TEST_SECRET, 'development');
     expect(result).toEqual({
       success: true,
+      deviceSessionId: '11111111-1111-4111-8111-111111111111',
       userId: 'user_123',
       token,
       pepper: 'pepper_abc',
     });
   });
 });
+
+it.each(['synthetic-invalid-value', 731])(
+  'counts a signed invalid device claim without logging its value',
+  async deviceSessionId => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const claims = {
+        kiloUserId: 'user-1',
+        version: KILO_TOKEN_VERSION,
+        apiTokenPepper: 'fixture-pepper',
+      };
+      const token = await signToken({ ...claims, deviceSessionId });
+      expect(await validateKiloToken(token, TEST_SECRET, undefined)).toEqual({
+        success: false,
+        error: 'Invalid token',
+      });
+      expect(log.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            event: 'device_session_claim_invalid',
+            receiver: 'kiloclaw',
+            stage: 'legacy_auth',
+          }),
+        ],
+      ]);
+      expect(
+        await validateKiloToken(await signToken(claims), TEST_SECRET, undefined)
+      ).toMatchObject({ success: true });
+    } finally {
+      log.mockRestore();
+    }
+  }
+);

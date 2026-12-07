@@ -1,4 +1,5 @@
 import {
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -14,18 +15,18 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { Context } from 'hono';
 import type { HonoContext } from './hono-context.js';
 import {
   BALANCE_BYPASS,
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
+  ORG_PENDING_INTERACTIONS_FORWARD,
   checkInternalApiKey,
-  credentialAcceptance,
+  internalServiceReceiver,
   logMisconfigured,
   logStsRefusal,
-  stsResource,
-  verifyServiceToken,
   type ServiceContract,
 } from './internal-service-auth.js';
 import { requestContext } from './request-context.js';
@@ -40,6 +41,8 @@ import type { Env } from './types.js';
 type InternalRouteContract = ServiceContract & {
   family: 'byoc' | 'code-review' | 'containers' | 'streams' | 'widgets';
   label: string;
+  /** The header the legacy check reads, so the receiver refuses a request carrying both. */
+  legacyHeader: string;
 };
 
 /**
@@ -51,6 +54,7 @@ export const INTERNAL_ROUTES = {
   codeReviewBillingRead: {
     scope: STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'code-review',
     label: 'code_review_billing_read',
   },
@@ -58,6 +62,7 @@ export const INTERNAL_ROUTES = {
   containerBillingRead: {
     scope: STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'containers',
     label: 'container_billing_read',
   },
@@ -65,6 +70,7 @@ export const INTERNAL_ROUTES = {
   byocEnrollmentOrganizationRead: {
     scope: STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_enrollment_organization_read',
   },
@@ -72,6 +78,7 @@ export const INTERNAL_ROUTES = {
   byocEnrollmentUserRead: {
     scope: STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_enrollment_user_read',
   },
@@ -79,6 +86,7 @@ export const INTERNAL_ROUTES = {
   byocRuntimeIdentityRead: {
     scope: STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_runtime_identity_read',
   },
@@ -86,6 +94,7 @@ export const INTERNAL_ROUTES = {
   byocSnapshotBuildStart: {
     scope: STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_snapshot_build_start',
   },
@@ -93,13 +102,23 @@ export const INTERNAL_ROUTES = {
   byocSnapshotBuildCleanup: {
     scope: STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_snapshot_build_cleanup',
+  },
+  /** `POST /internal/byoc/aws/setup` */
+  byocAwsSetup: {
+    scope: STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+    family: 'byoc',
+    label: 'byoc_aws_setup',
   },
   /** `POST /internal/streams/close` */
   streamsClose: {
     scope: STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'streams',
     label: 'streams_close',
   },
@@ -107,6 +126,7 @@ export const INTERNAL_ROUTES = {
   widgetApprovalKeyRead: {
     scope: STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
     family: 'widgets',
     label: 'widget_approval_key_read',
   },
@@ -137,38 +157,29 @@ async function legacyCheck(
 }
 
 /**
- * The STS check alone; a refusal here is final and never reaches the shared secret. A request
- * without a service token gets the bare 401 challenge.
+ * The STS check alone; a refusal here is final and never reaches the shared secret. The shared
+ * receiver reads the service header, refuses both credentials together and names its own RFC 9728
+ * challenge; the refusal is logged under this route's fixed label.
  */
-async function stsCheck(
-  c: Context<HonoContext>,
-  route: InternalRoute,
-  credential: string | null
-): Promise<Response | null> {
+async function stsCheck(c: Context<HonoContext>, route: InternalRoute): Promise<Response | null> {
   const { label } = INTERNAL_ROUTES[route];
-  if (credential !== null && c.req.header(INTERNAL_API_KEY_HEADER) !== undefined) {
-    // Two credentials: answer neither, so no request is decided by the weaker one.
-    logStsRefusal(label, 400, 'mixed_credentials');
-    return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
-  }
-  const verdict = await verifyServiceToken(
-    c.env,
-    credential,
-    INTERNAL_ROUTES[route],
-    requestContext(c)
-  );
-  if (!verdict.ok) {
-    logStsRefusal(label, verdict.status, verdict.reason);
-    return verdict.response;
-  }
-  observeInternalAuth('cloud-agent-next', label, 'sts', callerLabel(verdict.workload));
-  return null;
+  const ctx = requestContext(c);
+  return internalServiceReceiver.admitSts(c.req.raw, c.env, INTERNAL_ROUTES[route], {
+    waitUntil: promise => ctx?.waitUntil(promise),
+    onStsVerified: workload =>
+      observeInternalAuth('cloud-agent-next', label, 'sts', callerLabel(workload)),
+    onRefusal: (response, reason) => {
+      logStsRefusal(label, response.status, reason);
+      return response;
+    },
+  });
 }
 
+/** Production admits only STS on every route; other environments read their own selector. */
 function internalRoutesAcceptance(env: Env) {
-  return credentialAcceptance(
-    env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT
-  );
+  return internalCredentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT, {
+    production: env.ENVIRONMENT === 'production',
+  });
 }
 
 /**
@@ -191,7 +202,7 @@ export async function requireInternalApi(
   // secret.
   if (credential === null && acceptance.legacy) return legacyCheck(c, route);
   if (!acceptance.sts) return c.text('Invalid or missing internal API key', 401);
-  return stsCheck(c, route, credential);
+  return stsCheck(c, route);
 }
 
 /**
@@ -208,19 +219,17 @@ export function internalResourceMetadata(env: Env): Response | null {
   if (internalRoutesAcceptance(env)?.sts) {
     for (const route of Object.values(INTERNAL_ROUTES)) scopes.add(route.scope);
   }
-  if (credentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts) {
+  if (
+    internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+      production: env.ENVIRONMENT === 'production',
+    })?.sts
+  ) {
     for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);
     scopes.add(BALANCE_BYPASS.scope);
   }
+  if (env.UTS_FEED !== undefined) {
+    scopes.add(ORG_PENDING_INTERACTIONS_FORWARD.scope);
+  }
   if (scopes.size === 0) return null;
-  const config = stsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
-  if ('error' in config) return null;
-  return Response.json(
-    {
-      resource: config.resource,
-      authorization_servers: [config.issuer],
-      scopes_supported: [...scopes],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
-  );
+  return internalServiceReceiver.stsProtectedResourceMetadata(env, { scopes: [...scopes] });
 }

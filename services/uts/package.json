@@ -17,9 +17,10 @@
     "db:down": "bash scripts/local-db.sh down",
     "db:migrate:local": "tsx scripts/migrate-local.ts",
     "db:check-access": "tsx scripts/check-platform-access.ts",
-    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts/src services/uts/test services/uts/scripts"
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts/src services/uts/test services/uts/scripts services/uts/drizzle.config.ts"
   },
   "dependencies": {
+    "@kilocode/app-shared": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
@@ -29,20 +30,22 @@
     "@peculiar/asn1-x509": "2.9.4",
     "@simplewebauthn/server": "14.0.1",
     "cbor2": "2.3.0",
+    "drizzle-orm": "catalog:",
     "jose": "catalog:",
     "pg": "8.23.1",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "8.23.1",
     "@typescript/native-preview": "catalog:",
+    "drizzle-kit": "catalog:",
     "playwright": "1.65.0",
     "tsx": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

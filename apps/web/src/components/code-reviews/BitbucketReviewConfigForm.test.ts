@@ -27,6 +27,17 @@ type ConfigPayload = {
   modelSlug: string;
   thinkingEffort: string | null;
   selectedRepositoryIds: string[];
+  repositoryModelOverrides?: Array<{
+    repositoryId: string;
+    repoFullName: string;
+    modelSlug: string;
+    thinkingEffort: string | null;
+  }>;
+  repositoryExcludedBaseBranches?: Array<{
+    repositoryId: string;
+    repoFullName: string;
+    branches: string[];
+  }>;
 };
 
 type CachedRepository = { id: string; name: string; fullName: string; private: boolean };
@@ -95,6 +106,7 @@ const queryStates: Record<QueryRoute, QueryState> = {
 type MockMutationOptions = { mutationFn?: (variables: unknown) => Promise<unknown> };
 
 const mockSave = jest.fn<(variables: unknown) => Promise<unknown>>();
+const mockPatch = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRefreshRepositories = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockTriggerReview = jest.fn<(variables: unknown) => Promise<unknown>>();
@@ -121,6 +133,9 @@ const mockTrpc = {
       },
       saveReviewConfig: {
         mutationOptions: (options: MockMutationOptions) => ({ ...options, mutationFn: mockSave }),
+      },
+      patchReviewConfig: {
+        mutationOptions: (options: MockMutationOptions) => ({ ...options, mutationFn: mockPatch }),
       },
       toggleReviewAgent: {
         mutationOptions: (options: MockMutationOptions) => ({ ...options, mutationFn: mockToggle }),
@@ -733,8 +748,216 @@ describe('BitbucketReviewConfigForm', () => {
     });
     await flush();
 
-    expect(mockSave).toHaveBeenCalledWith(
+    expect(mockPatch).toHaveBeenCalledWith(
       expect.objectContaining({ modelSlug: otherModelSlug, thinkingEffort: null })
+    );
+    expect(mockPatch.mock.calls[0]?.[0]).not.toHaveProperty('selectedRepositoryIds');
+  });
+
+  it('uses the field-merge patch for a settings-only save and keeps the scope out of it', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewStyle: 'strict',
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      })
+    );
+    expect(mockPatch.mock.calls[0]?.[0]).not.toHaveProperty('selectedRepositoryIds');
+    expect(mockPatch.mock.calls[0]?.[0]).not.toHaveProperty('repositorySelectionMode');
+  });
+
+  it('saves a renamed repository override under its current name', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      })
+    );
+  });
+
+  it('saves a renamed repository override under its current name in the full save', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID, UNAVAILABLE_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(removalButton());
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          expect.objectContaining({ repoFullName: 'fake-workspace/repo-one' }),
+        ],
+      })
+    );
+  });
+
+  it('keeps every branch when duplicate saved entries name one repository', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            branches: ['release'],
+          },
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/old-name',
+            branches: ['hotfix'],
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['release', 'hotfix'],
+          },
+        ],
+      })
+    );
+  });
+
+  it('clears a saved per-repository setting only when its card is removed', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            branches: ['release'],
+          },
+        ],
+      },
+    });
+
+    const removeButton = dom.container.querySelector(
+      '[aria-label="Remove per-repository settings for fake-workspace/repo-one"]'
+    );
+    if (!removeButton) throw new Error('Remove card button missing');
+    await click(removeButton);
+    await flush();
+
+    expect(statusText()).toBe('Unsaved changes');
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryExcludedBaseBranches: [],
+        repositoryModelOverrides: [],
+      })
+    );
+  });
+
+  it('uses the full save when the review scope changes', async () => {
+    await render({
+      config: { selectedRepositoryIds: [LISTED_REPOSITORY_ID, UNAVAILABLE_REPOSITORY_ID] },
+    });
+
+    // Removing the stale repository is a review-scope edit.
+    await click(removalButton());
+    await flush();
+
+    expect(statusText()).toBe('Unsaved changes');
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      })
     );
   });
 

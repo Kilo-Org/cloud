@@ -37,6 +37,7 @@ import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import {
   createFakeCredentialBroker,
+  FAKE_DOWNLOADED_RUNTIME_ENV,
   installFakeSandboxEnv,
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
@@ -274,7 +275,8 @@ async function releaseGate(
 
 async function setup(
   provider: FakeProvider,
-  broker: FakeCredentialBroker = createFakeCredentialBroker()
+  broker: FakeCredentialBroker = createFakeCredentialBroker(),
+  extraEnv: Record<string, unknown> = {}
 ): Promise<{
   stub: DurableObjectStub<SandboxControlV2>;
   peer: FakeSessionPeer;
@@ -287,7 +289,7 @@ async function setup(
   const stub = sandboxNamespace.getByName(SANDBOX_ID);
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker);
+    installFakeSandboxEnv(instance, broker, extraEnv);
     Object.assign(instance, {
       createProviderAdapter: () => provider.adapter,
       provider: provider.adapter,
@@ -1193,6 +1195,57 @@ describe('SandboxControlV2 routes and forwarding', () => {
     );
   });
 
+  it('emits one countable event for a confirmed IP allow-list clone refusal', async () => {
+    const { stub } = await setup(createFakeProvider());
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const ctx = {
+        db,
+        notify: async () => {},
+      } as unknown as RouteContext;
+      const attemptId = 'attempt-ip-allow-list';
+      writeRoute(db, {
+        sessionId: SESSION,
+        spec: routeSpec(SESSION),
+        grant: null,
+        credentialSource: null,
+        state: 'preparing',
+        attemptId,
+        attemptDeadlineAt: 5_000,
+        reason: null,
+      });
+      const captured: Record<string, unknown>[] = [];
+      const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+        const bounded = fields as unknown as Record<string, unknown>;
+        if (bounded.diagnosticEvent === 'git_ip_allow_list_blocked') captured.push(bounded);
+        return logger;
+      });
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        await onRouteFailed(
+          ctx,
+          SESSION,
+          'workspace_setup_failed',
+          'git_ip_allow_list_blocked',
+          true
+        );
+      } finally {
+        withFields.mockRestore();
+        warn.mockRestore();
+      }
+      expect(captured).toEqual([
+        expect.objectContaining({
+          diagnosticEvent: 'git_ip_allow_list_blocked',
+          sessionId: SESSION,
+          attemptId,
+          reason: 'workspace_setup_failed',
+          stage: 'wrapper_reported',
+          subtype: 'git_ip_allow_list_blocked',
+        }),
+      ]);
+    });
+  });
+
   it.each(['ready', 'failed'] as const)(
     'notifies all routes including the last preparing route when it becomes %s',
     async lastState => {
@@ -1374,6 +1427,101 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(await readAlarm(stub)).toBeNull();
     expect(provider.createCalls).toBe(2);
   });
+
+  const storageFailureCases: Array<{
+    step: string;
+    descriptor: string;
+    bucket: Record<string, unknown>;
+    cause: string;
+    rawRejection?: string;
+  }> = [
+    {
+      step: 'runtime_release_read',
+      descriptor: 'c'.repeat(64),
+      bucket: {
+        async get() {
+          throw new Error('get: storage unavailable');
+        },
+        async head() {
+          return { size: 1 };
+        },
+      },
+      cause: 'get:_storage_unavailable',
+    },
+    {
+      step: 'runtime_release_artifact_head',
+      descriptor: FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_DESCRIPTOR,
+      bucket: {
+        async head() {
+          throw new Error('head: storage unavailable');
+        },
+      },
+      cause: 'head:_storage_unavailable',
+    },
+    {
+      step: 'runtime_release_read',
+      descriptor: 'c'.repeat(64),
+      bucket: {
+        async get() {
+          throw 'raw-storage-rejection';
+        },
+      },
+      cause: 'unknown',
+      rawRejection: 'raw-storage-rejection',
+    },
+  ];
+
+  it.each(storageFailureCases)(
+    'names the runtime-release preflight step in create_failed ($step)',
+    async ({ step, descriptor, bucket, cause, rawRejection }) => {
+      const fields = vi.spyOn(logger, 'withFields');
+      try {
+        const provider = createFakeProvider();
+        const { stub, peer } = await setup(provider, createFakeCredentialBroker(), {
+          RUNTIME_RELEASE_DESCRIPTOR: descriptor,
+          RUNTIME_RELEASE_BUCKET: bucket,
+        });
+        await stub.prepare(prepareInput(SESSION));
+
+        const createFailures = () =>
+          fields.mock.calls
+            .map(([record]) => record as Record<string, unknown>)
+            .filter(record => record.diagnosticEvent === 'create_failed');
+        await waitFor(() => expect(createFailures()).toHaveLength(1));
+        await waitFor(async () => expect(await readAlarm(stub)).not.toBeNull());
+
+        // Spend the retry pause and the second attempt: the budget fails the route.
+        await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+        await waitFor(async () => {
+          await runAlarm(stub);
+          expect((await readState(stub)).kind).toBe('stopped');
+        });
+
+        expect(createFailures()).toHaveLength(2);
+        for (const failure of createFailures()) {
+          expect(failure).toMatchObject({
+            stage: 'create',
+            step,
+            cause,
+            errorName: 'RuntimeReleaseStorageError',
+            permanentReason: 'none',
+          });
+          if (rawRejection !== undefined) {
+            expect(JSON.stringify(failure)).not.toContain(rawRejection);
+          }
+        }
+        // The preflight failed before provider work, and the route keeps its reason.
+        expect(provider.createCalls).toBe(0);
+        await waitFor(() =>
+          expect(peer.routeUpdatesFor(SESSION)).toContainEqual(
+            expect.objectContaining({ state: 'failed', reason: 'sandbox_create_failed' })
+          )
+        );
+      } finally {
+        fields.mockRestore();
+      }
+    }
+  );
 
   it('sends every attachment its own workspace configuration', async () => {
     const provider = createFakeProvider();
@@ -3355,5 +3503,80 @@ describe('SandboxControlV2 routes and forwarding', () => {
 
     expect(elapsed).toBeLessThan(4_000);
     expect(view).toEqual({ state: 'preparing', attemptId: expect.any(String) });
+  });
+
+  it('logs a GitHub publication result and drops it from the session events', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const logged = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result');
+    const rejected = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result_invalid');
+    const forwarded = () => peer.events.flatMap(entry => entry.notification.events);
+    try {
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'review_publication_result',
+            properties: { signal: 'error', errorCode: 'rate_limited', recovery: 'sealed' },
+          },
+          { type: 'text', properties: { text: 'kept' } },
+        ],
+      });
+      await waitFor(() =>
+        expect(forwarded()).toEqual([{ type: 'text', properties: { text: 'kept' } }])
+      );
+      expect(logged()).toEqual([
+        {
+          event: 'code_review_github_publication_result',
+          sessionId: SESSION,
+          signal: 'error',
+          errorCode: 'rate_limited',
+          recovery: 'sealed',
+        },
+      ]);
+      expect(warn).toHaveBeenCalledWith('GitHub review publication not verified');
+      expect(rejected()).toHaveLength(0);
+
+      // A payload outside the strict schema is neither logged nor forwarded.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'review_publication_result',
+            properties: { signal: 'verified', recovery: 'sealed', commentBody: 'secret' },
+          },
+          { type: 'text', properties: { text: 'kept-again' } },
+        ],
+      });
+      await waitFor(() => expect(forwarded()).toHaveLength(2));
+      expect(forwarded().at(-1)).toEqual({ type: 'text', properties: { text: 'kept-again' } });
+      expect(logged()).toHaveLength(1);
+      expect(rejected()).toEqual([
+        { event: 'code_review_github_publication_result_invalid', sessionId: SESSION },
+      ]);
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('secret');
+    } finally {
+      withFields.mockRestore();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+    wrapper.close();
   });
 });

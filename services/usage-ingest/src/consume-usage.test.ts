@@ -6,11 +6,11 @@ import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
+import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 
-const writerSecret = 'synthetic-writer-secret';
 const env = {
-  USAGE_WRITER_URL: 'https://writer.test/api/internal/usage/record',
-  USAGE_WRITER_SECRET: writerSecret,
+  STS: writerTokenBinding(),
+  USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
 } as Env;
 
@@ -354,13 +354,13 @@ describe('usage consumer', () => {
     );
     expect(fetch.mock.calls[0][1]?.headers).toEqual({
       'content-type': 'application/json',
-      'x-internal-api-key': writerSecret,
+      authorization: `Bearer ${WRITER_TEST_TOKEN}`,
       'x-usage-write-source': 'queue',
       'x-vercel-protection-bypass': env.USAGE_WRITER_PROTECTION_BYPASS,
     });
   });
 
-  it.each(['invalid', 'missing_url', 'missing_secret'])(
+  it.each(['invalid', 'missing_url', 'missing_sts'])(
     'retries %s without a writer call',
     async failure => {
       const { fetch, logs, processingLogs } = setup();
@@ -368,7 +368,7 @@ describe('usage consumer', () => {
       await worker.queue(batch([msg]), {
         ...env,
         ...(failure === 'missing_url' ? { USAGE_WRITER_URL: undefined } : {}),
-        ...(failure === 'missing_secret' ? { USAGE_WRITER_SECRET: undefined } : {}),
+        ...(failure === 'missing_sts' ? { STS: undefined } : {}),
       });
       expect(msg.ack).not.toHaveBeenCalled();
       expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
@@ -381,7 +381,12 @@ describe('usage consumer', () => {
           batch_size: 1,
           handler_entry_at_ms: expect.any(Number),
           queue_action: 'retry',
-          reason: failure === 'invalid' ? 'invalid_event' : 'missing_config',
+          reason:
+            failure === 'invalid'
+              ? 'invalid_event'
+              : failure === 'missing_url'
+                ? 'missing_config'
+                : 'writer_token_unavailable',
         }),
       ]);
       expect(outcomes[0]).not.toHaveProperty('writer_duration_ms');
@@ -416,7 +421,7 @@ describe('usage consumer', () => {
             : failure === 'mismatched'
               ? acknowledgement('recorded', 'wrong-id')
               : failure === 'malformed'
-                ? Response.json({ secret: writerSecret })
+                ? Response.json({ secret: WRITER_TEST_TOKEN })
                 : new Response('sensitive-response', { status: 500 })
         );
       const msg = message({
@@ -462,7 +467,7 @@ describe('usage consumer', () => {
       );
       const serialized = JSON.stringify(logs.flatMap(log => log.mock.calls));
       for (const sensitive of [
-        writerSecret,
+        WRITER_TEST_TOKEN,
         env.USAGE_WRITER_PROTECTION_BYPASS,
         env.USAGE_WRITER_URL,
         'sensitive-exception',
@@ -525,7 +530,7 @@ describe('usage consumer', () => {
       }
       const serialized = JSON.stringify(logs.flatMap(log => log.mock.calls));
       for (const sensitive of [
-        writerSecret,
+        WRITER_TEST_TOKEN,
         env.USAGE_WRITER_PROTECTION_BYPASS,
         env.USAGE_WRITER_URL,
         'sensitive-response',
@@ -1056,7 +1061,7 @@ describe('native retry classification and launch budget', () => {
 });
 
 describe('tagged Enkrypt usage messages', () => {
-  const enkryptWriterUrl = 'https://writer.test/api/internal/enkrypt-usage/record';
+  const enkryptWriterUrl = 'http://127.0.0.1:8799/api/internal/enkrypt-usage/record';
   const enkryptAcknowledgement = (status = 'recorded', usageId = enkryptRecord.id) =>
     Response.json({ status, usageId });
   const outcomes = (logs: ReturnType<typeof setup>['processingLogs']) =>
@@ -1068,7 +1073,7 @@ describe('tagged Enkrypt usage messages', () => {
       enkryptRecord.sessionId,
       enkryptRecord.organizationId,
       enkryptRecord.occurredAt,
-      writerSecret,
+      WRITER_TEST_TOKEN,
     ])
       if (value) expect(logged).not.toContain(value);
   }
@@ -1087,7 +1092,7 @@ describe('tagged Enkrypt usage messages', () => {
         redirect: 'manual',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': writerSecret,
+          authorization: `Bearer ${WRITER_TEST_TOKEN}`,
           'x-usage-write-source': 'queue',
           'x-vercel-protection-bypass': env.USAGE_WRITER_PROTECTION_BYPASS,
         },
@@ -1276,8 +1281,8 @@ describe('tagged Enkrypt usage messages', () => {
 });
 
 describe('tagged Exa usage messages', () => {
-  const exaWriterUrl = 'https://writer.test/api/internal/exa-usage/record';
-  const enkryptWriterUrl = 'https://writer.test/api/internal/enkrypt-usage/record';
+  const exaWriterUrl = 'http://127.0.0.1:8799/api/internal/exa-usage/record';
+  const enkryptWriterUrl = 'http://127.0.0.1:8799/api/internal/enkrypt-usage/record';
   const exaAcknowledgement = (status = 'recorded', usageId = exaRecord.id) =>
     Response.json({ status, usageId });
   const outcomes = (logs: ReturnType<typeof setup>['processingLogs']) =>
@@ -1290,7 +1295,7 @@ describe('tagged Exa usage messages', () => {
       exaRecord.occurredAt,
       exaRecord.featureId,
       exaRecord.type,
-      writerSecret,
+      WRITER_TEST_TOKEN,
     ])
       if (value) expect(logged).not.toContain(value);
   }
@@ -1309,7 +1314,7 @@ describe('tagged Exa usage messages', () => {
         redirect: 'manual',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': writerSecret,
+          authorization: `Bearer ${WRITER_TEST_TOKEN}`,
           'x-usage-write-source': 'queue',
           'x-vercel-protection-bypass': env.USAGE_WRITER_PROTECTION_BYPASS,
         },
@@ -1487,5 +1492,46 @@ describe('tagged Exa usage messages', () => {
       usage_kind: 'enkrypt_usage',
     });
     expect(exaOutcome).toMatchObject({ usage_id: exaRecord.id, usage_kind: 'exa_usage' });
+  });
+});
+
+describe('writer destination pin', () => {
+  it('accepts the exact staging origin and derives the sibling writers from it', async () => {
+    const { fetch } = setup();
+    fetch.mockResolvedValue(acknowledgement());
+    const staging = {
+      ...env,
+      STS_ENVIRONMENT: 'staging',
+      USAGE_WRITER_URL: 'https://staging-app.kilo.ai/api/internal/usage/record',
+    } as Env;
+    const msg = message();
+    await worker.queue(batch([msg]), staging);
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[0]).toBe(staging.USAGE_WRITER_URL);
+  });
+
+  it.each([
+    ['a foreign origin', 'https://writer.test/api/internal/usage/record'],
+    ['the staging origin in production', 'https://staging-app.kilo.ai/api/internal/usage/record'],
+    ['an origin with userinfo', 'https://user:pass@app.kilo.ai/api/internal/usage/record'],
+    ['the documented path with a suffix', 'https://app.kilo.ai/api/internal/usage/record/extra'],
+    ['a loopback writer in production', 'http://127.0.0.1:8799/api/internal/usage/record'],
+  ])('refuses %s without minting or writing', async (_label, url) => {
+    const { fetch, processingLogs } = setup();
+    const mintTokens = vi.fn();
+    const msg = message();
+    await worker.queue(batch([msg]), {
+      ...env,
+      STS_ENVIRONMENT: 'production',
+      USAGE_WRITER_URL: url,
+      STS: { mintTokens },
+    } as unknown as Env);
+    expect(mintTokens).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledOnce();
+    expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toEqual([
+      expect.objectContaining({ reason: 'missing_config', queue_action: 'retry' }),
+    ]);
   });
 });

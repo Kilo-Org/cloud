@@ -1,12 +1,22 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
-import { UTS_MINT_DEPLOYMENTS, type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  GATEWAY_CI_BOTS,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_MINT_DEPLOYMENTS,
+  type UtsEnvironment,
+  utsScopeEntry,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { experimental_readRawConfig } from 'wrangler';
+import { importContinuityFor } from '../../src/subjects/import-continuity';
 import {
   FEED_CONFIG,
   FEED_MAX_LOG_SAMPLING_RATE,
@@ -26,8 +36,8 @@ import {
 } from './worker-configs';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
-import { ciPolicies } from '../../src/ci/policy';
-import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
+import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
@@ -869,21 +879,12 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('enables the HTTPS feed in each block with its own STS issuer', () => {
+  it('names the HTTPS feed STS issuer of each block', () => {
     const feed = configAt(FEED_CONFIG).config;
-    const varsOf = (vars: Record<string, unknown> | undefined) => ({
-      enabled: vars?.FEED_HTTPS_ENABLED,
-      sts: vars?.STS_URL,
-    });
-    expect(varsOf(feed.vars)).toEqual({ enabled: 'true', sts: STS_ISSUERS.production });
-    expect(varsOf(feed.env?.staging?.vars)).toEqual({
-      enabled: 'true',
-      sts: STS_ISSUERS.staging,
-    });
-    expect(varsOf(feed.env?.local?.vars)).toEqual({
-      enabled: 'true',
-      sts: LOCAL_STS_ISSUER,
-    });
+    const varsOf = (vars: Record<string, unknown> | undefined) => vars?.STS_URL;
+    expect(varsOf(feed.vars)).toBe(STS_ISSUERS.production);
+    expect(varsOf(feed.env?.staging?.vars)).toBe(STS_ISSUERS.staging);
+    expect(varsOf(feed.env?.local?.vars)).toBe(LOCAL_STS_ISSUER);
   });
 
   it('binds the HTTPS rate limiters only to the deployed production feed', () => {
@@ -921,52 +922,23 @@ describe('the UTS configs themselves', () => {
     expect(kids.size).toBe(2);
   });
 
-  it('keep the CI token exchange off in production, and every configured CI trust policy list valid', () => {
-    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
-    const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.CI_TOKEN_POLICIES;
-    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(policiesOf(mint)).toBeUndefined();
-    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
-    const blocks: [unknown, UtsEnvironment][] = [
-      [staging, 'staging'],
-      [
-        experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
-        'development',
-      ],
-      [
-        experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
-        'development',
-      ],
-    ];
-    for (const [block, environment] of blocks) {
-      const value = policiesOf(block);
-      if (value === undefined) continue;
-      const loaded = ciPolicies(
-        { CI_TOKEN_POLICIES: z.string().parse(value) },
-        environment,
-        utsScopeEntry
-      );
-      expect(loaded.status).not.toBe('misconfigured');
-    }
-  });
-
-  it('accepts only valid bot-token policies and their configured payer pins', () => {
+  it('accepts only valid bot-token policies', () => {
     const VarsSchema = z
       .object({
         vars: z
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
-            CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
-            RELEASE_SMOKE_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
-    expect(production).toMatchObject({
-      status: 'on',
-      policies: expect.arrayContaining([
+    if (production.status !== 'on') throw new Error(`production: ${production.status}`);
+    const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
+    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length);
+    expect(production.policies).toEqual(
+      expect.arrayContaining([
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',
@@ -979,8 +951,22 @@ describe('the UTS configs themselves', () => {
           ],
           lifetimeSeconds: 600,
         },
-      ]),
-    });
+        {
+          workload: 'bouncer-watch',
+          account: 'bot-internal-bouncer-watch',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
+          lifetimeSeconds: 600,
+        },
+        ...ciBotWorkloads.map(workload => ({
+          workload,
+          account: GATEWAY_CI_BOTS[workload].accountId,
+          org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          scopes: ['kilo-gateway:inference'],
+          lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
+        })),
+      ])
+    );
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
       mint,
@@ -993,7 +979,44 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the login rotation off in every deployed block, and name the configs it switches', () => {
+  it('accepts only the six live production git-forge workflow-token scopes', () => {
+    const VarsSchema = z
+      .object({
+        vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
+      })
+      .loose();
+    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const loaded = workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    expect(loaded).toEqual({
+      status: 'on',
+      policies: [
+        {
+          workload: 'web',
+          purpose: 'git-forge',
+          scopes: [
+            'git-token-service:gitlab.credentials.read',
+            'git-token-service:github-user-authorizations.read',
+            'git-token-service:bitbucket.workspace-access-token',
+            ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+          ],
+        },
+      ],
+    });
+    if (loaded.status !== 'on') throw new Error('expected the production policy to load');
+    expect(
+      workflowTokenPoliciesFor(
+        loaded.policies,
+        'web',
+        'git-token-service:bitbucket.repositories.read'
+      )
+    ).toEqual([]);
+    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
+    expect(workflowTokenPolicies(VarsSchema.parse(staging).vars ?? {}, utsScopeEntry)).toEqual({
+      status: 'off',
+    });
+  });
+
+  it('leave login rotation off and bind the rotation pools and separate import config', () => {
     const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const BlockSchema = z.object({
       vars: z.object({ LOGIN_ROTATION: z.literal('off') }).loose(),
@@ -1013,21 +1036,13 @@ describe('the UTS configs themselves', () => {
       expect(ids(block)).toEqual({
         IDENTITY_STORE: configs.app,
         IDENTITY_STORE_PAT: configs.pat,
+        IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS[environment],
         IDENTITY_STORE_REPLICA: configs.reader,
       });
     }
   });
 
-  it('enable the authority gate in production only, for the single-account canary', () => {
-    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() });
-    const varsOf = (block: unknown) => VarsSchema.parse(block).vars ?? {};
-    expect(varsOf(raw).UTS_AUTHORITY_SYNC_MODE).toBe('on');
-    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(raw).env.staging;
-    expect(varsOf(staging).UTS_AUTHORITY_SYNC_MODE).toBeUndefined();
-  });
-
-  it('fail a feed switch that is not exactly true, and an STS issuer of another environment', () => {
+  it('fail an STS issuer of another environment', () => {
     const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => {
         const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
@@ -1038,23 +1053,12 @@ describe('the UTS configs themselves', () => {
           env: { ...env, staging: { ...env.staging, vars: { ...stagingVars, ...staging } } },
         };
       });
-    expect(utsConfigProblems(edited({ FEED_HTTPS_ENABLED: 'yes' }, {}))).toEqual([
-      expect.stringContaining(`${FEED_CONFIG} (top level): FEED_HTTPS_ENABLED`),
-    ]);
     expect(
-      utsConfigProblems(
-        edited(
-          { FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.staging },
-          { FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.staging }
-        )
-      )
+      utsConfigProblems(edited({ STS_URL: STS_ISSUERS.staging }, { STS_URL: STS_ISSUERS.staging }))
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (top level): STS_URL`)]);
     expect(
       utsConfigProblems(
-        edited(
-          { FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.production },
-          { STS_URL: 'http://localhost:8825' }
-        )
+        edited({ STS_URL: STS_ISSUERS.production }, { STS_URL: 'http://localhost:8825' })
       )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.staging): STS_URL`)]);
   });
@@ -1072,10 +1076,10 @@ describe('the UTS configs themselves', () => {
     expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
-  it('configures Apple credentials for production with its sign-in switch off', () => {
+  it('configures Apple credentials for production with its sign-in switch on', () => {
     const mint = configAt(MINT_CONFIG).config;
     expect(mint.vars).toMatchObject({
-      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
       SIGNIN_APPLE_TEAM_ID: expect.any(String),
       SIGNIN_APPLE_KEY_ID: expect.any(String),
@@ -1083,27 +1087,70 @@ describe('the UTS configs themselves', () => {
     expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
-  it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {
-    const mint = configAt(MINT_CONFIG).config;
-    expect(mint.vars?.HOME_WIDGET_GRANT_ENABLED).toBeUndefined();
-    expect(mint.env?.staging?.vars?.HOME_WIDGET_GRANT_ENABLED).toBeUndefined();
-    const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
-      mintWith(raw => {
-        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
-        const stagingVars = z.record(z.string(), z.unknown()).parse(env.staging?.vars);
-        return {
-          ...raw,
-          vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), ...top },
-          env: { ...env, staging: { ...env.staging, vars: { ...stagingVars, ...staging } } },
-        };
+  it('attests the five registrations for account copy, each at its evidence digest', async () => {
+    const vars = Object.fromEntries(
+      Object.entries(
+        z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars)
+      ).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    );
+    const evidence = z
+      .record(z.string(), z.unknown())
+      .parse(
+        JSON.parse(
+          readFileSync(join(repoRoot, 'services/uts/import-continuity-evidence.json'), 'utf8')
+        )
+      );
+    const continuity = importContinuityFor(
+      vars,
+      {
+        environment: 'production',
+        endpoints: UTS_ENDPOINTS.production,
+        jurisdiction: 'eu',
+        relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
+        managerBaseUrl: null,
+        loginRotation: { status: 'off' },
+      },
+      async () => ({
+        status: 'read',
+        values: {
+          SIGNIN_APPLE_PRIVATE_KEY: 'fixture',
+          SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'fixture',
+          SIGNIN_OPENAI_CLIENT_SECRET: 'fixture',
+          SIGNIN_ANACONDA_CLIENT_SECRET: 'fixture',
+          SIGNIN_LINKEDIN_CLIENT_SECRET: 'fixture',
+        },
+      })
+    );
+    const read = await continuity.read();
+    const shared = ['apple', 'anthropic', 'openai', 'linkedin'] as const;
+    for (const provider of [...shared, 'anaconda'] as const) {
+      const digest = createHash('sha256').update(JSON.stringify(evidence[provider])).digest('hex');
+      expect(read[provider]).toMatchObject({
+        status: 'attested',
+        pair: { utsRegistrationVersion: `sha256:${digest}` },
       });
-    expect(utsConfigProblems(edited({}, { HOME_WIDGET_GRANT_ENABLED: 'true' }))).toEqual([]);
-    expect(utsConfigProblems(edited({}, { HOME_WIDGET_GRANT_ENABLED: 'on' }))).toEqual([
-      expect.stringContaining(`${MINT_CONFIG} (env.staging): HOME_WIDGET_GRANT_ENABLED is "on"`),
-    ]);
-    expect(utsConfigProblems(edited({ HOME_WIDGET_GRANT_ENABLED: 'true' }, {}))).toEqual([
-      expect.stringContaining(`${MINT_CONFIG} (top level): HOME_WIDGET_GRANT_ENABLED stays off`),
-    ]);
+    }
+    for (const provider of shared) {
+      const result = read[provider];
+      expect(result).toMatchObject({ pair: { basis: 'same_registration' } });
+      if (result?.status === 'attested') expect(result.pair.legacy).toEqual(result.pair.uts);
+    }
+    // UTS has its own Anaconda client; the issuer's public subjects carry over from Web's client.
+    expect(read.anaconda).toMatchObject({
+      pair: {
+        basis: 'public_oidc_subject',
+        legacy: {
+          issuer: 'https://auth.anaconda.com/api/auth',
+          clientId: '8272288e-e862-4a1d-b31f-f06974b24c3f',
+        },
+        uts: {
+          issuer: 'https://auth.anaconda.com/api/auth',
+          clientId: vars.SIGNIN_ANACONDA_CLIENT_ID,
+        },
+      },
+    });
+    expect(vars.SIGNIN_ANACONDA_CLIENT_ID).not.toBe('8272288e-e862-4a1d-b31f-f06974b24c3f');
+    expect(read.gitlab).toEqual({ status: 'unattested' });
   });
 
   it('keep the feed logs at a 5 percent head sample in every block, and fail a larger or missing one', () => {

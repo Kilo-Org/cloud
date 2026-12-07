@@ -22,16 +22,11 @@ import {
   type PromptBalanceParams,
   type ResolvedPayer,
 } from './prompt-balance.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { withDORetry } from '../utils/do-retry.js';
-import type {
-  ControlPlaneAnswerReply,
-  ControlPlaneAnswerResult,
-  ControlPlaneContinuationAdmissionResult,
-} from '../shared/control-plane-protocol.js';
+import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
 import { preflightAndAdmitPromptMessage, type QueueMessageInput } from './queue-message.js';
 
 /** The payer balance preflight, injectable in tests exactly like the prompt route. */
@@ -91,11 +86,11 @@ export async function answerWithAdmission(params: {
   reply: ControlPlaneAnswerReply;
   deps?: AnswerAdmissionDeps;
 }): Promise<AnswerAdmissionOutcome> {
-  const dispatch = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneAnswerResult>(
-    () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-    stub => stub.answer({ sessionId: params.cloudAgentSessionId, reply: params.reply }),
-    'answer'
-  );
+  const dispatch = await getSandboxSessionStub(
+    params.env,
+    params.userId,
+    params.cloudAgentSessionId
+  ).answer({ sessionId: params.cloudAgentSessionId, reply: params.reply });
   if (dispatch === 'sent') return { outcome: 'sent' };
   if (dispatch === 'retry') return { outcome: 'retryable' };
   if (dispatch === 'invalid') return { outcome: 'invalid' };
@@ -160,16 +155,15 @@ export async function answerWithAdmission(params: {
     },
     'kilo.answer',
     () =>
-      withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneContinuationAdmissionResult>(
-        () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-        stub =>
-          stub.admitAnswerContinuation({
-            sessionId: params.cloudAgentSessionId,
-            reply: params.reply,
-            intent,
-          }),
-        'admitAnswerContinuation'
-      )
+      getSandboxSessionStub(
+        params.env,
+        params.userId,
+        params.cloudAgentSessionId
+      ).admitAnswerContinuation({
+        sessionId: params.cloudAgentSessionId,
+        reply: params.reply,
+        intent,
+      })
   );
   if (admitted === 'sent') return { outcome: 'sent' };
   if (admitted === 'queue-full') return { outcome: 'queue-full' };

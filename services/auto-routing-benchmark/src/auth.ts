@@ -22,23 +22,21 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
-  LOCAL_STS_ISSUER,
-  stsIssuerOf,
-  StsEnvironmentSchema,
-  type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { backendAuthMiddleware } from '@kilocode/worker-utils';
-import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler } from 'hono';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import type { MiddlewareHandler } from 'hono';
 import type { HonoEnv } from './hono-env';
-import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import { requestContext } from './secrets';
 
 /**
  * The credential of the STS-governed routes (`/admin/*`, `POST /internal/case-admit` and the
  * client-eval forwards) (design 6.5, decision D59: the shared `INTERNAL_API_SECRET` bearer moved
  * to an STS service token with the `auto-routing-benchmark` audience, which is now these routes'
- * only credential). Other paths keep the shared secret.
+ * only credential). Every other path is public or has its own guard: `/health` liveness, the
+ * RFC 9728 metadata, the capability-guarded case-inference and container routes, and the 404.
  */
 
 /** The STS audience of this Worker; all of its route scopes belong to it. */
@@ -88,6 +86,35 @@ export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   },
 };
 
+/** The receiver contract of each family, under the item-9 counter labels main already writes. */
+const RECEIVER_ROUTES = {
+  routingTablesRead: {
+    ...ROUTE_CONTRACTS.routingTablesRead,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  adminRead: {
+    ...ROUTE_CONTRACTS.adminRead,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  adminWrite: {
+    ...ROUTE_CONTRACTS.adminWrite,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  caseAdmit: {
+    ...ROUTE_CONTRACTS.caseAdmit,
+    label: CASE_ADMIT_COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  clientEval: {
+    ...ROUTE_CONTRACTS.clientEval,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+} as const satisfies Record<RouteFamily, InternalRouteContract>;
+
 const CLIENT_EVAL_PATHS: readonly string[] = [
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
@@ -124,7 +151,9 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'POST', path: '/admin/runs', family: 'adminWrite' },
   { method: 'POST', path: '/admin/runs/:runId/cancel', family: 'adminWrite' },
   { method: 'POST', path: '/admin/registry/refresh', family: 'adminWrite' },
+  { method: 'POST', path: '/admin/registry/readmit', family: 'adminWrite' },
   { method: 'POST', path: '/admin/registry/requeue', family: 'adminWrite' },
+  { method: 'POST', path: '/admin/registry/requeue-immediate', family: 'adminWrite' },
   { method: 'POST', path: '/admin/registry/remeasure-prompt-transport', family: 'adminWrite' },
   { method: 'POST', path: '/admin/debug-cli', family: 'adminWrite' },
   { method: 'POST', path: '/admin/profiles/register', family: 'adminWrite' },
@@ -158,23 +187,33 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
 }
 
 /**
- * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request (the auto-routing Worker's
- * binding calls name another host). There is no staging deployment, so staging names the local
- * Worker, on loopback.
+ * One receiver for admission and discovery: one verifier and key-set cache per environment.
+ * Its origin is fixed here, never read from the request (the auto-routing Worker's binding calls
+ * name another host). There is no staging deployment, so staging names the local Worker on
+ * loopback. A non-production deployment refuses caseAdmit with 500, so its metadata advertises
+ * only the scopes a route there can use.
  */
-const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
-  production: 'https://auto-routing-benchmark.kiloapps.io',
-};
+const receiver = createInternalServiceReceiver({
+  receiver: RECEIVER,
+  audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
+  routes: Object.values(RECEIVER_ROUTES),
+  resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
+  localOrigin: 'http://localhost:8814',
+});
 
-/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
-const LOCAL_ORIGIN = 'http://localhost:8814';
+const NON_PRODUCTION_SCOPES = [
+  ...new Set(
+    Object.values(RECEIVER_ROUTES)
+      .filter(route => route.scope !== ROUTE_CONTRACTS.caseAdmit.scope)
+      .map(route => route.scope)
+  ),
+];
 
-/** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
-export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+/** RFC 9728 protected-resource metadata path; every STS challenge names it. */
+export const RESOURCE_METADATA_PATH = receiver.metadataPath;
 
 /**
- * The deployment settings this guard reads, only from the Worker's own configuration: the
+ * The deployment settings this receiver reads, only from the Worker's own configuration: the
  * environment configured in `STS_ENVIRONMENT`.
  */
 export type AdminCredentialEnv = {
@@ -183,57 +222,14 @@ export type AdminCredentialEnv = {
   STS_ISSUER?: string;
 };
 
-type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
-
-function stsRouteConfig(env: AdminCredentialEnv): StsRouteConfig | { error: string } {
-  const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
-  if (!environment.success) return { error: 'sts_environment' };
-  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
-  if (issuer === null) return { error: 'sts_issuer' };
-  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
-  if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, issuer, origin };
-}
-
 /**
  * `GET /.well-known/oauth-protected-resource` (RFC 9728): the metadata the STS challenge names,
- * from configuration and code only; null when the STS environment is not configured. The
- * case-admit scope is advertised only for a production STS environment, matching the route.
+ * from configuration and code only; null when the STS environment is not configured.
  */
 export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
-  const config = stsRouteConfig(env);
-  if ('error' in config) return null;
-  return Response.json(
-    {
-      resource: config.origin,
-      authorization_servers: [config.issuer],
-      bearer_methods_supported: ['header'],
-      scopes_supported: Object.entries(ROUTE_CONTRACTS)
-        .filter(([family]) => family !== 'caseAdmit' || config.environment === 'production')
-        .map(([, contract]) => contract.scope),
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
-  );
-}
-
-const NO_STORE = { 'cache-control': 'no-store' };
-
-function unauthorized(c: Context<HonoEnv>): Response {
-  return c.json({ error: 'Unauthorized' }, 401);
-}
-
-function misconfigured(reason: string): Response {
-  console.error(
-    JSON.stringify({ event: 'auto_routing_benchmark_admin_auth_misconfigured', reason })
-  );
-  return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
-}
-
-function refusedLog(family: RouteFamily | null, status: number, reason: string): void {
-  // Never the credential: the route family and its scope, the status and the rule only.
-  const scope = family === null ? null : ROUTE_CONTRACTS[family].scope;
-  console.warn(
-    JSON.stringify({ event: 'auto_routing_benchmark_sts_refused', family, scope, status, reason })
+  return receiver.stsProtectedResourceMetadata(
+    env,
+    env.STS_ENVIRONMENT === 'production' ? undefined : { scopes: NON_PRODUCTION_SCOPES }
   );
 }
 
@@ -242,90 +238,31 @@ function refusedLog(family: RouteFamily | null, status: number, reason: string):
  * verifier per environment, built on the first STS request, serves the isolate.
  */
 export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
-  // The shared-secret check, unchanged: `Authorization: Bearer <INTERNAL_API_SECRET>`.
-  const legacy = backendAuthMiddleware<HonoEnv>(
-    c => readAutoRoutingBenchmarkSecret(c.env, 'INTERNAL_API_SECRET', requestContext(c)),
-    { receiver: RECEIVER, route: COUNTER_ROUTE }
-  );
-  const verifiers = new Map<string, Verifier<false>>();
-
-  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
-    const key = `${environment}|${issuer}`;
-    const held = verifiers.get(key);
-    if (held !== undefined) return held;
-    // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
-    // Workers over a binding, which serves no key set.
-    const verifier = createVerifier({
-      audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
-      environment,
-      resourceMetadataUrl: `${origin}${RESOURCE_METADATA_PATH}`,
-      // The default registry, `STS_SCOPE_REGISTRY`, lists this Worker's route scopes.
-      sts: { issuer, jwks: httpJwksSource(issuer) },
-    });
-    verifiers.set(key, verifier);
-    return verifier;
-  }
-
-  /** The STS check alone: a refusal here is final. */
-  async function stsCheck(
-    c: Context<HonoEnv>,
-    family: RouteFamily,
-    config: StsRouteConfig,
-    authorization: string | null
-  ): Promise<Response | null> {
-    const { scope, workloads } = ROUTE_CONTRACTS[family];
-    const ctx = requestContext(c);
-    const result = await verifierFor(config).verify(
-      authorization,
-      { issuer: 'sts', scope },
-      { waitUntil: promise => (ctx ? ctx.waitUntil(promise) : void promise) }
-    );
-    if (!result.ok) {
-      refusedLog(family, result.status, result.reason);
-      return failureResponse(result);
-    }
-    const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    if (workload === null || !workloads.includes(workload)) {
-      refusedLog(family, 403, 'workload_not_allowed');
+  return async (c, next) => {
+    // Everything the guard does not govern is public or has its own guard: `/health`, the
+    // RFC 9728 metadata, the case-inference and container routes that precede this middleware,
+    // and the 404 of an unmatched path. None reads a credential.
+    const family = routeFamily(c.req.method, c.req.path);
+    if (family === null) return next();
+    const env: Env & AdminCredentialEnv = c.env;
+    if (family === 'caseAdmit' && env.STS_ENVIRONMENT !== 'production') {
+      console.error(
+        JSON.stringify({
+          event: 'auto_routing_benchmark_admin_auth_misconfigured',
+          reason: 'case_admit_sts_environment',
+        })
+      );
       return Response.json(
-        { error: 'insufficient_scope', scope },
-        {
-          status: 403,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${config.origin}${RESOURCE_METADATA_PATH}"`,
-          },
-        }
+        { error: 'server_misconfigured' },
+        { status: 500, headers: { 'cache-control': 'no-store' } }
       );
     }
-    const route = family === 'caseAdmit' ? CASE_ADMIT_COUNTER_ROUTE : COUNTER_ROUTE;
-    observeInternalAuth(RECEIVER, route, 'sts', callerLabel(workload));
-    return null;
-  }
-
-  return async (c, next) => {
-    const method = c.req.method;
-    const path = c.req.path;
-    const caseAdmit = method === 'POST' && path === BENCHMARK_CASE_ADMIT_PATH;
-    const clientEval = method === 'POST' && CLIENT_EVAL_PATHS.includes(path);
-    // Every other path keeps the shared secret; the case-inference and container routes precede
-    // this middleware.
-    if (!caseAdmit && !clientEval && !path.startsWith('/admin/')) return legacy(c, next);
-
-    const family = routeFamily(method, path);
-    if (family === null) {
-      refusedLog(null, 401, 'no_route_scope');
-      return unauthorized(c);
-    }
-    const env: Env & AdminCredentialEnv = c.env;
-    const config = stsRouteConfig(env);
-    if ('error' in config) return misconfigured(config.error);
-    if (family === 'caseAdmit' && config.environment !== 'production') {
-      return misconfigured('case_admit_sts_environment');
-    }
-    return (
-      (await stsCheck(c, family, config, c.req.header('Authorization') ?? null)) ?? (await next())
-    );
+    const ctx = requestContext(c);
+    const refused = await receiver.admitSts(c.req.raw, env, RECEIVER_ROUTES[family], {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    });
+    if (refused !== null) return refused;
+    await next();
   };
 }
 

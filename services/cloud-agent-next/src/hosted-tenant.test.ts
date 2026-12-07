@@ -99,7 +99,6 @@ async function harness() {
     PR_REFRESH_SENDER_AUTH: 'legacy',
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     SESSION_INGEST: ingest,

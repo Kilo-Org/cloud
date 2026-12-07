@@ -199,8 +199,8 @@ describe('shipped landing production deploy policy', () => {
       workflow_ref: WORKFLOW.replace('/main', '/topic'),
     },
     {
-      job_workflow_ref: WORKFLOW.replace('deploy-production.yml', 'deploy-staging.yml'),
-      workflow_ref: WORKFLOW.replace('deploy-production.yml', 'deploy-staging.yml'),
+      job_workflow_ref: WORKFLOW.replace('deploy-production.yml', 'deploy-workers.yml'),
+      workflow_ref: WORKFLOW.replace('deploy-production.yml', 'deploy-workers.yml'),
     },
     { job_workflow_ref: WORKFLOW.replace('deploy-production.yml', 'lint.yml') },
     // The subject still names production-vercel-landing; only the environment claim is altered.

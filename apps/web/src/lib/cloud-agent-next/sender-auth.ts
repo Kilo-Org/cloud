@@ -1,8 +1,11 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import {
+  isWebStsWorkload,
   type ServiceSenderAuth,
+  serviceSenderCredentialError,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
@@ -32,27 +35,16 @@ export const CLOUD_AGENT_NEXT_CANONICAL_URL = 'https://cloud-agent-next.kilosess
 
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
 
-function localStsIssuer(): string | null {
-  // Exactly the receiver's local issuer: the isolated dev-stack STS whose
-  // local `web` workload identity holds the prepare grant. Any other
-  // loopback STS URL is a different issuer the receiver does not recognize.
-  return getEnvVariable('STS_URL') === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
-}
-
+/** The confirmed production deployment sends only scoped STS, so its switch is pinned there. */
 function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
-  const mode = getEnvVariable(variable);
+  const production = isConfirmedProductionRuntime();
+  const mode = production ? 'sts' : getEnvVariable(variable);
   if (mode === '' || mode === 'legacy') return 'legacy';
   if (mode !== 'sts') throw new Error(`${variable} must be legacy or sts`);
-  if ((process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
+  if (!isWebStsWorkload()) {
     throw new Error(`${variable}=sts requires the production web workload`);
   }
-  if (
-    process.env.VERCEL_ENV === 'production' &&
-    process.env.VERCEL_TARGET_ENV === 'production' &&
-    url === CLOUD_AGENT_NEXT_CANONICAL_URL
-  ) {
-    return 'sts';
-  }
+  if (production && url === CLOUD_AGENT_NEXT_CANONICAL_URL) return 'sts';
   // Local development: the receiver requires Web STS there too, so allow the
   // exact pinned loopback Worker with the pinned local STS issuer, and
   // nothing else. Local means outside Vercel with both Vercel env labels
@@ -63,12 +55,15 @@ function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
     process.env.VERCEL_TARGET_ENV === undefined &&
     localWorkerOrigin !== null &&
     url === localWorkerOrigin &&
-    localStsIssuer() !== null
+    // Exactly the receiver's local issuer: the isolated dev-stack STS whose local `web` workload
+    // identity holds the prepare grant. Any other loopback STS URL is a different issuer the
+    // receiver does not recognize.
+    getEnvVariable('STS_URL') === LOCAL_STS_ISSUER
   ) {
     return 'local-sts';
   }
   throw new Error(
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'
+    production
       ? `${variable}=sts requires the canonical Cloud Agent Next URL`
       : `${variable}=sts requires the production web workload`
   );
@@ -83,15 +78,21 @@ async function legacyHeaders() {
 async function mint(
   variable: SenderSwitch,
   request: CloudAgentScope,
-  resolved: ResolvedSender
+  resolved: ResolvedSender,
+  procedure?: string
 ): Promise<string> {
   if (resolved === 'local-sts') {
-    const issuer = localStsIssuer();
-    if (issuer === null) throw new Error(`No STS service token for ${request.scope}; try again`);
-    // Dynamic on purpose: a legacy deployment never loads the token client.
-    const { stsServiceTokenFrom } = await import('@kilocode/web-shared/lib/sts-service-tokens');
+    // Dynamic on purpose: a legacy deployment never loads the token client. A development read
+    // mints only from the loopback issuer `STS_URL` names, never from production.
+    const { stsCallerToken, stsTokenFailure } =
+      await import('@kilocode/web-shared/lib/sts-service-tokens');
     const token = await withinBudget(
-      stsServiceTokenFrom(issuer, request).catch(() => {
+      stsCallerToken('development', request).catch((error: unknown) => {
+        // Only the send path classifies this as a retryable credential failure; every other
+        // caller keeps the scope-specific base error it had before the switch.
+        if (procedure === 'sendMessageV2') {
+          throw serviceSenderCredentialError(stsTokenFailure(error));
+        }
         throw new Error(`No STS service token for ${request.scope}; try again`);
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
@@ -138,8 +139,10 @@ export async function cloudAgentTrpcHeaders(
       ? procedure === 'prepareSession'
       : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
   const [actionCredential, bypassCredential] = await Promise.all([
-    action && mint(TRPC_SWITCH, action, resolved),
-    bypass ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved) : undefined,
+    action && mint(TRPC_SWITCH, action, resolved, procedure),
+    bypass
+      ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure)
+      : undefined,
   ]);
   return {
     ...(actionCredential && { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: actionCredential }),

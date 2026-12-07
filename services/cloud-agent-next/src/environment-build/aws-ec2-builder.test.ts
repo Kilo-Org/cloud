@@ -1,19 +1,48 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { AWS_EC2_TAGS } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsEc2Image, AwsEc2Instance } from '@kilocode/worker-utils/aws-ec2-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import type { AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import type { Env } from '../types.js';
-import type { AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
+import type * as AwsEc2BuildTarget from './aws-ec2-build-target.js';
 import { createAwsEc2BuilderLifecycle } from './aws-ec2-builder.js';
+import { BuilderRetryableError, BuilderStateInvalidError } from './builder-errors.js';
+import type { BuilderLaunch } from './builder-provider.js';
 import { createBuilderLifecycleState } from './builder-state.js';
+import { mintRunnerCredential } from './runner-credential.js';
 
 const runtime = vi.hoisted(() => vi.fn());
 vi.mock('../byoc/aws-ec2-runtime.js', () => ({
   createAwsEc2RuntimeAccess: () => runtime,
 }));
 
-function fixture(clean: boolean) {
+const target = vi.hoisted(() => ({ configuration: vi.fn() }));
+vi.mock('./aws-ec2-build-target.js', async () => {
+  const actual = await vi.importActual<typeof AwsEc2BuildTarget>('./aws-ec2-build-target.js');
+  return { ...actual, resolveAwsEc2BuildConfiguration: target.configuration };
+});
+
+const ETAG = '"0123456789abcdef"';
+
+function stsBinding(secret: string): BundleBinding {
+  return {
+    getBundle: async () => ({
+      status: 'ok',
+      workload: 'cloud-agent-next',
+      environment: 'production',
+      etag: ETAG,
+      stale: false,
+      fetchedAt: '2026-11-27T00:00:00.000Z',
+      secrets: { NEXTAUTH_SECRET: { value: secret, version: 1 } },
+      missing: [],
+    }),
+  };
+}
+
+function fixture(clean: boolean, secrets: { bundleSecret?: string; legacySecret?: string } = {}) {
   const buildId = crypto.randomUUID();
   const allocationId = crypto.randomUUID();
   const generation = crypto.randomUUID();
@@ -95,7 +124,7 @@ function fixture(clean: boolean) {
       deleteCleanStop: async () => {},
     },
   });
-  const allocation: AwsEc2BuilderAllocation = {
+  const allocation: AwsEc2BuildTarget.AwsEc2BuilderAllocation = {
     provider: 'aws-ec2',
     buildId,
     allocationId,
@@ -122,7 +151,15 @@ function fixture(clean: boolean) {
     rootVolume: root.id,
   };
   const revoke = vi.fn(async () => 'revoked' as const);
-  const env = { AWS_STACK_PROXY: { getByName: () => ({ revoke }) } } as unknown as Env;
+  const env = {
+    AWS_STACK_PROXY: { getByName: () => ({ revoke }) },
+    RUNTIME_RELEASE_DESCRIPTOR: 'test-release',
+    ...(secrets.bundleSecret === undefined
+      ? {}
+      : { ENVIRONMENT: 'production', STS: stsBinding(secrets.bundleSecret) }),
+    ...(secrets.legacySecret === undefined ? {} : { NEXTAUTH_SECRET: secrets.legacySecret }),
+  } as unknown as Env;
+  target.configuration.mockResolvedValue(config);
   let stored: unknown = { format: 1, workspace };
   let now = 1000;
   const state = createBuilderLifecycleState({
@@ -139,7 +176,7 @@ function fixture(clean: boolean) {
     ec2,
     snapshotId,
     revoke,
-    restart: () => createAwsEc2BuilderLifecycle(env, () => now),
+    restart: (ctx?: SecretsExecutionContext) => createAwsEc2BuilderLifecycle(env, () => now, ctx),
     complete() {
       if (image) image.state = 'available';
     },
@@ -181,5 +218,128 @@ describe('EC2 environment builder snapshot lifecycle', () => {
       reason: 'snapshot_failed',
     });
     expect(f.ec2.createImage).not.toHaveBeenCalled();
+  });
+});
+
+const BUNDLE_SECRET = 'bundle-signing-secret';
+const LEGACY_SECRET = 'legacy-signing-secret';
+
+function launchCredential(secret: string, allocation: AwsEc2BuildTarget.AwsEc2BuilderAllocation) {
+  return mintRunnerCredential(
+    {
+      environmentId: allocation.environmentId,
+      buildId: allocation.buildId,
+      allocationId: allocation.allocationId,
+      credential: 'a'.repeat(64),
+    },
+    secret
+  );
+}
+
+function launch(credential: string): BuilderLaunch {
+  return { deadlineAt: 10 * 60_000, runner: { url: 'https://builder.example/', credential } };
+}
+
+function failingVerifyLaunch() {
+  return vi.fn(async () => {
+    throw new AwsRequestError(503, 'ServiceUnavailable');
+  });
+}
+
+const BARE_SECRET_CASES = [
+  { label: 'is absent', legacy: undefined },
+  { label: 'holds a different legacy value', legacy: LEGACY_SECRET },
+];
+
+describe('EC2 environment builder launch signing secret', () => {
+  it.each(BARE_SECRET_CASES)(
+    'reads the bundle when the bare NEXTAUTH_SECRET $label',
+    async ({ legacy }) => {
+      const f = fixture(true, {
+        bundleSecret: BUNDLE_SECRET,
+        ...(legacy === undefined ? {} : { legacySecret: legacy }),
+      });
+      const verifyLaunch = failingVerifyLaunch();
+      runtime.mockResolvedValueOnce({ verifyLaunch });
+
+      await expect(
+        f
+          .restart()
+          .launch(
+            f.allocation,
+            launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+            f.state,
+            () => {},
+            { audit: false }
+          )
+      ).rejects.toBeInstanceOf(BuilderRetryableError);
+      expect(verifyLaunch).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each(BARE_SECRET_CASES)(
+    'rejects a credential signed only with the bare legacy key when it $label',
+    async ({ legacy }) => {
+      const f = fixture(true, {
+        bundleSecret: BUNDLE_SECRET,
+        ...(legacy === undefined ? {} : { legacySecret: legacy }),
+      });
+      const verifyLaunch = failingVerifyLaunch();
+      runtime.mockResolvedValueOnce({ verifyLaunch });
+
+      await expect(
+        f
+          .restart()
+          .launch(
+            f.allocation,
+            launch(launchCredential(LEGACY_SECRET, f.allocation)),
+            f.state,
+            () => {},
+            { audit: false }
+          )
+      ).rejects.toBeInstanceOf(BuilderStateInvalidError);
+      expect(verifyLaunch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('retries a launch while the bootstrap bundle cannot be read', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    runtime.mockReset();
+    runtime.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
+
+  it('retries a launch while the secret broker cannot serve a bundle', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    // Earlier cases queue a verifyLaunch they never reach; start from this test's own answer.
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => {
+        throw new SecretUnavailableError('unavailable');
+      }),
+    });
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
   });
 });

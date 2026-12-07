@@ -235,13 +235,12 @@ deletion and on the inactive update alike.
 
 The endpoints are reached under `BACKEND_API_URL`, which the staging and
 production environments point at `staging-app.kilo.ai` and `app.kilo.ai`
-respectively. `WEB_INTERNAL_AUTH` picks the credential (decision D59). Unset
-or `legacy` (today, in every environment) sends `INTERNAL_API_SECRET` from the
-Secrets Store in `x-internal-api-key`; `sts` sends a `web:scim.sync` STS
-service token, minted over the `STS` binding, in `Authorization: Bearer`. The
-switch to `sts` waits until the Worker has the binding, STS grants the scope
-and the app accepts STS on these routes. Without a credential an event is
-`unavailable` and holds the cursor.
+respectively. Production pins an STS `web:scim.sync` service token, minted over
+the `STS` binding, in `Authorization: Bearer`, whatever `WEB_INTERNAL_AUTH`
+says. The switch (decision D59) governs other environments: unset or `legacy`
+sends `INTERNAL_API_SECRET` in `x-internal-api-key` (staging, which binds no
+STS), and `sts` mints the token. Without a credential an event is `unavailable`
+and holds the cursor.
 
 **Both sides share one contract module**, `@kilocode/scim-contracts`
 (`packages/scim-contracts`). The app validates requests with its schemas and
@@ -265,15 +264,15 @@ which retrying the same payload does not fix.
 ### Domain capture
 
 `dsync.activated` carries `data.domains[]`, and the organization upsert sends
-them as `capturedDomains`. For an organization with **no** `sso_domain`, the
-first candidate no other live organization holds becomes it, which is what later
-authorizes taking over an existing account on that domain. Directory intake is
+them as `capturedDomains`. For an organization with **no** SSO domains, the
+first candidate no other live organization holds becomes one of its SSO domains,
+which is what later authorizes taking over an existing account on that domain. Directory intake is
 administratively gated, so a domain on the event has already passed a human
 reviewer — the same authority a manual capture in the dashboard carries.
 
 Four guards, all because a domain is an SSO authority rather than a label:
 
-- An organization that already has a domain keeps it. The SSO domain decides who
+- An organization that already has a domain keeps it. Its SSO domains decide who
   must authenticate through SSO and which addresses a takeover may claim, and
   `data.domains[]` carries no ordering guarantee, so a reordered or extended list
   would otherwise move authority between activations. Replacing one stays a
@@ -317,8 +316,8 @@ would destroy rows that clearing `deleted_at` could not bring back.
 Such a child stays parented to the soft-deleted organization, so its effective
 SSO policy resolves `misconfigured` with reason `deleted_parent` and fails
 closed. That is deliberate: detaching it would leave it with no policy at all
-and silently re-admit magic-link sign-ins for members the parent's `sso_domain`
-was forcing through SSO. Locked out beats quietly downgraded. The app logs
+and silently re-admit magic-link sign-ins for members the parent's SSO domains
+were forcing through SSO. Locked out beats quietly downgraded. The app logs
 `[scim] Directory disconnect stranded customer-created sub-organizations` with
 the ids, because nothing else distinguishes one from a healthy organization. A
 reconnect does not re-adopt it — `dsync.activated` only matches live rows, so it
@@ -521,11 +520,11 @@ than a race: only the capture clears it. The app logs it as
 domain, and the 409 body names the domain too — neither carries the address. See
 `.specs/organization-sso.md`, Directory Sync rules 13 and 15.
 
-Two domains satisfy the gate. The organization's own `sso_domain`, checked
+Two domains satisfy the gate. One of the organization's own SSO domains, checked
 first because it needs no network call, and any domain the WorkOS organization
 reports as verified — an enterprise routinely routes several mail domains
-through one directory, and only one of them can be the SSO authority under
-Policy Resolution rules 4 and 6.
+through one directory, and an organization may claim several of them as SSO
+domains under Policy Resolution rules 4 and 6.
 
 The verified *state* is the bar, not the route that reached it: WorkOS marks a
 domain `verified` whether it was proven by a DNS TXT record or a `manual` tick
@@ -590,7 +589,7 @@ The SDK costs about 500 KiB of bundle (93 KiB gzipped) against a 3 MiB limit.
 | Worker | `cloudflare-scim-sync` | `cloudflare-scim-sync-staging` |
 | `wrangler` env | base config | `--env staging` |
 | WorkOS stream | `WORKOS_API_KEY` / `WORKOS_CLIENT_ID` | `WORKOS_API_KEY_STAGING` / `WORKOS_CLIENT_ID_STAGING` |
-| App secret | `INTERNAL_API_SECRET_PROD` | `INTERNAL_API_SECRET_STAGING` |
+| App credential | `web:scim.sync` STS token | `INTERNAL_API_SECRET_STAGING` |
 | `BACKEND_API_URL` | `https://app.kilo.ai` | `https://staging-app.kilo.ai` |
 
 The environment is named `staging` because that is the only non-production
@@ -615,11 +614,13 @@ same events: the cursor is per-deployment Durable Object state, not a lease.
 
 ## Secrets
 
-`WORKOS_API_KEY`, `WORKOS_CLIENT_ID` and `INTERNAL_API_SECRET` come from the
-shared Cloudflare Secrets Store (`342a86d9e3a94da698e82d0c6e2a36f0`, the
-account's only store), under the names in the table above. Each is read once
-per isolate through `getCachedSecret`, because all three are needed on every
-poll.
+Production reads `WORKOS_API_KEY` from its STS bundle and pins the public
+`WORKOS_CLIENT_ID` in `vars`; it sends a scoped `web:scim.sync` token, so no
+policy grants the shared secret. The staging deployment reads all three names
+from the shared Cloudflare Secrets Store
+(`342a86d9e3a94da698e82d0c6e2a36f0`, the account's only store), under the
+names in the table above, each once per isolate through `getCachedSecret`
+because all three are needed on every poll.
 
 ### `SCIM_PROTECTION_BYPASS` — staging only
 
@@ -770,7 +771,7 @@ curl http://127.0.0.1:8819/status
 
 The loop's behaviour is this service's own rather than the SDK's, so it is
 covered here: `test/integration/` drives the Durable Object through its RPC
-under `@cloudflare/vitest-pool-workers`, with the Events API and the app origin
+under `@cloudflare/vitest-plugin`, with the Events API and the app origin
 stubbed at the `fetch` boundary, and asserts the cursor, the call order per
 event type, and what each response class does. `test/unit/` holds the interval
 clamp. The directory *rules* stay covered where they are implemented, in
@@ -787,9 +788,8 @@ access after a deploy.
 Deployed by `deploy-workers.yml`, whose `detect-changes` job builds the Worker
 matrix by auto-discovering any `services/*` folder containing a
 `wrangler.jsonc`. The automatic `deploy-production.yml` run starts
-when a main `CI` run completes, and `deploy-staging.yml` does the same ahead of
-it; an hourly poll covers a missed completion. Both deploy the base config and
-`--env staging` from the newest CI-green merge commit.
+when a main `CI` run completes; an hourly poll covers a missed completion. It
+deploys the base config from the newest CI-green merge commit.
 
 A merge therefore starts the 5-minute cron and the self-rescheduling alarm in
-both environments; there is no separate enablement switch.
+the Worker; there is no separate enablement switch.

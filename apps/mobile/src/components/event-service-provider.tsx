@@ -3,14 +3,14 @@ import { EventServiceClient, presenceContextForPlatform } from '@kilocode/event-
 
 import { EVENT_SERVICE_URL } from '@/lib/config';
 import { useAppStateActive } from '@/lib/hooks/use-app-state-active';
-import { useEventServiceTokenGetter } from '@/lib/hooks/use-event-service-token';
+import {
+  clearEventServiceTokenCache,
+  useEventServiceTokenGetter,
+} from '@/lib/hooks/use-event-service-token';
 
-const EventServiceContext = createContext<EventServiceClient | null | undefined>(undefined);
+const EventServiceContext = createContext<EventServiceClient | null>(null);
 
-export function EventServiceProvider({
-  children,
-  enabled = true,
-}: Readonly<{ children: ReactNode; enabled?: boolean }>) {
+export function EventServiceProvider({ children }: { children: ReactNode }) {
   const getToken = useEventServiceTokenGetter();
   const active = useAppStateActive();
   const [eventService] = useState(
@@ -18,12 +18,15 @@ export function EventServiceProvider({
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
         getToken,
-        onUnauthorized: () => 'retry',
+        onUnauthorized: () => {
+          clearEventServiceTokenCache();
+          return 'retry';
+        },
       })
   );
 
   useEffect(() => {
-    if (!enabled || !active) {
+    if (!active) {
       return undefined;
     }
     const context = presenceContextForPlatform('app');
@@ -33,22 +36,20 @@ export function EventServiceProvider({
       eventService.unsubscribe([context]);
       eventService.release();
     };
-  }, [active, enabled, eventService]);
+  }, [eventService, active]);
 
   return (
-    <EventServiceContext.Provider value={enabled ? eventService : null}>
-      {children}
-    </EventServiceContext.Provider>
+    <EventServiceContext.Provider value={eventService}>{children}</EventServiceContext.Provider>
   );
 }
 
 export function usePresenceSubscription(context: string | null, active: boolean) {
   const eventService = useContext(EventServiceContext);
-  if (eventService === undefined) {
+  if (!eventService) {
     throw new Error('usePresenceSubscription must be used within EventServiceProvider');
   }
   useEffect(() => {
-    if (eventService === null || !active || context === null) {
+    if (!active || context === null) {
       return undefined;
     }
     eventService.subscribe([context]);

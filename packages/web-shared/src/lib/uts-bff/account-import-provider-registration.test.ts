@@ -29,7 +29,7 @@ it('reads the legacy registration but ignores all old Web copies of UTS registra
   const context = continuityContextFromEnv(
     {
       ...production,
-      UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai,apple,claude,anaconda,gitlab',
+      UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai,apple,claude,anaconda,gitlab,linkedin',
       OPENAI_CLIENT_ID: 'openai-web',
       UTS_ACCOUNT_IMPORT_OPENAI_CLIENT_ID: 'ignored-copy',
       APPLE_CLIENT_ID: 'apple-web',
@@ -38,6 +38,7 @@ it('reads the legacy registration but ignores all old Web copies of UTS registra
       CLAUDE_SIGN_IN_CLIENT_ID: 'claude-web',
       ANACONDA_CLIENT_ID: 'anaconda-web',
       GITLAB_CLIENT_ID: 'gitlab-web',
+      LINKEDIN_CLIENT_ID: 'linkedin-web',
     },
     issuers
   );
@@ -51,6 +52,7 @@ it('reads the legacy registration but ignores all old Web copies of UTS registra
       teamId: null,
     },
     gitlab: { issuer: 'https://gitlab.com', clientId: 'gitlab-web', teamId: null },
+    linkedin: { issuer: 'https://www.linkedin.com/oauth', clientId: 'linkedin-web', teamId: null },
   });
 });
 

@@ -17,13 +17,15 @@ import {
   type OrganizationAuthorityHoldCancelAnswer,
   type OrganizationAuthorityHoldRequest,
   UTS_AUTHORITY_SCOPE,
-  UTS_ENDPOINTS,
-  UTS_INTERNAL_AUDIENCE,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
 } from '@kilocode/uts-contracts';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityReadiness } from './web-authority-readiness';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAuthorityEnabled, withWebAuthorityWriter } from './web-authority-outbox';
 
 export type { OrganizationAuthorityEffect } from '@kilocode/uts-contracts';
@@ -96,12 +98,14 @@ export async function requiresWebOrganizationAuthorityHold(id: string): Promise<
 
 /**
  * The durable provider binding an organization's authority was last settled
- * against. SSO writes read it before contacting WorkOS so a provider that was
- * deleted or recreated cannot be observed as the predecessor of a newer source
- * version.
+ * against: the WorkOS organization that WorkOS maps to this app organization,
+ * which the authority sync sent to UTS. SSO writes read it before contacting
+ * WorkOS so a provider that was deleted or recreated cannot be observed as the
+ * predecessor of a newer source version, and SSO session checks compare the
+ * WorkOS organization UTS verified with it.
  */
-export async function readOrganizationAuthorityBinding(id: string) {
-  const [row] = await db
+export async function readOrganizationAuthorityBinding(id: string, dbOrTx: DrizzleConnection = db) {
+  const [row] = await dbOrTx
     .select({
       sourceVersion: uts_web_authority_versions.source_version,
       workosOrganizationId: uts_web_authority_versions.workos_organization_id,
@@ -191,11 +195,14 @@ export function createOrganizationAuthorityHoldTransport(
   };
 }
 
-const production = createOrganizationAuthorityHoldTransport(UTS_ENDPOINTS.production.issuer, () =>
-  stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope: UTS_AUTHORITY_SCOPE })
-);
-const isProduction = () =>
-  process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+function configuredTransport() {
+  const config = webAuthorityTransportConfig();
+  return config === null
+    ? null
+    : createOrganizationAuthorityHoldTransport(config.issuer, () =>
+        config.mint(UTS_AUTHORITY_SCOPE)
+      );
+}
 
 function bindPlan(plan: Plan) {
   return createHash('sha256').update(JSON.stringify(plan)).digest('hex');
@@ -215,10 +222,11 @@ function matches(
 
 export async function runHeldWebOrganizationAuthorityMutation<Result>(
   mutation: OrganizationAuthorityMutation<Result>,
-  send = production
+  suppliedTransport?: Transport
 ): Promise<Result | null> {
-  if (!enabled() || (send === production && !isProduction()))
-    throw new WebOrganizationAuthorityHoldUnavailable();
+  if (!enabled()) throw new WebOrganizationAuthorityHoldUnavailable();
+  const send = suppliedTransport ?? configuredTransport();
+  if (!send) throw new WebOrganizationAuthorityHoldUnavailable();
   const leaseId = randomUUID();
   const organizationId = canonicalOrganizationId(mutation.organizationId);
   const request = await withWebAuthorityWriter(async tx => {
@@ -268,7 +276,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   });
   if (!request) return null;
   const answer =
-    send === production
+    suppliedTransport === undefined
       ? await withWebAuthorityReadiness(
           AbortSignal.timeout(30_000),
           deadline => send(request, deadline),
@@ -349,8 +357,10 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   });
 }
 
-export async function drainWebOrganizationAuthorityHold(send = production) {
-  if (!enabled() || (send === production && !isProduction())) return 'disabled';
+export async function drainWebOrganizationAuthorityHold(suppliedTransport?: Transport) {
+  if (!enabled()) return 'disabled';
+  const send = suppliedTransport ?? configuredTransport();
+  if (!send) return 'disabled';
   const row = await db.transaction(async tx => {
     const [next] = await tx
       .select()

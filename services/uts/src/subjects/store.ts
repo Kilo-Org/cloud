@@ -1,40 +1,32 @@
 import {
   type AccountImportRequest,
-  type AppUserCreatedEvent,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
-  AuthorityHoldRefusalSchema,
-  AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
-  type ImportReplayMode,
-  type GuidedImportEvidence,
+  type MembershipProjectionAnswer,
+  type MembershipProjectionRequest,
+  type MembershipRepair,
   type SubjectOperation,
   type UtsEnvironment,
-  UTS_EXACT_MAILBOX_REPLAY,
-  UTS_EXACT_PORTABLE_REPLAY,
+  type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { IdentityStore } from '../db/client';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { accounts, orgMemberships } from '../db/schema';
+import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
-
-/**
- * The identity-import, authority-sync and subject-operation statements (migration
- * `0014_identity_import_subject_operations.sql`). Each call is one SQL statement: a SECURITY
- * DEFINER function that writes its rows, its tombstone or operation record and its audit row
- * together, and returns the feed entries it wrote, which the caller publishes.
- */
-
-/** The database spelling of each operation (`uts.subject_operation`). */
-const DB_OPERATION: Readonly<Record<SubjectOperation, string>> = {
-  revoke: 'revoke',
-  unblock: 'unblock',
-  'end-browser-sessions': 'end_browser_sessions',
-  'end-device-sessions': 'end_device_sessions',
-  'revoke-api-credentials': 'revoke_api_credentials',
-};
+import { abortedImport, importAccountRows } from './account-import';
+import { syncCredentialRemoval } from './credential-removal';
+import { authorityHold } from './hold-store';
+import { syncPrimaryEmail } from './mailbox-sync';
+import { syncOrgMembership } from './membership-sync';
+import { freshReadiness } from './readiness-store';
+import { applySubjectOperation } from './revoke-store';
+import { syncSsoOrganization } from './sso-sync';
+import { advanceWebInvalidationFloor } from './web-invalidation-floor';
+import { reconcileWebAccount, type MirrorImportRow } from './web-account-mirror';
 
 /** Who called and what the app said, for every statement here. */
 type Caller = { environment: UtsEnvironment; workload: string };
@@ -57,19 +49,10 @@ export type ImportInput = Caller & {
   request: AccountImportRequest;
   rpId: string;
   enforceSsoPolicy?: boolean;
-  replayMode?: ImportReplayMode;
-  guidedImport?: GuidedImportEvidence;
 };
 
 export type ImportRow =
-  | {
-      outcome:
-        | 'imported'
-        | 'already_imported'
-        | 'replayed_exact'
-        | 'imported_mailbox'
-        | 'replayed_mailbox';
-    }
+  | { outcome: 'imported' | 'already_imported' }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' }
@@ -94,12 +77,12 @@ export type EmailSyncInput = SyncCommon & {
   subject: string;
   primaryEmail: string;
   move?: 'unconfirmed';
-  revokeEmailAccess?: boolean;
 };
 export type MembershipSyncInput = SyncCommon & {
   subject: string;
   orgId: string;
   role: 'owner' | 'admin' | 'member' | 'billing_manager' | null;
+  repair?: MembershipRepair;
 };
 export type SsoOrganizationSyncInput = SyncCommon & {
   orgId: string;
@@ -139,115 +122,25 @@ export type AuthorityHoldInput = Caller &
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
   importAccount(input: ImportInput): Promise<ImportRow>;
-  readGuidedImportStatus(appUserId: string, environment: UtsEnvironment): Promise<boolean | null>;
+  reconcileWebAccount(
+    request: WebMirrorImportRequest,
+    environment: UtsEnvironment,
+    rpId: string
+  ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
+  readMembershipProjection(
+    request: MembershipProjectionRequest
+  ): Promise<MembershipProjectionAnswer>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
-  readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
-  ackAppEvents(eventIds: readonly string[]): Promise<number>;
 };
 
 /** Runs `work` with the subject store of one request's identity-store connection. */
 export type SubjectAccess = <Result>(
   work: (store: SubjectStore) => Promise<Result>
 ) => Promise<Result>;
-
-const OperationRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum(['applied', 'already_applied', 'no_subject']),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({
-    outcome: z.literal('retry_later'),
-    retry_after_seconds: z.number().int().min(1).max(60),
-  }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.enum(['account_deleted', 'credential_recovery_required']),
-  }),
-]);
-
-const ImportRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum([
-      'imported',
-      'already_imported',
-      'replayed_exact',
-      'imported_mailbox',
-      'replayed_mailbox',
-    ]),
-  }),
-  z.object({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
-  z.object({ outcome: z.literal('not_ready') }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.enum([
-      'deleted',
-      'stale',
-      'credential_recovery_required',
-      'identity_taken',
-      'email_taken',
-      'passkey_taken',
-      'sso_authority_mismatch',
-      'provider_continuity_mismatch',
-      'unsupported_provider',
-      'unverified_primary_email',
-    ]),
-  }),
-]);
-
-const MembershipRowSchema = z.object({
-  outcome: z.enum(['applied', 'already_applied', 'no_subject']),
-  feed_entries: StatementFeedEntriesSchema,
-});
-
-const HoldRowSchema = z.union([
-  AuthorityHoldStateSchema.strip(),
-  AuthorityHoldRefusalSchema.strip(),
-]);
-
-const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
-  MembershipRowSchema,
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.literal('credential_recovery_required'),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-]);
-
-const EmailRowSchema = z.union([
-  MembershipRowSchema.extend({
-    mailbox_action: z.literal('confirm_with_existing_method').nullable(),
-    mailbox_move: z.literal('unconfirmed').nullable(),
-  }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.literal('credential_recovery_required'),
-    feed_entries: StatementFeedEntriesSchema,
-    mailbox_action: z.literal('assisted_recovery').nullable(),
-    mailbox_move: z.literal('unconfirmed').nullable(),
-  }),
-  z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
-]);
-
-const SsoRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['applied', 'already_applied']) }),
-  z.object({
-    outcome: z.literal('retry_later'),
-    error: z.enum(['connection_conflict', 'domain_conflict']),
-  }),
-]);
-
-const AppEventRowSchema = z.object({
-  event_id: z.uuid(),
-  account_id: z.string(),
-  primary_email: z.string(),
-  occurred_at: z.date(),
-});
-
-const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
@@ -258,8 +151,7 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   email: true,
 };
 
-const ReadinessRowSchema = z.object({ ready: z.boolean() });
-const GuidedStatusRowSchema = z.object({ imported: z.boolean().nullable() });
+const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -268,63 +160,43 @@ export function identityStoreSubjects(
   additionalBulkProviders?: readonly string[],
   requireFreshHold = false
 ): SubjectStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a subject function returned no row');
-    return result;
-  }
-
   return {
-    async applyOperation(input) {
-      const row = await one(
-        `SELECT result.outcome, result.error, result.retry_after_seconds, result.feed_entries
-         FROM uts.apply_subject_operation($1, $2, $3, $4, $5, $6, $7, $8) AS result`,
-        [
-          input.environment,
-          input.operationId,
-          DB_OPERATION[input.operation],
-          input.subject,
-          input.reason,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        OperationRowSchema
-      );
-      switch (row.outcome) {
-        case 'retry_later':
-          return { outcome: 'retry_later', retryAfterSeconds: row.retry_after_seconds };
-        case 'refused':
-          return { outcome: 'refused', error: row.error };
-        default:
-          return { outcome: row.outcome, feedEntries: row.feed_entries };
+    applyOperation: input =>
+      store.transaction(async tx => {
+        const result = await applySubjectOperation(tx, input);
+        if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.subject,
+            input.sourceVersion,
+            input.operationId
+          );
+        return result;
+      }),
+    async reconcileWebAccount(request, environment, rpId) {
+      if (request.status !== 'deleted') {
+        const admission = await continuity?.admits(request);
+        if (admission === 'unavailable') return { outcome: 'unavailable' };
+        if (admission === 'refused')
+          return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+      }
+      const bulk = additionalBulkProviders !== undefined;
+      try {
+        return await store.transaction(async tx => {
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
+            return { outcome: 'not_ready' };
+          const result = await reconcileWebAccount(tx, request, environment, rpId);
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
+            throw MIRROR_READINESS_EXPIRED;
+          return result;
+        });
+      } catch (error) {
+        if (error === MIRROR_READINESS_EXPIRED) return { outcome: 'not_ready' };
+        throw error;
       }
     },
 
-    async readGuidedImportStatus(appUserId, environment) {
-      const { imported } = await one(
-        `SELECT CASE WHEN $2::text IS NULL OR uts.bulk_import_ready($2, false) THEN EXISTS (
-           SELECT 1 FROM uts.accounts WHERE id = $1 AND imported_at IS NOT NULL
-         ) END AS imported`,
-        [appUserId, additionalBulkProviders === undefined ? null : environment],
-        GuidedStatusRowSchema
-      );
-      return imported;
-    },
-
-    async importAccount({
-      environment,
-      workload,
-      request,
-      rpId,
-      enforceSsoPolicy,
-      replayMode,
-      guidedImport,
-    }) {
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
       // The bulk import statement admits only its baseline providers plus the configured
       // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
       // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
@@ -337,231 +209,107 @@ export function identityStoreSubjects(
             !additionalBulkProviders.includes(identity.provider)
         )
       ) {
-        const readiness = await one(
-          'SELECT uts.bulk_import_ready($1, false) AS ready',
-          [environment],
-          ReadinessRowSchema
+        const ready = await store.drizzle(
+          async db => (await freshReadiness(db, environment)).length !== 0
         );
-        return readiness.ready
+        return ready
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
       }
-      if (guidedImport !== undefined && (continuity === undefined || replayMode === undefined)) {
-        return { outcome: 'refused', error: 'provider_continuity_mismatch' };
-      }
-      const admission = continuity
-        ? await continuity.admits(
-            request,
-            replayMode === undefined || replayMode === UTS_EXACT_PORTABLE_REPLAY
-              ? undefined
-              : {
-                  guidedReplay: true,
-                  ...(guidedImport === undefined ? {} : { guidedImport }),
-                  ...(replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : {}),
-                }
-          )
-        : 'admitted';
+      const admission = await continuity?.admits(request);
       if (admission === 'unavailable') return { outcome: 'unavailable' };
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };
-      const values: unknown[] = [
+      const input = {
         environment,
         workload,
-        request.app_user_id,
-        request.primary_email,
-        request.status,
-        JSON.stringify(request.verified_identities),
-        request.sso_authority === null ? null : JSON.stringify(request.sso_authority),
-        JSON.stringify(request.passkeys),
+        request,
         rpId,
-        request.source_version,
-      ];
-      if (replayMode === UTS_EXACT_PORTABLE_REPLAY) {
-        values.push(additionalBulkProviders ?? null);
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_portable_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
-          values,
-          ImportRowSchema
-        );
+        ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
+      };
+      const bulk = additionalBulkProviders !== undefined;
+      try {
+        return await store.transaction(tx => importAccountRows(tx, input, bulk));
+      } catch (error) {
+        const aborted = abortedImport(error);
+        if (aborted) return aborted;
+        throw error;
       }
-      if (replayMode !== undefined) {
-        values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
-        if (guidedImport !== undefined) {
-          values.push(JSON.stringify(guidedImport));
-          return await one(
-            'SELECT result.outcome, result.error FROM uts.import_bound_guided_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) AS result',
-            values,
-            ImportRowSchema
+    },
+
+    syncPrimaryEmail: input =>
+      store.transaction(async tx => {
+        const result = await syncPrimaryEmail(tx, input);
+        if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.subject,
+            input.sourceVersion,
+            input.operationId
           );
-        }
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
-          values,
-          ImportRowSchema
-        );
-      }
-      if (additionalBulkProviders !== undefined) {
-        values.push(additionalBulkProviders);
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_bulk_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
-          values,
-          ImportRowSchema
-        );
-      }
-      return await one(
-        enforceSsoPolicy
-          ? 'SELECT result.outcome, result.error FROM uts.import_account_guarded($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result'
-          : 'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        values,
-        ImportRowSchema
+        return result;
+      }),
+
+    syncCredentialRemoval: input =>
+      store.transaction(async tx => {
+        const result = await syncCredentialRemoval(tx, input);
+        if (input.workload === 'web' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.request.subject,
+            input.request.source_version,
+            input.request.operation_id
+          );
+        return result;
+      }),
+
+    syncMembership: input =>
+      store.transaction(async tx => {
+        const result = await syncOrgMembership(tx, input);
+        if (input.workload === 'web' && input.role === null && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.subject,
+            input.sourceVersion,
+            input.operationId
+          );
+        return result;
+      }),
+
+    async readMembershipProjection({ subject, organization_ids }) {
+      const rows = await store.drizzle(db =>
+        db
+          .select({
+            accountStatus: accounts.status,
+            membership: {
+              organization_id: orgMemberships.orgId,
+              role: orgMemberships.role,
+              status: orgMemberships.status,
+              source_version: orgMemberships.eventVersion,
+            },
+          })
+          .from(accounts)
+          .leftJoin(
+            orgMemberships,
+            and(
+              eq(orgMemberships.accountId, accounts.id),
+              inArray(orgMemberships.orgId, organization_ids)
+            )
+          )
+          .where(eq(accounts.id, subject))
       );
+      if (!rows[0]) return { outcome: 'absent' };
+      if (rows[0].accountStatus !== 'active') return { outcome: 'inactive' };
+      return {
+        outcome: 'active',
+        memberships: rows.flatMap(({ membership }) =>
+          membership ? [{ ...membership, source_version: Number(membership.source_version) }] : []
+        ),
+      };
     },
 
-    async syncPrimaryEmail(input) {
-      const row = await one(
-        input.move === 'unconfirmed'
-          ? 'SELECT result.outcome, result.error, result.feed_entries, result.mailbox_action, result.mailbox_move FROM uts.sync_unconfirmed_mailbox_move($1, $2, $3, $4, $5, $6, $7, $8) AS result'
-          : 'SELECT result.outcome, result.error, result.feed_entries, NULL::text AS mailbox_action, NULL::text AS mailbox_move FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.subject,
-          input.primaryEmail,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-          input.revokeEmailAccess ?? false,
-        ],
-        EmailRowSchema
-      );
-      switch (row.outcome) {
-        case 'retry_later':
-          return row;
-        case 'refused':
-          return {
-            outcome: row.outcome,
-            error: row.error,
-            feedEntries: row.feed_entries,
-            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
-            ...(row.mailbox_move === null ? {} : { mailboxMove: row.mailbox_move }),
-          };
-        default:
-          return {
-            outcome: row.outcome,
-            feedEntries: row.feed_entries,
-            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
-            ...(row.mailbox_move === null ? {} : { mailboxMove: row.mailbox_move }),
-          };
-      }
-    },
+    syncSsoOrganization: input => syncSsoOrganization(store, input),
 
-    async syncCredentialRemoval({ request, environment, workload }) {
-      const row = await one(
-        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_credential_removal($1, $2, $3, $4, $5, $6, $7) AS result',
-        [
-          environment,
-          request.operation_id,
-          request.subject,
-          JSON.stringify(request.credential),
-          request.actor,
-          workload,
-          request.source_version,
-        ],
-        CredentialRemovalRowSchema
-      );
-      return row.outcome === 'refused'
-        ? { outcome: row.outcome, error: row.error, feedEntries: row.feed_entries }
-        : { outcome: row.outcome, feedEntries: row.feed_entries };
-    },
-
-    async syncMembership(input) {
-      const row = await one(
-        'SELECT result.outcome, result.feed_entries FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.subject,
-          input.orgId,
-          input.role,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        MembershipRowSchema
-      );
-      return { outcome: row.outcome, feedEntries: row.feed_entries };
-    },
-
-    async syncSsoOrganization(input) {
-      const row = await one(
-        'SELECT result.outcome, result.error FROM uts.sync_sso_organization($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.orgId,
-          input.workosOrganizationId,
-          input.workosConnectionIds,
-          input.verifiedDomains,
-          input.enforcement,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        SsoRowSchema
-      );
-      return row.outcome === 'retry_later' ? row : { outcome: row.outcome, feedEntries: [] };
-    },
-
-    async authorityHold(input) {
-      const { environment, workload, action, request } = input;
-      if (action === 'prepare') {
-        const prepare = requireFreshHold
-          ? 'prepare_fresh_authority_hold'
-          : 'prepare_authority_hold';
-        return await one(
-          `SELECT result.*, $3::uuid AS intent_id FROM uts.${prepare}($1, $2, $3, $4, $5, $6, $7) AS result`,
-          [
-            environment,
-            workload,
-            request.intent_id,
-            request.subject,
-            request.predecessor_version,
-            request.mutation_digest,
-            JSON.stringify(request.effects),
-          ],
-          HoldRowSchema
-        );
-      }
-      return await one(
-        `SELECT result.*, $4::uuid AS intent_id FROM uts.resolve_authority_hold($1, $2, $3, $4, $5, $6) AS result`,
-        [environment, workload, action, request.intent_id, request.subject, request.batch_digest],
-        HoldRowSchema
-      );
-    },
-
-    async readAppEvents(limit) {
-      const rows = await store.rows(
-        {
-          text: 'SELECT event_id, account_id, primary_email, occurred_at FROM uts.read_app_account_events($1)',
-          values: [limit],
-        },
-        AppEventRowSchema
-      );
-      return rows.map((row): AppUserCreatedEvent => ({
-        event_id: row.event_id,
-        type: 'user.created',
-        occurred_at: row.occurred_at.toISOString(),
-        account: { id: row.account_id, primary_email: row.primary_email },
-      }));
-    },
-
-    async ackAppEvents(eventIds) {
-      const row = await one(
-        'SELECT uts.ack_app_account_events($1::uuid[]) AS acknowledged',
-        [eventIds],
-        CountSchema
-      );
-      return row.acknowledged;
-    },
+    authorityHold: input => authorityHold(store, input, requireFreshHold),
   };
 }

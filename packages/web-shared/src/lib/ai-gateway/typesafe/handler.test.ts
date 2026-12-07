@@ -10,6 +10,13 @@ import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-t
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import {
+  createUtsFixture,
+  emptyRevocationList,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -100,6 +107,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/domain-gates'),
+  isUserBlacklistedByDomain: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/uts-environment-transport'
+  ),
+  utsEnvironmentTransport: jest.fn(() => ({ status: 'unconfigured', reason: 'test' })),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
@@ -367,6 +385,10 @@ function mockMeteredClock() {
 describe('handleSystemOneRequest', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    // The OAuth-discovery challenge asks the transport for its deployment; unconfigured here.
+    jest
+      .mocked(utsEnvironmentTransport)
+      .mockReturnValue({ status: 'unconfigured', reason: 'test' });
     globalThis.fetch = mockedFetch;
     setAuth();
     mockVerdict(null);
@@ -716,6 +738,46 @@ describe('handleSystemOneRequest', () => {
     expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
     expect(mockedFetch).not.toHaveBeenCalled();
     expect(deferredUsageCallbacks()).toHaveLength(0);
+  });
+
+  it('accepts both a verified UTS bearer and a legacy bearer', async () => {
+    const fixture = await createUtsFixture([]);
+    jest.mocked(utsEnvironmentTransport).mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...fixture.transport({ list: emptyRevocationList(), available: true }),
+        environment: 'staging',
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === 'kilo-gateway:inference'
+            ? { requiresSession: false, patEligible: false }
+            : null,
+      },
+    });
+    jest.mocked(findUserById).mockResolvedValue(user);
+    jest.mocked(isUserBlacklistedByDomain).mockResolvedValue(false);
+
+    // A legacy bearer keeps the legacy path: `getUserFromAuth` still authenticates it.
+    const legacy = await handleSystemOneRequest(
+      makeRequest(requestBody, { Authorization: 'Bearer legacy-kilo-token' })
+    );
+    expect(legacy.status).toBe(200);
+    expect(getUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
+
+    // A UTS access token is verified by the gateway bearer and admitted under its own subject.
+    const token = await fixture.token({
+      sub: user.id,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: 'kilo-gateway:inference',
+      env: 'staging',
+    });
+    const uts = await handleSystemOneRequest(
+      makeRequest(requestBody, { Authorization: `Bearer ${token}` })
+    );
+    expect(uts.status).toBe(200);
+    expect(await uts.json()).toEqual(billedBody);
   });
 
   it('answers a rejected credential with INVALID_TOKEN', async () => {

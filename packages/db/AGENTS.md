@@ -120,6 +120,73 @@ When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
 
+## Partitioned tables
+
+Autovacuum analyzes partitions but never a partitioned parent, so joins and
+grouping on the parent are planned with default estimates. The weekly
+`analyze-partitioned-tables` cron (`apps/web/src/lib/analyze-partitioned-tables.ts`)
+analyzes every partitioned table in `public`, including new ones; a large new
+table must still fit its time budget, because ANALYZE on a parent also
+re-analyzes every partition unless `ANALYZE ONLY` (PostgreSQL 18+) is used.
+
+## Usage rollups
+
+`usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and
+`usage_daily_days`) roll up `microdollar_usage` and
+`microdollar_usage_metadata`. The `usage-hourly-rollup` cron builds them with
+`apps/web/src/lib/usage-hourly-rollup.ts` and `usage-daily-rollup.ts`. Every
+usage report scans them, so a wider row or another grouping key slows all
+readers.
+
+Add only numeric measures (counts and sums of tokens, cost or time) that:
+
+- Are computable from the source tables. Only missing hours are built, so
+  existing hours keep the column default until `rebuildUsageHourlyHour`
+  rebuilds them; readers must not rely on the measure before that.
+- Sum from hours to days: store an average as a sum and a count, like
+  `latency_ms_sum` and `latency_count`. Distinct counts and percentiles need a
+  separate rollup.
+- Go into both tables and both builders' measure lists. `usage_daily` keeps
+  `usage_hourly`'s dimensions and measures; rebuilt hours rebuild their days.
+
+Put new grouping dimensions, arrays, JSON, free text, session or request IDs,
+and data only some rows have in a separate rollup. Key it only by the
+dimensions its readers filter on, write it in the `usage_hourly` hour
+transaction or give it its own completion marker, rebuild whole hours, limit it
+to the source rows that need it, and handle erasure there (`softDeleteUser`) if
+it stores user-linked identifiers.
+
+Proposals beyond this must include measured row and byte growth and the latency
+of existing reads.
+
+## Enkrypt usage ledger
+
+`enkrypt_usage_v2` has one row per Enkrypt guardrail call, in monthly
+partitions. It bills guardrail charges and feeds the organization request logs,
+and its bytes are paid on every call, in the table and every index. A new
+column:
+
+- Stores repeating text, such as models, projects, sessions, providers,
+  decisions, detectors or error categories, as a lookup id. Reuse
+  `usage_model`, `usage_project`, `usage_session` or `enkrypt_usage_decision`,
+  `_guardrail` and `_detector`, and bound values first, as the writer does for
+  model ids.
+- Uses `organization_numeric_id` and `user_numeric_id`, and the smallest type:
+  `smallint` for closed sets, `integer` for lookups, `bigint` only for ids that
+  grow with traffic.
+- Is null when unknown or absent, never a sentinel such as `0`, an empty array
+  or a nil UUID.
+- Holds nothing available elsewhere. Inference details are one join away
+  through `microdollar_usage_id`; per-scan diagnostics belong in the guardrail
+  report, archived in R2 by `lib/r2/kilo-routing-decision.ts`.
+- Holds no user content (scanned text, prompts, responses, Enkrypt
+  explanations), no JSON, and no arrays except short lists of lookup ids.
+
+Added columns go at the end of the physical row, so check row size with
+`pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
+lookups in the single id statement of `recordEnkryptUsageLocally`. A proposal
+for a new column states its measured bytes per row.
+
 ## User IDs
 
 A user ID is NOT always a UUID. It is an arbitrary string that may be a UUID or

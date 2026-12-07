@@ -37,7 +37,6 @@ import {
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { cloudAgentHostedWorkspaceDeleteProcedure, protectedProcedure } from '../auth.js';
 import {
   AgentVariantSchema,
@@ -418,7 +417,7 @@ async function teardownHostedWorkspaceSession(input: {
   try {
     const getStub = () => getSandboxSessionStub(input.env, input.userId, input.sessionId);
     if (input.generation === undefined) {
-      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await getStub().deleteSession();
       if (result === 'revocation-pending') {
         await markReconcilePending(input.db, { rowId: input.rowId });
         return 'pending';
@@ -431,12 +430,7 @@ async function teardownHostedWorkspaceSession(input: {
         kiloSessionId: input.kiloSessionId,
         workspaceId: input.workspaceId,
       };
-      const deleted = await withDORetry(
-        getStub,
-        (stub): Promise<boolean | 'revocation-pending'> =>
-          stub.deletePersonalSessionIfCurrent(receipt),
-        'deletePersonalSessionIfCurrent'
-      );
+      const deleted = await getStub().deletePersonalSessionIfCurrent(receipt);
       if (deleted === 'revocation-pending') {
         await markReconcilePending(input.db, { rowId: input.rowId });
         return 'pending';
@@ -640,9 +634,6 @@ async function finishHostedWorkspaceDeletion(
 }
 
 export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
-  const hosted = env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true';
-  const managed = env.UTS_SESSION_DELETE_ACCEPT === 'true';
-  if (!hosted && !managed) return;
   const db = getPgDb(env);
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
@@ -665,15 +656,13 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         sql`${ledger.canonical_result} ? 'generation'`,
         sql`${ledger.lease_expires_at} < now()`,
         or(
-          managed ? eq(ledger.intent, 'delete_managed_personal_session') : undefined,
-          hosted
-            ? and(
-                eq(ledger.intent, 'delete_workspace_session'),
-                sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
+          eq(ledger.intent, 'delete_managed_personal_session'),
+          and(
+            eq(ledger.intent, 'delete_workspace_session'),
+            sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
           WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
             AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
-              )
-            : undefined
+          )
         )
       )
     )
@@ -700,17 +689,16 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         });
         if (!parsed.success) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
         const { kiloUserId, sessionId, cloudAgentSessionId, generation } = parsed.data;
-        const acknowledged = await withDORetry(
-          () => getSandboxSessionStub(env, kiloUserId, cloudAgentSessionId),
-          (stub): Promise<boolean | 'revocation-pending'> =>
-            stub.deletePersonalSessionIfCurrent({
-              ownerId: kiloUserId,
-              cloudAgentSessionId,
-              kiloSessionId: sessionId,
-              generation,
-            }),
-          'deletePersonalSessionIfCurrent'
-        );
+        const acknowledged = await getSandboxSessionStub(
+          env,
+          kiloUserId,
+          cloudAgentSessionId
+        ).deletePersonalSessionIfCurrent({
+          ownerId: kiloUserId,
+          cloudAgentSessionId,
+          kiloSessionId: sessionId,
+          generation,
+        });
         if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');
         if (!acknowledged) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
         await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(parsed.data);
@@ -879,17 +867,12 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
 
     const getStub = () => getSandboxSessionStub(ctx.env, userId, input.sessionId);
     const target = personalOnly
-      ? await withDORetry(
-          getStub,
-          async stub =>
-            stub.preparePersonalSessionDeletion({
-              ownerId: userId,
-              cloudAgentSessionId: input.sessionId,
-              kiloSessionId: row.sessionId,
-              workspaceId: input.workspaceId,
-            }),
-          'preparePersonalSessionDeletion'
-        )
+      ? await getStub().preparePersonalSessionDeletion({
+          ownerId: userId,
+          cloudAgentSessionId: input.sessionId,
+          kiloSessionId: row.sessionId,
+          workspaceId: input.workspaceId,
+        })
       : undefined;
     if (target === null) {
       throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });

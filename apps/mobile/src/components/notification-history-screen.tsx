@@ -75,7 +75,7 @@ export function NotificationHistoryScreen() {
   const router = useRouter();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { token: authToken } = useAuth();
+  const { hasSession } = useAuth();
   const gate = useNotificationMasterGate();
   const now = useRelativeTimeNow();
   const queryClient = useQueryClient();
@@ -86,7 +86,7 @@ export function NotificationHistoryScreen() {
 
   const preferences = useQuery({
     ...trpc.user.getNotificationPreferences.queryOptions(),
-    enabled: authToken != null,
+    enabled: hasSession,
     // A paused read holds the filter chip skeletons on screen; a settled
     // failure falls back to every chip.
     ...SETTLE_WHILE_OFFLINE,
@@ -97,7 +97,7 @@ export function NotificationHistoryScreen() {
       trpc.user.getNotificationHistory.infiniteQueryOptions(
         { category: category ?? undefined, limit: PAGE_SIZE },
         {
-          enabled: authToken != null,
+          enabled: hasSession,
           // A newest-first list reaches its retention bound by refusing the
           // next page: `maxPages` alone would drop index 0, which is the newest
           // page.
@@ -138,7 +138,7 @@ export function NotificationHistoryScreen() {
     // stays empty; the footer's Retry is the single recovery, as `onEndReached`
     // already assumes.
     if (
-      authToken == null ||
+      !hasSession ||
       items.length > 0 ||
       !hasNextPage ||
       isFetchingNextPage ||
@@ -148,7 +148,7 @@ export function NotificationHistoryScreen() {
     }
     void fetchNextPage();
   }, [
-    authToken,
+    hasSession,
     fetchNextPage,
     hasNextPage,
     isFetchNextPageError,
@@ -161,9 +161,9 @@ export function NotificationHistoryScreen() {
   // by whichever of them mounts later. The banner is the late one: it mounts
   // when the push gate answers, its height follows the copy and the wrap, so
   // nothing can reserve it in advance.
-  const gatePending = authToken != null && !gate.settled;
-  const bodyPending = authToken != null && (gatePending || preferences.isPending);
-  const loading = authToken != null && !query.isError && (bodyPending || query.isPending);
+  const gatePending = hasSession && !gate.settled;
+  const bodyPending = hasSession && (gatePending || preferences.isPending);
+  const loading = hasSession && !query.isError && (bodyPending || query.isPending);
   const failure = !loading && query.isError && !hasListContent;
 
   const openRow = useCallback(
@@ -215,10 +215,9 @@ export function NotificationHistoryScreen() {
   };
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />;
 
-  const filters =
-    preferences.data && 'capabilities' in preferences.data
-      ? notificationHistoryFilters(preferences.data.capabilities)
-      : NOTIFICATION_HISTORY_FILTERS;
+  const filters = preferences.data
+    ? notificationHistoryFilters(preferences.data.capabilities)
+    : NOTIFICATION_HISTORY_FILTERS;
 
   // The page bound, not the server, ends the list: say so.
   const capped = !query.hasNextPage && (query.data?.pages.at(-1)?.nextCursor ?? null) !== null;

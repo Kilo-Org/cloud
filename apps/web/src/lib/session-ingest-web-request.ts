@@ -29,14 +29,13 @@ type RouteScope =
 const SENDER_VARIABLE = 'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH';
 const RENAME_SENDER_VARIABLE = 'SESSION_INGEST_RENAME_SENDER_AUTH';
 
-const stsOrigin =
-  SESSION_INGEST_WORKER_URL === SESSION_INGEST_PRODUCTION_ORIGIN ||
-  SESSION_INGEST_WORKER_URL === `${SESSION_INGEST_PRODUCTION_ORIGIN}/`
-    ? SESSION_INGEST_PRODUCTION_ORIGIN
-    : '';
+// Confirmed Vercel production always resolves `sts` inside `resolveServiceSenderAuth`, whatever
+// either switch says, and a production token goes to the Worker's production origin only. Local
+// development keeps its loopback Worker.
 const sender = resolveServiceSenderAuth({
   auth: SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
-  url: stsOrigin,
+  url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
 // The scoped rename arm's own switch: activation does not flip the shared Web-route sender
@@ -45,9 +44,17 @@ const renameSender = resolveServiceSenderAuth({
   // Read directly rather than through config.server: the rename switch is only meaningful to
   // this module, and unrelated config mocks must not need to grow for it.
   auth: process.env.SESSION_INGEST_RENAME_SENDER_AUTH,
-  url: stsOrigin,
+  url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+
+/** The origin of one send: the validated production origin, or the configured Worker URL. */
+function sendOrigin(sender: ServiceSenderAuth): string {
+  return sender.kind === 'sts' && sender.environment === 'production'
+    ? SESSION_INGEST_PRODUCTION_ORIGIN
+    : SESSION_INGEST_WORKER_URL.replace(/\/+$/, '');
+}
 
 /**
  * Refuses a deployment that switched the sender away from `legacy` while no
@@ -81,7 +88,7 @@ async function buildSessionIngestWebRequest(
   if (config.sender.kind === 'sts') {
     // The service credential authenticates Web, not the user who owns the session.
     return {
-      url: `${stsOrigin}${path}`,
+      url: `${sendOrigin(config.sender)}${path}`,
       init: { headers: { ...(await userHeaders()), ...headers }, redirect: 'error' },
     };
   }

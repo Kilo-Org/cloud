@@ -764,19 +764,6 @@ describe('a restore with no stored account', () => {
     expect(cleared?.size).toBe(0);
   });
 
-  it('does not end a card when the sign-out reading has been superseded', async () => {
-    followSession(RUNNING, CTX, NOW);
-    await _settleSessionCardScopeWritesForTests();
-    _resetSessionFollowForTests();
-    const [card] = mocks.instances;
-
-    await restoreFollowedSessionCards(storedScope({ kind: 'signedOut', isCurrent: () => false }));
-
-    expect(card?.end).not.toHaveBeenCalled();
-    expect(mocks.cleanupTokens).not.toHaveBeenCalled();
-    expect(isSessionFollowed('session-1')).toBe(true);
-  });
-
   it('leaves every card and its record when the keychain cannot be read', async () => {
     followSession(RUNNING, CTX, NOW);
     await _settleSessionCardScopeWritesForTests();

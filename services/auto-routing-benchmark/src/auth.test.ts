@@ -215,7 +215,7 @@ describe('POST /internal/case-admit', () => {
     expect(fetches).toEqual([]);
   });
 
-  it('publishes the case scope only in a production STS environment', async () => {
+  it('publishes every scope usable in each STS environment', async () => {
     const production = makeEnv(PRODUCTION);
     const metadata = await call(
       workerApp,
@@ -233,9 +233,10 @@ describe('POST /internal/case-admit', () => {
       staging.env
     );
     await expect(stagingMetadata.json()).resolves.toMatchObject({
+      resource: 'http://localhost:8814',
       scopes_supported: Object.values(ROUTE_CONTRACTS)
-        .filter(contract => contract !== ROUTE_CONTRACTS.caseAdmit)
-        .map(contract => contract.scope),
+        .map(contract => contract.scope)
+        .filter(scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope),
     });
   });
 });
@@ -246,7 +247,8 @@ describe('client eval', () => {
     const route = { method: 'POST', path };
     expect((await call(testApp(), route, env, bearer(await token('clientEval')))).status).toBe(200);
     expect(secretReads()).toBe(0);
-    expect(fetches).toEqual([JWKS_URL]);
+    // The one receiver keeps its verifier per isolate, so an earlier test may have warmed it.
+    expect(fetches.filter(url => url !== JWKS_URL)).toEqual([]);
   });
 
   it('refuses the shared secret without reading it', async () => {
@@ -300,7 +302,8 @@ describe('the admin routes', () => {
     const response = await call(testApp(), family, env, bearer(await token(family)));
     expect(response.status).toBe(200);
     expect(secretReads()).toBe(0);
-    expect(fetches).toEqual([JWKS_URL]);
+    // The one receiver keeps its verifier per isolate, so an earlier test may have warmed it.
+    expect(fetches.filter(url => url !== JWKS_URL)).toEqual([]);
     const [line] = counterLines();
     expect(Object.keys(line ?? {}).sort()).toEqual(
       ['auth', 'caller', 'count', 'event', 'minute', 'receiver', 'route', 'v'].sort()
@@ -362,16 +365,60 @@ describe('the admin routes', () => {
     expect(secretReads()).toBe(0);
   });
 
-  it('refuses an STS token on an /admin path outside the table', async () => {
-    const { env } = makeEnv(PRODUCTION);
+  it('answers 404 on a path outside the table without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
     const response = await call(
       testApp(),
       { method: 'DELETE', path: '/admin/config' },
       env,
       bearer(await token('adminWrite'))
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(404);
+    expect(secretReads()).toBe(0);
     expect(fetches).toEqual([]);
+  });
+
+  it('answers 404 on an unregistered /admin path before the router-query validator', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const unmatched = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/admin/nonexistent?router=invalid',
+      {},
+      env
+    );
+    expect(unmatched.status).toBe(404);
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
+
+    // A registered admin route still validates the query before its handler runs.
+    const registered = await call(
+      workerApp,
+      { method: 'GET', path: '/admin/config?router=invalid' },
+      env,
+      bearer(await token('adminRead'))
+    );
+    expect(registered.status).toBe(400);
+    await expect(registered.json()).resolves.toEqual({ error: 'Invalid router' });
+  });
+
+  it('serves /health and answers 404 on an unmatched path without reading the secret', async () => {
+    const { env, secretReads } = makeEnv();
+    const health = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/health',
+      {},
+      env
+    );
+    expect(health.status).toBe(200);
+    await expect(health.json()).resolves.toEqual({
+      status: 'ok',
+      service: 'auto-routing-benchmark',
+    });
+    const unmatched = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/no-such-path',
+      {},
+      env
+    );
+    expect(unmatched.status).toBe(404);
+    expect(secretReads()).toBe(0);
   });
 
   it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {
@@ -398,11 +445,11 @@ describe('STS token checks', () => {
     expect(response.status).toBe(status);
     expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
-    // The refusal line alone names the route family and its scope.
-    const refusal = logs.find(line => line.includes('"auto_routing_benchmark_sts_refused"'));
+    // The refusal line alone names the route and the rule.
+    const refusal = logs.find(line => line.includes('"internal_receiver_sts_refused"'));
     expect(JSON.parse(refusal ?? '{}')).toMatchObject({
-      family: 'adminWrite',
-      scope: 'auto-routing-benchmark:admin.write',
+      receiver: 'auto-routing-benchmark',
+      route: 'admin_and_client',
       status,
     });
   });

@@ -83,6 +83,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findAndSyncExistingUser: jest.fn(),
+  findExistingUserByAuthProvider: jest.fn(),
   findUserIdByAuthProvider: jest.fn(),
   findUserByEmail: jest.fn(),
   getUserAuthProviders: jest.fn(),
@@ -272,6 +273,7 @@ beforeEach(() => {
   });
   findUserById.mockResolvedValue(user);
   accounts.findAndSyncExistingUser.mockResolvedValue(user);
+  accounts.findExistingUserByAuthProvider.mockResolvedValue(user);
   accounts.findUserIdByAuthProvider.mockResolvedValue(null);
   accounts.getUserAuthProviders.mockResolvedValue([]);
   accounts.linkAccountToExistingUser.mockResolvedValue({ success: true, user });
@@ -366,7 +368,7 @@ function assertNoConnectionEffects() {
   expect(connections.markOpenAiChatGptNotEligible).not.toHaveBeenCalled();
 }
 
-test('an unscoped CSRF request sets no browser binding and reads no session', async () => {
+test('CSRF binds an anonymous browser or an independently verified legacy session', async () => {
   browser.readBrowserAuthority.mockResolvedValue({ kind: 'unbound' });
   browser.createBrowserBinding.mockResolvedValue('anonymous-test=1; Path=/');
   browser.createLegacyBrowserBinding.mockResolvedValue('legacy-test=1; Path=/');
@@ -379,14 +381,16 @@ test('an unscoped CSRF request sets no browser binding and reads no session', as
       { params: Promise.resolve({ nextauth: ['csrf'] }) }
     );
 
-  // Sign-in is UTS; a bare NextAuth cookie can no longer bootstrap a browser binding here.
-  for (const cookie of [undefined, '__Secure-next-auth.session-token.0=fixture-cookie-chunk']) {
-    const response = await csrf(cookie);
-    expect(response.headers.getSetCookie()).toEqual([]);
-  }
+  expect((await csrf(undefined)).headers.getSetCookie()).toEqual(['anonymous-test=1; Path=/']);
   expect(sessions.getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
-  expect(browser.createLegacyBrowserBinding).not.toHaveBeenCalled();
-  expect(browser.createBrowserBinding).not.toHaveBeenCalled();
+  const verified = await csrf('__Secure-next-auth.session-token.0=fixture-cookie-chunk');
+  expect(verified.headers.getSetCookie()).toEqual(['legacy-test=1; Path=/']);
+  expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledTimes(1);
+  expect(browser.createLegacyBrowserBinding).toHaveBeenCalledWith(true, {
+    userId: user.id,
+    webSessionId,
+    webSessionPepper: null,
+  });
 });
 
 async function authorizeLink(intent: 'link' | 'connect', organizationId?: string) {
@@ -750,6 +754,7 @@ test.each([
     expect(intents.has(intentId)).toBe(true);
   }
   expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+  expect(accounts.findExistingUserByAuthProvider).not.toHaveBeenCalled();
   if (fault === 'changed linking cookie')
     expect(cookieStore.has('account-linking-session')).toBe(true);
   assertNoConnectionEffects();
@@ -814,6 +819,7 @@ test.each(['browser end', 'legacy session expiry'] as const)(
     }
     expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
     expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+    expect(accounts.findExistingUserByAuthProvider).not.toHaveBeenCalled();
     assertNoConnectionEffects();
   }
 );
@@ -888,6 +894,7 @@ test('an OpenAI JWT issuance is rejected outright on the scoped arm', async () =
     authOptions.callbacks?.jwt?.({ ...callbackArgs, trigger: 'signIn', token: {} })
   ).rejects.toThrow('scoped browser handoff');
   expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+  expect(accounts.findExistingUserByAuthProvider).not.toHaveBeenCalled();
   assertNoConnectionEffects();
 });
 

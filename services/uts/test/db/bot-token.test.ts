@@ -4,12 +4,15 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  gatewayCiBotAccountId,
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
+import { ensureInternalBotAccount } from '../../src/bot-token/ci-account';
 import {
   type BotTokenInput,
   type BotTokenStore,
@@ -17,7 +20,7 @@ import {
 } from '../../src/bot-token/store';
 import { IdentityStore } from '../../src/db/client';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase } from './harness';
 
 /**
  * The bot-token mint's statement (migration 0026, `uts.mint_bot_token`) through the Worker's own
@@ -83,29 +86,36 @@ function input(accountId: string, overrides: Partial<BotTokenInput> = {}): BotTo
 
 describe('uts.mint_bot_token', () => {
   it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
-    const org = randomUUID();
-    const id = `bot-ci-${org}`;
-    const app = await db.connect('uts_app_a');
-    const ensure = async () => {
-      const result = await app.query<{ ensured: boolean }>(
-        'SELECT uts.ensure_ci_bot_account($1) AS ensured',
-        [org]
+    const org = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+    const id = gatewayCiBotAccountId('ci-kilocode-docs-sync');
+    if (id === undefined) throw new Error('registered CI bot');
+    const ensure = () =>
+      ensureInternalBotAccount(
+        db.url('uts_app_a'),
+        { waitUntil: () => undefined },
+        'development',
+        'ci-kilocode-docs-sync'
       );
-      return result.rows[0]?.ensured;
-    };
-    expect(await ensure()).toBe(true);
-    expect(await ensure()).toBe(true);
+    expect(await ensure()).toMatchObject({ outcome: 'ensured' });
+    expect(await ensure()).toMatchObject({ outcome: 'ensured' });
     const ciInput = input(id, {
       orgId: org,
       workload: 'ci-kilocode-docs-sync',
       lifetimeSeconds: 600,
     });
     expect((await store.mint(ciInput)).outcome).toBe('issued');
+    // Another CI workload may not mint as this job's bot, and no other organization may pay.
+    expect((await store.mint({ ...ciInput, workload: 'ci-kilo-bench-eval' })).outcome).toBe(
+      'membership_denied'
+    );
+    expect((await store.mint({ ...ciInput, orgId: randomUUID() })).outcome).toBe(
+      'membership_denied'
+    );
     await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
       'owner',
       id,
     ]);
-    expect(await ensure()).toBe(false);
+    expect(await ensure()).toBeNull();
     expect((await store.mint(ciInput)).outcome).toBe('membership_denied');
     await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
       'member',
@@ -115,23 +125,8 @@ describe('uts.mint_bot_token', () => {
       "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
       [id]
     );
-    expect(await ensure()).toBe(false);
+    expect(await ensure()).toBeNull();
     expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
-  });
-
-  it('does not create an account that has a deletion tombstone', async () => {
-    const org = randomUUID();
-    const id = `bot-ci-${org}`;
-    await owner.query(
-      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
-       VALUES ($1, 'revoke', 'account_deleted', 1, $2)`,
-      [id, randomUUID()]
-    );
-    const app = await db.connect('uts_app_a');
-    expect(
-      (await app.query('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org])).rows
-    ).toEqual([{ ensured: false }]);
-    expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual([]);
   });
 
   it('issues for an active owner or member and writes bot_token.issued with the workload as actor', async () => {
@@ -269,30 +264,5 @@ describe('uts.mint_bot_token', () => {
       accountId,
     ]);
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
-  });
-
-  it('raises for a bad lifetime, scope, account id or workload and a missing input, and writes nothing', async () => {
-    const accountId = await insertBot();
-    const statement = 'SELECT * FROM uts.mint_bot_token($1, $2, $3, $4, $5, $6)';
-    const call = (overrides: Record<number, unknown>) => async () => {
-      const values: unknown[] = [
-        'development',
-        'bouncer-watch',
-        accountId,
-        ORG,
-        'kilo-gateway:inference',
-        3600,
-      ];
-      for (const [index, value] of Object.entries(overrides)) values[Number(index)] = value;
-      return await owner.query(statement, values);
-    };
-    expect(await sqlStateOf(call({ 5: 3601 }))).toBe('22023');
-    expect(await sqlStateOf(call({ 5: 59 }))).toBe('22023');
-    expect(await sqlStateOf(call({ 4: 'Not A Scope' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 1: 'Bouncer Watch' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 2: 'oauth/test-human' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 2: 'bot-webhook-not-a-uuid' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 3: null }))).toBe('22004');
-    expect(await auditRows(accountId)).toEqual([]);
   });
 });

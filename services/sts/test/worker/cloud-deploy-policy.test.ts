@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import { bundleFolder, Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
+import { Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
+import { createProvider, providerFetch, signToken } from './support';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
 const RUNTIME_PUBLISH =
   'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main';
 const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
-const PAGES_SYNC_TOKEN = 'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN';
 
 /** A Kilo-Org/cloud deploy policy; each part can be replaced to break one rule. */
 function deployPolicy(
@@ -52,19 +52,12 @@ function load(source: string) {
 }
 
 describe('Kilo-Org/cloud deploy policies', () => {
-  it('ship for deploy-workers.yml in production and staging, the runtime publisher and the catalog index', () => {
+  it('ship for deploy-workers.yml in production, the runtime publisher and the catalog index', () => {
     for (const [environment, workload, githubEnvironment, workflow, events] of [
       [
         'production',
         'ci-deploy-cloud',
         'production',
-        DEPLOY_WORKERS,
-        ['workflow_run', 'schedule', 'workflow_dispatch'],
-      ],
-      [
-        'staging',
-        'ci-deploy-cloud-staging',
-        'staging',
         DEPLOY_WORKERS,
         ['workflow_run', 'schedule', 'workflow_dispatch'],
       ],
@@ -106,77 +99,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
         if (other !== environment) expect(policyIndex.get(other, workload)).toBeNull();
       }
     }
-  });
-
-  it('admits only the protected Pages dispatch for the exact bundle and no deploy-token grant', () => {
-    const policy = policyIndex.get('production', 'ci-deploy-pages-dev');
-    expect(policy?.identity).toEqual({
-      kind: 'github-oidc',
-      repository: 'Kilo-Org/cloud',
-      repositoryId: '1145038391',
-      repositoryOwnerId: '201822503',
-      environment: 'deploy-pages-dev',
-      refs: ['refs/heads/main'],
-      jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/sync-pages-secrets.yml@refs/heads/main'],
-      events: ['workflow_dispatch'],
-    });
-    expect(policy?.secrets.toSorted()).toEqual([
-      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
-      'PAGES_KILO_EXCHANGE_SECRET',
-      'PAGES_SLACK_BOT_TOKEN',
-      'PAGES_SLACK_SIGNING_SECRET',
-      PAGES_SYNC_TOKEN,
-    ]);
-    expect(policy?.dynamic).toEqual([]);
-    expect(policyIndex.get('staging', 'ci-deploy-pages-dev')).toBeNull();
-    for (const environment of ['production', 'staging'] as const) {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(entry => entry.secrets.includes(PAGES_SYNC_TOKEN))
-        .map(entry => entry.workload);
-      expect(holders).toEqual(environment === 'production' ? ['ci-deploy-pages-dev'] : []);
-    }
-  });
-
-  it('refuses a shared-only Pages sync credential while still resolving the shared keyring', () => {
-    const policy = policyIndex.get('production', 'ci-deploy-pages-dev');
-    if (policy === null) throw new Error('Expected a production Pages sync policy');
-    const path = bundleFolder(policy).path;
-    const keyring = 'NOTEBOOK_CLOUD_APP_SESSION_KEYS';
-    const shared: FolderCopy = {
-      entries: [
-        {
-          path: '/shared',
-          name: PAGES_SYNC_TOKEN,
-          value: 'shared-fixture',
-          id: 'shared',
-          version: 1,
-        },
-        { path: '/shared', name: keyring, value: 'keyring-fixture', id: 'keyring', version: 1 },
-      ],
-      refused: [],
-    };
-    const own: FolderCopy = { entries: [], refused: [] };
-    const names = [PAGES_SYNC_TOKEN, keyring];
-    const sharedOnly = resolveWorkloadSecrets(
-      path,
-      names,
-      own,
-      shared,
-      policy.aliases,
-      policy.localOnlySecrets
-    );
-    expect(sharedOnly.missing).toEqual([PAGES_SYNC_TOKEN]);
-    expect(sharedOnly.secrets).not.toHaveProperty(PAGES_SYNC_TOKEN);
-    expect(sharedOnly.secrets[keyring]?.source).toBe('shared');
-
-    own.entries.push({ path, name: PAGES_SYNC_TOKEN, value: 'own-fixture', id: 'own', version: 1 });
-    expect(
-      resolveWorkloadSecrets(path, names, own, shared, policy.aliases, policy.localOnlySecrets)
-    ).toMatchObject({
-      secrets: { [PAGES_SYNC_TOKEN]: { value: 'own-fixture', source: 'own' } },
-      missing: [],
-    });
   });
 
   it('keeps the exact production deploy and catalog grants', () => {
@@ -228,26 +150,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 40,
       ttlSeconds: 3600,
     });
-    const staging = policyIndex.get('staging', 'ci-deploy-cloud-staging')?.dynamic[0];
-    expect(staging).toMatchObject({
-      maxActive: 2,
-      maxPerHour: 12,
-      maxPerRun: 16,
-      ttlSeconds: 3600,
-    });
-    expect(staging).toMatchObject({
-      zones: ['9f7103cbcadbe93a052c120f231e8507'],
-      intendedRoutes: [],
-    });
-    expect(
-      staging?.grant === 'cloudflare-deploy' &&
-        staging.permissionGroups.map(group => [group.id, group.name, group.scope])
-    ).toEqual([
-      ['e086da7e2179491d91ee5f35b3ca210a', 'Workers Scripts Write', 'account'],
-      ['366f57075ffc42689627bcf8242a1b6d', 'Queues Write', 'account'],
-      ['2072033d694d415a936eaeb94e6405b8', 'Workers Routes Read', 'zone'],
-      ['c8fed203ed3043cba015a93ad1616f1f', 'Zone Read', 'zone'],
-    ]);
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {
@@ -322,7 +224,76 @@ dynamic:
     ).toThrow(
       "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 100"
     );
-    // The shipped set fits: 2 x 40 + bouncer 2 + runtime 1 + catalog 1 in production.
+    // The shipped set fits: 2 x 40 + bouncer 2 + kilo-bench 2 + runtime 1 + catalog 1 in production.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
   });
+});
+
+describe('deploy-workers.yml caller pins', () => {
+  const STS_ISSUER = 'https://sts.test';
+  const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+  const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
+
+  function claims(environment: string, caller: string): Record<string, string> {
+    return {
+      sub: `repo:Kilo-Org@201822503/cloud@1145038391:environment:${environment}`,
+      repository: 'Kilo-Org/cloud',
+      repository_id: '1145038391',
+      repository_owner_id: '201822503',
+      environment,
+      ref: 'refs/heads/main',
+      event_name: 'workflow_dispatch',
+      job_workflow_ref: DEPLOY_WORKERS,
+      workflow_ref: `${WORKFLOWS}/${caller}.yml@refs/heads/main`,
+      run_id: '4242',
+    };
+  }
+
+  it.each([
+    [
+      'ci-deploy-cloud',
+      'production',
+      'production',
+      ['deploy-production', 'worker-version-deploy', 'deploy-workers'],
+    ],
+  ] as const)(
+    'admits only the pinned callers of %s, and refuses any other workflow',
+    async (workload, stsEnvironment, githubEnvironment, callers) => {
+      expect(policyIndex.get(stsEnvironment, workload)?.identity, workload).toMatchObject({
+        callerWorkflowRefs: callers.map(caller => `${WORKFLOWS}/${caller}.yml@refs/heads/main`),
+      });
+      const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+      const verifier = new IdentityVerifier({
+        policies: policyIndex.all(),
+        environment: stsEnvironment,
+        audience: STS_ISSUER,
+        fetch: providerFetch([github]).fetch,
+      });
+      for (const caller of callers) {
+        expect(
+          await verifier.verify(await signToken(github, claims(githubEnvironment, caller))),
+          caller
+        ).toMatchObject({ status: 'verified', workload });
+      }
+      for (const caller of ['stale-prs', 'ci', 'deploy-production-staging']) {
+        expect(
+          await verifier.verify(await signToken(github, claims(githubEnvironment, caller))),
+          caller
+        ).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+          subject: { actor: workload, claims: { caller_workflow: 'mismatch' } },
+        });
+      }
+      const { workflow_ref: _missing, ...withoutCaller } = claims(
+        githubEnvironment,
+        'deploy-workers'
+      );
+      expect(await verifier.verify(await signToken(github, withoutCaller))).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'missing' } },
+      });
+    }
+  );
 });

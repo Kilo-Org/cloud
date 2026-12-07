@@ -7,7 +7,6 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
   return {
     env: c.env,
     executionCtx: requestContext(c),
-    codeReviewBindingAction: c.get('codeReviewBindingAction'),
     userId: c.get('userId'),
     authToken: c.get('authToken'),
     botWorkGrant: c.get('botWorkGrant'),
@@ -15,6 +14,7 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
     cloudAgentAuthority: c.get('cloudAgentAuthority'),
     utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
     utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+    utsOrgPendingInteractionsOrganizationId: c.get('utsOrgPendingInteractionsOrganizationId'),
     utsWriteBearer: c.get('utsWriteBearer'),
     utsPrepareBearer: c.get('utsPrepareBearer'),
     utsAdmittedModelId: c.get('utsAdmittedModelId'),
@@ -22,6 +22,7 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
     utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
     utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
     utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+    worktreeChatAdmission: c.get('worktreeChatAdmission'),
     personalRuntimeControl: c.get('personalRuntimeControl'),
     utsSessionDeleteUserId: c.get('utsSessionDeleteUserId'),
     utsHostedWorkspaceDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),

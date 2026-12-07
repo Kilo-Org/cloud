@@ -34,8 +34,8 @@ bound. The existing production Secrets Store bindings remain configured but are 
 
 Web calls `POST /internal/session-access/invalidate` with an STS service token in
 `Authorization: Bearer` (`SESSION_INGEST_SENDER_AUTH=sts`, `src/session-access-invalidate-auth.ts`).
-The shared `X-Internal-Secret` is no longer accepted on this route; the other internal routes keep
-it.
+The shared `X-Internal-Secret` is no longer accepted on this route; the cloud-agent session routes
+use their own `SESSION_INGEST_CALLER_ACCEPT` switch, which production sets to `binding-only`.
 
 The STS token must carry audience `session-ingest`, scope
 `session-ingest:session-access.invalidate` and the `web` workload, from the issuer of
@@ -44,8 +44,8 @@ The STS token must carry audience `session-ingest`, scope
 names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `cloud_agent_internal`,
 as before and as the other internal routes, with `auth` `sts` and `caller`, which for `sts` is the
-verified workload. A refusal logs `session_access_invalidate_sts_refused` with the status and
-rule. Neither carries a credential.
+verified workload. A refusal logs `internal_receiver_sts_refused` with the receiver, route label,
+status and rule. Neither carries a credential.
 
 ## Web active-sessions and rename notification credentials
 
@@ -58,18 +58,22 @@ audience `session-ingest` and the exact route scope:
 | `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
 | `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
 
-Production Web holds these grants; staging does not. After verifying the broker rollout, deploy
-Session Ingest with `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` before selecting
-either Web sender. The active-sessions sender uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
-Scoped rename has independent switches: the receiver requires
-`SESSION_INGEST_UTS_RENAME_NOTIFY=legacy-and-uts` and UTS user admission, and Web requires both
-`SESSION_INGEST_RENAME_SENDER_AUTH=sts` and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
+Production Web holds these grants; staging does not. Production deploys the receiver strict,
+`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=sts-only`: both routes admit exactly the route-scoped
+`web` STS bearer beside their user proof, and the shared secret is refused. `legacy-and-sts`
+remains selectable only for rollback. The active-sessions sender
+uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+Scoped rename needs no auth-family switch: the receiver admits it with UTS user admission and a
+valid STS web-route configuration, and Web requires both `SESSION_INGEST_RENAME_SENDER_AUTH=sts`
+and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
 The scoped rename user bearer must authorize the target session; the service token cannot substitute
-for it. Keep the existing legacy arm during receiver rollout.
+for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and advertise the scoped
+arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.
 
-To roll back, restore the previous Web sender and user issuer settings before restoring
-`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-only`. If scoped rename was enabled, restore its
-previous receiver setting as well.
+To roll back this change, restore `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts`: the
+receiver accepts either the route-scoped STS bearer or the previous Web sender's user-bearer-only
+requests (never both workload headers on one request). Rolling all the way back to `legacy-only` also needs the previous Web sender and user issuer
+settings: under `legacy-only` `renameArm` returns `refuse` and the rename POST answers 401.
 
 ## Cloud Agent Next caller credentials
 
@@ -79,9 +83,13 @@ check. `legacy-and-binding` also accepts `props: { caller: 'cloud-agent-next' }`
 binding, and `binding-only` requires those props. Scoped session routes still require the user JWT.
 When binding admission is enabled, the caller is checked before the JWT lookup.
 
-Set the receiver to `legacy-and-binding` before setting `SESSION_INGEST_CALLER_AUTH=binding` on
-Cloud Agent Next. After the legacy drain, the receiver can move to `binding-only`. Roll back by
-restoring `legacy-and-binding` first if necessary, then unsetting the sender switch.
+Production deploys `binding-only`, and Cloud Agent Next sets
+`SESSION_INGEST_CALLER_AUTH=binding`, sending over its `SESSION_INGEST` binding with
+`props: { caller: 'cloud-agent-next' }`. The shared key is refused. A rollback that returns
+`legacy-and-binding` or `legacy-only` must first restore and deploy the `INTERNAL_API_SECRET`
+grant in `services/sts/policy/session-ingest.yaml`: this Worker reads every secret over STS only,
+so without the grant the internal routes answer 503, and the retained Secrets Store binding does
+not serve them. Restore `legacy-and-binding` first if necessary, then unset the sender switch.
 
 `SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
 `binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.

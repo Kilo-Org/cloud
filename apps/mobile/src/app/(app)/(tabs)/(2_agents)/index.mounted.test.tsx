@@ -53,13 +53,6 @@ const tabHeader = vi.hoisted(() => ({
   onChange: undefined as ((view: 'sessions' | 'todos') => void) | undefined,
 }));
 
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: undefined }) }));
-// The managed surface reaches react-native-screens through sonner-native, whose
-// Flow-typed entry the mounted project cannot parse; the legacy route is the unit
-// under test and the managed entry has its own mounted suite.
-vi.mock('@/components/native-remote-entry-screen', () => ({
-  ManagedPersonalAgents: 'ManagedPersonalAgents',
-}));
 vi.mock('react-native', () => ({
   Alert: { alert: alertMock },
   Platform: platformMock,

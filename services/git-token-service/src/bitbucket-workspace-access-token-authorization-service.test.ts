@@ -72,6 +72,9 @@ function candidate(
     accountId: workspaceUuid,
     accountLogin: 'acme',
     authInvalidAt: null,
+    createdByUserId: 'member-1',
+    workflowGrantId: null,
+    workflowGrantSubjectId: null,
     tokenEncrypted,
     providerCredentialType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
     providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
@@ -140,6 +143,7 @@ function service(
     HYPERDRIVE: {
       connectionString: 'postgres://unused',
       host: 'unused',
+      ip: '240.0.0.1',
       port: 5432,
       user: 'unused',
       password: 'unused',
@@ -314,6 +318,34 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(store.invalidations).toEqual([]);
   });
 
+  it('releases a UTS request only for the grant stored on the row and its connecting member', async () => {
+    const grantId = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+    const bound = candidate({ createdByUserId: 'member-1', workflowGrantId: grantId });
+    const release = (store: StatefulAuthorizationStore, userId: string, workflowGrantId: string) =>
+      service(store).getAuthorization({
+        userId,
+        orgId: organizationId,
+        workflow: { grantId: workflowGrantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      });
+
+    await expect(
+      release(new StatefulAuthorizationStore(bound), 'member-1', grantId)
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+
+    for (const [stored, userId, presented] of [
+      [bound, 'member-1', '0b9e6c1a-8f2d-4e7b-a3c5-d1f0e9b8a7c6'],
+      [bound, 'member-2', grantId],
+      [candidate({ createdByUserId: 'member-1', workflowGrantId: null }), 'member-1', grantId],
+      [candidate({ createdByUserId: 'member-1', workflowGrantId: grantId }), 'member-2', grantId],
+    ] as const) {
+      const store = new StatefulAuthorizationStore(stored);
+      await expect(release(store, userId, presented)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(store.used).toEqual([]);
+    }
+  });
+
   it('treats missing and failed key resolution as temporary without invalidation', async () => {
     const storedCandidate = candidate();
     const missingKeyStore = new StatefulAuthorizationStore(storedCandidate);
@@ -335,6 +367,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       service(failedKeyStore, {
         STS: {
           getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+          mintTokens: async () => ({ status: 'identity_rejected' }),
         },
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
@@ -451,6 +484,50 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
       workspace: { uuid: workspaceUuid, slug: 'acme' },
     });
+  });
+
+  it('releases a replaced connection only for the manager whose consent the row records', async () => {
+    const grantId = '8b2d4c6e-1f3a-4b5c-9d7e-2a4c6b8d0f13';
+    const replaced = candidate({
+      createdByUserId: 'member-1',
+      workflowGrantId: grantId,
+      workflowGrantSubjectId: 'member-2',
+    });
+
+    await expect(
+      service(new StatefulAuthorizationStore(replaced)).getAuthorization({
+        userId: 'member-2',
+        orgId: organizationId,
+        workflow: { grantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+
+    await expect(
+      service(new StatefulAuthorizationStore(replaced)).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        workflow: { grantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('refuses a workflow release when the credential is replaced before its last-use fence', async () => {
+    const grantId = 'c3e1599e-4917-4290-8545-53eb8599f17f';
+    const original = candidate({ workflowGrantId: grantId });
+    const store = new StatefulAuthorizationStore(original);
+    const markUsed = store.markUsed.bind(store);
+    store.markUsed = async (authorizationFence, at) => {
+      store.current = candidate({ credentialVersion: original.credentialVersion + 1 });
+      return markUsed(authorizationFence, at);
+    };
+
+    await expect(
+      service(store).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        workflow: { grantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
   it('does not let a stale generation invalidate a rotated credential', async () => {

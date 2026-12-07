@@ -13,6 +13,11 @@ import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/ope
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { ChatGptUsageLinkView } from '@/components/chatgpt/ChatGptUsageLinkView';
 import { ChatGptUsageLimitDialog } from '@/components/chatgpt/ChatGptUsageLimitDialog';
+import {
+  CHATGPT_TURNED_OFF_BADGE_LABEL,
+  ChatGptEnabledSwitch,
+} from '@/components/chatgpt/ChatGptEnabledSwitch';
+import { toast } from 'sonner';
 import { SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES } from '@/lib/auth/sign-in-method-change-codes';
 import {
   SignInMethodCodeDialog,
@@ -67,6 +72,9 @@ const FALLBACK_ERROR_MESSAGE = 'Your ChatGPT connection is not available. Reconn
 const FALLBACK_IDENTITY_LABEL = 'your ChatGPT account';
 const LOAD_ERROR_MESSAGE = "We couldn't load your ChatGPT connection. Try again.";
 const DISCONNECT_ERROR_MESSAGE = "We couldn't disconnect ChatGPT. Try again.";
+const TURNED_OFF_NOTE =
+  'Turned off. Requests do not use this ChatGPT subscription until you turn it back on.';
+const SET_ENABLED_ERROR_MESSAGE = "We couldn't update your ChatGPT connection. Try again.";
 
 /**
  * Shared by every state so the card keeps one padding and one reserved height:
@@ -141,6 +149,9 @@ export type OpenAiChatGptCardViewProps = {
   /** The recorded plan limit is dismissed: the card stops showing the message. */
   isUsageLimitDismissed?: boolean;
   onDismissUsageLimit?: () => void;
+  /** Turns the connected connection on or off without disconnecting it. */
+  onEnabledChange?: (enabled: boolean) => void;
+  isUpdatingEnabled?: boolean;
 };
 
 /**
@@ -152,7 +163,11 @@ function CardIndicator({ status }: Pick<OpenAiChatGptCardViewProps, 'status'>) {
     return null;
   }
   if (status.state === 'connected') {
-    return <Badge variant="new">{CONNECTED_LABEL}</Badge>;
+    return status.enabled === false ? (
+      <Badge variant="beta">{CHATGPT_TURNED_OFF_BADGE_LABEL}</Badge>
+    ) : (
+      <Badge variant="new">{CONNECTED_LABEL}</Badge>
+    );
   }
   if (status.state === 'error') {
     return <Badge variant="destructive">{RECONNECT_BADGE_LABEL}</Badge>;
@@ -218,6 +233,8 @@ function CardBody({
   isConnecting,
   isDisconnecting,
   isOrganization,
+  onEnabledChange,
+  isUpdatingEnabled,
 }: OpenAiChatGptCardViewProps) {
   if (hasLoadError) {
     return (
@@ -316,6 +333,7 @@ function CardBody({
   }
 
   if (status.state === 'connected') {
+    const enabled = status.enabled !== false;
     return (
       <>
         <div className="space-y-1">
@@ -328,17 +346,25 @@ function CardBody({
           {isOrganization ? (
             <p className="type-body text-muted-foreground">{ORGANIZATION_SCOPE_NOTE}</p>
           ) : null}
+          {enabled ? null : <p className="type-body text-muted-foreground">{TURNED_OFF_NOTE}</p>}
         </div>
         <ChatGptUsageLinkView />
-        <Button
-          variant="outline"
-          size="sm"
-          className={CARD_ACTION_CLASS}
-          onClick={onDisconnect}
-          disabled={isDisconnecting}
-        >
-          {isDisconnecting ? DISCONNECTING_LABEL : DISCONNECT_LABEL}
-        </Button>
+        <div className="flex flex-wrap items-center gap-4">
+          <ChatGptEnabledSwitch
+            enabled={enabled}
+            isUpdating={isUpdatingEnabled}
+            onEnabledChange={onEnabledChange}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            className={CARD_ACTION_CLASS}
+            onClick={onDisconnect}
+            disabled={isDisconnecting}
+          >
+            {isDisconnecting ? DISCONNECTING_LABEL : DISCONNECT_LABEL}
+          </Button>
+        </div>
       </>
     );
   }
@@ -440,6 +466,26 @@ function OpenAiChatGptCardConnected({
     })
   );
 
+  const setEnabledMutation = useMutation(
+    trpc.openAiChatGpt.setEnabled.mutationOptions({
+      // A status read already in flight may predate the change, so it must not
+      // land after it and put the old state back on the card.
+      onMutate: async () => {
+        await queryClient.cancelQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
+      },
+      onError: () => {
+        toast.error(SET_ENABLED_ERROR_MESSAGE);
+      },
+      onSettled: () => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
+      },
+    })
+  );
+
   const linkMutation = useMutation(trpc.user.linkAuthProvider.mutationOptions());
   const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
 
@@ -494,6 +540,8 @@ function OpenAiChatGptCardConnected({
         onRetry={handleRetryLoad}
         isConnecting={isConnecting}
         isDisconnecting={disconnectMutation.isPending}
+        onEnabledChange={enabled => setEnabledMutation.mutate({ ...ownerInput, enabled })}
+        isUpdatingEnabled={setEnabledMutation.isPending}
         isOrganization={Boolean(organizationId)}
         isUsageLimitDismissed={
           statusQuery.data?.usageLimit?.reachedAt === dismissedUsageLimitReachedAt

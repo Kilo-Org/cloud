@@ -14,7 +14,7 @@ import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
 import { reportAppAttestFailure } from '@/lib/telemetry/app-attest-events';
 
 /** Must match `DEV_SENTINEL_PAYLOAD` in the web admission module. */
-const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
+export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
 
 export type AdmissionPayload = {
   platform: 'ios' | 'android';

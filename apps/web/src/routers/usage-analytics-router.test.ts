@@ -15,6 +15,7 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import {
   insertUsageHourly,
   recordUsageHours,
@@ -36,10 +37,12 @@ const createCaller = createCallerFactory(usageAnalyticsRouter);
 
 type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
 
-// 'Now' for coverage: every hour from the rollup start up to 12:00 is built.
+// 'Now' for coverage: every hour from the rollup start up to 12:00 is built,
+// and the current hour after it is read live.
 const NOW = '2026-12-15T12:30:00.000Z';
 const BUILT_FROM = '2026-11-01T00:00:00.000Z';
 const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
+const LIVE_UNTIL = '2026-12-15T13:00:00.000Z';
 
 const HOUR_10 = '2026-11-10T10:00:00.000Z';
 const baseInput = {
@@ -100,10 +103,10 @@ afterEach(() => {
 });
 
 describe('getCoverage', () => {
-  test('reports the built window', async () => {
+  test('reports the built window, through the current hour read live', async () => {
     await expect(callerFor().getCoverage()).resolves.toEqual({
       startDate: BUILT_FROM,
-      endDate: BUILT_UNTIL,
+      endDate: LIVE_UNTIL,
       historyIncomplete: false,
     });
   });
@@ -113,17 +116,17 @@ describe('getCoverage', () => {
 
     await expect(callerFor().getCoverage()).resolves.toMatchObject({
       startDate: '2026-11-20T06:00:00.000Z',
-      endDate: BUILT_UNTIL,
+      endDate: LIVE_UNTIL,
     });
   });
 
-  test('is null before any hour is built', async () => {
+  test('reports every hour from the rollup start, read live, before any hour is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
 
     await expect(callerFor().getCoverage()).resolves.toEqual({
-      startDate: null,
-      endDate: null,
-      historyIncomplete: true,
+      startDate: USAGE_HOURLY_START,
+      endDate: LIVE_UNTIL,
+      historyIncomplete: false,
     });
   });
 
@@ -180,20 +183,28 @@ describe('getCoverage', () => {
   });
 
   test('is cached for a few minutes', async () => {
-    await expect(callerFor().getCoverage()).resolves.toMatchObject({ endDate: BUILT_UNTIL });
-    await recordUsageHours(BUILT_UNTIL, '2026-12-15T13:00:00.000Z');
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+    await recordUsageHours('2026-10-20T00:00:00.000Z', BUILT_FROM);
 
-    await expect(callerFor().getCoverage()).resolves.toMatchObject({ endDate: BUILT_UNTIL });
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
 
     jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 6 * 60 * 1000);
     await expect(callerFor().getCoverage()).resolves.toMatchObject({
-      endDate: '2026-12-15T13:00:00.000Z',
+      startDate: '2026-10-20T00:00:00.000Z',
+    });
+  });
+
+  test('ends after the current hour, whatever the cached built window is', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 60 * 60 * 1000);
+
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
+      endDate: '2026-12-15T14:00:00.000Z',
     });
   });
 });
 
 describe('coverage clamping', () => {
-  test('does not count hours after the latest recorded hour', async () => {
+  test('does not count rollup rows of hours after the latest recorded hour', async () => {
     await usage({ hour: '2026-12-15T11:00:00.000Z', requestCount: 1 });
     await usage({ hour: '2026-12-15T12:00:00.000Z', requestCount: 10 });
 
@@ -260,7 +271,7 @@ describe('coverage clamping', () => {
     });
   });
 
-  test('returns empty results when nothing is built', async () => {
+  test('does not count rollup rows when nothing is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
     await usage({ requestCount: 5 });
 
@@ -397,12 +408,22 @@ describe('partial history', () => {
     await expect(summaryRequests(beforeCoverage)).resolves.toBe(3);
   });
 
-  test('refuses any window for an existing account when nothing is built', async () => {
+  test('refuses only a window before the rollup start when nothing is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
+    await backdate('kilocode_users', user.id);
 
-    await expect(callerFor().getSummary(baseInput)).rejects.toMatchObject({
+    await expect(callerFor().getSummary(beforeCoverage)).resolves.toMatchObject({
+      requestCount: 0,
+    });
+
+    await db.execute(
+      sql`UPDATE kilocode_users SET created_at = '2025-01-01T00:00:00Z' WHERE id = ${user.id}`
+    );
+    await expect(
+      callerFor().getSummary({ ...beforeCoverage, startDate: '2025-03-01T00:00:00.000Z' })
+    ).rejects.toMatchObject({
       code: 'PRECONDITION_FAILED',
-      message: expect.stringContaining('No usage history is available yet'),
+      message: expect.stringContaining(USAGE_HOURLY_START),
     });
   });
 });
@@ -788,18 +809,21 @@ describe('model and provider dimensions', () => {
   beforeEach(async () => {
     await usage({
       model: 'served/model',
+      requestedModel: 'requested/model',
       provider: 'gateway-provider',
       inferenceProvider: 'serving-provider',
     });
   });
 
-  test('model is the served model, provider the gateway provider and inferenceProvider the serving one', async () => {
-    await expect(breakdownOf('model')).resolves.toEqual({ 'served/model': 1 });
+  test('model is the requested model, provider the gateway provider and inferenceProvider the serving one', async () => {
+    await expect(breakdownOf('model')).resolves.toEqual({ 'requested/model': 1 });
     await expect(breakdownOf('provider')).resolves.toEqual({ 'gateway-provider': 1 });
     await expect(breakdownOf('inferenceProvider')).resolves.toEqual({ 'serving-provider': 1 });
   });
 
   test('filters read the matching column', async () => {
+    await expect(summaryRequests({ models: ['requested/model'] })).resolves.toBe(1);
+    await expect(summaryRequests({ models: ['served/model'] })).resolves.toBe(0);
     await expect(summaryRequests({ providers: ['gateway-provider'] })).resolves.toBe(1);
     await expect(summaryRequests({ providers: ['serving-provider'] })).resolves.toBe(0);
     await expect(summaryRequests({ inferenceProviders: ['serving-provider'] })).resolves.toBe(1);
@@ -822,6 +846,68 @@ describe('model and provider dimensions', () => {
       provider: 'gateway-provider',
       inferenceProvider: 'serving-provider',
     });
+  });
+});
+
+describe('model dimension', () => {
+  test('reports the model the gateway response reports', async () => {
+    await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
+    // Routed models report the model that served them, like the gateway response.
+    await usage({ requestedModel: 'openrouter/auto', model: 'acme/routed-a', requestCount: 2 });
+    await usage({ requestedModel: '~acme/latest', model: 'acme/routed-b', requestCount: 3 });
+    await usage({ requestedModel: 'nvidia/switchyard', model: 'acme/routed-c', requestCount: 4 });
+    await usage({ requestedModel: 'typesafe/jev-1.13', model: 'acme/routed-d', requestCount: 5 });
+    // Kilo Auto inference is recorded under its resolved model; only classifier
+    // overhead keeps the router id as its requested model.
+    await usage({ requestedModel: 'acme/resolved', model: 'acme/resolved', requestCount: 8 });
+    await usage({
+      requestedModel: 'kilo-auto/balanced',
+      model: 'auto-routing/classifier',
+      requestCount: 9,
+    });
+    // Rows missing one of the two fall back to the other.
+    await usage({ requestedModel: null, model: 'acme/served-only', requestCount: 6 });
+    await usage({ requestedModel: 'openrouter/auto', model: null, requestCount: 7 });
+
+    await expect(breakdownOf('model')).resolves.toEqual({
+      'kilo/alias': 1,
+      'acme/routed-a': 2,
+      'acme/routed-b': 3,
+      'acme/routed-c': 4,
+      'typesafe/jev-1.13': 5,
+      'acme/served-only': 6,
+      'openrouter/auto': 7,
+      'acme/resolved': 8,
+      'auto-routing/classifier': 9,
+    });
+  });
+
+  test('filters, splits and groups by the reported model', async () => {
+    await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
+    await usage({ requestedModel: 'openrouter/auto', model: 'acme/concrete', requestCount: 2 });
+
+    await expect(summaryRequests({ models: ['acme/concrete'] })).resolves.toBe(2);
+    await expect(summaryRequests({ models: ['kilo/alias'] })).resolves.toBe(1);
+    await expect(summaryRequests({ models: ['openrouter/auto'] })).resolves.toBe(0);
+    await expect(summaryRequests({ excludedModels: ['acme/concrete'] })).resolves.toBe(1);
+
+    const { timeseries } = await callerFor().getTimeseries({
+      ...baseInput,
+      metric: 'requests',
+      splitBy: 'model',
+    });
+    const { rows } = await callerFor().getTable({ ...baseInput, groupBy: ['model'] });
+
+    expect(timeseries.sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''))).toEqual([
+      { datetime: '2026-11-10', label: 'acme/concrete', value: 2 },
+      { datetime: '2026-11-10', label: 'kilo/alias', value: 1 },
+    ]);
+    expect(
+      rows.map(row => [row.dimensions.model, row.requestCount] as const).sort((a, b) => b[1] - a[1])
+    ).toEqual([
+      ['acme/concrete', 2],
+      ['kilo/alias', 1],
+    ]);
   });
 });
 

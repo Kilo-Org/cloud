@@ -96,7 +96,7 @@ function admissionHeaders(value: 'admitted' | 'refused'): Record<string, string>
 
 function deps(overrides: Partial<CaseInferenceDeps> = {}): CaseInferenceDeps {
   return {
-    capabilitySecret: SECRET,
+    capabilitySecrets: [SECRET],
     gatewayBaseUrl: GATEWAY,
     resolvePayer: async () => PAYER,
     refusePayer: async () => true,
@@ -222,6 +222,31 @@ describe('case inference handler', () => {
     ]);
   });
 
+  it('passes the caller signal into the gateway token read', async () => {
+    gatewayReplies = [sse()];
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const response = await handleCaseInference(
+      deps({
+        gatewayToken: async signal => {
+          seen = signal;
+          return 'service-token';
+        },
+      }),
+      {
+        api: 'chat/completions',
+        request: new Request(await request(), { signal: controller.signal }),
+        db,
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(seen).toBeDefined();
+    // `Request.signal` is the request's own follower of the caller's controller.
+    expect(seen?.aborted).toBe(false);
+    controller.abort();
+    expect(seen?.aborted).toBe(true);
+  });
+
   it('reports a mint failure as infrastructure without making a gateway call or falling back', async () => {
     const response = await handleCaseInference(deps({ gatewayToken: async () => null }), {
       api: 'chat/completions',
@@ -264,6 +289,17 @@ describe('case inference handler', () => {
       db,
     });
     expect(response.status).toBe(401);
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('fails closed when no capability secret is configured', async () => {
+    const response = await handleCaseInference(deps({ capabilitySecrets: [] }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
     expect(upstream).toHaveLength(0);
   });
 

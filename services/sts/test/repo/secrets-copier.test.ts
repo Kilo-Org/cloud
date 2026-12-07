@@ -28,21 +28,11 @@ import { parseWorkerConfig } from './worker-configs';
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
-/**
- * Legacy Store items whose name is neither the binding's own nor its `_PROD` alias. Pin each
- * exact Store name by workload and STS lookup key.
- */
-const STORE_NAME_ALIASES: Readonly<Record<string, string>> = {
-  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-};
-
 /** One row of the copier table the PR body publishes. */
 type CopierRow = {
   workload: string;
   /** The binding the Worker reads today, and the name the copier keeps or retires. */
   oldBinding: string;
-  /** The Secrets Store `secret_name` behind that binding, or `—` for a plain Worker secret. */
-  storeSecretName: string;
   /** The STS bundle name, which is also the Infisical key, and the path the copier copies into. */
   stsLookup: string;
   /** The entry services/sts/policy/<workload>.yaml grants. */
@@ -71,28 +61,20 @@ function shippedPolicies(): Map<string, Policy> {
 const PUBLISHED_PATHS: Record<string, string> = {
   'session-sync|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'session-sync|SESSION_SYNC_SECRET': '/workloads/session-sync/SESSION_SYNC_SECRET',
-  'session-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'user-data-export|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
-  'kilo-code-review-worker|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kilo-code-review-worker|CODE_REVIEW_CALLBACK_TOKEN_SECRET':
     '/shared/CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-  'kilo-code-review-worker|CODE_REVIEW_WORKER_AUTH_TOKEN': '/shared/CODE_REVIEW_WORKER_AUTH_TOKEN',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
-  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': '/shared/AI_ATTRIBUTION_ADMIN_SECRET',
-  'auto-routing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
-  'auto-routing-benchmark|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'auto-routing-benchmark|BOT_TOKEN_MINT_SECRET': '/shared/BOT_TOKEN_MINT_SECRET',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
+  'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
+    '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
-  'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
-  'cloudflare-scim-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
 };
 
@@ -106,15 +88,12 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  additionalGrants?: readonly string[];
   plainBindings?: Partial<Record<N, string>>;
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [...worker.names, ...(worker.additionalGrants ?? [])].sort()
-  );
+  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -150,12 +129,8 @@ async function proveWorker<N extends string>(worker: {
 
     const entry = storeEntries.find(candidate => candidate.binding === binding);
     // Manifest ↔ store name: a production block binds the live item, never a dev or staging copy.
-    // The item's name is the binding's own name or its `_PROD` alias, or the one alias this table
-    // names for it; the table records it verbatim.
-    const alias = STORE_NAME_ALIASES[`${worker.workload}|${name}`];
-    if (entry !== undefined && alias !== undefined) {
-      expect(entry.secret_name, `${worker.workload}: ${name}`).toBe(alias);
-    } else if (entry !== undefined) {
+    // The item's name is the binding's own name or its `_PROD` alias; the table records it verbatim.
+    if (entry !== undefined) {
       expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
         entry.secret_name
       );
@@ -167,7 +142,6 @@ async function proveWorker<N extends string>(worker: {
     rows.push({
       workload: worker.workload,
       oldBinding: binding,
-      storeSecretName: entry?.secret_name ?? '—',
       stsLookup: shared ? `/shared/${name}` : `/workloads/${worker.workload}/${name}`,
       policyEntry: name,
     });
@@ -191,18 +165,15 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET'],
+        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'],
         read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'user-data-export',
         configPath: 'services/user-data-export/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'NEXTAUTH_SECRET',
-          'R2_ACCESS_KEY_ID',
-          'R2_SECRET_ACCESS_KEY',
-        ],
+        // Production pins admission and discovery to STS, so it reads no shared internal
+        // secret; the reader keeps the name for its non-production arm.
+        names: ['NEXTAUTH_SECRET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
         read: async (env, name) => {
           const value = env[exportBindings[name]];
           if (value === undefined) throw new Error('No matching manifest binding');
@@ -212,29 +183,22 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',
         configPath: 'services/code-review-infra/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-          'CODE_REVIEW_WORKER_AUTH_TOKEN',
-        ],
+        names: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
         plainBindings: {
           CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
-          CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
         },
         read: readCodeReviewInfraSecret,
       })),
       ...(await proveWorker({
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
-        additionalGrants: ['ADMIN_SECRET'],
+        names: ['NEXTAUTH_SECRET'],
         read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
         workload: 'auto-routing',
         configPath: 'services/auto-routing/wrangler.jsonc',
         names: [
-          'INTERNAL_API_SECRET',
           'OPENROUTER_API_KEY',
           'O11Y_CF_AE_API_TOKEN',
           'NEXTAUTH_SECRET',
@@ -251,7 +215,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
-        names: ['INTERNAL_API_SECRET', 'BOT_TOKEN_MINT_SECRET', 'OPENROUTER_API_KEY'],
+        names: ['OPENROUTER_API_KEY', 'BENCHMARK_CASE_CAPABILITY_SECRET'],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
         read: async (env, name) => {
@@ -263,14 +227,18 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
-        names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID', 'INTERNAL_API_SECRET'],
+        names: ['WORKOS_API_KEY'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'kiloclaw-billing',
         configPath: 'services/kiloclaw-billing/wrangler.jsonc',
         names: ['INTERNAL_API_SECRET'],
-        read: readKiloclawBillingSecret,
+        read: async (env, name) => {
+          const value = env[name];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readKiloclawBillingSecret({ STS: routingSts({ [name]: value }) }, name);
+        },
       })),
     ];
 
@@ -280,7 +248,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 1);
+    expect(rows).toHaveLength(2 + 3 + 1 + 1 + 4 + 2 + 1 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -290,17 +258,5 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(
       Object.fromEntries(rows.map(row => [`${row.workload}|${row.policyEntry}`, row.stsLookup]))
     ).toEqual(PUBLISHED_PATHS);
-    // The plain-Worker-secret rows and the store rows both appear: the table's second column must
-    // not claim a store item for a name the manifest does not bind one to.
-    expect(rows.filter(row => row.storeSecretName === '—').map(row => row.policyEntry)).toEqual([
-      'INTERNAL_API_SECRET',
-      'NEXTAUTH_SECRET',
-      'R2_ACCESS_KEY_ID',
-      'R2_SECRET_ACCESS_KEY',
-      'INTERNAL_API_SECRET',
-      'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-      'CODE_REVIEW_WORKER_AUTH_TOKEN',
-      'INTERNAL_API_SECRET',
-    ]);
   });
 });

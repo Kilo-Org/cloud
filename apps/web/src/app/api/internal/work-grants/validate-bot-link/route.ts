@@ -1,8 +1,9 @@
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
 import { validateBotGrant } from '@/lib/bot-grants';
 import { z } from 'zod';
 
-const scope = 'web:bot-link.validate';
+const scope = STS_WEB_BOT_LINK_VALIDATE.scope;
 const grants = ['ai-gateway', 'cloud-agent-next', 'uts'].map(workload => ({
   scope,
   workload,

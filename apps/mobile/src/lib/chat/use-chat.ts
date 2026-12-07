@@ -46,7 +46,7 @@ import { type ChatSummary, deleteChat, listChats, renameChat } from './store';
 export function useChatPlace(): ChatPlace | null {
   const { organizationId } = useOrganization();
   const owner = useSyncExternalStore(subscribeAuthenticatedOwner, getAuthenticatedOwner);
-  const userId = useRestoredAccountId(owner.authEpoch, owner.restored, owner.offlineUserId);
+  const userId = useRestoredAccountId(owner.authEpoch, owner.restored);
   return chatPlaceOf(userId, organizationId);
 }
 

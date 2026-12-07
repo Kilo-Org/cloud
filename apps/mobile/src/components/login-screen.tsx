@@ -1,5 +1,243 @@
-import { UtsLogin } from '@/components/login/uts-login';
+/* eslint-disable max-lines -- the login screen keeps its native sign-in form, browser fallback, and language picker together. */
+import { type Href } from 'expo-router';
+import { Globe } from '@/components/ui/icons';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Pressable, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+
+import logo from '@/../assets/images/logo.png';
+import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
+import { IdleAuth } from '@/components/login/idle-auth';
+import {
+  resolveBottomChromePadding,
+  resolveFieldActionReserve,
+} from '@/components/login-screen-state';
+import { Button } from '@/components/ui/button';
+import { Image } from '@/components/ui/image';
+import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { cn } from '@/lib/utils';
+import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { useAuth } from '@/lib/auth/auth-context';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
+import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
+import {
+  readPendingLinkOffer,
+  setPendingLinkOffer,
+  takePendingLinkOutcome,
+} from '@/lib/auth/pending-link-state';
+import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import {
+  persistLoginDrafts,
+  restoreLoginDrafts,
+  retireLoginAttempt,
+  type SsoRecoveryDraft,
+} from '@/lib/login-draft';
+import { setLanguagePickerBridge } from '@/lib/picker-bridge';
+import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
+
+type SignInPhase = 'idle' | 'starting' | 'failed';
 
 export function LoginScreen() {
-  return <UtsLogin />;
+  const { isLoading, sessionEnded, signInWithUts, utsUserId } = useAuth();
+  const pushOnce = useSinglePushRoute();
+  const colors = useThemeColors();
+  const insets = useScreenInsets();
+  const sideInsetStyle = useSideInsetStyle();
+  const { t } = useTranslation();
+  const fontScale = useLiveFontScale();
+  const [belowFieldHeight, setBelowFieldHeight] = useState(0);
+  const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
+  const [authFormBusy, setAuthFormBusy] = useState(false);
+  const [draft, setDraft] = useState<{
+    email: string;
+    ssoRecovery: SsoRecoveryDraft | null;
+  } | null>(null);
+  const [pendingLink, setPendingLink] = useState<PendingLinkOffer | null>(readPendingLinkOffer);
+  const [phase, setPhase] = useState<SignInPhase>('idle');
+  const signedInRef = useRef(false);
+  const signingIn = useRef(false);
+
+  // A native or browser sign-in publishes the account through the context, so a
+  // completed sign-in retires the drafts even when this screen did not start it. The
+  // grant holds no single bearer, so the account id is the transition to key on.
+  useEffect(() => {
+    if (utsUserId != null) {
+      signedInRef.current = true;
+      // The attempt is complete: retire its persisted draft so the next signed-out mount starts
+      // blank instead of restoring the address that just signed in.
+      void (async () => {
+        try {
+          await retireLoginAttempt();
+        } catch {
+          // Retirement is best-effort: an in-memory retirement still hides the draft.
+        }
+      })();
+    }
+  }, [utsUserId]);
+
+  const updatePendingLink = useCallback((offer: PendingLinkOffer | null) => {
+    setPendingLinkOffer(offer);
+    setPendingLink(offer);
+  }, []);
+
+  // One browser sign-in serves the SSO handoff and every provider the native
+  // endpoints do not own.
+  const start = useCallback(async () => {
+    if (signingIn.current) {
+      return;
+    }
+    signingIn.current = true;
+    setPhase('starting');
+    // The browser handoff supersedes any native sheet still open.
+    const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
+    abortPendingNativeSignIn();
+    const controller = new AbortController();
+    try {
+      await signInWithUts(controller.signal);
+      if (!controller.signal.aborted) {
+        signedInRef.current = true;
+        setPhase('idle');
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setPhase('failed');
+      }
+    } finally {
+      signingIn.current = false;
+    }
+  }, [signInWithUts]);
+
+  useEffect(() => {
+    const offer = readPendingLinkOffer();
+    const outcome = takePendingLinkOutcome();
+    if (!offer || Date.now() < offer.expiresAt) {
+      announcePendingLinkOutcome(outcome, offer);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sessionEnded) {
+      announcingToast.warning(t('login.sessionEnded'), { id: 'session-ended' });
+    }
+  }, [sessionEnded, t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const restored = await restoreLoginDrafts();
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read resolves
+        if (!cancelled) {
+          setDraft(restored);
+        }
+      } catch {
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read settles
+        if (!cancelled) {
+          setDraft({ email: '', ssoRecovery: null });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (signedInRef.current) {
+        return;
+      }
+      void (async () => {
+        try {
+          await persistLoginDrafts();
+        } catch {
+          // Drafts are best-effort: a failed save must not surface from a cleanup.
+        }
+      })();
+    };
+  }, []);
+
+  if (phase === 'starting') {
+    return <BootstrapLoadingSurface />;
+  }
+
+  const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
+  const globeDisabled = isLoading || authFormBusy;
+  const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
+  const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
+
+  return (
+    <View
+      className="flex-1 bg-background"
+      // eslint-disable-next-line react-native/no-inline-styles -- dynamic chrome and safe-area padding
+      style={{ paddingBottom: bottomPadding, ...sideInsetStyle }}
+    >
+      <View className="flex-row justify-end" style={headerRowStyle}>
+        <Pressable
+          onPress={() => {
+            setLanguagePickerBridge({ beforeReload: persistLoginDrafts });
+            pushOnce('/(auth)/language-picker' as Href);
+          }}
+          disabled={globeDisabled}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.language')}
+          accessibilityState={{ disabled: globeDisabled }}
+          className={cn(
+            ICON_TARGET_BOX_CLASS,
+            'rounded-full active:opacity-70 disabled:opacity-50'
+          )}
+        >
+          <Globe size={22} color={colors.foreground} />
+        </Pressable>
+      </View>
+      <KeyboardAwareScrollView
+        className="flex-1 bg-background"
+        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')}
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={fieldActionReserve}
+        mode="layout"
+      >
+        <View className="w-full max-w-sm items-center gap-2">
+          <Image source={logo} className="mb-1 h-16 w-16" accessibilityLabel={t('login.logo')} />
+          <Text variant="h3" className="text-center">
+            {t('login.welcome')}
+          </Text>
+        </View>
+
+        <View className="w-full max-w-sm gap-3">
+          {phase === 'failed' && (
+            <Text className="text-center text-sm text-destructive">
+              {t('login.couldNotCompleteSignIn')}
+            </Text>
+          )}
+
+          <IdleAuth
+            key={restoredDraft ? 'restored-draft' : 'blank-draft'}
+            start={start}
+            initialEmail={draft?.email ?? ''}
+            initialSsoRecovery={draft?.ssoRecovery ?? null}
+            onBusyChange={setAuthFormBusy}
+            onBelowFieldHeightChange={setBelowFieldHeight}
+            onSignInStart={() => {
+              setPhase('idle');
+            }}
+            pendingLink={pendingLink}
+            pendingLinkRefused={false}
+            onPendingLink={updatePendingLink}
+            onClearPendingLink={() => {
+              updatePendingLink(null);
+            }}
+          />
+
+          <Button
+            variant="outline"
+            onPress={() => void start()}
+            accessibilityLabel={t('login.openSignInPageInBrowser')}
+          >
+            <Text className="text-center">{t('login.openSignInPageInBrowser')}</Text>
+          </Button>
+        </View>
+      </KeyboardAwareScrollView>
+    </View>
+  );
 }

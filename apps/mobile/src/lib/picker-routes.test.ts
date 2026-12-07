@@ -81,7 +81,9 @@ describe('opener push path', () => {
     }));
     vi.doMock('@tanstack/react-query', () => ({ useQuery: () => ({ data: [] }) }));
     vi.doMock('@/lib/config', () => ({ API_BASE_URL: 'http://localhost:3000' }));
-    vi.doMock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+    vi.doMock('@/lib/auth/auth-context', () => ({
+      useAuth: () => ({ hasSession: true, token: 'token' }),
+    }));
     vi.doMock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
     vi.doMock('@/lib/organization-context', () => ({
       useOrganization: () => ({ organizationId: null, setOrganizationId: vi.fn() }),

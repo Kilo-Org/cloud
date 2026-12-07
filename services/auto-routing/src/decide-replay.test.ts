@@ -28,12 +28,12 @@ function runReplay(url?: string, env: Record<string, string> = {}) {
     {
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       env: {
-        O11Y_CF_ACCOUNT_ID: process.env.O11Y_CF_ACCOUNT_ID,
+        O11Y_CF_ACCOUNT_ID: process.env.O11Y_CF_ACCOUNT_ID ?? '',
         KILO_WEB_API_BASE_URL: 'http://127.0.0.1:3000',
         KILO_AI_GATEWAY_BASE_URL: 'http://127.0.0.1:3010',
         AUTO_ROUTING_DECIDE_STS_TOKEN: 'synthetic-replay-token',
         ...env,
-      },
+      } as unknown as NodeJS.ProcessEnv,
       encoding: 'utf8',
       timeout: 5000,
     }

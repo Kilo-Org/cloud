@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
+import {
+  STS_STAND_IN_TOKEN,
+  devOptions,
+  startStsStandIn,
+  stsService,
+} from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 // The worker consumes messages in parallel, so compare recorded writes as a set keyed by usage id.
@@ -57,7 +63,10 @@ async function testQueueRetryDelay(randomValue: number) {
     }
   });
   const directory = await mkdtemp(join(tmpdir(), 'usage-overload-'));
+  const registry = join(directory, 'registry');
+  const stsName = 'usage-overload-sts';
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
+  let sts: Awaited<ReturnType<typeof startStsStandIn>> | undefined;
   const logs: unknown[] = [];
   try {
     await new Promise<void>((resolve, reject) => {
@@ -85,23 +94,18 @@ async function testQueueRetryDelay(randomValue: number) {
         compatibility_flags: service.compatibility_flags,
         vars: {
           ...service.vars,
-          USAGE_WRITER_AUTH: 'legacy',
+          // A loopback writer is a local destination: the production environment refuses it.
+          STS_ENVIRONMENT: 'staging',
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-          USAGE_WRITER_SECRET: 'synthetic-writer-secret',
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
         },
+        services: [stsService(stsName)],
       })
     );
+    sts = await startStsStandIn(stsName, registry);
     worker = await unstable_startWorker({
       config,
-      dev: {
-        remote: false,
-        persist: false,
-        server: { hostname: '127.0.0.1', port: 0 },
-        inspector: false,
-        watch: false,
-        structuredLogsHandler: (log: unknown) => logs.push(log),
-      },
+      dev: { ...devOptions(registry), structuredLogsHandler: (log: unknown) => logs.push(log) },
     });
     // ready only waits for Wrangler's proxy, so observe the production Worker before using its runtime.
     expect((await worker.fetch('http://usage-ingest.test/')).status).toBe(404);
@@ -237,7 +241,7 @@ async function testQueueRetryDelay(randomValue: number) {
     expect(serialized).toContain('usage_ingest_processing');
     expect(serialized).toContain('writer_overloaded');
     for (const sensitive of [
-      'synthetic-writer-secret',
+      STS_STAND_IN_TOKEN,
       'synthetic-bypass-secret',
       'synthetic-private-header',
       'synthetic-private-body',
@@ -251,6 +255,7 @@ async function testQueueRetryDelay(randomValue: number) {
     try {
       await worker?.dispose();
     } finally {
+      await sts?.dispose();
       writer.closeAllConnections();
       if (writer.listening) {
         await new Promise<void>((resolve, reject) =>

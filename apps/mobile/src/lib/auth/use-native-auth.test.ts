@@ -1,0 +1,775 @@
+/* eslint-disable max-lines -- the SSO recovery and created-account announcement suites share one hook harness */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import * as React from 'react';
+import { act, TestRenderer } from '@/test/renderer';
+
+import { getAdmission } from '@/lib/auth/admission';
+import type * as AdmissionTypes from '@/lib/auth/admission';
+import type * as AuthFetchTypes from '@/lib/auth/auth-fetch';
+import { type MobileUtsSession } from '@/lib/auth/uts-session';
+import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
+
+import {
+  buildChallengeEntry,
+  type ChallengeEntry,
+  parseEmailCodeResponse,
+  parseTokenPair,
+  parseTokenResponse,
+  type PendingLinkOffer,
+  selectChallengeId,
+} from '@/lib/auth/native-auth-contract';
+
+// The hook's sign-in call is the observable end of every provider path.
+const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
+
+// Mock @/lib/config to avoid pulling in react-native at module import time.
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'http://localhost:3000',
+  GOOGLE_IOS_CLIENT_ID: 'ios-client-id',
+  GOOGLE_WEB_CLIENT_ID: 'web-client-id',
+}));
+
+// Mock react-native Platform for admission module import.
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+}));
+
+vi.mock('expo-application', () => ({
+  nativeApplicationVersion: '1.0.4',
+}));
+
+// The admission module is imported for real (importOriginal), and these native
+// modules would pull in expo-modules-core, which needs a device runtime.
+vi.mock('@expo/app-integrity', () => ({
+  isSupported: false,
+  generateKeyAsync: vi.fn(),
+  attestKeyAsync: vi.fn(),
+  generateAssertionAsync: vi.fn(),
+  prepareIntegrityTokenProviderAsync: vi.fn(),
+  requestIntegrityCheckAsync: vi.fn(),
+}));
+
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn(),
+  setItemAsync: vi.fn(),
+  deleteItemAsync: vi.fn(),
+}));
+
+// Mock dependencies of use-native-auth.ts so we can import production helpers.
+const appleMock = vi.hoisted(() => ({ isAvailableAsync: vi.fn() }));
+vi.mock('expo-apple-authentication', () => ({
+  AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
+  formatFullName: vi.fn(),
+  signInAsync: vi.fn(),
+  isAvailableAsync: appleMock.isAvailableAsync,
+}));
+
+vi.mock('@react-native-google-signin/google-signin', () => ({
+  GoogleSignin: { configure: vi.fn(), hasPlayServices: vi.fn(), signIn: vi.fn() },
+}));
+
+vi.mock('sonner-native', () => ({
+  toast: { error: vi.fn() },
+}));
+
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
+
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 1 },
+  digestStringAsync: vi.fn(),
+  getRandomBytesAsync: vi.fn(),
+}));
+
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({
+    signInWithUts: authMock.signInWithUts,
+    signInWithUtsSession: authMock.signInWithUtsSession,
+  }),
+}));
+
+// The passkey ceremony itself is covered by passkey-client.test.ts; only the
+// hook's wiring over its result is under test here.
+vi.mock('@/lib/auth/passkey-client', () => ({ authenticateWithPasskey: vi.fn() }));
+
+// The issuer's native endpoints are a network boundary; the hook's mapping of
+// their answers is what these cases drive.
+const nativeSigninMock = vi.hoisted(() => ({
+  requestNativeChallenge: vi.fn(),
+  completeNativeSignIn: vi.fn(),
+  startNativeEmailSignIn: vi.fn(),
+}));
+vi.mock('@/lib/auth/uts-native-signin', () => nativeSigninMock);
+
+// Mock getAdmission so resolveAdmission tests can control the three paths:
+// success with payload, success with undefined, and throw.
+vi.mock('@/lib/auth/admission', async importOriginal => {
+  const mod = await importOriginal<typeof AdmissionTypes>();
+  return {
+    ...mod,
+    getAdmission: vi.fn(),
+  };
+});
+
+const sentryMock = vi.hoisted(() => ({ addBreadcrumb: vi.fn() }));
+vi.mock('@sentry/react-native', () => sentryMock);
+
+// postAuth is the single fetch boundary for native auth; stub it so the SSO
+// recovery path can be driven without a network.
+vi.mock('@/lib/auth/auth-fetch', async importOriginal => {
+  const mod = await importOriginal<typeof AuthFetchTypes>();
+  return {
+    ...mod,
+    postAuth: vi.fn(),
+  };
+});
+
+// ── Imports (all after vi.mock hoisting) ───────────────────────────────
+
+const { defaultErrorMessage, mapError, mapErrorKey, retryableAdmissionError } =
+  await import('@/lib/auth/auth-error-messages');
+
+const { resolveAdmission } = await import('@/lib/auth/resolve-admission');
+
+const { GOOGLE_WEB_CLIENT_ID } = await import('@/lib/config');
+const { toast } = await import('sonner-native');
+const { announcingToast } = await import('@/lib/a11y/announcing-toast');
+const { i18n } = await import('@/i18n');
+
+const mockGetAdmission = vi.mocked(getAdmission);
+
+const { useNativeAuth } = await import('@/lib/auth/use-native-auth');
+const { authenticateWithPasskey } = await import('@/lib/auth/passkey-client');
+const mockAuthenticateWithPasskey = vi.mocked(authenticateWithPasskey);
+const { requestNativeChallenge, completeNativeSignIn, startNativeEmailSignIn } =
+  await import('@/lib/auth/uts-native-signin');
+const mockRequestChallenge = vi.mocked(requestNativeChallenge);
+const mockCompleteSignIn = vi.mocked(completeNativeSignIn);
+const mockStartEmailSignIn = vi.mocked(startNativeEmailSignIn);
+const { MobileUtsError } = await import('@/lib/auth/uts-error');
+const AppleAuthentication = await import('expo-apple-authentication');
+const { GoogleSignin } = await import('@react-native-google-signin/google-signin');
+
+// ── C12: Config invariant ────────────────────────────────────────────────
+
+describe('Google sign-in configuration', () => {
+  it('GOOGLE_WEB_CLIENT_ID equals the expected web client ID', () => {
+    expect(GOOGLE_WEB_CLIENT_ID).toBe('web-client-id');
+  });
+});
+
+// ── Contract utility tests ───────────────────────────────────────────────
+
+describe('native-auth-contract (used by use-native-auth)', () => {
+  describe('parseEmailCodeResponse', () => {
+    it('accepts a response without challengeId (backward-compatible with older servers)', () => {
+      const result = parseEmailCodeResponse({ success: true });
+      expect(result).toEqual({ success: true, challengeId: undefined });
+    });
+
+    it('accepts a response with a valid challengeId', () => {
+      const result = parseEmailCodeResponse({
+        success: true,
+        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
+      });
+      expect(result).toEqual({
+        success: true,
+        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
+      });
+    });
+
+    it('rejects an invalid challengeId format', () => {
+      expect(parseEmailCodeResponse({ success: true, challengeId: 'not-a-uuid' })).toBeNull();
+    });
+
+    it('rejects a non-success response', () => {
+      expect(parseEmailCodeResponse({ success: false })).toBeNull();
+    });
+
+    it('rejects null/undefined', () => {
+      expect(parseEmailCodeResponse(null)).toBeNull();
+      expect(parseEmailCodeResponse(undefined)).toBeNull();
+    });
+  });
+
+  describe('parseTokenResponse', () => {
+    it('parses a valid token', () => {
+      expect(parseTokenResponse({ token: 'jwt-token' })).toEqual({ token: 'jwt-token' });
+    });
+
+    it('rejects missing token', () => {
+      expect(parseTokenResponse({})).toBeNull();
+    });
+
+    it('rejects null', () => {
+      expect(parseTokenResponse(null)).toBeNull();
+    });
+  });
+
+  describe('parseTokenPair', () => {
+    it('parses a full token pair with refresh (Apple/Google/Email after supportsRefresh:true)', () => {
+      const result = parseTokenPair({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
+      expect(result).toEqual({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
+    });
+
+    it('parses a token-only response (legacy server without refresh)', () => {
+      const result = parseTokenPair({ token: 'at' });
+      expect(result).toEqual({ token: 'at' });
+    });
+
+    it('returns null when token is missing', () => {
+      expect(parseTokenPair({ refreshToken: 'rt' })).toBeNull();
+    });
+
+    it('returns null for non-objects', () => {
+      expect(parseTokenPair(null)).toBeNull();
+      expect(parseTokenPair(undefined)).toBeNull();
+    });
+  });
+});
+
+// ── Production error mapping ────────────────────────────────────────────
+
+describe('use-native-auth error mapping', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    [
+      'INVALID_CODE',
+      "That code is incorrect or expired. Use 'Resend code' or 'More sign-in options'.",
+    ],
+    ['TOO_MANY_ATTEMPTS', 'Too many attempts. Please request a new code.'],
+    ['RATE_LIMITED', 'Too many sign-in attempts. Please wait and try again.'],
+    ['CODE_IN_PROGRESS', 'Your code is being processed. Wait a moment and try again.'],
+    ['INVALID_EMAIL', 'Unable to deliver email to this address. Please use a different email.'],
+    ['EMAIL_DELIVERY_FAILED', 'Email delivery is temporarily unavailable. Please try again later.'],
+  ] as const)('maps %s to a user-facing message', (code, message) => {
+    // Exercise production mapError against the production AUTH_ERROR_KEYS map.
+    const result = mapError(code);
+    expect(result).toBe(message);
+
+    // Error messages must never contain words like "uuid" or "challenge".
+    expect(result).not.toMatch(/uuid|challenge/i);
+  });
+
+  it('returns the default error message for an undefined code', () => {
+    expect(mapError(undefined)).toBe(defaultErrorMessage());
+  });
+
+  it('returns the default error message for an empty-string code', () => {
+    expect(mapError('')).toBe(defaultErrorMessage());
+  });
+
+  it('returns the default error message for an unknown code', () => {
+    expect(mapError('NONEXISTENT_CODE')).toBe(defaultErrorMessage());
+  });
+
+  it('has a retryable admission error constant', () => {
+    const message = retryableAdmissionError();
+    // A retryable admission refusal says what failed and offers the retry, and
+    // it must not diagnose a network cause the client has not proven.
+    expect(message).toMatch(/verify this device/i);
+    expect(message).toMatch(/try again/i);
+    expect(message).not.toMatch(/connection|network/i);
+  });
+
+  it('ADMISSION_REQUIRED message includes the More sign-in options CTA', () => {
+    const message = mapError('ADMISSION_REQUIRED');
+    expect(message).toContain('More sign-in options');
+    // Non-retryable: must not suggest trying again.
+    expect(message).not.toMatch(/try again|retry/i);
+  });
+});
+
+// ── Production resolveAdmission ─────────────────────────────────────────
+
+describe('resolveAdmission', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('returns { admission } when getAdmission yields a payload', async () => {
+    const payload = {
+      platform: 'ios' as const,
+      kind: 'attestation' as const,
+      challenge: 'server-challenge',
+      payload: '',
+    };
+    mockGetAdmission.mockResolvedValue(payload);
+
+    const result = await resolveAdmission();
+    expect(result).toEqual({ admission: payload });
+  });
+
+  it('returns { admission: undefined } when getAdmission returns undefined', async () => {
+    mockGetAdmission.mockResolvedValue(undefined);
+
+    const result = await resolveAdmission();
+    expect(result).toEqual({ admission: undefined });
+  });
+
+  it('shows retryable toast and throws ADMISSION_CHALLENGE_FAILED on any error', async () => {
+    mockGetAdmission.mockRejectedValue(new Error('Network error'));
+
+    await expect(resolveAdmission()).rejects.toThrow('admission_challenge_failed');
+    expect(toast.error).toHaveBeenCalledWith(retryableAdmissionError());
+  });
+
+  it('shows retryable toast and throws on JSON parse failure', async () => {
+    mockGetAdmission.mockRejectedValue(new SyntaxError('Unexpected token'));
+
+    await expect(resolveAdmission()).rejects.toThrow('admission_challenge_failed');
+    expect(toast.error).toHaveBeenCalledWith(retryableAdmissionError());
+  });
+});
+
+// ── Challenge binding ───────────────────────────────────────────────────
+
+describe('challenge binding', () => {
+  const email = 'user@example.com';
+  const challengeId = 'c0000000-0000-4000-8000-000000000001';
+
+  describe('buildChallengeEntry', () => {
+    it('stores the challenge for the email after OTP success', () => {
+      const entry = buildChallengeEntry({ success: true, challengeId }, email);
+      expect(entry).toEqual({ email, challengeId });
+    });
+
+    it('returns null when the server returns no challengeId', () => {
+      const entry = buildChallengeEntry({ success: true, challengeId: undefined }, email);
+      expect(entry).toBeNull();
+    });
+  });
+
+  describe('selectChallengeId', () => {
+    const entry: ChallengeEntry = { email, challengeId };
+
+    it('returns the challengeId when the email matches', () => {
+      expect(selectChallengeId(entry, email)).toBe(challengeId);
+    });
+
+    it('returns undefined when the email changed', () => {
+      expect(selectChallengeId(entry, 'other@example.com')).toBeUndefined();
+    });
+
+    it('returns undefined when the entry is null (no server challenge)', () => {
+      expect(selectChallengeId(null, email)).toBeUndefined();
+    });
+  });
+});
+
+// ── Hook harness ───────────────────────────────────────────────────────
+
+type NativeAuthResult = ReturnType<typeof useNativeAuth>;
+type NativeAuthBinding = Parameters<typeof useNativeAuth>[0];
+
+function NativeAuthHarness({
+  resultRef,
+  binding,
+}: {
+  resultRef: { current: NativeAuthResult | null };
+  binding?: NativeAuthBinding;
+}) {
+  const result = useNativeAuth(binding);
+  resultRef.current = result;
+  return null;
+}
+
+async function mountNativeAuth(
+  binding?: NativeAuthBinding
+): Promise<{ current: NativeAuthResult | null }> {
+  const resultRef: { current: NativeAuthResult | null } = { current: null };
+  await act(async () => {
+    TestRenderer.create(React.createElement(NativeAuthHarness, { resultRef, binding }));
+    await Promise.resolve();
+  });
+  return resultRef;
+}
+
+const SESSION: MobileUtsSession = {
+  key: 'k'.repeat(64),
+  refreshToken: 'refresh-token',
+  subject: { userId: 'user-1', grantId: 'grant-1' },
+  tokens: new Map([
+    ['kilo-api:profile.read', { value: 'access-token', expiresAt: Date.now() + 3_600_000 }],
+  ]),
+};
+
+const APPLE_CHALLENGE: UtsNativeChallengeResponse = {
+  method: 'apple',
+  challenge_id: 'apple-challenge-id',
+  challenge: 'apple-challenge',
+  nonce: 'apple-nonce',
+  expires_in: 300,
+};
+
+const PASSKEY_CHALLENGE: UtsNativeChallengeResponse = {
+  method: 'passkey',
+  options: { challenge: 'ceremony-challenge' },
+  expires_in: 300,
+};
+
+const PENDING_OFFER: PendingLinkOffer = {
+  token: 'link-token',
+  provider: 'github',
+  email: 'person@example.com',
+  methods: ['github'],
+  emailCode: true,
+  expiresAt: Date.now() + 600_000,
+};
+
+/** The hook instance a mounted result ref holds, or a failure if nothing mounted. */
+function mounted(resultRef: { current: NativeAuthResult | null }): NativeAuthResult {
+  if (resultRef.current === null) {
+    throw new Error('useNativeAuth did not mount');
+  }
+  return resultRef.current;
+}
+
+describe('useNativeAuth apple sign-in', () => {
+  beforeEach(() => {
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
+    mockCompleteSignIn.mockResolvedValue(SESSION);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('settles the Apple identity token through the native endpoint and the UTS session', async () => {
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(mockRequestChallenge).toHaveBeenCalledWith('apple');
+    expect(mockCompleteSignIn).toHaveBeenCalledWith(
+      { method: 'apple', idToken: 'apple-id-token' },
+      APPLE_CHALLENGE,
+      expect.any(AbortSignal)
+    );
+    expect(authMock.signInWithUtsSession).toHaveBeenCalledWith(SESSION, expect.any(AbortSignal));
+    // A returning sign-in must not be announced as a created account.
+    expect(announcingToast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('reports an unavailable Apple button without completing a sign-in', async () => {
+    appleMock.isAvailableAsync.mockResolvedValue(false);
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
+  });
+
+  it('stays quiet when the sheet is cancelled', async () => {
+    vi.mocked(AppleAuthentication.signInAsync).mockRejectedValue({ code: 'ERR_REQUEST_CANCELED' });
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('hands an SSO refusal to the recovery screen instead of a toast', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('sso_required'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(mounted(resultRef).ssoRecovery).toEqual({ email: '', ssoOrganizationId: undefined });
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+
+  it('toasts the refusal copy when the ceremony fails', async () => {
+    mockCompleteSignIn.mockRejectedValue(new Error('network'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
+  });
+});
+
+describe('useNativeAuth google sign-in', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('starts the browser authorization, because the native SDK cannot carry the nonce', async () => {
+    authMock.signInWithUts.mockResolvedValue(undefined);
+    const resultRef = await mountNativeAuth();
+
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    // The pinned native Google SDK cannot inject the issuer's OpenID Connect nonce.
+    expect(GoogleSignin.signIn).not.toHaveBeenCalled();
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when the browser sheet is dismissed', async () => {
+    authMock.signInWithUts.mockResolvedValue(undefined);
+    const resultRef = await mountNativeAuth();
+
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed browser attempt with the refusal copy', async () => {
+    authMock.signInWithUts.mockRejectedValue(new Error('network'));
+    const resultRef = await mountNativeAuth();
+
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
+  });
+});
+
+describe('useNativeAuth passkey sign-in', () => {
+  beforeEach(() => {
+    mockRequestChallenge.mockResolvedValue(PASSKEY_CHALLENGE);
+    mockAuthenticateWithPasskey.mockResolvedValue({
+      id: 'credential-1',
+      type: 'public-key',
+      response: {},
+    });
+    mockCompleteSignIn.mockResolvedValue(SESSION);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('settles the passkey assertion through the native endpoint and the UTS session', async () => {
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(mockAuthenticateWithPasskey).toHaveBeenCalledWith({ challenge: 'ceremony-challenge' });
+    expect(mockCompleteSignIn).toHaveBeenCalledWith(
+      { method: 'passkey', response: { id: 'credential-1', type: 'public-key', response: {} } },
+      PASSKEY_CHALLENGE,
+      expect.any(AbortSignal)
+    );
+    expect(authMock.signInWithUtsSession).toHaveBeenCalledWith(SESSION, expect.any(AbortSignal));
+  });
+
+  it('stops when the sheet produces no credential', async () => {
+    mockAuthenticateWithPasskey.mockResolvedValue(null);
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('useNativeAuth busy guard', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('ignores a second press while the first provider runs', async () => {
+    const settled = Promise.withResolvers<MobileUtsSession | null>();
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
+    mockCompleteSignIn.mockReturnValue(settled.promise);
+    const resultRef = await mountNativeAuth();
+
+    await act(async () => {
+      void mounted(resultRef).signInWithApple();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(mockRequestChallenge).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      settled.resolve(SESSION);
+      await settled.promise;
+    });
+  });
+});
+
+describe('useNativeAuth email code', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('rejects an empty address with the field copy', async () => {
+    const resultRef = await mountNativeAuth();
+    let accepted = true;
+    await act(async () => {
+      accepted = await mounted(resultRef).requestEmailCode('   ');
+    });
+
+    expect(accepted).toBe(false);
+    expect(mounted(resultRef).emailErrorKey).toBe('login.pleaseEnterEmail');
+    expect(mockStartEmailSignIn).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed address with the validation copy', async () => {
+    const resultRef = await mountNativeAuth();
+    let accepted = true;
+    await act(async () => {
+      accepted = await mounted(resultRef).requestEmailCode('not-an-address');
+    });
+
+    expect(accepted).toBe(false);
+    expect(mounted(resultRef).emailErrorKey).toBe(mapErrorKey('INVALID_REQUEST'));
+    expect(mockStartEmailSignIn).not.toHaveBeenCalled();
+  });
+
+  it('sends the code to the trimmed, lowercased address', async () => {
+    mockStartEmailSignIn.mockResolvedValue({ withCode: true });
+    const resultRef = await mountNativeAuth();
+    let accepted = false;
+    await act(async () => {
+      accepted = await mounted(resultRef).requestEmailCode('  Person@Example.com ');
+    });
+
+    expect(accepted).toBe(true);
+    expect(mockStartEmailSignIn).toHaveBeenCalledWith('person@example.com');
+  });
+
+  it('verifies the code and signs in with the returned session', async () => {
+    mockCompleteSignIn.mockResolvedValue(SESSION);
+    const resultRef = await mountNativeAuth();
+    let result: Awaited<ReturnType<NativeAuthResult['verifyEmailCode']>> | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('Person@Example.com', '123456');
+    });
+
+    expect(mockCompleteSignIn).toHaveBeenCalledWith(
+      { method: 'email_otp', email: 'person@example.com', code: '123456' },
+      undefined,
+      expect.any(AbortSignal)
+    );
+    expect(authMock.signInWithUtsSession).toHaveBeenCalledWith(SESSION, expect.any(AbortSignal));
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('refuses a rejected code with the refusal copy', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('invalid_code'));
+    const resultRef = await mountNativeAuth();
+    let result: Awaited<ReturnType<NativeAuthResult['verifyEmailCode']>> | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '000000');
+    });
+
+    expect(result).toEqual({ ok: false, message: i18n.t('login.couldNotCompleteSignIn') });
+    expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('useNativeAuth pending account link', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('stores an inline retryable failure instead of a toast', async () => {
+    const onPendingLinkResolved = vi.fn<() => void>();
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
+    mockCompleteSignIn.mockRejectedValue(new Error('network'));
+    const resultRef = await mountNativeAuth({
+      pendingLink: PENDING_OFFER,
+      onPendingLinkOffer: vi.fn<(offer: PendingLinkOffer) => void>(),
+      onPendingLinkResolved,
+    });
+
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(mounted(resultRef).pendingLinkFailure).toEqual({
+      message: i18n.t('login.couldNotCompleteSignIn'),
+      retryable: true,
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(onPendingLinkResolved).not.toHaveBeenCalled();
+  });
+
+  it('clears the inline failure and reports the resolved link on success', async () => {
+    const onPendingLinkResolved = vi.fn<() => void>();
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
+    mockCompleteSignIn.mockResolvedValue(SESSION);
+    const resultRef = await mountNativeAuth({
+      pendingLink: PENDING_OFFER,
+      onPendingLinkOffer: vi.fn<(offer: PendingLinkOffer) => void>(),
+      onPendingLinkResolved,
+    });
+
+    await act(async () => {
+      await mounted(resultRef).signInWithApple();
+    });
+
+    expect(authMock.signInWithUtsSession).toHaveBeenCalled();
+    expect(onPendingLinkResolved).toHaveBeenCalled();
+    expect(mounted(resultRef).pendingLinkFailure).toBeUndefined();
+    expect(announcingToast.success).not.toHaveBeenCalled();
+  });
+});

@@ -28,9 +28,6 @@
     "INBOUND_EMAIL_DOMAIN": "kiloclaw.ai",
     "MAX_EMAIL_RAW_BYTES": "1048576",
     "MAX_EMAIL_TEXT_CHARS": "32000",
-    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads the STS
-    // bundle over the `STS` binding and never falls back; `development` (local dev sets it in
-    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
   },
   "services": [
@@ -47,16 +44,6 @@
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "kiloclaw-inbound-email" },
-    },
-  ],
-  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
-  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
-  // copy `pnpm dev:env` seeds.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "queues": {

@@ -2,23 +2,34 @@
 // whether the STS/OIDC module graph was loaded at all, not only whether a function was called.
 let mockTransportLoads = 0;
 const mockReadSts = jest.fn<Promise<string>, [string]>();
+const mockReadMany = jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>();
+const mockCreateTransportReader = jest.fn((_requiredNames?: ReadonlySet<string>) =>
+  Object.assign(mockReadSts, { readMany: mockReadMany })
+);
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => {
   mockTransportLoads += 1;
-  return { createVercelStsSecretReader: () => mockReadSts };
+  return { createVercelStsSecretReader: mockCreateTransportReader };
 });
+
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 
 import {
   REPORT_WINDOW_MS,
   resetReportWindowsForTest,
 } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import {
+  readServerSecret,
+  readServerSecrets,
+  serverSecretFromSts,
+} from '@kilocode/web-shared/lib/server-secret';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
   createStsSecretRead,
   installStsSecretRead,
   lazyStsSecretReader,
 } from './sts-secret-reader';
+import type { StsSecretSnapshot } from './sts-secret-transport';
 
 const DELIVERED = 'sts-delivered-secret';
 const originalEnv = process.env;
@@ -28,11 +39,15 @@ const STAGING_TARGET = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const PREVIEW_TARGET = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 
 /** Install for a deployment target: enrollment is computed from the labels at install time. */
-function installFor(target: Record<string, string>, productionNames: readonly string[] = []): void {
+function installFor(
+  target: Record<string, string>,
+  productionNames: readonly string[] = [],
+  options: { requireCompleteBundle?: boolean; optionalNames?: readonly string[] } = {}
+): void {
   const saved = process.env;
   process.env = { ...saved, ...target };
   try {
-    installStsSecretRead(productionNames);
+    installStsSecretRead(productionNames, options);
   } finally {
     process.env = saved;
   }
@@ -41,6 +56,8 @@ function installFor(target: Record<string, string>, productionNames: readonly st
 beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   mockReadSts.mockReset();
+  mockReadMany.mockReset();
+  mockCreateTransportReader.mockClear();
   mockReadSts.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -54,7 +71,7 @@ afterEach(() => {
 // One test owns the module-load counter: jest evaluates a mocked module once per registry, so the
 // order of reads inside it is the discriminator.
 it('loads the STS transport only on the first read, and once', async () => {
-  installFor(PRODUCTION_TARGET);
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   expect(mockTransportLoads).toBe(0);
 
   await expect(Promise.all([readInternalApiSecret(), readInternalApiSecret()])).resolves.toEqual([
@@ -67,7 +84,7 @@ it('loads the STS transport only on the first read, and once', async () => {
 });
 
 it('fails an STS read without the environment value when the transport read rejects', async () => {
-  installFor(PRODUCTION_TARGET);
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   const error = new Error('STS denied the bundle request for this workload');
   mockReadSts.mockRejectedValue(error);
   await expect(readInternalApiSecret()).rejects.toBe(error);
@@ -105,6 +122,130 @@ it('enrolls additional names only on the production target, leaving all other re
   installFor(PRODUCTION_TARGET);
   await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
   expect(mockReadSts).toHaveBeenCalledTimes(1);
+});
+
+it('enrolls the internal API secret only when the app names it', async () => {
+  installFor(PRODUCTION_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+  expect(mockReadSts).not.toHaveBeenCalled();
+
+  installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
+  await expect(readInternalApiSecret()).resolves.toBe(DELIVERED);
+  expect(mockReadSts).toHaveBeenCalledWith('INTERNAL_API_SECRET');
+});
+
+describe('optional names', () => {
+  const OPTIONAL = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
+
+  function installOptional(): void {
+    installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET'], { optionalNames: [OPTIONAL] });
+  }
+
+  it('is selected and answers the environment value while the bundle reports it missing', async () => {
+    installOptional();
+    mockReadSts.mockImplementation(async key => {
+      if (key === OPTIONAL) throw new SecretUnavailableError('missing');
+      return DELIVERED;
+    });
+
+    expect(serverSecretFromSts(OPTIONAL)).toBe(true);
+    await expect(readServerSecret(OPTIONAL, 'env-metadata-id')).resolves.toBe('env-metadata-id');
+    expect(mockReadSts).toHaveBeenCalledWith(OPTIONAL);
+  });
+
+  it('adopts the STS value on the first bundle that holds it', async () => {
+    installOptional();
+    await expect(readServerSecret(OPTIONAL, 'env-metadata-id')).resolves.toBe(DELIVERED);
+  });
+
+  it('keeps a bundle outage fatal', async () => {
+    installOptional();
+    const error = new SecretUnavailableError('unavailable');
+    mockReadSts.mockRejectedValue(error);
+    await expect(readServerSecret(OPTIONAL, 'env-metadata-id')).rejects.toBe(error);
+  });
+});
+
+describe('snapshot reads', () => {
+  it('reads a pair from one transport snapshot', async () => {
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_ID: 'id-value', PAIR_SECRET: 'secret-value' },
+      missing: new Set(),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_ID', 'PAIR_SECRET'], { requireCompleteBundle: true });
+
+    await expect(readServerSecrets(['PAIR_ID', 'PAIR_SECRET'])).resolves.toEqual([
+      'id-value',
+      'secret-value',
+    ]);
+    expect(mockReadMany).toHaveBeenCalledTimes(1);
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('answers an optional name the snapshot reports missing from the environment', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(['PAIR_OPTIONAL']),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], { optionalNames: ['PAIR_OPTIONAL'] });
+
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).resolves.toEqual([
+      'env-optional-id',
+      'secret-value',
+    ]);
+    expect(mockReadMany).toHaveBeenCalledTimes(1);
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('leaves the optional name out of the complete-bundle check', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(['PAIR_OPTIONAL']),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], {
+      requireCompleteBundle: true,
+      optionalNames: ['PAIR_OPTIONAL'],
+    });
+
+    // The transport is built with the required set only: an absent optional value cannot fail
+    // the complete-bundle check of the deployment.
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).resolves.toEqual([
+      'env-optional-id',
+      'secret-value',
+    ]);
+    expect(mockCreateTransportReader).toHaveBeenCalledWith(new Set(['PAIR_SECRET']));
+  });
+
+  it('fails a required name the snapshot marks missing', async () => {
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_ID: 'id-value' },
+      missing: new Set(['PAIR_SECRET']),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_ID', 'PAIR_SECRET']);
+
+    await expect(readServerSecrets(['PAIR_ID', 'PAIR_SECRET'])).rejects.toMatchObject({
+      reason: 'missing',
+    });
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the snapshot does not grant an optional name', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], { optionalNames: ['PAIR_OPTIONAL'] });
+
+    // An ungranted name is a configuration failure: the environment value must not stand in,
+    // unlike an explicitly missing (granted, unpublished) one.
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).rejects.toMatchObject({
+      reason: 'not_granted',
+    });
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
 });
 
 describe('lazyStsSecretReader', () => {
@@ -173,7 +314,7 @@ describe('the STS read failure signal', () => {
     resetReportWindowsForTest();
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    installFor(PRODUCTION_TARGET);
+    installFor(PRODUCTION_TARGET, ['INTERNAL_API_SECRET']);
   });
 
   afterEach(() => {

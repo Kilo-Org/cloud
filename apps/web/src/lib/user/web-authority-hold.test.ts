@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -108,6 +110,70 @@ const noRecoveryTransport = {
     throw new Error('Unexpected chunk request');
   },
 } satisfies Pick<WebAuthorityHoldTransport, 'cancel' | 'prepareChunk'>;
+
+it('commits the unconfirmed-mailbox marker with the held primary address move', async () => {
+  const subject = await setup();
+  const address = `${randomUUID()}@example.test`;
+  const effects = [
+    { kind: 'email', body: { actor, primary_email: address, move: { kind: 'unconfirmed' } } },
+  ] as const;
+  await expect(
+    runHeldWebAuthorityMutation(
+      {
+        subject,
+        async plan() {
+          return { mutation: ['synthetic-mailbox-move', subject], effects };
+        },
+        async apply(tx) {
+          await tx
+            .update(kilocode_users)
+            .set({ google_user_email: address })
+            .where(eq(kilocode_users.id, subject));
+          return { value: 'changed', effects };
+        },
+      },
+      {
+        ...noRecoveryTransport,
+        ready: async () => true,
+        command: async (action, request) => ({
+          outcome: action === 'prepare' ? 'prepared' : 'committed',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: 0,
+        }),
+        effect: async () => true,
+      }
+    )
+  ).resolves.toBe('changed');
+  const state = () =>
+    db
+      .select({
+        email: kilocode_users.google_user_email,
+        pending: uts_web_authority_versions.mailbox_unconfirmed,
+        version: uts_web_authority_versions.source_version,
+      })
+      .from(kilocode_users)
+      .innerJoin(
+        uts_web_authority_versions,
+        eq(kilocode_users.id, uts_web_authority_versions.subject)
+      )
+      .where(eq(kilocode_users.id, subject));
+  const unsettled = [{ email: address, pending: true, version: 41 }];
+  await expect(state()).resolves.toEqual(unsettled);
+  await db
+    .update(uts_web_authority_versions)
+    .set({ mailbox_unconfirmed: false })
+    .where(eq(uts_web_authority_versions.subject, subject));
+  const backfill = readFileSync(
+    resolve('../../packages/db/src/migrations/0431_uts_web_account_copy.sql'),
+    'utf8'
+  )
+    .split('--> statement-breakpoint')
+    .at(-1);
+  if (backfill === undefined) throw new Error('Pending mailbox backfill is missing');
+  await db.execute(sql.raw(backfill));
+  await expect(state()).resolves.toEqual(unsettled);
+});
 
 describe('durable Web authority hold', () => {
   it('does not run with defaults off', async () => {

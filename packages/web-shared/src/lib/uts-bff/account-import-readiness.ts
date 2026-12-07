@@ -78,6 +78,8 @@ function readinessRequest(
           if (!response.bodyUsed) await response.body?.cancel();
         }
       })();
+      // A timeout leaves `check` unfinished, so its rejection must stay handled.
+      void check.catch(() => undefined);
       return await Promise.race([timedOut.promise, check]);
     } catch {
       return undefined;

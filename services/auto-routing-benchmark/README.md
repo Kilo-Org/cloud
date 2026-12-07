@@ -1135,8 +1135,10 @@ The client eval routes (`/v1/eval/*`, below) require their own `auto-routing-ben
 | `GET /admin/runs/:runId/summaries` | One run's model summaries; 404 when the run does not exist or belongs to another router (classifier runs are shared) |
 | `POST /admin/runs` | Classifier: start a run (`{kind: 'classifier', force}`). Decider: reconcile + drain the platform registry queue (`{kind: 'decider', queue: 'platform' \| 'user' \| 'both'}`; a `user` selector now retires without work, logging `benchmark_user_queue_retired`); `202` once a run row exists, with initialization left to the dispatcher |
 | `GET /admin/registry` | Queue counts, exact platform entry statuses and the failed entries of both demand flags (retryable and permanent, with class, attempts and retry window) under the current engine identity and repetitions |
-| `POST /admin/registry/requeue` | Put retryable failed registry rows whose retry window has passed back to `pending` (`{scope}`); permanent rows are skipped |
-| `POST /admin/registry/refresh` | Re-admit exact pairs (`{router, mode, entries}`), clearing their failure history; the console's per-row Re-admit uses `mode: 'refresh'` |
+| `POST /admin/registry/requeue` | Put retryable failed registry rows of the selected queue(s) whose retry window has passed back to `pending` (`{scope}`); permanent rows are skipped |
+| `POST /admin/registry/requeue-immediate` | Put every retryable failed registry row of the selected queue(s) back to `pending` now, ignoring the retry window (`{scope}`); permanent rows are skipped. A separate route so a promoted web deploy fails closed on a Worker that predates backoff-ignoring requeue |
+| `POST /admin/registry/refresh` | Re-admit exact pairs (`{router, mode, entries}`), clearing their failure history; `mode: 'readmit'` matches only failed/unavailable rows |
+| `POST /admin/registry/readmit` | Re-admit exact pairs through the dedicated readmit transition (`mode` is pinned to `readmit`); the console falls back to `/admin/registry/refresh` with `mode: 'refresh'` when an older Worker answers 404 |
 | `POST /admin/registry/remeasure-prompt-transport` | Dry-run, queue or cancel re-measures of prompt-transport-affected cases (`{router?, action, pairs?}`; `pairs` limits the plan to an explicit `[{model, variant}]` list) |
 | `GET /admin/routing-table` | Latest published **platform** routing table. Served from `AUTO_ROUTING_CONFIG` key `benchmark_routing_table_response_v1:<router>` only while its version matches the pointer `benchmark_routing_table_version_v1:<router>`. Every publish writes the pointer after its D1 write; a read that finds the pointer missing or different from D1 rewrites it. Every pointer writer re-reads D1 after its write and corrects it, and a body is cached only at the confirmed version. A publish that cannot write the pointer logs it, deletes the cached body and still flushes the gateway key, so the next read goes to D1 and repairs the pointer. The cached body expires after 10 minutes, so even a failed pointer write plus a failed body delete serves the previous table for at most that long. A location's KV edge cache can keep serving the previous pointer for up to about 60 seconds after a publish |
 | `GET /admin/classifier-winner` | Current classifier winner |
@@ -1358,8 +1360,10 @@ across repetition counts, so changing the configured count cannot restart a stre
 rejection (numbers ignored). Timeouts, content filters, throttles, empty output and wrong
 answers stay measurements.
 
-A retryable failure waits `2^(attempts-1)` hours, capped at a day, before
-`POST /admin/registry/requeue` takes it. Nothing re-admits a failed row automatically.
+A retryable failure waits `2^(attempts-1)` hours, capped at a day, before a default
+`POST /admin/registry/requeue` takes it. The console's **Requeue failed models** posts to
+`POST /admin/registry/requeue-immediate` and takes every retryable failed platform row at
+once. Nothing re-admits a failed row automatically.
 
 Currency: a profile is current only when `engine_identity`, `repetitions`, and
 exact variant match the live decider engine. The platform table never uses a stale row.
@@ -1559,12 +1563,16 @@ A failed entry is `failed` (retryable) or `unavailable` (permanent), classified 
   and never extend a new streak.
 - The next retry waits `2^(attempts-1)` hours, capped at 24.
 
-Recovery: **Requeue retryable** (admin, `POST /admin/registry/requeue`) puts every retryable
-row of a queue back to `pending` once its retry window has passed.
+Recovery: **Requeue failed models** (admin, `POST /admin/registry/requeue-immediate` with
+`{scope: 'platform'}`) puts every retryable failed platform row back to `pending` at once,
+including rows still inside their retry window. The plain `POST /admin/registry/requeue`
+moves only rows whose window has passed.
 A permanent row moves only through **Re-admit**: the console posts
-`POST /admin/registry/refresh` for that one pair with `mode: 'refresh'`, which clears its
-failure history, writes an attempt-history reset marker and puts it back to `pending` as
-soon as the catalog can run it. Re-admission never invalidates results: a `failed` or
+`POST /admin/registry/refresh` for that one pair with `mode: 'readmit'`, which matches only
+a failed or permanently failed row, clears its failure history, writes an attempt-history
+reset marker and puts it back to `pending` as soon as the catalog can run it. A row a
+concurrent bulk requeue already moved to `pending` is skipped and keeps
+`invalidated_at` unchanged. Re-admission never invalidates results: a `failed` or
 `unavailable` row keeps its previous `invalidated_at`, so every compatible past case stays
 reusable and a re-run pays only for what is missing. A live ready/pending row still gets the
 refresh's invalidation stamp, as before. An explicit retry pair on `POST /admin/profiles/register`
@@ -1881,7 +1889,8 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   (same file precedence) overrides it. The local secrets manager serves the key through STS and
   skips the example placeholder; without a key the Worker fails closed before contacting
   OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and
-  `BOT_TOKEN_MINT_SECRET`. Restart the local stack after changing a key.
+  `BOT_TOKEN_MINT_SECRET`, and serves this workload's own
+  `BENCHMARK_CASE_CAPABILITY_SECRET`. Restart the local stack after changing a key.
 
 ### Hitting it locally
 
@@ -1910,46 +1919,68 @@ curl -fsS -X PUT 'http://localhost:8814/admin/config?router=efficient' \
 
 Decider runs use the worker's default benchmark user (`bot-internal-benchmark`)
 and org unless `benchmarkUserId` / `benchmarkOrgId` overrides are saved in
-config. By default, each queue message mints one-hour tokens from
-`POST /api/internal/bot-token`, at most one per audience: `kilo-gateway` for the
-CLI container and `kilo-api` for a probe's organization catalog read. The
-endpoint only issues for internal bot users (`bot-internal-*`) that belong to
-the org, so a non-bot override fails the run start with a clear error. Create
-the user locally from the admin **Internal Bot Users** page; it also needs
-credits.
+config. Every environment, local included, mints at UTS: each queue message
+requests short-lived bot tokens directly over the Worker's `uts:bot-token.mint`
+STS token (`auto-routing-benchmark` identity), at most one per audience:
+`kilo-gateway:benchmark-catalog.read` for the CLI container and
+`kilo-api:benchmark-catalog.read` for a probe's organization catalog read. The
+UTS `BOT_TOKEN_POLICIES` entry must name `bot-internal-benchmark`, the default
+benchmark organization, both scopes, and a 600-second lifetime. Each mint names
+one account, audience and scope; a saved override naming another account or
+organization is refused before a credential or host is touched. The AI Gateway
+must serve that catalog with authenticated UTS feed access and a live bot
+membership: a Vercel production deployment pins both bot catalog routes to
+`legacy-and-uts` in code and ignores any configured
+`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
+non-production deployments still read those variables. Confirm both catalog
+reads on a production run; a mint or admission failure does not retry through
+Web.
 
-`BENCHMARK_BOT_TOKEN_SOURCE=uts` switches the split catalog reads for the default
-benchmark bot and organization. The Worker mints directly at UTS with its
-`auto-routing-benchmark` STS identity (`uts:bot-token.mint`). Its UTS policy
-must name `bot-internal-benchmark`, the default benchmark organization, both
-`kilo-gateway:benchmark-catalog.read` (the CLI proxy's two model-list aliases)
-and `kilo-api:benchmark-catalog.read` (the executable organization model list),
-and a lifetime of 600 seconds. Each mint requests just one of these scopes and
-its audience. The AI Gateway must already serve `BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts`
-with authenticated UTS feed access and a live bot membership. Confirm both
-catalog reads and check that active runs use the default bot and organization
-before switching the Worker. A mint or admission failure does not retry
-through Web.
-
-The paid case capability still authorizes inference. For `/admin/debug-cli`,
-`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
-credentials for chat (`kilo-gateway:inference`), model discovery
+The paid case capability still authorizes inference. Production sets
+`BENCHMARK_CASE_GATEWAY_AUTH=sts`, so the forward to the Gateway's
+`/api/v1/internal/benchmark/case-inference` carries the scoped
+`ai-gateway:benchmark-case.inference` STS token as its `Authorization` bearer.
+Both arms send the same `x-kilo-benchmark-assignment` header, which is the
+assignment as base64url JSON and is not independently signed: the bearer
+authenticates the hop. The legacy arm sends a bearer that is an HMAC-SHA256 of
+the assignment's scope and resource keyed by `INTERNAL_API_SECRET`
+(`deriveCallbackToken`), never the raw secret; under `sts` that secret no longer
+travels to the Gateway. A case capability verifies only against
+`BENCHMARK_CASE_CAPABILITY_SECRET`; the shared secret only signs the legacy
+assignment. Production's policy no longer grants the shared name, so rolling back
+to the legacy arm must restore that grant and deploy it first. Production's
+Gateway receiver is `sts-only`, so unsetting
+the switch needs a Gateway deployment that admits the HMAC again first; off
+production that receiver returns `503 admission_unavailable` on the STS arm and
+accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
+the Worker always mints separate credentials for chat
+(`kilo-gateway:inference`), model discovery
 (`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
 `kilo-gateway:benchmark-catalog.read` for the general catalog), and the
-organization-bound custom-router list (`kilo-api:auto-routing.read`).
+organization-bound custom-router list (`kilo-api:auto-routing.read`); the single
+unsplit Web key is retired.
 The container keeps all credentials in its per-run loopback proxy. Custom
 routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
-Before enabling split debug, set `BENCHMARK_BOT_TOKEN_SOURCE=uts` and grant
-the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
-for `KILO_GATEWAY_BEARER_ACCEPT` and `KILO_API_BEARER_ACCEPT` so existing
-multi-audience tokens still work; use `legacy-and-uts` for the separate
-`BENCHMARK_CATALOG_BEARER_ACCEPT` selector. Keep Web minting available until
+Split debug needs the four scopes above in the benchmark UTS policy; there are
+no switches to pin. Use `legacy-and-uts-additive` for `KILO_GATEWAY_BEARER_ACCEPT`
+and `KILO_API_BEARER_ACCEPT` so existing multi-audience tokens still work; a
+Vercel production deployment pins the separate `BENCHMARK_CATALOG_BEARER_ACCEPT`
+and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
+every other deployment sets them explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
-successfully. Only then retire Web minting. For rollback, restore Web minting
-and verify a legacy mint and use before rolling any caller back.
+successfully. Only then retire the Web mint. To roll back to the shared-secret
+mint, follow the full sequence: (1) restore the `BOT_TOKEN_MINT_SECRET` grants
+in `services/sts/policy/web.yaml` and
+`services/sts/policy/auto-routing-benchmark.yaml` and deploy them first, because
+production reads every secret over STS and the retained Secrets Store bindings
+are no runtime fallback; (2) restore the Web `/api/internal/bot-token` endpoint
+in production and re-enroll `BOT_TOKEN_MINT_SECRET` in
+`apps/web/src/production-secret-names.ts`; (3) restore the Worker's Web-mint
+code path in a new release, then retire the UTS policy entry. Verify a legacy
+shared-secret mint and use before rolling any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

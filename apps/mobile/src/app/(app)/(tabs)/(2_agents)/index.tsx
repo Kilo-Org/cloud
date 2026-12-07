@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import * as WebBrowser from 'expo-web-browser';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Alert, AppState, Platform } from 'react-native';
-import { ManagedPersonalAgents } from '@/components/native-remote-entry-screen';
-import { useAuth } from '@/lib/auth/auth-context';
 
 import { i18n } from '@/i18n';
 import { AgentSessionListScreen } from '@/components/agents/session-list-screen';
@@ -142,14 +140,6 @@ async function retryGitHubInstall(organizationId?: string): Promise<void> {
 }
 
 export default function AgentSessionList() {
-  const { utsUserId } = useAuth();
-  if (utsUserId !== undefined) {
-    return <ManagedPersonalAgents />;
-  }
-  return <LegacyAgentSessionList />;
-}
-
-function LegacyAgentSessionList() {
   const router = useRouter();
   // A link names the view it wants (`…/(2_agents)?view=todos`), and that name is
   // a payload for one arrival, not tab state: the screen reads it into the view

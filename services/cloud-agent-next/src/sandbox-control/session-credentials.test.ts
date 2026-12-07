@@ -677,3 +677,39 @@ describe('EC2 managed SCM certificate scope', () => {
     expect(issue).not.toHaveBeenCalled();
   });
 });
+
+describe('managed GitLab CLI environment', () => {
+  function gitlabPreparation() {
+    const input = localPreparation();
+    input.source.repository = {
+      type: 'gitlab',
+      url: 'https://gitlab.example/acme/widgets.git',
+    };
+    input.payload.env = { GLAB_SEND_TELEMETRY: 'true' };
+    const issue = vi.fn().mockResolvedValue({
+      success: true,
+      capability: 'kgl2.synthetic',
+      instanceOrigin: 'https://gitlab.example',
+      instanceHost: 'gitlab.example',
+      projectPath: 'acme/widgets',
+      integrationId: '33333333-3333-4333-8333-333333333333',
+      authType: 'oauth',
+      identity: { accountId: 'synthetic-account', accountLogin: null },
+      glabIsOAuth2: true,
+    });
+    input.env.GIT_TOKEN_SERVICE = {
+      issueGitLabSessionCapability: issue,
+    } as unknown as typeof input.env.GIT_TOKEN_SERVICE;
+    return { input, issue };
+  }
+
+  // glab sends its usage event to an instance-level endpoint the project-scoped
+  // capability must refuse, so the grant disables that telemetry.
+  it('disables the GitLab CLI telemetry over a profile value', async () => {
+    const { input } = gitlabPreparation();
+    const { payload } = await prepareCredentialGrant(input);
+
+    expect(payload.env?.GITLAB_HOST).toBe('gitlab.example');
+    expect(payload.env?.GLAB_SEND_TELEMETRY).toBe('false');
+  });
+});

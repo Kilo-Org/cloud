@@ -25,6 +25,7 @@ import {
 import {
   kiloJwtAuthMiddleware,
   selectUtsCliRoute,
+  selectUtsDiffRoute,
   selectUtsUserRoute,
   type KiloJwtAuthVariables,
 } from './kilo-jwt-auth';
@@ -35,16 +36,26 @@ const userRowByUserId = vi.hoisted(
   () => new Map<string, { pepper?: string | null; blockedReason: string | null }>()
 );
 
-const dbState = vi.hoisted(() => ({ fails: false, queries: 0, downstreamCalls: 0 }));
+const dbState = vi.hoisted(() => ({
+  fails: false,
+  deviceFails: false,
+  deviceActive: true,
+  queries: 0,
+  downstreamCalls: 0,
+}));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: getWorkerDbMock.mockImplementation(() => ({
-    select: () => ({
+    select: (fields?: Record<string, unknown>) => ({
       from: () => ({
         where: () => ({
           limit: async () => {
             dbState.queries++;
+            if (fields && 'id' in fields) {
+              if (dbState.deviceFails) throw new Error('connection refused');
+              return dbState.deviceActive ? [{ id: 'device-session-id' }] : [];
+            }
             if (dbState.fails) throw new Error('connection refused');
             const row = userRowByUserId.get('usr_123');
             if (!row) return [];
@@ -63,17 +74,21 @@ type StoredTicket = {
   expiresAt: number;
   secret: string;
   session?: TicketSession;
+  deviceSessionId?: string;
 };
 
 type TicketStore = {
   tickets: Map<string, StoredTicket>;
-  mint: (userId: string, expiresAt: number, session?: TicketSession) => string;
+  mint: (userId: string, expiresAt: number, session?: TicketSession | string) => string;
   namespace: {
     idFromString: (id: string) => string;
     get: (id: string) => {
-      consume: (
-        secret: string
-      ) => Promise<{ userId: string; tenant: 'account'; session?: TicketSession } | null>;
+      consume: (secret: string) => Promise<{
+        userId: string;
+        tenant: 'account';
+        session?: TicketSession;
+        deviceSessionId?: string;
+      } | null>;
     };
   };
 };
@@ -84,7 +99,7 @@ function makeTicketStore(): TicketStore {
   const tickets = new Map<string, StoredTicket>();
   return {
     tickets,
-    mint(userId: string, expiresAt: number, session?: TicketSession): string {
+    mint(userId: string, expiresAt: number, session?: TicketSession | string): string {
       const objectId = crypto.randomUUID().replaceAll('-', '').repeat(2);
       const secret = crypto.randomUUID();
       tickets.set(objectId, {
@@ -92,7 +107,11 @@ function makeTicketStore(): TicketStore {
         userId,
         expiresAt,
         secret,
-        ...(session ? { session } : {}),
+        ...(typeof session === 'string'
+          ? { deviceSessionId: session }
+          : session
+            ? { session }
+            : {}),
       });
       return `${objectId}.${secret}`;
     },
@@ -111,6 +130,7 @@ function makeTicketStore(): TicketStore {
           return {
             userId: entry.userId,
             tenant: entry.tenant,
+            ...(entry.deviceSessionId ? { deviceSessionId: entry.deviceSessionId } : {}),
             ...(entry.session ? { session: entry.session } : {}),
           };
         },
@@ -125,9 +145,10 @@ type TestEnv = {
     connectionString: string;
   };
   CONNECTION_TICKET_DO: TicketStore['namespace'];
-  USER_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
+  USER_BEARER_ACCEPT?: string;
+  NEXTAUTH_SECRET_PROD?: { get: () => Promise<string | null> };
 };
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
@@ -141,6 +162,7 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
+  app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
   app.on(
     'POST',
     ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
@@ -151,7 +173,10 @@ function makeApp() {
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
     dbState.downstreamCalls++;
-    return c.json({ user_id: c.get('user_id') });
+    return c.json({
+      user_id: c.get('user_id'),
+      device_session_id: c.get('device_session_id'),
+    });
   });
   app.on('POST', ['/api/user/web-ticket', '/api/user/web-subscription-ticket'], c =>
     c.json({ user_id: c.get('user_id'), utsSession: c.get('utsSession') ?? null })
@@ -160,13 +185,23 @@ function makeApp() {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), instances: [] });
   });
+  app.get('/api/session/:sessionId/diff', c => {
+    dbState.downstreamCalls++;
+    return c.json({ user_id: c.get('user_id'), userBearer: c.get('userBearer') ?? null });
+  });
   app.get('/api/user/cli', c => {
     dbState.downstreamCalls++;
-    return c.json({ user_id: c.get('user_id') });
+    return c.json({
+      user_id: c.get('user_id'),
+      device_session_id: c.get('device_session_id'),
+    });
   });
   app.get('/api/user/web', c => {
     dbState.downstreamCalls++;
-    return c.json({ user_id: c.get('user_id') });
+    return c.json({
+      user_id: c.get('user_id'),
+      device_session_id: c.get('device_session_id'),
+    });
   });
   app.delete('/api/session/:sessionId', c =>
     c.json({ user_id: c.get('user_id'), deletionAudience: c.get('deletionAudience') === true })
@@ -182,6 +217,21 @@ async function signUserToken(pepper: string): Promise<string> {
     expiresInSeconds: 3600,
     env: 'production',
     extra: { tokenSource: 'kilo-chat' },
+  });
+  return token;
+}
+
+async function signDeviceUserToken(
+  pepper: string,
+  deviceSessionId = '11111111-1111-4111-8111-111111111111'
+): Promise<string> {
+  const { token } = await signKiloToken({
+    userId: 'usr_123',
+    pepper,
+    secret: TEST_JWT_SECRET,
+    expiresInSeconds: 3600,
+    env: 'production',
+    extra: { tokenSource: 'kilo-chat', deviceSessionId },
   });
   return token;
 }
@@ -290,22 +340,73 @@ describe('kiloJwtAuthMiddleware', () => {
     clearSecretCacheForTest();
     userRowByUserId.clear();
     dbState.fails = false;
+    dbState.deviceFails = false;
+    dbState.deviceActive = true;
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
     getWorkerDbMock.mockClear();
   });
 
-  it('continues to use only the legacy verifier while the route is dormant', async () => {
+  it('keeps the legacy verifier for a legacy bearer on the active-sessions read', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     const env: TestEnv = {
       ...makeEnv(TEST_JWT_SECRET),
-      get UTS_FEED(): UtsFeedBinding {
-        throw new Error('dormant routes must not read the feed binding');
-      },
+      UTS_FEED: {} as unknown as UtsFeedBinding,
     };
     const response = await request(await signUserToken('pepper-current'), { env }).response;
     expect(response.status).toBe(200);
     expect(dbState.queries).toBe(1);
+  });
+
+  it('serves the native diff scope on the diff path alone', async () => {
+    // Production, because the gate holds one verifier per environment for the whole isolate and
+    // the development one is already bound to another test's fixture.
+    const fixture = await createUtsFixture('production');
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.diff',
+      client_id: 'kilo-mobile',
+    };
+    const diffToken = await fixture.mint(claims);
+    const diffPath = '/api/session/ses_abc/diff';
+
+    const diff = await request(diffToken, { env, path: diffPath }).response;
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toEqual({ user_id: 'usr_123', userBearer: 'uts' });
+
+    // The diff scope opens the diff and no other read: the transcript stays behind the read scope.
+    expect((await request(diffToken, { env }).response).status).toBe(403);
+
+    // A read credential keeps the diff access it had before the diff scope existed.
+    const readToken = await fixture.mint({
+      ...claims,
+      scope: 'session-ingest:sessions.read',
+      client_id: 'kilo-cli',
+    });
+    expect((await request(readToken, { env, path: diffPath }).response).status).toBe(200);
+
+    // Another client cannot hold the diff scope, whatever its token says.
+    const foreign = await fixture.mint({ ...claims, client_id: 'kilo-web' });
+    expect((await request(foreign, { env, path: diffPath }).response).status).toBe(403);
+
+    // With UTS off the same token takes the legacy verifier, which refuses it.
+    expect(
+      (
+        await request(diffToken, {
+          env: { ...env, USER_BEARER_ACCEPT: 'legacy-only' },
+          path: diffPath,
+        }).response
+      ).status
+    ).toBe(401);
   });
 
   it('uses one signed UTS bootstrap, verifies warm locally and never falls back to legacy', async () => {
@@ -316,7 +417,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const env = {
       ...makeEnv(null),
       STS: testSts({ NEXTAUTH_SECRET: legacySecret }),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
@@ -413,7 +513,6 @@ describe('kiloJwtAuthMiddleware', () => {
       const fixture = await (connectFixture ??= createUtsFixture('production'));
       const env = {
         ...makeEnv(TEST_JWT_SECRET),
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       };
@@ -512,25 +611,13 @@ describe('kiloJwtAuthMiddleware', () => {
     }
   );
 
-  it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {
+  it('keeps the legacy internal-service bearer on the instances route', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'legacy-and-uts' };
+    const env = makeEnv(TEST_JWT_SECRET);
     const legacy = await signUserToken('pepper-current');
     const legacyRoster = await request(legacy, { env, path: '/api/instances/active' }).response;
     expect(legacyRoster.status).toBe(200);
     expect(await legacyRoster.json()).toEqual({ user_id: 'usr_123', instances: [] });
-  });
-
-  it('leaves unlisted legacy auth reachable when the configured routes are disabled', async () => {
-    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'disabled' };
-    const token = await signUserToken('pepper-current');
-
-    expect((await request(token, { env }).response).status).toBe(401);
-    const response = await request(token, { env, path: '/api/session/ses_abc', method: 'DELETE' })
-      .response;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ user_id: 'usr_123', deletionAudience: false });
   });
 
   it('returns a retryable 503 when the STS read fails', async () => {
@@ -576,6 +663,145 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('accepts a device token only while its device session is active', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signDeviceUserToken('pepper-current');
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      user_id: 'usr_123',
+      device_session_id: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(dbState.queries).toBe(2);
+  });
+
+  it('rejects a device token after its device session is revoked', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.deviceActive = false;
+    const token = await signDeviceUserToken('pepper-current');
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
+    expect(dbState.downstreamCalls).toBe(0);
+  });
+
+  it('returns a retryable 503 when the device-session lookup fails', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.deviceFails = true;
+    const token = await signDeviceUserToken('pepper-current');
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({
+      success: false,
+      error: 'Service temporarily unavailable',
+    });
+  });
+
+  it('forwards the device session from a web ticket to the request context', async () => {
+    const ticketStore = makeTicketStore();
+    const deviceSessionId = '22222222-2222-4222-8222-222222222222';
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, deviceSessionId);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      user_id: 'usr_123',
+      device_session_id: deviceSessionId,
+    });
+  });
+
+  it('logs a temporary device lookup failure as a retryable refusal', async () => {
+    const tickets = makeTicketStore();
+    const ticket = tickets.mint(
+      'usr_123',
+      Date.now() + 60_000,
+      '22222222-2222-4222-8222-222222222222'
+    );
+    const connect = () =>
+      makeApp().fetch(
+        new Request(`http://local/api/user/web?ticket=${ticket}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+        makeEnv(TEST_JWT_SECRET, tickets)
+      );
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      dbState.deviceFails = true;
+      expect((await connect()).status).toBe(503);
+      expect(dbState.downstreamCalls).toBe(0);
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'session-ingest',
+          stage: 'ticket_redeem',
+        })
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses and consumes a web ticket for an inactive device session', async () => {
+    const tickets = makeTicketStore();
+    const ticket = tickets.mint(
+      'usr_123',
+      Date.now() + 60_000,
+      '22222222-2222-4222-8222-222222222222'
+    );
+    const connect = () =>
+      makeApp().fetch(
+        new Request(`http://local/api/user/web?ticket=${ticket}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+        makeEnv(TEST_JWT_SECRET, tickets)
+      );
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    dbState.deviceActive = false;
+    try {
+      expect((await connect()).status).toBe(401);
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_revoked',
+          receiver: 'session-ingest',
+          stage: 'ticket_redeem',
+        })
+      );
+    } finally {
+      log.mockRestore();
+    }
+    dbState.deviceActive = true;
+    expect((await connect()).status).toBe(401);
+    expect(dbState.downstreamCalls).toBe(0);
   });
 
   it('requires a proxy attestation for a cloud-agent-next runtime bearer after pepper validation', async () => {
@@ -779,7 +1005,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const ticketStore = makeTicketStore();
     const env = {
       ...makeEnv(TEST_JWT_SECRET, ticketStore),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
@@ -807,7 +1032,6 @@ describe('kiloJwtAuthMiddleware', () => {
     const ticketStore = makeTicketStore();
     const env = {
       ...makeEnv(TEST_JWT_SECRET, ticketStore),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };

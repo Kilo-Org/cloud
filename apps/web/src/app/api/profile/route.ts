@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -16,7 +17,11 @@ type ClientContext =
   | { status: 'unavailable' | 'locked_elsewhere' }
   | ({
       status: 'available';
-      organizations: { id: string; managed: boolean }[];
+      organizations: {
+        id: string;
+        managed: boolean;
+        authorizationStatus?: 'membership_not_ready';
+      }[];
     } & (
       | { lockedOrganizationId: null }
       | {
@@ -145,7 +150,30 @@ export async function GET(request: NextRequest): Promise<
   const profileOrganizations = organizationScope
     ? organizations.filter(({ id }) => id === organizationScope)
     : organizations;
-  const clientContext = clientProfile?.clientContext ?? { status: 'unavailable' as const };
+  let clientContext = clientProfile?.clientContext ?? { status: 'unavailable' as const };
+  if (clientContext.status === 'available') {
+    const visibleOrganizations = new Set(profileOrganizations.map(({ id }) => id));
+    const { pendingOrganizationIds } = await reconcileWebOrganizationMemberships(
+      user.id,
+      clientContext.organizations
+        .filter(({ id }) => visibleOrganizations.has(id))
+        .map(({ id }) => id)
+    ).catch(() => {
+      errorExceptInTest('Failed to reconcile client organization memberships');
+      return { pendingOrganizationIds: [] };
+    });
+    if (pendingOrganizationIds.length > 0) {
+      const pending = new Set(pendingOrganizationIds);
+      clientContext = {
+        ...clientContext,
+        organizations: clientContext.organizations.map(organization =>
+          pending.has(organization.id)
+            ? { ...organization, authorizationStatus: 'membership_not_ready' }
+            : organization
+        ),
+      };
+    }
+  }
 
   return NextResponse.json(
     {

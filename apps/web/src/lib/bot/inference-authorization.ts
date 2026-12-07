@@ -13,8 +13,7 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { lookupBotGrant } from '@/lib/bot-grants';
 import {
@@ -24,11 +23,8 @@ import {
 } from '@/lib/bounded-service-fetch';
 
 const inference = {
-  slack: { selector: 'SLACK_BOT_INFERENCE_TOKEN_ISSUER', scope: 'kilo-gateway:slack.inference' },
-  github: {
-    selector: 'GITHUB_BOT_INFERENCE_TOKEN_ISSUER',
-    scope: 'kilo-gateway:github-bot.inference',
-  },
+  slack: 'kilo-gateway:slack.inference',
+  github: 'kilo-gateway:github-bot.inference',
 } as const;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 /**
@@ -62,28 +58,16 @@ export async function botInferenceAuthorization(input: {
 }): Promise<{ baseURL: string; fetch: typeof fetch } | null> {
   const { platform, adapter, integrationId, providerAccountId, subject, organizationId } = input;
   if (platform !== 'slack' && platform !== 'github') return null;
-  const { selector, scope } = inference[platform];
-  const mode = getEnvVariable(selector);
-  if (mode === '') return null;
-  if (
-    mode !== 'uts' ||
-    adapter !== platform ||
-    (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web'
-  ) {
+  const scope = inference[platform];
+  if (adapter !== platform || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }
   const environment = utsDeploymentEnvironment();
   if (environment === null || environment === 'staging') throw unavailable();
+  const stsEnvironment = environment;
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
-  const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
-  if (
-    localSts !== undefined &&
-    !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts)
-  ) {
-    throw unavailable();
-  }
   if (!providerAccountId) throw new BotInferenceReconnectRequired();
   const binding = { platform, integrationId, providerAccountId, subject, organizationId } as const;
   const target = `installation:${integrationId}`;
@@ -95,9 +79,7 @@ export async function botInferenceAuthorization(input: {
       const grantId = await untilAborted(lookupBotGrant(binding), signal, unavailable);
       if (!grantId) throw new BotInferenceReconnectRequired();
       const caller = await untilAborted(
-        localSts === undefined
-          ? stsServiceToken('production', exchangeRequest)
-          : stsServiceTokenFrom(localSts, exchangeRequest),
+        stsCallerToken(stsEnvironment, exchangeRequest),
         signal,
         unavailable
       );

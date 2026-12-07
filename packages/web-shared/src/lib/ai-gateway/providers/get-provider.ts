@@ -628,7 +628,7 @@ export type GetProviderInput = {
    * request's own `provider`. Decides whether the Vercel AI Gateway key serves and which gateway
    * Kilo's route uses. Direct BYOK and custom LLM routes do not use it. */
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>;
-  /** Kilo's own provider exclusions for the model (see `getIgnoredProviders`).
+  /** Kilo's own provider exclusions for the model (see `getByokOnlyProviders`).
    * They apply to routes Kilo pays for, never to a user's own gateway key. */
   kiloIgnoredProviders?: string[];
   /** The organization's gateway settings disable OpenRouter; see `VercelRoutingInput`. */
@@ -946,6 +946,10 @@ async function selectProvider(
     if (openAiChatGptByok?.kind === 'unreadable') {
       decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
       return { kind: 'chatgpt-connection-unreadable' };
+    }
+    if (openAiChatGptByok?.kind === 'disabled') {
+      decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'disabled' });
+      return null;
     }
     if (!openAiChatGptByok) {
       decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' });

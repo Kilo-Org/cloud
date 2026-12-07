@@ -27,10 +27,6 @@
   },
   "vars": {
     "KILOCODE_BACKEND_BASE_URL": "https://app.kilo.ai",
-    // Where every runtime secret read goes: `secrets-store` (the plain Worker secrets listed below)
-    // or `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any
-    // other value refuses every read. The `sts` source never falls back to the Worker secrets.
-    "SECRETS_SOURCE": "sts",
   },
   "hyperdrive": [
     {
@@ -65,8 +61,7 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kiloclaw-billing.yaml grants INTERNAL_API_SECRET. The Worker secret binding remains
-    // available for rollback.
+    // kiloclaw-billing.yaml grants INTERNAL_API_SECRET.
     {
       "binding": "STS",
       "service": "sts",
@@ -80,5 +75,4 @@
   // - STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: legacy recognized Stripe Commit price ID for settlement, plan detection, and reporting
   // - STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: current checkout Stripe Standard recurring price ID for settlement, plan detection, and reporting
   // - STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: current checkout Stripe Commit price ID for settlement, plan detection, and reporting
-  // - INTERNAL_API_SECRET: auth for the Next.js billing side-effect endpoint and /api/platform/* on the kiloclaw worker
 }

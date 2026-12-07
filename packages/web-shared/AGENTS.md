@@ -132,6 +132,19 @@ Deliberate limitations until users ask:
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.
 
+## Providers Kilo does not route to
+
+`ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists
+providers Kilo never routes a model to on routes it pays for; only the caller's
+own key serves the model there. Rules match the requested chat model id by
+substring. Null means `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. Read it only through
+the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
+
+Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
+`routeRejection`, `gateway-settings-candidates.ts`,
+`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
+Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+
 ## Autocomplete routes
 
 The FIM (autocomplete) handler intentionally skips the account rate
@@ -146,6 +159,20 @@ for feedback or training; they may still store prompts for compliance. Only
 Policy maps to `data_collection`, never `zdr`. Provider `training` and
 `retainsPrompts` follow the same split. See
 [OpenRouter's ZDR guide](https://openrouter.ai/docs/guides/features/zdr).
+
+## R2 request logs and provider metadata
+
+The API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
+`api_request_log_2` rows) and the AI provider metadata bucket
+(`R2_AI_PROVIDER_METADATA_BUCKET_NAME`) each have an R2 object lifecycle rule
+that deletes objects 30 days after upload. The rules are bucket configuration in
+Cloudflare, not repository code, so a deploy does not change them.
+
+- Code never deletes these objects. The `cleanup-api-request-log` cron deletes
+  only `api_request_log_2` rows, and an object whose row insert failed is left
+  to the rule.
+- The cron's 30-day row retention matches the rule; change both together.
+- Readers must handle a missing object (`NoSuchKey`), since it may have expired.
 
 ## Runtime files
 

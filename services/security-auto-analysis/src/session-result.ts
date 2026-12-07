@@ -2,10 +2,8 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
-import {
-  resolveWebInternalCredential,
-  type WebInternalAuthEnv,
-} from '@kilocode/worker-utils/web-internal-credential';
+import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 import { generateInternalServiceToken } from './token.js';
 
@@ -71,7 +69,8 @@ type AnalysisResultTarget = {
 
 type AnalysisResultEnv = {
   SESSION_INGEST_WORKER_URL: string;
-} & Pick<WebInternalAuthEnv, 'STS'>;
+  STS?: MintBinding;
+};
 
 const scopedResultSchema = z.strictObject({
   text: z
@@ -82,31 +81,45 @@ const scopedResultSchema = z.strictObject({
 
 export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
 
+type ResultReadSelectorEnv = {
+  ENVIRONMENT?: string;
+  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
+};
+
+/**
+ * The selector a new analysis attempt pins to `resultReadAuth`. `ENVIRONMENT=production` always
+ * reads the STS result, so no deployment value can move a production attempt back to the legacy
+ * session export. Everywhere else the deployment's switch decides, which keeps local development
+ * (no STS binding, no production Session Ingest origin) on the legacy export.
+ */
+export function resultReadSelector(env: ResultReadSelectorEnv): string | undefined {
+  if (env.ENVIRONMENT === 'production') return 'sts';
+  return env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+}
+
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
   target: AnalysisResultTarget,
   useScopedResult: boolean,
-  fetchLegacy: () => Promise<string | null>
+  fetchLegacy: () => Promise<string | null>,
+  ctx?: ServiceTokensExecutionContext
 ): Promise<AnalysisResultRead> {
   if (!useScopedResult) return fetchLegacy();
   if (!z.uuidv4().safeParse(target.claim).success) return { kind: 'refused' };
-  return fetchScopedAnalysisResult(env, target);
+  return fetchScopedAnalysisResult(env, target, ctx);
 }
 
 async function fetchScopedAnalysisResult(
   env: AnalysisResultEnv,
-  target: AnalysisResultTarget
+  target: AnalysisResultTarget,
+  ctx?: ServiceTokensExecutionContext
 ): Promise<AnalysisResultRead> {
   if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
     return { kind: 'refused' };
   }
-  const credential = await resolveWebInternalCredential(
-    { ...env, WEB_INTERNAL_AUTH: 'sts' },
-    STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
-    async () => undefined
-  );
-  if (credential.kind !== 'sts') {
-    if (credential.kind === 'unavailable' && credential.reason === 'token_unavailable') {
+  const read = await readStsToken(env.STS, STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ, ctx);
+  if (read.kind !== 'token') {
+    if (read.reason === 'token_unavailable') {
       throw new Error('Security analysis result credential unavailable');
     }
     return { kind: 'refused' };
@@ -115,7 +128,7 @@ async function fetchScopedAnalysisResult(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${read.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(target),
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),

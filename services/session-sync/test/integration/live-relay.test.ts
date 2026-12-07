@@ -341,7 +341,7 @@ it.each(['relay', 'presence'])(
     const response = await app.request(
       path,
       { method: 'POST', headers: { authorization: `Bearer ${token}` }, body },
-      { ...testEnv, UTS_SESSION_SYNC_ENABLED: undefined }
+      testEnv
     );
     clock.mockRestore();
     expect(read).toBe(true);
@@ -1870,3 +1870,112 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
     expect((await closed).code).toBe(corruption === 'closed' ? 1000 : 1008);
   }
 );
+
+it.each([1004, 0])('normalizes a peer close code the wire rejects: %i', async code => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, (instance, state) =>
+    instance.webSocketClose(
+      relaySocket(state, attachment => attachment.ticket.role === 'runner'),
+      code,
+      'Peer sent a reserved code',
+      false
+    )
+  );
+  expect((await closed).code).toBe(1000);
+});
+
+it('cuts an over-long peer close reason on a character boundary', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, (instance, state) =>
+    instance.webSocketClose(
+      relaySocket(state, attachment => attachment.ticket.role === 'runner'),
+      1000,
+      '🎉'.repeat(50),
+      false
+    )
+  );
+  const event = await closed;
+  expect(event.code).toBe(1000);
+  const bytes = new TextEncoder().encode(event.reason).length;
+  expect(bytes).toBeGreaterThan(0);
+  expect(bytes).toBeLessThanOrEqual(123);
+});
+
+it('finishes relay cleanup when the transport close throws', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const server = relaySocket(state, attachment => attachment.ticket.role === 'runner');
+    const realClose = server.close.bind(server);
+    server.close = () => {
+      throw new Error('Synthetic already-closed transport');
+    };
+    try {
+      await expect(instance.webSocketClose(server, 1000, 'gone', false)).resolves.toBeUndefined();
+    } finally {
+      server.close = realClose;
+      realClose(1000, 'Test finished');
+    }
+  });
+  await closed;
+});
+
+it('skips the migrator when the relay schema already holds the newest entry', async () => {
+  const fixture = await setup();
+  const statements = await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  const migrationTable = statements.filter(statement => statement.includes('__drizzle_migrations'));
+  expect(migrationTable).toHaveLength(1);
+  expect(migrationTable[0]).toMatch(/^select created_at from __drizzle_migrations/i);
+});
+
+it('runs the migrator when the relay schema is absent', async () => {
+  const principal = personal(`relay-${crypto.randomUUID()}`);
+  const stub = getRelayStub(testEnv, principal.tenant, newSessionID());
+  const statements = await runInDurableObject(stub, async (_instance, state) => {
+    for (const table of [
+      'relay_state',
+      'relay_commands',
+      'relay_rates',
+      'relay_watches',
+      '__drizzle_migrations',
+    ])
+      state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  expect(
+    statements.some(
+      statement => /create table/i.test(statement) && statement.includes('relay_state')
+    )
+  ).toBe(true);
+});

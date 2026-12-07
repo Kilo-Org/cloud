@@ -36,14 +36,6 @@ function getStagingSink(): string {
   return result.data;
 }
 
-export function getEmailVerificationRecipient(intendedRecipient: string): string | null {
-  if (isAutomatedTest() || process.env.VERCEL_TARGET_ENV === 'production') {
-    return intendedRecipient;
-  }
-  if (process.env.VERCEL_TARGET_ENV === 'staging') return getStagingSink();
-  return null;
-}
-
 export async function sendViaMailgun(params: OutboundEmailParams): Promise<boolean> {
   const category = params.category ?? 'uncategorized';
   const targetEnvironment = process.env.VERCEL_TARGET_ENV;

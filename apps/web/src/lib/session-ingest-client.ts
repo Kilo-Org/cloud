@@ -3,11 +3,8 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import {
-  SESSION_INGEST_SENDER_AUTH,
-  SESSION_INGEST_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -17,6 +14,7 @@ import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  readTextWithinBudget,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import {
@@ -32,6 +30,10 @@ import {
   SESSION_DELETE_ATTEMPT_ID_HEADER,
 } from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
 import {
   kiloSdkMessageHistorySchema,
   sessionDiffReadSchema,
@@ -84,28 +86,14 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 export type SessionMessage = SessionSnapshot['messages'][number];
 
 /**
- * The STS audience and scope of Session Ingest's service-only
- * `POST /internal/session-access/invalidate`, granted to the `web` workload
- * only. It joins `STS_SCOPE_REGISTRY` in `@kilocode/sts-contracts` with the
- * registry-and-grants change; until then STS refuses it as `unknown_scope`.
- * The UTS user scopes under the same audience (`session-ingest:sessions.*`)
- * are a separate registry and never verify on this route.
- */
-export const SESSION_INGEST_INVALIDATE_SCOPE = {
-  audience: 'session-ingest',
-  scope: 'session-ingest:session-access.invalidate',
-} as const;
-
-const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
-
-/**
- * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
- * web's service-only calls to Session Ingest: `legacy` sends the internal API
- * secret in `X-Internal-Secret`, as before (also when unset); explicit `sts`
- * sends only a `SESSION_INGEST_INVALIDATE_SCOPE` token.
+ * The credential of web's service-only calls to Session Ingest. The invalidate
+ * route admits only a `STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE` token in every
+ * environment, so this sender always resolves `sts`: production mints from
+ * production STS for its own origin only, and a local development run from the
+ * loopback STS to the loopback Worker.
  */
 const sessionIngestSender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_SENDER_AUTH,
+  auth: 'sts',
   url: SESSION_INGEST_WORKER_URL,
   productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
@@ -243,7 +231,8 @@ async function sessionIngestFailure(
   endpoint: SessionIngestFailureEndpoint,
   label: string,
   sessionId: string,
-  uts: boolean
+  uts: boolean,
+  readLegacyErrorText = () => response.text()
 ): Promise<Error> {
   if (uts) {
     void response.body?.cancel().catch(() => undefined);
@@ -260,7 +249,10 @@ async function sessionIngestFailure(
     return error;
   }
 
-  const errorText = await response.text().catch(() => '');
+  const errorText = await readLegacyErrorText().catch((error: unknown) => {
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    return '';
+  });
   const error = new Error(
     `${label} failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
   );
@@ -298,15 +290,17 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
 
 /**
  * The `Retry-After` a session-ingest procedure failure asks for, for the route
- * adapter's `responseMeta`; empty otherwise.
+ * adapter's `responseMeta`; empty otherwise. A worker's own 503 names its retry
+ * window, and so does the typed interactive-credential answer.
  */
 export function sessionIngestResponseHeaders(errors: readonly TRPCError[]): Record<string, string> {
   for (const error of errors) {
-    if (
-      error.cause instanceof SessionIngestUnavailableError &&
-      error.cause.retryAfterSeconds !== null
-    ) {
-      return { 'Retry-After': String(error.cause.retryAfterSeconds) };
+    const retryAfterSeconds =
+      error.cause instanceof SessionIngestUnavailableError
+        ? error.cause.retryAfterSeconds
+        : sessionIngestCredentialRetryAfterSeconds(error);
+    if (retryAfterSeconds !== null) {
+      return { 'Retry-After': String(retryAfterSeconds) };
     }
   }
   return {};
@@ -439,21 +433,22 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
-  // The headers and the body share the caller's deadline: the fetch timer
-  // disarms when the headers arrive, so an upstream that stalls the body must
-  // be bounded by what is left of the same budget.
   const budgetMs = options.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadlineAt = Date.now() + budgetMs;
+  const { token, ...transport } = await withinBudget(
+    sessionIngestUserBearer(credential),
+    deadlineAt - Date.now(),
+    'credential'
+  );
   if (progress) progress.pendingPhase = 'session_ingest_history_headers';
-  const response = await fetchSessionIngest(
+  const response = await fetchWithinBudget(
     url,
     {
       headers: { Authorization: `Bearer ${token}` },
       ...transport,
     },
-    deadlineAt - Date.now()
+    { budgetMs: deadlineAt - Date.now() }
   );
 
   if (response.status === 404) {
@@ -467,7 +462,8 @@ export async function fetchSessionMessagesPage(
       'messagesPage',
       'Session ingest messages page',
       sessionId,
-      typeof credential !== 'string'
+      typeof credential !== 'string',
+      () => readTextWithinBudget(response, deadlineAt - Date.now(), budgetMs)
     );
   }
 
@@ -843,16 +839,11 @@ export async function invalidateOrganizationSessionAccess(
   const credential = await withinBudget(
     serviceSenderHeaders({
       sender: sessionIngestSender,
-      variable: 'SESSION_INGEST_SENDER_AUTH',
+      variable: 'session ingest invalidate sender',
       label: 'session ingest invalidate',
-      request: SESSION_INGEST_INVALIDATE_SCOPE,
-      legacyHeaders: async () => {
-        const internalApiSecret = await readInternalApiSecret();
-        if (!internalApiSecret) {
-          throw new Error('INTERNAL_API_SECRET is not configured');
-        }
-        return { 'X-Internal-Secret': internalApiSecret };
-      },
+      request: STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+      // Unreachable: the invalidate route is `admitSts`-only and has no legacy arm.
+      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
@@ -876,9 +867,12 @@ export async function invalidateOrganizationSessionAccess(
   );
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
+    // The error body is never read: an idle upstream could trickle it past the
+    // budget, and its text is upstream-controlled. Cancel it and name only the
+    // status and the endpoint label.
+    void response.body?.cancel().catch(() => undefined);
     const error = new Error(
-      `Session access invalidation failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+      `Session access invalidation failed: ${response.status} from invalidate-session-access`
     );
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint: 'invalidate-session-access' },

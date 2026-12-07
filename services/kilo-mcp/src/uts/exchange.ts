@@ -114,11 +114,15 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
   const endpoint = `${UTS_ENDPOINTS[options.environment].issuer}${UTS_TOKEN_PATH}`;
   const fetchImpl = options.fetch ?? fetch;
 
-  return async ({ subjectToken, signal, target }) => {
-    if (target !== undefined && !UtsProcedureTargetSchema.safeParse(target).success) {
+  return async ({ subjectToken, signal, target, scope: dedicatedScope }) => {
+    if (
+      target !== undefined &&
+      (dedicatedScope !== undefined || !UtsProcedureTargetSchema.safeParse(target).success)
+    ) {
       return failed(null, 'other');
     }
-    const scope = target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE;
+    const scope =
+      dedicatedScope ?? (target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE);
     const caller = await options.callerToken(signal);
     if (caller.status === 'denied') return failed(null, 'caller_denied');
     if (caller.status === 'unavailable') {

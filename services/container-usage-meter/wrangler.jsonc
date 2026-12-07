@@ -22,25 +22,20 @@
     "traces": { "enabled": false },
   },
   "vars": {
-    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads the STS
-    // bundle over the `STS` binding and never falls back; its first non-empty read in an isolate
-    // logs `container_usage_meter_secret_source_read`. `development` (local dev sets it in
-    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
+    // Fixes where a runtime secret read goes (src/secrets.ts): `production` sends the balance-alert
+    // STS token and reads no secret; `development` (local dev sets it in .dev.vars) reads the
+    // Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
-    "WEB_INTERNAL_AUTH": "sts",
+    // Production pins the balance-alert sender to STS; WEB_INTERNAL_AUTH governs a
+    // non-production deployment only (a development deployment keeps the shared secret).
     "CONTAINER_BILLING_SERVICES": "cloud-agent-next",
     "CONTAINER_BILLING_USER_IDS": "",
     "CONTAINER_BILLING_ORG_IDS": "",
     "CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS": "10000000",
   },
-  // CONTAINER_BILLING_CLOUD_AGENT_USER_IDS (personal Cloud Agent payers) is a
-  // Worker secret, not a checked-in var. Both Cloud Agent payer lists are
-  // validated together: a deploy without the secret leaves every Cloud Agent
-  // payer in shadow mode. Merging to main deploys this Worker, and `wrangler
-  // secret put` fails while a plain var of the same name exists, so moving
-  // another var to a secret follows the order in RUNBOOK.md.
+  // STS serves CONTAINER_BILLING_CLOUD_AGENT_USER_IDS (personal Cloud Agent payers).
   "triggers": {
     "crons": ["*/5 * * * *"],
   },
@@ -51,26 +46,14 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-  // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // container-usage-meter.yaml grants INTERNAL_API_SECRET, resolved from /shared. Production
-  // reads its secret only here.
+  // STS serves the payer allowlist and mints the balance-alert service token. The caller must
+  // match this Worker's name and its policy in services/sts/policy/container-usage-meter.yaml.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "container-usage-meter" },
-    },
-  ],
-  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
-  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
-  // copy `pnpm dev:env` seeds.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
 }

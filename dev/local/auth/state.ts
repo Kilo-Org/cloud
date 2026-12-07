@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
@@ -69,6 +69,34 @@ export function localWebJwk() {
   };
 }
 
+const gitAssertionJwkSchema = z.strictObject({
+  kty: z.literal('OKP'),
+  crv: z.literal('Ed25519'),
+  x: z.string(),
+  d: z.string(),
+  kid: z.string(),
+});
+
+/** The private JWK Web signs its legacy git user assertion with; the worker verifies it. */
+export function localGitAssertionKey(): string {
+  return privateFile('web.GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY', () =>
+    JSON.stringify(
+      gitAssertionJwkSchema.parse({
+        ...generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
+        kid: 'kilo-web-local',
+      })
+    )
+  );
+}
+
+/** The public JWKS the local git-token-service verifies Web's legacy assertion against. */
+export function localGitAssertionJwks(): string {
+  const { d: _private, ...publicJwk } = gitAssertionJwkSchema.parse(
+    JSON.parse(readFileSync(localGitAssertionKey(), 'utf8'))
+  );
+  return JSON.stringify({ keys: [publicJwk] });
+}
+
 export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, string> {
   const vars: Record<string, string> = {};
   for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
@@ -90,12 +118,10 @@ function syntheticValue(name: string): string {
     return generateEnvelopeKeypair().privateKey;
   if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
   if (name.endsWith('_PRIVATE_KEY')) {
-    return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
-      format: 'pem',
-      type: 'pkcs8',
-    });
+    return generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ format: 'pem', type: 'pkcs8' })
+      .toString();
   }
-  if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';
   if (name === 'UTS_RUNTIME_DELEGATION_PEPPER') return `1:${randomBytes(32).toString('base64url')}`;
   return randomBytes(32).toString('base64url');
 }
@@ -104,6 +130,27 @@ export function localRoutingDecisionSecretFile(): string {
   return privateFile('auto-routing.AUTO_ROUTING_DECISION_SECRET', () =>
     syntheticValue('AUTO_ROUTING_DECISION_SECRET')
   );
+}
+
+/**
+ * A local service signs a credential with one of these shared secrets and another verifies it, so
+ * both must read the same value. A shell override that differs from the env file would give them
+ * different values. Fail with the variable name, and never the values.
+ */
+export function resolveSharedSecret(
+  name: string,
+  fileVars: Record<string, string>,
+  env: Record<string, string | undefined>
+): string | undefined {
+  const fileValue = fileVars[name];
+  const envValue = env[name];
+  if (envValue !== undefined && fileValue !== undefined && envValue !== fileValue) {
+    throw new Error(
+      `${name} is set in the environment and differs from the local env file. ` +
+        'Unset the environment value or make the two match, so local services share one secret.'
+    );
+  }
+  return envValue ?? fileValue;
 }
 
 function localAppSecrets(): Record<string, string | undefined> {
@@ -116,11 +163,30 @@ function localAppSecrets(): Record<string, string | undefined> {
   }
   const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
   return {
-    INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
-    BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
+    // Session Ingest verifies the Web and Worker legacy bearers with this shared secret, so its
+    // STS bundle must serve the same value those callers sign with, not a synthetic one.
+    NEXTAUTH_SECRET: resolveSharedSecret('NEXTAUTH_SECRET', vars, process.env),
+    INTERNAL_API_SECRET: resolveSharedSecret('INTERNAL_API_SECRET', vars, process.env),
+    // The web app's code-review status route verifies the derived callback token with its
+    // `CALLBACK_TOKEN_SECRET`, so the local bundle serves that same value.
+    CODE_REVIEW_CALLBACK_TOKEN_SECRET: resolveSharedSecret(
+      'CALLBACK_TOKEN_SECRET',
+      vars,
+      process.env
+    ),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
   };
+}
+
+/**
+ * The shared value every local Worker and apps/web must agree on, read from the same app env files
+ * the Web dev server loads. Undefined when the local env files do not set it.
+ */
+export function localSharedAppSecret(
+  name: 'NEXTAUTH_SECRET' | 'INTERNAL_API_SECRET'
+): string | undefined {
+  return localAppSecrets()[name];
 }
 
 export function localFixtureValues(
@@ -137,11 +203,13 @@ export function localFixtureValues(
             name,
             name === 'UTS_KILO_WEB_CLIENT_KEY'
               ? JSON.stringify(localWebJwk())
-              : (shared[name] ??
-                readFileSync(
-                  privateFile(`${workload}.${name}`, () => syntheticValue(name)),
-                  'utf8'
-                )),
+              : name === 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY'
+                ? readFileSync(localGitAssertionKey(), 'utf8')
+                : (shared[name] ??
+                  readFileSync(
+                    privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                    'utf8'
+                  )),
           ])
       ),
     ])

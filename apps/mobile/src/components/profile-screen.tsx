@@ -238,7 +238,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
     refetch: refetchProviders,
   } = useQuery({
     ...trpc.user.getAuthProviders.queryOptions(),
-    enabled: token != null && afterIdle,
+    enabled: isAuthenticated && afterIdle,
     // A paused read leaves the Linked accounts row with neither content nor an
     // error surface.
     ...SETTLE_WHILE_OFFLINE,

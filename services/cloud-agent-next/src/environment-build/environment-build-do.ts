@@ -7,6 +7,7 @@ import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
 import { DurableObject } from 'cloudflare:workers';
+import { markRetryable } from '../utils/retryable-registry.js';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
@@ -85,6 +86,12 @@ function billingSubject(owner: EnvironmentReference['owner']) {
 }
 
 export class EnvironmentBuild extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    markRetryable(this.prototype.logs);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private readonly db: DrizzleSqliteDODatabase;
   private readonly store: BuildStore;
   private readonly initialized: Promise<void>;
@@ -122,17 +129,20 @@ export class EnvironmentBuild extends DurableObject<Env> {
       if (!secret) throw new Error('Environment build signing secret is unavailable');
       return secret;
     };
-    const aws = createAwsEnvironmentBuildServices({
-      env,
-      store: this.store,
-      transaction: write => storage.transactionSync(write),
-      reference: id => readEnvironmentReference(getPgDb(env), id),
-      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
-      refuse: async (buildId, reason) => {
-        if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
-        await this.coordinator.refuseBuild(buildId, reason);
+    const aws = createAwsEnvironmentBuildServices(
+      {
+        env,
+        store: this.store,
+        transaction: write => storage.transactionSync(write),
+        reference: id => readEnvironmentReference(getPgDb(env), id),
+        actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
+        refuse: async (buildId, reason) => {
+          if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
+          await this.coordinator.refuseBuild(buildId, reason);
+        },
       },
-    });
+      this.ctx
+    );
     this.awsEndpoints = createAwsBuildEndpoints({
       aws,
       authorizePreparing: auth => {

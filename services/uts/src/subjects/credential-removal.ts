@@ -1,0 +1,224 @@
+import { providerSubjectKeys } from '@kilocode/uts-contracts';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
+import type { UtsDb } from '../db/client';
+import {
+  accounts,
+  credentialRemovalFences,
+  notices,
+  passkeyCredentials,
+  signInMethods,
+  subjectOperations,
+  subjectTombstones,
+} from '../db/schema';
+import { feedEntriesOfTransaction } from '../revocation/store';
+import { lockAccount, lockSubject } from './authority-locks';
+import {
+  containCredentialRecovery,
+  identityRef,
+  importBytes,
+  lockCredentialMailbox,
+  passkeyRef,
+  remainingMethods,
+} from './credential-authority';
+import {
+  beginAuthorityEffect,
+  rejectAuthorityEffect,
+  restoreHeldAccount,
+  settleAuthorityEffect,
+} from './held-effects';
+import { recordOperation, repeatedOperation } from './operation-receipts';
+import { revokeEverything } from './revoke-store';
+import type { CredentialRemovalInput, SyncRow } from './store';
+
+const operation = 'credential_removal_sync';
+const effectKind = 'credential-removal';
+const recoveryError = 'credential_recovery_required';
+
+export async function syncCredentialRemoval(
+  tx: UtsDb,
+  input: CredentialRemovalInput,
+  mirroredLegacyRef?: Buffer
+): Promise<SyncRow> {
+  const { request, workload, environment } = input;
+  const { subject, actor, credential, source_version: version } = request;
+  if (workload !== 'web' || subject.startsWith('uts_')) rejectAuthorityEffect('22023');
+  const operationId = request.operation_id.toLowerCase();
+  let passkey: Buffer | null = null;
+  let ref: Buffer;
+  if (credential.kind === 'passkey') {
+    passkey = importBytes(credential.credential_id);
+    if (passkey.length < 16 || passkey.length > 1023) rejectAuthorityEffect('22023');
+    ref = passkeyRef(passkey);
+  } else {
+    ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
+  }
+  const method = credential.kind === 'identity' ? credential.provider : 'passkey';
+  await lockSubject(tx, subject);
+  const effect = await beginAuthorityEffect(tx, {
+    subject,
+    operationId,
+    workload,
+    kind: effectKind,
+    body: {
+      operation_id: operationId,
+      subject,
+      actor,
+      credential,
+      source_version: version,
+      assurance: request.assurance,
+    },
+  });
+  if (effect.kind === 'replay')
+    return effect.outcome === 'refused'
+      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
+      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  const a = accounts;
+  const [account] = await tx
+    .select({
+      email: a.primaryEmail,
+      imported: a.importedAt,
+      version: a.credentialImportVersion,
+      recovery: a.credentialRecoveryRequired,
+    })
+    .from(a)
+    .where(eq(a.id, subject));
+  const ops = subjectOperations;
+  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
+  if (repeated !== null) {
+    const [receipt] = await tx
+      .select({
+        ref: ops.credentialTargetRef,
+        recovery: ops.credentialRecoveryRequired,
+      })
+      .from(ops)
+      .where(eq(ops.operationId, operationId));
+    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
+    const result = receipt.recovery
+      ? ({ outcome: 'refused', error: recoveryError, feedEntries: repeated } as const)
+      : ({ outcome: 'already_applied', feedEntries: repeated } as const);
+    if (effect.kind === 'held')
+      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
+    return result;
+  }
+  if (account) {
+    await lockCredentialMailbox(tx, account.email);
+    await lockAccount(tx, subject, 'update');
+  }
+  if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
+  const t = subjectTombstones;
+  const [deleted] = account
+    ? []
+    : await tx
+        .select({ subject: t.subject })
+        .from(t)
+        .where(and(eq(t.subject, subject), eq(t.reason, 'account_deleted')))
+        .limit(1);
+  let removed = false;
+  let effectiveRef: Buffer | null = null;
+  let quarantine = account?.imported != null && account.version === null && !account.recovery;
+  let strongestClassLost: 'passkey' | 'sso' | null = null;
+  if (account?.imported != null) {
+    if (account.version === null || BigInt(account.version) <= BigInt(version)) {
+      if (credential.kind === 'passkey' && passkey !== null) {
+        const k = passkeyCredentials;
+        removed =
+          (await tx.delete(k).where(and(eq(k.accountId, subject), eq(k.credentialId, passkey))))
+            .rowCount !== 0;
+      } else if (credential.kind === 'identity') {
+        const m = signInMethods;
+        const identities = await tx
+          .delete(m)
+          .where(
+            and(
+              eq(m.accountId, subject),
+              or(
+                and(
+                  isNull(m.legacyCredentialRef),
+                  eq(m.provider, credential.provider),
+                  inArray(
+                    m.providerSubject,
+                    providerSubjectKeys(credential.provider, credential.provider_subject)
+                  )
+                ),
+                eq(m.legacyCredentialRef, ref)
+              )
+            )
+          )
+          .returning({ provider: m.provider, subject: m.providerSubject });
+        for (const identity of identities) {
+          const removedRef = identityRef(identity.provider, identity.subject);
+          if (effectiveRef === null || !removedRef.equals(ref)) effectiveRef = removedRef;
+          removed = true;
+        }
+      }
+    }
+    const methods = await remainingMethods(tx, subject, account.email);
+    if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
+    else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
+      strongestClassLost = 'sso';
+    quarantine =
+      !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
+  }
+  if (!deleted) {
+    const f = credentialRemovalFences;
+    const legacyClass = account
+      ? null
+      : method === 'passkey'
+        ? 'passkey'
+        : method === 'workos'
+          ? 'sso'
+          : null;
+    await tx.execute(sql`
+      INSERT INTO ${f} (subject, target_ref, effective_ref, source_version, legacy_class)
+      VALUES (${subject}, ${ref}, ${effectiveRef}, ${version}, ${legacyClass})
+      ON CONFLICT (subject, target_ref) DO UPDATE SET
+        source_version = greatest(${f.sourceVersion}, excluded.source_version),
+        effective_ref = coalesce(${f.effectiveRef}, excluded.effective_ref),
+        legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
+    `);
+  }
+  if (quarantine) await containCredentialRecovery(tx, subject, 'credential_change', environment);
+  else if (removed) await revokeEverything(tx, subject, 'credential_change', 70, { environment });
+  if (!deleted && (removed || quarantine || !account)) {
+    const eventId = await writeAuditEvent(tx, {
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.credential_removal.synced',
+      actor: { kind: 'workload', id: workload },
+      outcome: 'success',
+      classUid: 3001,
+      activityId: 99,
+      attributes: {
+        operationId,
+        requestedBy: actor,
+        sourceVersion: version,
+        method,
+        removed,
+        recoveryRequired: quarantine,
+        strongestClassLost,
+        downgradeAssurance: 'not_attested',
+      },
+    });
+    if (removed)
+      await tx.execute(sql`
+      INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
+      VALUES (${subject}, 'sign_in_method_changed', ${JSON.stringify({ method, change: 'removed' })}::jsonb, ${eventId})
+    `);
+  }
+  const recoveryRequired = account?.recovery === true || quarantine;
+  const feedEntries = await feedEntriesOfTransaction(tx);
+  await recordOperation(tx, operationId, operation, subject, version, feedEntries, {
+    ref,
+    recoveryRequired,
+  });
+  const result = recoveryRequired
+    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
+    : ({
+        outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
+        feedEntries,
+      } as const);
+  if (effect.kind === 'held')
+    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
+  return result;
+}

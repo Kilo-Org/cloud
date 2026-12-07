@@ -1,6 +1,10 @@
 import 'server-only';
 
 import type { NextResponse } from 'next/server';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { accountBalanceMicrodollars } from '@kilocode/worker-utils/account-access';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
@@ -73,6 +77,10 @@ export async function admitEnkryptGuardrail(
     return { kind: 'admitted', inputGuardrail: null };
   }
   const { organizationId, user } = caller;
+  const principalKiloUserId =
+    isOrganizationBot(caller.botId) && caller.organizationId
+      ? organizationBotUsageUserId(caller.organizationId)
+      : user.id;
   const resolvedInputConfig = resolveEnkryptInputGuardrail(organizationId, account.settings);
   const inputConfig =
     resolvedInputConfig &&
@@ -84,7 +92,10 @@ export async function admitEnkryptGuardrail(
     resolveEnkryptOutputGuardrail(organizationId, account.settings) !== null;
   const balanceMicrodollars = organizationBalanceMicrodollars(account.payer);
   if (isGuarded && balanceMicrodollars <= 0) {
-    const response = (await isAutoTopUpInFlight({ userId: user.id, organizationId }))
+    const response = (await isAutoTopUpInFlight({
+      userId: principalKiloUserId,
+      organizationId,
+    }))
       ? topUpInProgressResponse()
       : enkryptOrganizationCreditsRequiredResponse(
           organizationId,
@@ -94,6 +105,10 @@ export async function admitEnkryptGuardrail(
   }
   return {
     kind: 'admitted',
-    inputGuardrail: inputConfig && { organizationId, kiloUserId: user.id, config: inputConfig },
+    inputGuardrail: inputConfig && {
+      organizationId,
+      kiloUserId: principalKiloUserId,
+      config: inputConfig,
+    },
   };
 }

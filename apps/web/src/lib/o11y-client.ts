@@ -1,5 +1,4 @@
-import { z } from 'zod';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import type { z } from 'zod';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   O11Y_ALERTING_SENDER_AUTH,
@@ -7,12 +6,13 @@ import {
   STS_URL,
 } from '@kilocode/web-shared/lib/config.server';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
 import {
   o11yStsEnvironmentOf,
   o11yStsOriginOf,
   type O11yStsEnvironment,
-  type VercelRuntime,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics-sender';
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import type { O11yAlertingMethod, O11yAlertingToken } from './o11y-alerting-sts';
 
 /** The client of o11y's `/alerting/*` admin routes, for the admin alerts router. */
@@ -28,23 +28,20 @@ export class O11yRequestError extends Error {
 
 /**
  * `O11Y_ALERTING_SENDER_AUTH`, the credential switch of this client, set on `kilocode-app`:
- * - unset, empty or `legacy`: `O11Y_KILO_GATEWAY_CLIENT_SECRET` in `X-O11Y-ADMIN-TOKEN`, as before;
  * - `sts`, Vercel production only: only an STS service token in `Authorization: Bearer`, scoped to
- *   the method (`o11y-alerting-sts.ts`), only to o11y's production origin; never the secret. A
- *   process outside Vercel (local development) sends only to o11y's local origin, minting from the
- *   issuer its own `STS_URL` names: staging STS, or the loopback issuer `sts-local` serves.
+ *   the method (`o11y-alerting-sts.ts`), only to o11y's production origin. A process outside
+ *   Vercel (local development) sends only to o11y's local origin, minting from the issuer its own
+ *   `STS_URL` names.
  * Any other value, `sts` on staging or a preview (o11y has none), or an `O11Y_SERVICE_URL` that is
- * not o11y's origin under `sts` refuses every request with an error the admin page shows.
+ * not o11y's origin under `sts` refuses every request with an error the admin page shows. o11y
+ * refuses the retired shared secret, so `legacy` is a misconfiguration. Vercel production pins the
+ * switch to `sts` (`config.server.ts`), whatever the value says.
  */
-const O11yAlertingSenderAuthSchema = z.preprocess(
-  value => (value === '' ? undefined : value),
-  z.enum(['legacy', 'sts']).default('legacy')
-);
+const O11yAlertingSenderAuthSchema = SenderAuthSchema;
 
 type O11yAlertingRefusal = 'invalid_auth' | 'sts_production_only' | 'origin_mismatch';
 
 export type O11yAlertingSender =
-  | { kind: 'legacy' }
   | { kind: 'sts'; environment: O11yStsEnvironment }
   | { kind: 'refused'; reason: O11yAlertingRefusal };
 
@@ -54,8 +51,7 @@ export function resolveO11yAlertingSender(config: {
   runtime: VercelRuntime;
 }): O11yAlertingSender {
   const auth = O11yAlertingSenderAuthSchema.safeParse(config.auth);
-  if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
-  if (auth.data === 'legacy') return { kind: 'legacy' };
+  if (!auth.success || auth.data !== 'sts') return { kind: 'refused', reason: 'invalid_auth' };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
   const origin = URL.canParse(config.serviceUrl) ? new URL(config.serviceUrl).origin : null;
@@ -66,7 +62,7 @@ export function resolveO11yAlertingSender(config: {
 }
 
 const REFUSAL_MESSAGES: Readonly<Record<O11yAlertingRefusal, string>> = {
-  invalid_auth: 'O11Y_ALERTING_SENDER_AUTH must be legacy or sts',
+  invalid_auth: 'O11Y_ALERTING_SENDER_AUTH must be sts; the shared secret is retired',
   sts_production_only: 'O11Y_ALERTING_SENDER_AUTH=sts is for Vercel production only',
   origin_mismatch: "O11Y_SERVICE_URL is not o11y's origin for STS",
 };
@@ -80,13 +76,6 @@ const sender = resolveO11yAlertingSender({
 /** The credential header of one request; throws `O11yRequestError` rather than send without one. */
 async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<string, string>> {
   switch (sender.kind) {
-    case 'legacy':
-      return {
-        'X-O11Y-ADMIN-TOKEN': providerApiKeyHeaderValue(
-          await readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET'),
-          'raw'
-        ),
-      };
     case 'refused':
       console.error('o11y alerting: invalid sender configuration; request refused', {
         reason: sender.reason,

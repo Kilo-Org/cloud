@@ -125,6 +125,7 @@ describe('GET /api/integrations/github/user-connect/callback', () => {
         code,
         codeVerifier: mockedRedisSet.mock.calls[0][1],
         expected,
+        forgeGrantConsent: expect.any(Function),
       });
     }
   );
@@ -262,6 +263,7 @@ describe('GET /api/integrations/github/user-connect/callback', () => {
       code,
       codeVerifier: mockedRedisSet.mock.calls[0][1],
       expected,
+      forgeGrantConsent: expect.any(Function),
     });
   });
 

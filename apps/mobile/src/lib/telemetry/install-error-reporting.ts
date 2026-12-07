@@ -21,6 +21,7 @@ import { LATENCY_INGEST_URL } from '@/lib/config';
 import { setBreadcrumbSink, setTelemetrySink } from '@/lib/telemetry/error-sink';
 import { isMcpSseProbe } from '@/lib/telemetry/mcp-sse-probe';
 import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
+import { planSentryCapture } from '@/lib/telemetry/sentry-capture-plan';
 import { LATENCY_INGEST_URL_DEFAULT } from '@/lib/url-contract';
 
 const HTTP_URL_PATTERN = /^https?:\/\//iu;
@@ -99,21 +100,15 @@ function isReportableAppUrl(url: string): boolean {
 
 function installSentrySink(): void {
   setTelemetrySink(event => {
-    const options = {
-      level: event.level,
-      tags: event.tags,
-      contexts: event.contexts,
-      extra: event.extra,
-      // Sentry's CaptureContext wants a mutable `string[]`; TelemetryEvent's
-      // fingerprint is readonly, so copy it.
-      fingerprint: event.fingerprint === undefined ? undefined : [...event.fingerprint],
-    };
+    const plan = planSentryCapture(event);
     // The sink type returns void; call into Sentry without returning its id
     // (typescript-eslint/strict-void-return).
-    if (event.error !== undefined) {
-      Sentry.captureException(event.error, options);
+    if (plan.kind === 'exception') {
+      Sentry.captureException(plan.error, plan.options);
+    } else if (plan.kind === 'event') {
+      Sentry.captureEvent(plan.event);
     } else {
-      Sentry.captureMessage(event.message ?? 'Telemetry event', options);
+      Sentry.captureMessage(plan.message, plan.options);
     }
   });
   setBreadcrumbSink(breadcrumb => {

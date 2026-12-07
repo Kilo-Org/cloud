@@ -120,6 +120,69 @@ function setupHappyPathGit(): void {
   });
 }
 
+const signedParent = 'd'.repeat(40);
+const signedLocalHead = 'c'.repeat(40);
+const signedServerCommit = 'e'.repeat(40);
+const signedBlobSha = 'f'.repeat(40);
+const signedTreeSha = '9'.repeat(40);
+const signedContents = Buffer.from('hello signed world\n');
+const signedCredential = `kcp1.c2lnbmVk.github.${'a'.repeat(64)}`;
+
+function setupSignedCommitGit(input: {
+  owner: string;
+  existingBranch: boolean;
+  diff?: string;
+  graphql?: () => Response;
+}): { requests: Array<{ url: string; body: unknown }> } {
+  const requests: Array<{ url: string; body: unknown }> = [];
+  const diff =
+    input.diff ??
+    `:100644 100644 ${'1'.repeat(40)} ${signedBlobSha} M\0file.ts\0` +
+      `:100644 000000 ${'2'.repeat(40)} ${'0'.repeat(40)} D\0gone.ts\0`;
+  mockGit.mockImplementation(async args => {
+    if (args[0] === 'status') return ok(' M file.ts');
+    if (args[0] === 'commit') return ok();
+    if (args.includes('reflog')) return raw(`${commitHash}\n`);
+    if (args.includes('cat-file') && args.includes('commit'))
+      return commitObject('test commit\n\nbody line\n');
+    if (args.includes('remote') && args.includes('get-url'))
+      return ok(`https://github.com/${input.owner}/repo.git\n`);
+    if (args.includes('ls-remote'))
+      return ok(input.existingBranch ? `${signedParent}\trefs/heads/feature/cool-stuff\n` : '');
+    if (args.includes('rev-list')) return ok(`${signedLocalHead}\n`);
+    if (args.includes('rev-parse')) {
+      const ref = args.at(-1) ?? '';
+      if (ref === '@{u}') return ok('origin/feature/cool-stuff\n');
+      if (ref === 'HEAD^{commit}') return ok(`${signedLocalHead}\n`);
+      if (ref.endsWith('^{tree}')) return ok(`${signedTreeSha}\n`);
+      if (ref.endsWith('^^{commit}')) return ok(`${signedParent}\n`);
+      if (ref.startsWith('refs/remotes/')) return ok(`${signedParent}\n`);
+      return { ...ok(), exitCode: 1 };
+    }
+    if (args.includes('merge-base')) return ok();
+    if (args.includes('diff-tree')) return raw(diff);
+    if (args.includes('cat-file') && args.includes('-s')) return ok(`${signedContents.length}\n`);
+    if (args.includes('cat-file') && args.includes('blob'))
+      return { ...ok(), stdoutBytes: signedContents };
+    return ok();
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      requests.push({ url: String(url), body });
+      if (String(url).endsWith('/graphql'))
+        return input.graphql
+          ? input.graphql()
+          : Response.json({
+              data: { createCommitOnBranch: { commit: { oid: signedServerCommit } } },
+            });
+      return Response.json({ ref: 'refs/heads/feature/cool-stuff' }, { status: 201 });
+    })
+  );
+  return { requests };
+}
+
 describe('runAutoCommit', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -595,6 +658,7 @@ describe('runAutoCommit', () => {
       .mockResolvedValueOnce(ok('[feature/worktree abc1234] test commit'))
       .mockResolvedValueOnce(raw(`${commitHash}\n`))
       .mockResolvedValueOnce(commitObject('test commit'))
+      .mockResolvedValueOnce(ok())
       .mockResolvedValueOnce({
         stdout: '',
         stderr: `remote: rejected credential ${secret}`,
@@ -620,6 +684,7 @@ describe('runAutoCommit', () => {
       .mockResolvedValueOnce(ok('[feature/worktree abc1234] test commit'))
       .mockResolvedValueOnce(raw(`${commitHash}\n`))
       .mockResolvedValueOnce(commitObject('test commit'))
+      .mockResolvedValueOnce(ok())
       .mockResolvedValueOnce({
         stdout: '',
         stderr: `fatal: cannot reach ${secret}`,
@@ -648,6 +713,7 @@ describe('runAutoCommit', () => {
       .mockResolvedValueOnce(ok('[feature/cool-stuff abc1234] test commit'))
       .mockResolvedValueOnce(raw(`${commitHash}\n`))
       .mockResolvedValueOnce(commitObject('test commit'))
+      .mockResolvedValueOnce(ok())
       .mockResolvedValueOnce({
         stdout: '',
         stderr:
@@ -1177,5 +1243,124 @@ describe('runAutoCommit', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('publishes a Kilo-Org auto-commit as a signed commit through the GitHub API', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    const { requests } = setupSignedCommitGit({ owner: 'kilo-org', existingBranch: true });
+
+    const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    const mutation = requests.find(request => request.url.endsWith('/graphql'));
+    expect(mutation?.body).toMatchObject({
+      variables: {
+        input: {
+          branch: {
+            repositoryNameWithOwner: 'kilo-org/repo',
+            branchName: 'feature/cool-stuff',
+          },
+          expectedHeadOid: signedParent,
+          message: { headline: 'test commit', body: 'body line' },
+          fileChanges: {
+            additions: [{ path: 'file.ts', contents: signedContents.toString('base64') }],
+            deletions: [{ path: 'gone.ts' }],
+          },
+        },
+      },
+    });
+    expect(
+      mockGit.mock.calls.some(
+        ([args]) => args.includes('update-ref') && args.includes(signedServerCommit)
+      )
+    ).toBe(true);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      commitHash: signedServerCommit,
+      commitMessage: 'test commit\n\nbody line\n',
+      pushStatus: 'unknown',
+      message: 'Changes committed; push command completed',
+    });
+  });
+
+  it('creates a missing remote branch before publishing the signed commit', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    const { requests } = setupSignedCommitGit({ owner: 'Kilo-Org', existingBranch: false });
+
+    const { opts } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    const ref = requests.find(request => request.url.endsWith('/git/refs'));
+    expect(ref?.body).toEqual({ ref: 'refs/heads/feature/cool-stuff', sha: signedParent });
+    const mutation = requests.find(request => request.url.endsWith('/graphql'));
+    expect(mutation?.body).toMatchObject({
+      variables: { input: { expectedHeadOid: signedParent } },
+    });
+  });
+
+  it('never falls back to an unsigned git push for a Kilo-Org repository', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupSignedCommitGit({
+      owner: 'Kilo-Org',
+      existingBranch: true,
+      graphql: () =>
+        Response.json({
+          errors: [{ type: 'STALE_DATA', message: 'The expectedHeadOid is not the current head' }],
+        }),
+    });
+
+    const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      commitHash,
+      pushStatus: 'failed',
+      pushFailure: 'remote_branch_changed',
+    });
+    expect(events.at(-1)?.data.message).toContain('push failed');
+  });
+
+  it('does not call the signed commit API for a repository outside Kilo-Org', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupHappyPathGit();
+    const implementation = mockGit.getMockImplementation();
+    if (!implementation) throw new Error('Missing Git fixture');
+    mockGit.mockImplementation(async (args, options) =>
+      args.includes('remote') && args.includes('get-url')
+        ? ok('https://github.com/acme/widgets.git\n')
+        : implementation(args, options)
+    );
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockGit.mock.calls.some(([args]) => args.includes('ls-remote'))).toBe(false);
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(true);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      message: 'Changes committed; push command completed',
+    });
+  });
+
+  it('reports a Kilo-Org submodule change instead of pushing it unsigned', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupSignedCommitGit({
+      owner: 'Kilo-Org',
+      existingBranch: true,
+      diff: `:000000 160000 ${'0'.repeat(40)} ${'3'.repeat(40)} A\0vendor/lib\0`,
+    });
+
+    const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
+    expect(events.at(-1)?.data.message).toContain('submodule');
   });
 });

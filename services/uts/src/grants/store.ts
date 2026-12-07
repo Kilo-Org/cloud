@@ -1,15 +1,12 @@
 import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
-import { CLIENT_KINDS, ORG_ROLES } from '../db/enums';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
-
-/**
- * The OAuth grant statements (migration `0004_oauth_grants.sql`). Each call is one SQL statement:
- * a SECURITY DEFINER function that writes the credential rows and their audit row together, or a
- * read. Results arrive as one row whose `outcome` column picks the shape; the other columns are
- * set only for `issued`.
- */
+import type { CLIENT_KINDS } from '../db/enums';
+import type { FeedEntry } from '../revocation/entries';
+import { exchangeDelegated } from '../token/delegated-store';
+import { exchangeCode, issueCode } from './codes';
+import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
+import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
+import { exchangeWidget } from './widget';
 
 /** Where a device sign-in came from, for the user's device list (design 8.2, network fields). */
 export type DeviceContext = {
@@ -91,6 +88,7 @@ export type ThirdPartyRefreshInput = TokenSelection & {
   tokenHash: Uint8Array;
   clientId: string;
   newTokenHash: Uint8Array;
+  selectedMcpEnabled?: boolean;
 };
 
 /** What a mint statement returns for the claims of its tokens. */
@@ -120,7 +118,12 @@ type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
  */
 export type ExchangeResult =
   | ({ outcome: 'issued'; refreshExpiresAt: Date } & Minted)
-  | { outcome: SelectionFailure | 'dpop_replay'; feedEntries: FeedEntry[] };
+  | {
+      outcome: SelectionFailure | 'dpop_replay';
+      feedEntries: FeedEntry[];
+      /** The statement already wrote a denied audit row for this refusal (a reused code). */
+      deniedAudited?: true;
+    };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
   | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' };
@@ -224,327 +227,20 @@ export type GrantsAccess = <Result>(
   work: (grants: GrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-const MintedColumns = {
-  subject_id: z.string(),
-  bound_org_id: z.uuid().nullable(),
-  signed_in_at: z.date(),
-  sign_in_methods: z.array(z.string()),
-  token_ids: z.array(z.uuid()).min(1),
-  token_scopes: z.array(z.string()).min(1),
-  // The home-widget exchange and first-party refresh return the grant's provenance.
-  grant_revision: z.bigint().nullable().optional(),
-  grant_expires_at: z.date().nullable().optional(),
-};
-
-const OrgRoleColumn = { org_role: z.enum(ORG_ROLES).nullable() };
-
-function minted(
-  row: z.output<z.ZodObject<typeof MintedColumns>>,
-  orgRole: UtsOrgRole | null
-): Minted {
-  return {
-    subjectId: row.subject_id,
-    orgId: row.bound_org_id,
-    orgRole,
-    authTime: row.signed_in_at,
-    amr: row.sign_in_methods,
-    tokenIds: row.token_ids,
-    scopes: row.token_scopes,
-    ...(row.grant_revision == null ? {} : { grantRevision: Number(row.grant_revision) }),
-    ...(row.grant_expires_at == null ? {} : { grantExpiresAt: row.grant_expires_at }),
-  };
-}
-
-const failure = <const Outcomes extends readonly [string, ...string[]]>(outcomes: Outcomes) =>
-  z.object({ outcome: z.enum(outcomes) });
-
-/** A failure row of a statement that can revoke: it carries the entries the statement wrote. */
-const revokingFailure = <const Outcomes extends readonly [string, ...string[]]>(
-  outcomes: Outcomes
-) => z.object({ outcome: z.enum(outcomes), feed_entries: StatementFeedEntriesSchema });
-
-/**
- * The select list of a grant function that can revoke: its row, and for any outcome but `issued`
- * the feed entries the statement wrote (`uts.feed_entries_of_statement()`, migration 0006). The
- * CASE leaves the issued path, the hot one, without the extra probe.
- */
-const WITH_FEED_ENTRIES = `result.*, CASE WHEN result.outcome = 'issued' THEN '[]'::jsonb
-  ELSE uts.feed_entries_of_statement() END AS feed_entries`;
-
-const IssueCodeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ...OrgRoleColumn }),
-  failure(['access_denied', 'consent_required', 'invalid_scope']),
-]);
-
-const ExchangeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    ...MintedColumns,
-    ...OrgRoleColumn,
-    refresh_expires_at: z.date(),
-  }),
-  revokingFailure(['invalid_grant', 'invalid_scope', 'invalid_target', 'dpop_replay']),
-]);
-
-const FirstPartyRefreshRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ...MintedColumns, ...OrgRoleColumn }),
-  failure(['invalid_grant', 'invalid_scope', 'invalid_target', 'dpop_mismatch', 'dpop_replay']),
-]);
-
-const ThirdPartyRefreshRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    ...MintedColumns,
-    family_id: z.uuid(),
-    refresh_expires_at: z.date(),
-  }),
-  revokingFailure(['invalid_grant', 'invalid_scope', 'invalid_target', 'reuse_detected']),
-]);
-
-const RevokeRowSchema = z.object({
-  outcome: z.enum(['revoked', 'already_revoked', 'unknown', 'client_mismatch']),
-  feed_entries: StatementFeedEntriesSchema,
-});
-
-const IntrospectRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('active'),
-    grant_kind: z.enum(CLIENT_KINDS),
-    grant_id: z.uuid(),
-    subject_id: z.string(),
-    granted_scopes: z.array(z.string()).min(1),
-    issued_at: z.date(),
-    expires_at: z.date(),
-  }),
-  failure(['inactive', 'dpop_replay']),
-]);
-
-const DelegatedExchangeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), token_id: z.uuid() }),
-  failure(['invalid_grant', 'invalid_scope']),
-]);
-
-/**
- * The home-widget exchange's row: an `issued` row selects the feed entries its statement wrote
- * (the replaced widget grant's); no other outcome revokes anything.
- */
-const HomeWidgetExchangeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    ...MintedColumns,
-    ...OrgRoleColumn,
-    refresh_expires_at: z.date(),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({
-    outcome: z.literal('rate_limited'),
-    retry_after_seconds: z.number().int().positive(),
-  }),
-  failure(['invalid_grant', 'invalid_scope', 'dpop_mismatch', 'dpop_replay', 'org_denied']),
-]);
-
 /** Every grant statement over one identity-store connection. */
 export function identityStoreGrants(store: IdentityStore): GrantStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a grant function returned no row');
-    return result;
-  }
-
   return {
-    async issueCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.issue_authorization_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
-        [
-          input.environment,
-          input.codeHash,
-          input.client.clientId,
-          // `uts.client_kind` has no web kind: the web BFF is a first-party client.
-          input.client.kind === 'third_party' ? 'third_party' : 'first_party',
-          input.accountId,
-          input.browserSessionId,
-          input.redirectUri,
-          input.audiences,
-          input.scopes,
-          input.orgId,
-          input.codeChallenge,
-          input.client.kind === 'first_party' ? input.client.dpopJkt : null,
-          input.authTime,
-          input.amr,
-          input.client.kind === 'third_party' ? input.client.consentId : null,
-        ],
-        IssueCodeRowSchema
-      );
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', orgRole: row.org_role }
-        : { outcome: row.outcome };
-    },
-
-    async exchangeCode(input) {
-      const firstParty = input.binding.kind === 'first_party' ? input.binding : null;
-      const device = firstParty?.device ?? null;
-      const row = await one(
-        `SELECT ${WITH_FEED_ENTRIES} FROM uts.exchange_authorization_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) AS result`,
-        [
-          input.environment,
-          input.codeHash,
-          input.clientId,
-          input.redirectUri,
-          input.codeChallenge,
-          firstParty?.proof.jkt ?? null,
-          firstParty?.proof.jti ?? null,
-          input.grantId,
-          input.refreshTokenHash,
-          firstParty?.clientClass ?? null,
-          device?.label ?? null,
-          device?.platform ?? null,
-          device?.clientIp ?? null,
-          device?.asn ?? null,
-          device?.country ?? null,
-          device?.city ?? null,
-          input.scopes,
-          input.resources,
-        ],
-        ExchangeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome, feedEntries: row.feed_entries };
-      return {
-        outcome: 'issued',
-        refreshExpiresAt: row.refresh_expires_at,
-        ...minted(row, row.org_role),
-      };
-    },
-
-    async refreshFirstParty(input) {
-      const row = await one(
-        'SELECT * FROM uts.refresh_first_party($1, $2, $3, $4, $5, $6, $7, $8)',
-        [
-          input.environment,
-          input.tokenHash,
-          input.grantId,
-          input.clientId,
-          input.proof.jkt,
-          input.proof.jti,
-          input.scopes,
-          input.resources,
-        ],
-        FirstPartyRefreshRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return { outcome: 'issued', ...minted(row, row.org_role) };
-    },
-
-    async refreshThirdParty(input) {
-      const row = await one(
-        `SELECT ${WITH_FEED_ENTRIES} FROM uts.refresh_third_party($1, $2, $3, $4, $5, $6) AS result`,
-        [
-          input.environment,
-          input.tokenHash,
-          input.clientId,
-          input.newTokenHash,
-          input.scopes,
-          input.resources,
-        ],
-        ThirdPartyRefreshRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome, feedEntries: row.feed_entries };
-      return {
-        outcome: 'issued',
-        familyId: row.family_id,
-        refreshExpiresAt: row.refresh_expires_at,
-        ...minted(row, null),
-      };
-    },
-
-    async revoke(input) {
-      const row = await one(
-        `SELECT result.*, CASE result.outcome
-           WHEN 'already_revoked' THEN uts.live_feed_entries_of_refresh_token($2, $3)
-           ELSE uts.feed_entries_of_statement() END AS feed_entries
-         FROM uts.revoke_refresh_token($1, $2, $3) AS result`,
-        [input.environment, input.tokenHash, input.clientId],
-        RevokeRowSchema
-      );
-      return { outcome: row.outcome, feedEntries: row.feed_entries };
-    },
-
-    async introspect(input) {
-      const row = await one(
-        'SELECT * FROM uts.introspect_refresh_token($1, $2, $3, $4)',
-        [input.tokenHash, input.clientId, input.proof?.jkt ?? null, input.proof?.jti ?? null],
-        IntrospectRowSchema
-      );
-      if (row.outcome !== 'active') return { outcome: row.outcome };
-      return {
-        outcome: 'active',
-        kind: row.grant_kind,
-        grantId: row.grant_id,
-        subjectId: row.subject_id,
-        scopes: row.granted_scopes,
-        issuedAt: row.issued_at,
-        expiresAt: row.expires_at,
-      };
-    },
+    issueCode: input => store.transaction(tx => issueCode(tx, input)),
+    exchangeCode: input => store.transaction(tx => exchangeCode(tx, input)),
+    refreshFirstParty: input => store.transaction(tx => refreshFirstParty(tx, input)),
+    refreshThirdParty: input => store.transaction(tx => refreshThirdParty(tx, input)),
+    revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
+    introspect: input => store.transaction(tx => introspectRefresh(tx, input)),
 
     async exchangeDelegated(input) {
-      const row = await one(
-        `SELECT * FROM uts.exchange_delegated_token(
-           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [
-          input.environment,
-          input.clientKind,
-          input.accountId,
-          input.clientId,
-          input.grantId,
-          input.orgId,
-          input.subjectScope,
-          input.subjectIssuedAt,
-          input.subjectTokenId,
-          input.subjectKid,
-          input.scope,
-          input.actor,
-          input.lifetimeSeconds,
-        ],
-        DelegatedExchangeRowSchema
-      );
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', tokenId: row.token_id }
-        : { outcome: row.outcome };
+      return store.transaction(tx => exchangeDelegated(tx, input));
     },
 
-    async exchangeHomeWidget(input) {
-      const row = await one(
-        `SELECT result.*, CASE WHEN result.outcome = 'issued'
-           THEN uts.feed_entries_of_statement() ELSE '[]'::jsonb END AS feed_entries
-         FROM uts.exchange_home_widget_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result`,
-        [
-          input.environment,
-          input.parentTokenHash,
-          input.parentGrantId,
-          input.clientId,
-          input.proof.jkt,
-          input.proof.jti,
-          input.widgetGrantId,
-          input.widgetTokenHash,
-          input.scope,
-          input.orgId,
-        ],
-        HomeWidgetExchangeRowSchema
-      );
-      if (row.outcome === 'rate_limited') {
-        return { outcome: 'rate_limited', retryAfterSeconds: row.retry_after_seconds };
-      }
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return {
-        outcome: 'issued',
-        refreshExpiresAt: row.refresh_expires_at,
-        feedEntries: row.feed_entries,
-        ...minted(row, row.org_role),
-      };
-    },
+    exchangeHomeWidget: input => store.transaction(tx => exchangeWidget(tx, input)),
   };
 }

@@ -124,6 +124,8 @@ describe('notificationPathForData', () => {
   });
 
   it.each([
+    ['passkey_added', '/(app)/(tabs)/(3_profile)/passkeys?via=push'],
+    ['passkey_removed', '/(app)/(tabs)/(3_profile)/passkeys?via=push'],
     ['sign_in_method_linked', '/(app)/(tabs)/(3_profile)/login-methods?via=push'],
     ['sign_in_method_unlinked', '/(app)/(tabs)/(3_profile)/login-methods?via=push'],
     ['device_sign_in_approved', '/(app)/(tabs)/(3_profile)/device-sessions?via=push'],
@@ -136,13 +138,6 @@ describe('notificationPathForData', () => {
     'routes an account_security %s notice to the screen that reviews it',
     (event, path) => {
       expect(notificationPathForData({ type: 'account_security', event })).toBe(path);
-    }
-  );
-
-  it.each(['passkey_added', 'passkey_removed'] as const)(
-    'does not open legacy passkey management from a %s notice in a managed build',
-    event => {
-      expect(notificationPathForData({ type: 'account_security', event })).toBeNull();
     }
   );
 

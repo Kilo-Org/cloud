@@ -1009,12 +1009,9 @@ export async function getDevicePushToken(): Promise<string | null> {
     return null;
   }
 
-  const token = await getInstallationPushToken();
-  return token;
-}
-
-export async function getInstallationPushToken(): Promise<string> {
-  const tokenResponse = await Notifications.getExpoPushTokenAsync({ projectId: getProjectId() });
+  const tokenResponse = await Notifications.getExpoPushTokenAsync({
+    projectId: getProjectId(),
+  });
   return tokenResponse.data;
 }
 

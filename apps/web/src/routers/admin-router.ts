@@ -50,7 +50,10 @@ import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-or
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-metadata-cache';
+import {
+  findStaleMetadataCacheSources,
+  refreshMetadataCache,
+} from '@/lib/providers/metadata-cache/refresh-metadata-cache';
 import { adminKiloclawInstancesRouter } from '@/routers/admin-kiloclaw-instances-router';
 import { adminKiloclawVersionsRouter } from '@/routers/admin-kiloclaw-versions-router';
 import { adminKiloclawRegionsRouter } from '@/routers/admin-kiloclaw-regions-router';
@@ -83,6 +86,7 @@ import { adminAutoFreeConfigRouter } from '@/routers/admin/auto-free-config-rout
 import { adminGatewayModelListsRouter } from '@/routers/admin/gateway-model-lists-router';
 import { adminVercelModelIdOverridesRouter } from '@/routers/admin/vercel-model-id-overrides-router';
 import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-provider-order-router';
+import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
@@ -92,6 +96,7 @@ import { adminServiceFeeRollbackRouter } from '@/routers/admin/service-fee-rollb
 import { adminImpactReferralsRouter } from '@/routers/admin/impact-referrals-router';
 import { adminStripeDisputesRouter } from '@/routers/admin/stripe-disputes-router';
 import { adminStripeEarlyFraudWarningsRouter } from '@/routers/admin/stripe-early-fraud-warnings-router';
+import { adminMaintenanceRouter } from '@/routers/admin/maintenance-router';
 import { adminActionAuditLogsRouter } from '@/routers/admin/admin-action-audit-logs-router';
 import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-content-router';
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
@@ -128,6 +133,7 @@ import {
   getCrossAccountEmailConflicts,
   inferRowlessAuthProviders,
 } from '@/lib/user';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
@@ -213,6 +219,7 @@ function adminSubscriptionActor(ctxUser: {
   } as const;
 }
 
+const MAX_LISTED_STALE_METADATA_SOURCES = 50;
 const TRANSFERRED_KILOCLAW_SUBSCRIPTION_ERROR =
   'Transferred KiloClaw subscriptions are historical and cannot be modified. Edit the current subscription instead.';
 
@@ -1158,6 +1165,10 @@ export const adminRouter = createTRPCRouter({
           return current;
         });
 
+        if (didTransition && isBlocking) {
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        }
+
         if (isBlocking) {
           await recordAdminAction(ctx, {
             action: 'user.block',
@@ -1210,9 +1221,16 @@ export const adminRouter = createTRPCRouter({
 
     getStytchFingerprints: adminProcedure
       .input(GetStytchFingerprintsSchema)
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const userId = input.kilo_user_id;
         const fingerprintType = input.fingerprint_type;
+
+        await recordAdminAction(ctx, {
+          action: 'user.stytch_fingerprints.view',
+          target: userActionTarget(userId),
+          message: 'Viewed user Stytch fingerprints',
+          metadata: { fingerprintType },
+        });
 
         const fingerprintsQuery = db
           .select({
@@ -2000,8 +2018,22 @@ export const adminRouter = createTRPCRouter({
         return successResult();
       }),
 
-    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input }) => {
+    getInvoices: adminProcedure.input(GetUserInvoicesSchema).query(async ({ input, ctx }) => {
       const invoices = await getStripeInvoices(input.stripe_customer_id);
+      const [owner] = await db
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.stripe_customer_id, input.stripe_customer_id))
+        .limit(1);
+      // The invoices are Stripe's view of the customer; the row names the Kilo
+      // user that owns the customer when one is linked, and only how many
+      // invoices were returned. Never a customer id or invoice detail.
+      await recordAdminAction(ctx, {
+        action: 'user.invoices.view',
+        target: owner ? userActionTarget(owner.id) : null,
+        message: 'Viewed user Stripe invoices',
+        metadata: { invoiceCount: invoices.length },
+      });
       return { invoices };
     }),
 
@@ -2792,7 +2824,8 @@ export const adminRouter = createTRPCRouter({
         return refreshMetadataCache();
       }),
     getLastSync: adminProcedure.query(async () => {
-      const [[latest], [syncState], [metadataCache]] = await Promise.all([
+      const now = new Date();
+      const [[latest], [syncState], [metadataCache], staleMetadataSources] = await Promise.all([
         db
           .select({ data: modelsByProvider.data })
           .from(modelsByProvider)
@@ -2813,8 +2846,8 @@ export const adminRouter = createTRPCRouter({
             oldestUpdatedAt: min(ai_gateway_metadata_cache.updated_at),
           })
           .from(ai_gateway_metadata_cache),
+        findStaleMetadataCacheSources(now, MAX_LISTED_STALE_METADATA_SOURCES),
       ]);
-      const now = new Date();
       const completedAt = parseIsoTimestamp(syncState?.lastCompletedAt ?? null);
       const directByokCompletedAt = parseIsoTimestamp(syncState?.directByokLastCompletedAt ?? null);
       const metadataCacheNewestUpdatedAt = parseIsoTimestamp(
@@ -2831,6 +2864,13 @@ export const adminRouter = createTRPCRouter({
         metadata_cache_newest_updated_at: metadataCacheNewestUpdatedAt?.toISOString() ?? null,
         metadata_cache_newest_updated_stale: isSyncStale(metadataCacheNewestUpdatedAt, now),
         metadata_cache_oldest_updated_at: metadataCacheOldestUpdatedAt?.toISOString() ?? null,
+        metadata_cache_stale_source_count: staleMetadataSources.count,
+        metadata_cache_stale_oldest_updated_at:
+          staleMetadataSources.oldestUpdatedAt?.toISOString() ?? null,
+        metadata_cache_stale_sources: staleMetadataSources.sources.map(source => ({
+          url: source.url,
+          updated_at: source.updatedAt?.toISOString() ?? null,
+        })),
         total_providers: latest?.data.total_providers ?? null,
         total_models: latest?.data.total_models ?? null,
       };
@@ -3145,6 +3185,7 @@ export const adminRouter = createTRPCRouter({
   enkryptCalls: adminEnkryptCallsRouter,
   vercelModelIdOverrides: adminVercelModelIdOverridesRouter,
   preferredProviderOrder: adminPreferredProviderOrderRouter,
+  byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,
@@ -3154,6 +3195,7 @@ export const adminRouter = createTRPCRouter({
   disputes: adminStripeDisputesRouter,
   earlyFraudWarnings: adminStripeEarlyFraudWarningsRouter,
   actionAuditLogs: adminActionAuditLogsRouter,
+  maintenance: adminMaintenanceRouter,
   // Key kept as `securityAdvisorContent` for tRPC client compatibility —
   // admin UI consumers reference `trpc.admin.securityAdvisorContent.*`.
   // Backing router renamed to `adminShellSecurityContentRouter` as part of

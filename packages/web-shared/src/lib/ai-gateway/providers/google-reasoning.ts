@@ -62,9 +62,15 @@ function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
 }
 
 export function applyGeminiReasoningRequestTransform(request: OpenRouterChatCompletionRequest) {
-  const reasoningEffort = request.reasoning_effort;
+  // The effort comes as `reasoning_effort` or in OpenRouter's `reasoning` object, which Kilo
+  // clients send and Gemini does not know.
+  const reasoningEffort =
+    request.reasoning_effort ??
+    request.reasoning?.effort ??
+    (request.reasoning?.enabled === false ? 'none' : undefined);
   const extra = request as typeof request & { google?: unknown };
   delete extra.reasoning_effort;
+  delete extra.reasoning;
 
   if (reasoningEffort !== 'none') {
     const existingGoogle = isRecord(extra.google) ? extra.google : {};

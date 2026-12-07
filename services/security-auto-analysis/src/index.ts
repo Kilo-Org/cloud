@@ -5,12 +5,7 @@ import {
   type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyCallbackToken } from '@kilocode/worker-utils';
 import {
   STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
@@ -55,26 +50,6 @@ import {
 } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
 
-/** Dispatch keeps its own shared-secret admission, independent of the Web controls. */
-async function dispatchRefusal(
-  request: Request,
-  env: CloudflareEnv,
-  ctx: ExecutionContext | undefined
-): Promise<Response | null> {
-  const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
-  const authHeader = request.headers.get('x-internal-api-key');
-  if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  observeInternalAuth(
-    'security-auto-analysis',
-    'dispatch',
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
 /** The web app's routes here: one scope, sent only by the `web` workload. */
 function webRoute(label: string): InternalRouteContract {
   return {
@@ -106,16 +81,21 @@ const CALLBACK_ROUTES = {
   },
 } satisfies Record<string, InternalRouteContract>;
 
+/**
+ * One receiver for every STS credential this Worker verifies: the web controls and the two
+ * callback scopes share one audience, origin and metadata path, so one verifier and key-set cache
+ * serves the isolate.
+ */
 const receiver = createInternalServiceReceiver({
-  receiver: 'security-auto-analysis',
-  audience: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.audience,
-  routes: Object.values(WEB_ROUTES),
-});
-const callbackReceiver = createInternalServiceReceiver({
   receiver: 'security-auto-analysis',
   audience: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.audience,
   routes: [...Object.values(WEB_ROUTES), ...Object.values(CALLBACK_ROUTES)],
 });
+
+const WEB_SCOPES = [...new Set(Object.values(WEB_ROUTES).map(route => route.scope))];
+const ALL_SCOPES = [
+  ...new Set([...WEB_SCOPES, ...Object.values(CALLBACK_ROUTES).map(route => route.scope)]),
+];
 
 async function admitCallback(
   request: Request,
@@ -130,7 +110,7 @@ async function admitCallback(
     securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' &&
     request.headers.has('authorization')
   ) {
-    const refusal = await callbackReceiver.admitSts(request, env, route, {
+    const refusal = await receiver.admitSts(request, env, route, {
       waitUntil: promise => ctx?.waitUntil(promise),
     });
     if (refusal !== null) return refusal;
@@ -160,7 +140,7 @@ async function admitCallback(
     : Response.json({ error: 'Unauthorized' }, { status: 401 });
 }
 
-/** Web controls require STS; dispatch and callbacks keep their independent checks. */
+/** Web controls require STS; callbacks keep their independent check. */
 function webInternalRefusal(
   request: Request,
   env: CloudflareEnv,
@@ -192,21 +172,11 @@ async function handleFetch(
   }
 
   if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-    const metadataReceiver =
-      securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' ? callbackReceiver : receiver;
-    const metadata = metadataReceiver.stsProtectedResourceMetadata(env);
+    // The callback scopes are advertised only while the callback route admits STS.
+    const scopes =
+      securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' ? ALL_SCOPES : WEB_SCOPES;
+    const metadata = receiver.stsProtectedResourceMetadata(env, { scopes });
     if (metadata !== null) return metadata;
-  }
-
-  if (request.method === 'POST' && url.pathname === '/internal/dispatch') {
-    const refusal = await dispatchRefusal(request, env, ctx);
-    if (refusal !== null) return refusal;
-
-    const result = await dispatchDueOwners(env, undefined, ctx);
-    return Response.json({
-      success: true,
-      ...result,
-    });
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {

@@ -11,7 +11,7 @@ import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
 import { E2E_SCOPES } from './scopes';
 
-export { DenialDO, LeaseDO, SignerDO, TokenKeySetDO, TokenSignerDO } from '../../../src/index';
+export { DenialDO, SignerDO, TokenKeySetDO, TokenSignerDO } from '../../../src/index';
 
 /**
  * Test-only build of STS for the local end-to-end checks (README "Tests"); never deployed. It runs
@@ -19,7 +19,7 @@ export { DenialDO, LeaseDO, SignerDO, TokenKeySetDO, TokenSignerDO } from '../..
  * end-to-end registry; the policies are the probe's and four CI jobs'; the loader and the
  * deploy-token object use synthetic Cloudflare pins, as setup step 3 pins the real ones; and
  * requests to GitHub's issuer, to the manager and to Cloudflare's API go to the local fake that
- * `ci-bundle-check.ts`, `lease-check.ts` or `deploy-token-check.ts` serves on port 8830.
+ * `ci-bundle-check.ts` or `deploy-token-check.ts` serves on port 8830.
  */
 const E2E_PINS: CloudflareDeployPins = {
   forbiddenGroupIds: ['e2e0000000000000000000000000f001'],
@@ -41,11 +41,6 @@ identity:
 secrets: []
 audiences: [e2e-alpha, e2e-beta]
 scopes: ['e2e-alpha:probe.read', 'e2e-beta:probe.read']
-dynamic:
-  - grant: replica-read
-    maxTtlSeconds: 9000
-    defaultTtlSeconds: 3600
-    maxActive: 2
 `,
     'ci-e2e-release.yaml': `
 workload: ci-e2e-release

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   SubjectOperationRequestSchema,
+  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
@@ -51,6 +52,8 @@ type PendingCode = {
   challenge: string;
   sessionId: string;
   signIn: FakeSignIn;
+  /** The issuer session the authorization approved, when the request carried one. */
+  predecessorHandle?: string;
 };
 
 export type FakeUtsCall = { path: string; status: number };
@@ -62,7 +65,13 @@ export type FakeUts = {
   sessions: Map<string, FakeSession>;
   touches(): number;
   /** What UTS would store after a sign-in: a code for `subject` on `redirectUri`. */
-  issueCode(subject: string, redirectUri: string, challenge: string, signIn?: FakeSignIn): string;
+  issueCode(
+    subject: string,
+    redirectUri: string,
+    challenge: string,
+    signIn?: FakeSignIn,
+    options?: { sessionHandle?: string }
+  ): string;
   /** The next call to `path` answers this instead. */
   failNext(path: string, status: number, body: unknown, headers?: HeadersInit): void;
   /** Ages every session so its idle clock is due to move. */
@@ -146,25 +155,43 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       const verifier = form.get('code_verifier') ?? '';
       const grant = form.get('grant_type');
       if (
-        (grant !== 'authorization_code' && grant !== UTS_BROWSER_RECOVERY_GRANT_TYPE) ||
+        (grant !== 'authorization_code' &&
+          grant !== UTS_BROWSER_RECOVERY_GRANT_TYPE &&
+          grant !== UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE) ||
         pending === undefined ||
         pending.redirectUri !== form.get('redirect_uri') ||
         pending.challenge !== sha256(verifier)
       ) {
         return json(400, { error: 'invalid_grant' });
       }
+      if (grant === UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE) {
+        return json(200, { subject: pending.subject });
+      }
       const handleValue = sha256(`${code}.${verifier}`);
       const issued = now();
-      const session: FakeSession = sessions.get(handleValue) ?? {
-        session_id: pending.sessionId,
-        subject: pending.subject,
-        auth_time: issued,
-        ...pending.signIn,
-        issued_at: issued,
-        idle_expires_at: issued + 14 * 24 * 3600,
-        expires_at: issued + 30 * 24 * 3600,
-        ended: false,
-      };
+      const predecessor =
+        pending.predecessorHandle === undefined
+          ? undefined
+          : sessions.get(pending.predecessorHandle);
+      let session: FakeSession;
+      if (predecessor !== undefined) {
+        // Redeeming a code for an approved session rotates its handle: the old one stops working.
+        for (const [key, candidate] of sessions) {
+          if (candidate === predecessor) sessions.delete(key);
+        }
+        session = predecessor;
+      } else {
+        session = {
+          session_id: pending.sessionId,
+          subject: pending.subject,
+          auth_time: issued,
+          ...pending.signIn,
+          issued_at: issued,
+          idle_expires_at: issued + 14 * 24 * 3600,
+          expires_at: issued + 30 * 24 * 3600,
+          ended: false,
+        };
+      }
       sessions.set(handleValue, session);
       const token = { access_token: `at-${randomUUID()}`, token_type: 'Bearer', expires_in: 600 };
       return json(200, {
@@ -288,9 +315,20 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
     calls,
     sessions,
     touches: () => touches,
-    issueCode(subject, redirectUri, challenge, signIn = { amr: ['email'] }) {
+    issueCode(subject, redirectUri, challenge, signIn = { amr: ['email'] }, options = {}) {
       const code = randomUUID();
-      codes.set(code, { subject, redirectUri, challenge, sessionId: randomUUID(), signIn });
+      const predecessor =
+        options.sessionHandle === undefined ? undefined : sessions.get(options.sessionHandle);
+      codes.set(code, {
+        subject,
+        redirectUri,
+        challenge,
+        sessionId: predecessor?.session_id ?? randomUUID(),
+        signIn,
+        ...(options.sessionHandle === undefined
+          ? {}
+          : { predecessorHandle: options.sessionHandle }),
+      });
       return code;
     },
     failNext(path: string, status: number, body: unknown, headers?: HeadersInit): void {

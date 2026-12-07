@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
+  DISCORD_RUN_STREAM_PATHS,
+  discordStreamReference,
+  discordStreamTicket,
   KILO_GATEWAY_AUDIENCE,
   automationWorkspaceId,
   AutomationRuntimeSourceSchema,
+  BotRuntimeLinkSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_ENDPOINTS,
+  UTS_EXCHANGE_POLICY,
   UTS_RUNTIME_DELEGATION_ACTOR,
   RevocationListWireSchema,
   RuntimeDelegationSlowDownSchema,
@@ -52,9 +57,12 @@ import {
   issueBotRuntime,
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
+import { liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
+import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
+import { workSources } from '../../src/workflow-grants/work-source-store';
 import { handleWorktreeRuntimeGrant } from '../../src/exchange/worktree-runtime';
 import { handleWorkspaceSidebarGrant } from '../../src/exchange/workspace-sidebar';
 import {
@@ -71,8 +79,11 @@ import { IdentityStore } from '../../src/db/client';
 import { serializeList } from '../../src/revocation/entries';
 import { readFeedEntries } from '../../src/revocation/store';
 import type { SignerAccess } from '../../src/token/mint';
-import { runtimeDelegationSurface, type UtsConfig } from '../../src/env';
+import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
+import { handleDiscordStream } from '../../src/tickets/discord-stream';
+import { deployedStsCallers } from '../../src/sts-callers';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   TestDatabase,
   insertAccount,
@@ -80,6 +91,22 @@ import {
   insertDeviceSession,
   randomHash,
 } from './harness';
+
+async function waitForAppLock(type: 'advisory' | 'transactionid') {
+  await vi.waitFor(
+    async () => {
+      await owner.query('SELECT pg_stat_clear_snapshot()');
+      const pending = await owner.query(
+        `SELECT 1 FROM pg_locks AS lock JOIN pg_stat_activity AS backend USING (pid)
+       WHERE backend.datname = current_database() AND backend.usename = 'uts_app_a'
+         AND NOT lock.granted AND lock.locktype = $1`,
+        [type]
+      );
+      expect(pending.rowCount).toBe(1);
+    },
+    { timeout: 700, interval: 5 }
+  );
+}
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -93,12 +120,54 @@ const context = {
 };
 const actor = UTS_RUNTIME_DELEGATION_ACTOR;
 const environment = 'development';
+
+type Enrollment = {
+  hash: Uint8Array;
+  purpose: string;
+  actor: string;
+  scope: string;
+  org: string | null;
+  kind: 'root' | 'installation' | 'run';
+  audience: string;
+  target: string;
+  principal: 'session' | 'security_actor' | 'webhook_bot';
+};
+
+async function enroll(input: Enrollment) {
+  const created = await workSources(db.url('uts_app_a'), context).create({
+    environment,
+    handleHash: input.hash,
+    assertion: {
+      jti: randomUUID(),
+      jkt: randomHash(),
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+    purpose: input.purpose,
+    requestingWorkload: input.actor,
+    scopes: [input.scope],
+    orgId: input.org,
+    source: input.kind,
+    subjectAudience: input.audience,
+    target: input.target,
+    principal: input.principal,
+  });
+  if (created.outcome !== 'created') throw new Error(`enrollment refused: ${created.outcome}`);
+  return created.grantId;
+}
+
+function exchangeRule(actorName: string, kind: string, scope: string) {
+  const rule = UTS_EXCHANGE_POLICY[actorName]?.find(
+    entry => entry.source !== 'access_token' && entry.source === kind && entry.targetScope === scope
+  );
+  if (rule === undefined || rule.source === 'access_token')
+    throw new Error(`Missing exchange rule for ${actorName} ${kind} ${scope}`);
+  return rule;
+}
 const config: UtsConfig = {
   environment,
   endpoints: UTS_ENDPOINTS[environment],
   jurisdiction: 'none',
   relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -338,6 +407,28 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
     payer: { type: 'personal', userId: account },
   };
   const issueAt = Math.floor(Date.now() / 1000);
+  const app = await db.connect('uts_app_a');
+  await expect(
+    app.query(
+      `INSERT INTO uts.worktree_runtime_grants
+      (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination, binding, issued_at, deadline)
+     VALUES ($1, $2, $3, now(), $4, $5, $6, date_trunc('second', now()), now() + interval '1 minute')`,
+      [
+        binding.grantId,
+        account,
+        session,
+        kid,
+        {
+          grantId: binding.grantId,
+          ownerId: account,
+          organizationId: null,
+          destinationSessionId: `workspace_${randomUUID()}`,
+          destinationKiloSessionId: binding.destinationKiloSessionId,
+        },
+        binding,
+      ]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'worktree_grant_binding_coherent' });
   const admission = await new SignJWT({
     iss: config.endpoints.issuer,
     aud: actor,
@@ -383,7 +474,15 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
     `${binding.destinationSessionId}:${binding.destinationKiloSessionId}`
   );
   const renew = { action: 'renew', binding } as const;
-  expect((await call(renew)).status).toBe(200);
+  const renewed = await call(renew);
+  expect(renewed.status).toBe(200);
+  const refreshed = WorktreeGrantLeaseSchema.parse(await renewed.json());
+  expect(refreshed.destination).toEqual(lease.destination);
+  expect(await verify(refreshed.token, Math.floor(Date.now() / 1000), actor)).toMatchObject({
+    sub: account,
+    sid: binding.grantId,
+    target: payload.target,
+  });
   // A personal grant has no organization catalog to read.
   expect((await call({ ...renew, audience: 'kilo-api' })).status).toBe(403);
   expect(
@@ -516,6 +615,26 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
     authorizationId: randomUUID(),
     deadline: issueAt + 120,
   };
+  const app = await db.connect('uts_app_a');
+  await expect(
+    app.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+      (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+     VALUES ($1, $2, $3, $4, now(), $5, $6, to_timestamp($7))`,
+      [
+        parent.grantId,
+        parent.authorizationId,
+        account,
+        sessionId,
+        kid,
+        {
+          ...parent,
+          ownerId: `other-${randomUUID()}`,
+        },
+        parent.deadline,
+      ]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'sidebar_grant_binding_coherent' });
   const admit = (session: string, iat: number) =>
     new SignJWT({
       iss: config.endpoints.issuer,
@@ -556,6 +675,11 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   const derived = await call({ action: 'derive', parent, operation });
   expect(derived.status).toBe(200);
   const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
+  expect(await verify(proof, Math.floor(Date.now() / 1000), actor)).toMatchObject({
+    sub: account,
+    sid: parent.grantId,
+    target: `${parent.workspaceSessionId}:${parent.authorizationId}:${operation.childSessionId}:${operation.worktreeId}`,
+  });
   const request = { action: 'verify', parent, operation, proof };
   expect((await call(request)).status).toBe(204);
   // A proof that lapses while the identity store answers is refused: the first clock read is
@@ -642,13 +766,17 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
       handle_amr='{oauth}' WHERE id=$1`,
     [session, hash]
   );
-  const created = await app.query<{ grant_id: string }>(
-    `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
-      now()+interval '1 minute', 'slack-bot', 'web', $4, NULL, 'installation', 'kilo-api', $5, 'session')`,
-    [hash, randomHash(), randomUUID(), [launchScope], target]
-  );
-  const grant = created.rows[0]?.grant_id;
-  if (!grant) throw new Error('Missing consent fixture grant');
+  const grant = await enroll({
+    hash,
+    purpose: 'slack-bot',
+    actor: 'web',
+    scope: launchScope,
+    org: null,
+    kind: 'installation',
+    audience: 'kilo-api',
+    target,
+    principal: 'session',
+  });
   const id = randomUUID();
   const workspace = `workspace_${id}`;
   const botDeadline = now + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
@@ -724,6 +852,26 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 
   await invalidGrant(await register({ scope: 'cloud-agent-next:slack.session.continue' }));
   await invalidGrant(await register({ sessionId: `workspace_${randomUUID()}` }));
+  const rootProof = await pepper(grant);
+  if (rootProof === null) throw new Error('missing test pepper');
+  expect(
+    await botRuntime.store.register({
+      environment,
+      id: grant,
+      scope: launchScope,
+      issuedAt: new Date(now * 1000),
+      kid,
+      deadline: new Date(botDeadline * 1000),
+      pepper: rootProof,
+      link: BotRuntimeLinkSchema.parse({
+        grantId: grant.toUpperCase(),
+        subject: account,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+    })
+  ).toEqual({ status: 'invalid_grant' });
   const first = await register();
   expect(first.status).toBe(200);
   const reply = TokenExchangeResponseSchema.parse(await first.json());
@@ -739,6 +887,50 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     act: { sub: 'cloud-agent-next' },
     exp: now + 300,
   });
+  const compareLiveLease = async () =>
+    withIdentityStore(db.url('uts_app_a'), context, store =>
+      store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
+    );
+  expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET id = id WHERE id = $1', [id])
+  ).rejects.toMatchObject({ code: '42501' });
+  await expect(
+    app.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation WHERE environment = $1',
+      [environment]
+    )
+  ).rejects.toMatchObject({ code: '42501' });
+  const reader = await db.connect('uts_app_b');
+  const {
+    rows: [{ pid }],
+  } = await reader.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  const rotation = await db.connectAsOwner();
+  await rotation.query('BEGIN');
+  await rotation.query(
+    'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation + 1 WHERE environment = $1',
+    [environment]
+  );
+  const pending = new IdentityStore(reader).transaction(tx =>
+    liveBotRuntimeLease(tx, environment, id)
+  );
+  try {
+    await expect
+      .poll(
+        async () => {
+          const { rowCount } = await owner.query(
+            'SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted',
+            [pid]
+          );
+          return rowCount;
+        },
+        { timeout: 750, interval: 10 }
+      )
+      .toBe(1);
+  } finally {
+    await rotation.query('ROLLBACK');
+  }
+  expect(await pending).toMatchObject({ grantId: grant, subject: account });
   const retry = await register();
   expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
   await invalidGrant(await register({ cutoff: botDeadline + 1 }));
@@ -768,7 +960,11 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   publish.mockClear();
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET revoked_at = NULL WHERE id = $1', [id])
+  ).rejects.toHaveProperty('code', expect.stringMatching(/^(23514|42501)$/));
   await invalidGrant(await act(id, { botRuntime }));
+  expect(await compareLiveLease()).toBeNull();
   await invalidGrant(await register());
 
   // With the Cloud Agent runtime selector off, a lease still stops; it cannot renew.
@@ -805,6 +1001,25 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(
     200
   );
+  const stoppedLaunch = { jti: stoppedId, sessionId: `workspace_${stoppedId}` };
+  await owner.query('BEGIN');
+  await owner.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended('bot_runtime:' || $1 || ':' || $2::uuid::text, 0))`,
+    [environment, stoppedId]
+  );
+  await owner.query(
+    `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
+     VALUES ($1, $2, now() + interval '20 minutes')`,
+    [environment, stoppedId]
+  );
+  const launchWaitingForStop = register(stoppedLaunch);
+  try {
+    await waitForAppLock('advisory');
+    await owner.query('COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  await invalidGrant(await launchWaitingForStop);
   expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
   await invalidGrant(await act(ordinary.id, { botRuntime }));
   expect(publish).not.toHaveBeenCalled();
@@ -821,7 +1036,9 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     stoppedId,
   ]);
   expect(
-    (await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'bot_runtime_delegations')
+    )
   ).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
 
   const oldId = randomUUID();
@@ -852,38 +1069,49 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 });
 
 it.each(
-  [
-    {
-      actor: 'security-auto-analysis',
-      scope: 'cloud-agent-next:security-analysis.control',
-      purpose: 'security-auto-analysis',
-      audience: 'security-auto-analysis',
-      kind: 'run',
-      principal: 'security_actor',
-      root: true,
-      organization: false,
-    },
-    {
-      actor: 'kilo-code-review-worker',
-      scope: 'cloud-agent-next:review-session.start',
-      purpose: 'code-review',
-      audience: 'code-review',
-      kind: 'installation',
-      principal: 'session',
-      root: true,
-      organization: true,
-    },
-    {
-      actor: 'cloudflare-webhook-agent-ingest',
-      scope: 'cloud-agent-next:webhook.personal.execute',
-      purpose: 'webhook-trigger',
-      audience: 'webhook-agent-ingest',
-      kind: 'installation',
-      principal: 'session',
-      root: false,
-      organization: false,
-    },
-  ].flatMap(job => [
+  (
+    [
+      {
+        actor: 'security-auto-analysis',
+        scope: 'cloud-agent-next:security-analysis.control',
+        purpose: 'security-auto-analysis',
+        audience: 'security-auto-analysis',
+        kind: 'run',
+        principal: 'security_actor',
+        root: true,
+        organization: false,
+      },
+      {
+        actor: 'kilo-code-review-worker',
+        scope: 'cloud-agent-next:review-session.start',
+        purpose: 'code-review',
+        audience: 'code-review',
+        kind: 'installation',
+        principal: 'session',
+        root: true,
+        organization: true,
+      },
+      {
+        actor: 'cloudflare-webhook-agent-ingest',
+        scope: 'cloud-agent-next:webhook.personal.execute',
+        purpose: 'webhook-trigger',
+        audience: 'webhook-agent-ingest',
+        kind: 'installation',
+        principal: 'session',
+        root: false,
+        organization: false,
+      },
+    ] as const satisfies readonly {
+      actor: string;
+      scope: string;
+      purpose: string;
+      audience: string;
+      kind: 'run' | 'installation';
+      principal: 'security_actor' | 'session';
+      root: boolean;
+      organization: boolean;
+    }[]
+  ).flatMap(job => [
     { ...job, stopDuringIssue: false },
     { ...job, stopDuringIssue: true },
   ])
@@ -903,7 +1131,6 @@ it.each(
       handle_amr='{oauth}' WHERE id=$1`,
     [browser, hash]
   );
-  const app = await db.connect('uts_app_a');
   const target =
     job.kind === 'run'
       ? `finding:${randomUUID()}:${'a'.repeat(64)}`
@@ -914,33 +1141,25 @@ it.each(
     job.kind === 'run'
       ? `security-config:${randomUUID()}`
       : `review-installation:${randomUUID()}:1234`;
-  const enrolled = await app.query<{ grant_id: string }>(
-    `SELECT grant_id FROM uts.create_work_source($1, $2, $3, $4, now()+interval '1 minute',
-      $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [
-      environment,
-      hash,
-      randomHash(),
-      randomUUID(),
-      job.purpose,
-      job.actor,
-      [job.scope],
-      org,
-      job.root ? 'root' : job.kind,
-      job.audience,
-      job.root ? rootTarget : target,
-      job.principal,
-    ]
-  );
-  const enrollment = enrolled.rows[0]?.grant_id;
-  if (!enrollment) throw new Error('test consent refused');
+  const enrollment = await enroll({
+    hash,
+    purpose: job.purpose,
+    actor: job.actor,
+    scope: job.scope,
+    org,
+    kind: job.root ? 'root' : job.kind,
+    audience: job.audience,
+    target: job.root ? rootTarget : target,
+    principal: job.principal,
+  });
   const grant = job.root
-    ? (
-        await app.query<{ grant_id: string }>(
-          'SELECT uts.derive_work_source($1,$2,$3,$4,$5,$6,$7) AS grant_id',
-          [environment, enrollment, job.actor, job.purpose, job.scope, job.kind, target]
-        )
-      ).rows[0]?.grant_id
+    ? await workSources(db.url('uts_app_a'), context).derive({
+        environment,
+        grantId: enrollment,
+        actor: job.actor,
+        rule: exchangeRule(job.actor, job.kind, job.scope),
+        target,
+      })
     : enrollment;
   if (!grant) throw new Error('test attempt refused');
   const requestId = job.root ? undefined : randomUUID();
@@ -1026,25 +1245,17 @@ it.each(
     );
   }
   await invalidGrant(await register(`workspace_${randomUUID()}`));
-  const rolledBack = runtimeDelegationSurface(
-    { UTS_RUNTIME_DELEGATION_MODE: 'on', UTS_WORK_SOURCES: 'on' },
-    environment
-  );
   const revokeAfterRollback = () =>
     act(id, {
       operation: 'revoke',
-      botRenewalEnabled: rolledBack.botIssue,
-      ...(rolledBack.workspaceRevoke
-        ? {
-            botRuntime: {
-              config,
-              sign: signRuntime,
-              publish,
-              store: botRuntimeDelegations(db.url('uts_app_a'), context),
-              validateLink: async () => 'invalid',
-            },
-          }
-        : {}),
+      botRenewalEnabled: true,
+      botRuntime: {
+        config,
+        sign: signRuntime,
+        publish,
+        store: botRuntimeDelegations(db.url('uts_app_a'), context),
+        validateLink: async () => 'invalid',
+      },
     });
   if (job.stopDuringIssue) {
     const pending = register();
@@ -1084,6 +1295,29 @@ it.each(
   await invalidGrant(await act(id, { botRuntime }));
   valid = true;
   expect((await act(id, { botRuntime })).status).toBe(200);
+  if (job.root) {
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
+    await owner.query('BEGIN');
+    await owner.query(
+      `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`,
+      [enrollment]
+    );
+    const renewal = store.issue({
+      id,
+      environment,
+      pepper: proof,
+      issuedAt: new Date(now * 1000),
+      automation: true,
+    });
+    try {
+      await waitForAppLock('transactionid');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await renewal).toBeNull();
+  }
   const disabledSigner = vi.fn(sign);
   const disabledAutomation: BotRuntime = {
     config,
@@ -1102,6 +1336,226 @@ it.each(
   await invalidGrant(await register());
   await invalidGrant(await act(id, { botRuntime }));
   expect(signRuntime).not.toHaveBeenCalled();
+});
+
+it('binds Discord tickets to the admitted run and never extends its authority', async () => {
+  const subject = `oauth/test-${'x'.repeat(250 - 'oauth/test-'.length)}${randomUUID().slice(0, 5)}`;
+  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+    subject,
+    `${randomUUID()}@example.invalid`,
+  ]);
+  const browser = await insertBrowserSession(owner, subject);
+  const handle = randomHash();
+  const installation = `installation:${randomUUID()}`;
+  const scope = 'cloud-agent-next:discord.session.launch';
+  await owner.query(
+    `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}' WHERE id=$1`,
+    [browser, handle]
+  );
+  const grant = await enroll({
+    hash: handle,
+    purpose: 'discord-bot',
+    actor: 'web',
+    scope,
+    org: null,
+    kind: 'installation',
+    audience: 'kilo-api',
+    target: installation,
+    principal: 'session',
+  });
+  const runId = randomUUID();
+  const launchTime = Math.floor(Date.now() / 1000);
+  const absoluteDeadline =
+    launchTime + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
+  const signedLaunch = await new SignJWT({
+    iss: config.endpoints.issuer,
+    aud: 'cloud-agent-next',
+    sub: subject,
+    sid: grant,
+    client_id: 'kilo-web',
+    jti: runId,
+    scope,
+    target: installation,
+    workflow_grant: true,
+    act: { sub: 'web' },
+    req: 'web',
+    iat: launchTime,
+    exp: launchTime + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
+  const stsKid = 'discord-stream-fixture';
+  const { serviceTokens } = deployedStsCallers(config, context, () => async () => ({
+    body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
+    age: null,
+    oldestAge: null,
+  }));
+  async function request(path: string, stsScope: string, workload: string, body: object) {
+    const authorization = await new SignJWT({
+      client_id: workload,
+      req: workload,
+      scope: stsScope,
+      env: 'staging',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: stsKid })
+      .setIssuer(LOCAL_STS_ISSUER)
+      .setAudience('uts')
+      .setSubject(`service:${workload}`)
+      .setJti(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime('1m')
+      .sign(keyPair.privateKey);
+    return new Request(new URL(path, config.endpoints.issuer), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authorization}` },
+      body: JSON.stringify(body),
+    });
+  }
+  const runtime = botRuntimeDelegations(db.url('uts_app_a'), context);
+  const lease = await issueBotRuntime(
+    await request(UTS_BOT_RUNTIME_ISSUE_PATH, UTS_BOT_RUNTIME_ISSUE_SCOPE, actor, {
+      launch_token: signedLaunch,
+      session_id: `workspace_${runId}`,
+      session_deadline: absoluteDeadline,
+    }),
+    {
+      config,
+      store: runtime,
+      sign,
+      publish: async () => 'published',
+      validateLink: async link =>
+        link.grantId === grant && link.subject === subject && link.target === installation
+          ? 'valid'
+          : 'invalid',
+    },
+    {
+      callers: serviceTokens,
+      keys: async () => ({ status: 'found', key }),
+      pepper,
+      windows: newExchangeWindows(),
+      now: () => launchTime * 1000,
+    }
+  );
+  expect(lease.status).toBe(200);
+  const expectedLink = {
+    grantId: grant,
+    subject,
+    target: installation,
+    purpose: 'discord-bot',
+    organizationId: null,
+  };
+  let liveLink: 'valid' | 'invalid' | 'unavailable' = 'valid';
+  async function call(
+    path: keyof typeof DISCORD_RUN_STREAM_PATHS,
+    body: object,
+    workload = 'cloud-agent-next'
+  ) {
+    return handleDiscordStream(
+      await request(path, DISCORD_RUN_STREAM_PATHS[path], workload, body),
+      path,
+      config,
+      db.url('uts_app_a'),
+      context,
+      serviceTokens,
+      async link => {
+        expect(link).toEqual(expectedLink);
+        return liveLink;
+      }
+    );
+  }
+  const register = '/internal/discord-stream/register';
+  const issueTicket = '/internal/discord-stream/issue';
+  const redeem = '/internal/discord-stream/redeem';
+  const binding = {
+    runId,
+    kiloSessionId: 'ses_discord_fixture',
+    subject,
+    organizationId: null,
+    payerId: subject,
+    payerOrganizationId: null,
+    rootId: grant,
+    deadline: absoluteDeadline,
+  };
+  expect((await call(issueTicket, { reference: runId }, 'web')).status).toBe(403);
+  expect((await call(register, { ...binding, payerId: 'another-payer' })).status).toBe(403);
+  expect((await call(register, { ...binding, subject: 'different-owner' })).status).toBe(403);
+  expect((await call(register, { ...binding, organizationId: randomUUID() })).status).toBe(403);
+  const registered = await call(register, binding);
+  expect(registered.status).toBe(200);
+  const { reference } = discordStreamReference.parse(await registered.json());
+  expect(await (await call(register, binding)).json()).toEqual({ reference });
+  expect((await call(register, { ...binding, kiloSessionId: 'ses_other' })).status).toBe(403);
+  expect((await call(register, { ...binding, deadline: absoluteDeadline + 1 })).status).toBe(403);
+  expect((await call(issueTicket, { reference })).status).toBe(401);
+  const first = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  expect((await call(redeem, { ...first, runId, purpose: 'terminal' })).status).toBe(400);
+  expect((await call(redeem, { ...first, runId: randomUUID() })).status).toBe(403);
+  const redemptions = await Promise.all([
+    call(redeem, { ...first, runId }),
+    call(redeem, { ...first, runId }),
+  ]);
+  expect(redemptions.map(result => result.status).sort()).toEqual([200, 403]);
+  expect(await redemptions.find(result => result.ok)?.json()).toEqual({
+    runId,
+    kiloSessionId: binding.kiloSessionId,
+    subject,
+    organizationId: null,
+  });
+  const renewed = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  expect(renewed.ticket).not.toBe(first.ticket);
+  expect((await call(redeem, { ...renewed, runId })).status).toBe(200);
+  const superseded = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  const superseding = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  expect(superseded.ticket).not.toBe(superseding.ticket);
+  expect((await call(redeem, { ...superseded, runId })).status).toBe(403);
+  expect((await call(redeem, { ...superseding, runId })).status).toBe(200);
+  const linked = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  liveLink = 'invalid';
+  expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);
+  expect((await call(redeem, { ...linked, runId })).status).toBe(403);
+  liveLink = 'unavailable';
+  expect((await call(issueTicket, { reference }, 'web')).status).toBe(503);
+  expect((await call(redeem, { ...linked, runId })).status).toBe(503);
+  liveLink = 'valid';
+  expect((await call(redeem, { ...linked, runId })).status).toBe(200);
+  const rotated = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  try {
+    await owner.query('SELECT uts.advance_runtime_delegation_pepper($1, 1)', [environment]);
+    expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);
+    expect((await call(redeem, { ...rotated, runId })).status).toBe(403);
+  } finally {
+    await owner.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1',
+      [environment]
+    );
+  }
+  const expiring = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  await owner.query(
+    `UPDATE uts.discord_run_stream_tickets SET expires_at = clock_timestamp() WHERE run_id = $1`,
+    [runId]
+  );
+  expect((await call(redeem, { ...expiring, runId })).status).toBe(403);
+  const outstanding = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  await runtime.revoke({ environment, id: runId });
+  expect((await call(redeem, { ...outstanding, runId })).status).toBe(403);
+  expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);
 });
 
 describe('Cloud Agent runtime delegation', () => {
@@ -1152,7 +1606,7 @@ describe('Cloud Agent runtime delegation', () => {
     }
   );
 
-  it('refuses an organization-bound grant without selected-organization SSO', async () => {
+  it('refuses an organization-bound grant without an active membership', async () => {
     const orgId = randomUUID();
     const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {
       provenance: false,
@@ -1163,6 +1617,18 @@ describe('Cloud Agent runtime delegation', () => {
       orgId,
     ]);
     expect(row.rowCount).toBe(0);
+  });
+
+  it('ends a non-SSO delegation when its membership is removed', async () => {
+    const orgId = randomUUID();
+    const { id } = await issue(orgId);
+    expect((await act(id)).status).toBe(200);
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+       WHERE org_id = $1`,
+      [orgId]
+    );
+    await invalidGrant(await act(id));
   });
 
   it('refuses a read-scope subject and stores no delegation', async () => {
@@ -1203,6 +1669,29 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
+  it('does not renew a personal lease deleted while renewal waits for its row', async () => {
+    const { id } = await issue();
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
+    await owner.query('BEGIN');
+    await owner.query('DELETE FROM uts.runtime_delegations WHERE id = $1', [id]);
+    const renewal = store.renew({
+      id,
+      environment,
+      actor,
+      pepper: proof,
+      issuedAt: new Date(now * 1000),
+      maxLifetimeSeconds: 300,
+    });
+    try {
+      await waitForAppLock('transactionid');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await renewal).toBeNull();
+  });
+
   it('refuses renewal after a signing-key revocation has left the feed', async () => {
     const subjectKid = kid.replace('uts-token-05-', 'uts-token-04-');
     const { id } = await issue(undefined, subjectKid);
@@ -1214,7 +1703,9 @@ describe('Cloud Agent runtime delegation', () => {
     );
     await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
     await invalidGrant(await act(id));
-    await owner.query('SELECT * FROM uts.maintain_oauth_rows()');
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'oauth_rows')
+    );
     const remaining = await owner.query(
       "SELECT 1 FROM uts.revocations WHERE kind = 'kid' AND subject_id = $1",
       [subjectKid]
@@ -1250,21 +1741,16 @@ describe('Cloud Agent runtime delegation', () => {
     }
   });
 
-  it('does not retry a revoked parent grant on a mismatched isolate', async () => {
-    const { accountId, grantId, id } = await issue();
-    await owner.query("SELECT uts.end_grant('first_party', $1, 'user_revoke')", [grantId]);
-    await invalidGrant(await act(id, { bundle: rotatedBundle }));
-    const audit = await owner.query(
-      "SELECT id FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.token.exchanged'",
-      [accountId]
-    );
-    expect(audit.rowCount).toBe(1);
-  });
-
-  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+  it('ends an SSO-required delegation whose selected-organization SSO changed on either isolate', async () => {
     const orgId = randomUUID();
     const { id } = await issue(orgId);
     expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+       VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    expect((await act(id)).status).toBe(200);
     for (const status of ['inactive', 'active']) {
       await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
         orgId,
@@ -1306,41 +1792,51 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
-  it.each([
-    ['absent', false],
-    ['on', true],
-  ] as const)(
-    'maintains expired delegations only when the selector is %s',
-    async (_selector, runtimeDelegations) => {
-      const { id } = await issue();
-      await owner.query(
-        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
-        [id]
-      );
-      const proof = randomHash();
-      await owner.query(
-        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
-        [proof, id]
-      );
-      const statements: string[] = [];
-      await withIdentityStore(db.url('uts_app_a'), context, async store => {
-        const rows = store.rows.bind(store);
-        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
-          statements.push(query.text);
-          return rows(query, schema);
-        });
-        await runMaintenance(store, { runtimeDelegations });
-      });
-      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
-        runtimeDelegations
-      );
-      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
-      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
-      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
-      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
-      expect(proofs.rowCount).toBe(0);
+  it('maintains expired delegations', async () => {
+    const { id } = await issue();
+    await owner.query(
+      "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+      [id]
+    );
+    const proof = randomHash();
+    await owner.query(
+      "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+      [proof, id]
+    );
+    await withIdentityStore(db.url('uts_app_a'), context, store => runMaintenance(store));
+    const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(left.rowCount).toBe(0);
+    const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+    expect(proofs.rowCount).toBe(0);
+  });
+
+  it('deletes the eligible expired lease and skips one that is locked', async () => {
+    await owner.query('DELETE FROM uts.runtime_delegations WHERE deadline <= now()');
+    const app = await db.connect('uts_app_b');
+    for (let round = 0; round < 3; round += 1) {
+      const [held, eligible] = [await issue(), await issue()];
+      const ids = [held.id, eligible.id];
+      await owner.query('UPDATE uts.runtime_delegations SET deadline = now() WHERE id = ANY($1)', [
+        ids,
+      ]);
+      await owner.query('BEGIN');
+      try {
+        await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1 FOR UPDATE', [
+          held.id,
+        ]);
+        const steps = await maintainRows(new IdentityStore(app), 'runtime_delegations');
+        expect(steps).toEqual([{ kind: 'runtime_delegations', deleted: 1 }]);
+        const { rows } = await owner.query(
+          'SELECT id FROM uts.runtime_delegations WHERE id = ANY($1)',
+          [ids]
+        );
+        expect(rows).toEqual([{ id: held.id }]);
+      } finally {
+        await owner.query('ROLLBACK');
+        await owner.query('DELETE FROM uts.runtime_delegations WHERE id = ANY($1)', [ids]);
+      }
     }
-  );
+  });
 
   it('serves no Cloud Agent delegation surface and runs no SQL while the selector is off', async () => {
     const off = await exchange(subjectScope, undefined, kid, cachedBundle, false);

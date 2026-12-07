@@ -32,9 +32,13 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   reads the NextAuth session cookie here: a request without a bearer is
   anonymous, even when the `apps/web` rewrite forwards a signed-in browser's
   cookie. The Jest setup applies the same value to this app's tests.
-  `NEXTAUTH_SECRET` must stay set on the `kilocode-ai-gateway` project: it
-  verifies HS256 bearer tokens. It is no longer checked at boot, so a missing
-  value shows up as every bearer token being refused.
+  `NEXTAUTH_SECRET` must stay granted in `services/sts/policy/ai-gateway.yaml` and enrolled in
+  `packages/web-shared/src/lib/ai-gateway/production-secret-names.ts`: the exact production
+  target reads it from the STS bundle to verify HS256 bearer tokens. The deployed staging and
+  preview targets keep the `kilocode-ai-gateway` project's environment value; local development
+  reads the web app's env files through `scripts/dev.sh`, which links `apps/web`'s `.env*` files
+  (repo-root fallback) and lets an exported variable win. It is no longer checked at boot, so a
+  missing value shows up as every bearer token being refused.
 - `next.config.mjs` also inlines `KILO_STS_WORKLOAD=ai-gateway`, the workload
   STS grants the secure-proxy forward scope and the web internal sender scopes
   to; a build without it sends nothing rather than ask for a token it cannot
@@ -49,12 +53,10 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   accepts only `/api/v1` and rejects the legacy `apps/web` prefixes.
 - `pnpm dev` runs with the web app's environment files. `pnpm dev:start`
   starts it with the web app and points the web app's rewrites at it.
-- The automatic `deploy-production.yml` and `deploy-staging.yml` pipelines
-  deploy this app with the web apps, from the same CI-green commit. Production
-  promotes the gateway only after the migrations finish; staging starts the
-  deploy beside the migration gate, so a slow staging migration can finish after
-  the new gateway is reachable. A release is only recorded as complete once the
-  gateway is live too.
+- The automatic `deploy-production.yml` pipeline
+  deploys this app with the web app, from the same CI-green commit. Production
+  promotes the gateway only after the migrations finish. A release is only
+  recorded as complete once the gateway is live too.
   `redeploy-web.yml` does not touch this app. Crons stay on the web app; do not
   add them to this app's `vercel.mjs`.
 - Server-side Sentry and OpenTelemetry come from
@@ -68,10 +70,9 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   incomplete bundle without env fallback; `sts_secret_read_failed` reports the failure reason.
 - `src/instrumentation.ts` also installs the shared Bouncer auth
   (`installBouncerAuth('kilocode-ai-gateway')`, `packages/web-shared/src/lib/bouncer/sts-auth.ts`):
-  every Bouncer call names this app in `x-kilo-caller`, and `BOUNCER_CLIENT_AUTH` on the
-  `kilocode-ai-gateway` project picks the credentials (`ENVIRONMENT.md`): unset or `legacy` sends
-  `x-internal-api-key` alone, `dual` adds an STS token for `bouncer:decide` or
-  `bouncer:usage.write`, `sts` sends the token alone. The scopes come from `BOUNCER_APP_SCOPES`,
+  every Bouncer call names this app in `x-kilo-caller` and authenticates with an STS token for
+  `bouncer:decide` or `bouncer:usage.write` alone (`ENVIRONMENT.md`); no Bouncer call sends
+  `x-internal-api-key`. The scopes come from `BOUNCER_APP_SCOPES`,
   which a test keeps equal to the production grant of `services/sts/policy/ai-gateway.yaml`. Only a
   Vercel production deployment calls Bouncer at all.
 

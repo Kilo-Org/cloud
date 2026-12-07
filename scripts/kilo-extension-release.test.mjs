@@ -70,26 +70,65 @@ test('store builds use public config and release tags use the scoped App key', (
   assert.match(release.if, /github\.ref == 'refs\/heads\/main'/);
   assert.equal(release.environment, 'release');
   assert.equal(release.permissions['id-token'], 'write');
-  for (const [id, job] of Object.entries(workflow.jobs)) {
-    if (id !== 'release') assert.equal(job.permissions?.['id-token'], undefined);
-  }
-  const read = release.steps.find(step => step.id === 'sts-release-key');
   const mint = release.steps.find(step => step.id === 'release-token');
-  assert.equal(read.uses, './.github/actions/sts-bundle');
-  assert.deepEqual(read.with, {
-    workload: 'ci-cloud-extension-release',
-    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
-  });
   assert.equal(
-    read.if,
-    "vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE == 'sts' && steps.tag.outputs.exists != 'true'"
+    release.steps.some(step => step.uses === './.github/actions/sts-bundle'),
+    false,
+    'release mints its token directly from STS instead of reading an App key bundle'
   );
   assert.equal(mint.if, "steps.tag.outputs.exists != 'true'");
+  assert.equal(mint.uses, './.github/actions/sts-github-app-token');
+  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
+  // The STS App token reaches only the jobs that run no repository code: the
+  // release that tags and publishes, and the job that opens the bump PR. The
+  // token cannot cross jobs: the action masks it and the runner drops a masked
+  // job output, so open-pr mints its own.
+  const minting = Object.entries(workflow.jobs)
+    .filter(([, job]) => job.permissions?.['id-token'] !== undefined)
+    .map(([id]) => id)
+    .sort();
+  assert.deepEqual(minting, ['open-pr', 'release']);
+  assert.equal(workflow.jobs.release.outputs.pr_token, undefined);
+  assert.equal(workflow.jobs['bump-version'].outputs.pr_token, undefined);
+  const open = workflow.jobs['open-pr'];
+  assert.equal(open.environment, 'release');
+  assert.equal(open.permissions['id-token'], 'write');
+  assert.equal(open.permissions['pull-requests'], 'write');
   assert.equal(
-    mint.with['private-key'],
-    "${{ steps.sts-release-key.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}"
+    open.steps.some(step => step.uses === './.github/actions/sts-bundle'),
+    false
   );
-  assert.ok(release.steps.indexOf(read) < release.steps.indexOf(mint));
+  const prToken = open.steps.find(step => step.uses === './.github/actions/sts-github-app-token');
+  assert.ok(prToken, 'open-pr must mint its PR token from STS');
+  assert.equal(prToken.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(prToken.with.permissions.trim(), 'contents: read\npull_requests: write');
+  for (const step of open.steps) {
+    assert.doesNotMatch(step.run ?? '', /\b(?:pnpm|npm|npx|yarn|node)\b/, step.name);
+  }
+  const openPr = open.steps.find(step => /\bgh pr create\b/.test(step.run ?? ''));
+  assert.ok(openPr, 'open-pr must open the bump PR');
+  assert.equal(openPr.env.PR_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.match(openPr.run, /BRANCH="extension-version-bump-\$NEW"/);
+  assert.match(openPr.run, /gh pr create[\s\S]*?--head "\$BRANCH"/);
+  assert.match(openPr.run, /gh pr edit "\$PR_URL" --add-assignee iscekic --add-reviewer iscekic/);
+  assert.equal(
+    workflow.jobs['bump-version'].steps.some(step => /\bgh pr create\b/.test(step.run ?? '')),
+    false,
+    'bump-version pushes the branch; open-pr opens the PR'
+  );
+  // cloud main requires signed commits on every PR head, so no step may push a
+  // locally created commit: GitHub signs the commit it creates through the API.
+  const bumpCommit = workflow.jobs['bump-version'].steps.find(step =>
+    /createCommitOnBranch/.test(step.run ?? '')
+  );
+  assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
+  assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
+  assert.match(bumpCommit.run, /git rev-parse HEAD/);
+  for (const step of workflow.jobs['bump-version'].steps) {
+    assert.doesNotMatch(step.run ?? '', /\bgit (?:push|commit)\b/, step.name);
+  }
   assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
   const build = workflow.jobs['build-artifacts'];
   assert.equal(build.env.VITE_POSTHOG_API_KEY, '${{ vars.VITE_POSTHOG_API_KEY }}');

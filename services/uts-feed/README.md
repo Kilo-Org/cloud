@@ -110,12 +110,12 @@ The feed names accounts and grants, so the HTTPS paths answer only a Vercel or F
 proves itself with an STS service token (design 5.6, `src/https-auth.ts`). The key set stays
 public.
 
-- **Switch.** `FEED_HTTPS_ENABLED` must be exactly `true` and `STS_URL` must be the STS issuer of
-  this Worker's STS environment (`STS_ISSUERS`; staging for the local development block, and a
-  bare loopback origin is accepted too, for the local end-to-end runs). Otherwise the three paths
-  answer `503 temporarily_unavailable` with `Retry-After: 60` before any token check or feed read,
-  never 500. The production, staging and local configs turn the feed on and point it at their
-  respective STS issuers. The repository config tests check those settings.
+- **STS issuer.** `STS_URL` must be the STS issuer of this Worker's STS environment (`STS_ISSUERS`;
+  staging for the local development block, and a bare loopback origin is accepted too, for the
+  local end-to-end runs). Otherwise the three paths answer `503 temporarily_unavailable` with
+  `Retry-After: 60` before any token check or feed read, never 500. The production, staging and
+  local configs point it at their respective STS issuers. The repository config tests check those
+  settings.
 - **Caller check.** `@kilocode/verify` checks `Authorization: Bearer <STS token>` against the STS
   key set (`httpJwksSource(STS_URL)`, one verifier per isolate): audience `uts-feed`, scope
   `uts-feed:revocation.read`, environment, expiry, signature. Then the token's workload must be in
@@ -142,8 +142,9 @@ public.
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.
     `httpsFeedSources` sends the last `ETag` it read and answers a 304 with the held head.
-  - list: `max-age=600, immutable` and the hash as a strong `ETag`; a matching `If-None-Match`
-    answers 304 without reading a feed object.
+  - list: `max-age=600, immutable` and the hash as a strong `ETag`; the route reads the named
+    list first, so an `If-None-Match` that matches answers 304 only when that list exists, and a
+    well-formed hash with no stored list answers 404.
   - bootstrap: `no-store`, with `Age`, `Kilo-Key-Set-Oldest-Age` and `Kilo-Feed-Head-Age`.
 - **Cost.** Every request, a 304 included, is one billed Worker invocation: the request carries
   `Authorization` and the answer is `private`, so no Cloudflare cache answers it in front of the

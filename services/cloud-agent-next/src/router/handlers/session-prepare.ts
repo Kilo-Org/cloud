@@ -25,7 +25,6 @@ import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -60,11 +59,7 @@ async function loadCallbackSession(
   userId: string,
   sessionId: string
 ): Promise<SessionMetadata | null> {
-  return withDORetry(
-    () => getSandboxSessionStub(ctx.env, userId, sessionId),
-    stub => stub.getMetadata(),
-    'getMetadata'
-  );
+  return getSandboxSessionStub(ctx.env, userId, sessionId).getMetadata();
 }
 
 /**
@@ -95,11 +90,7 @@ async function validateCallbackTarget(
   const sessionId = targetSessionId ?? target.launchingSessionId;
   const [targetSession, workspace] = await Promise.all([
     sessionId === undefined ? null : loadCallbackSession(ctx, authority.ownerId, sessionId),
-    withDORetry(
-      () => getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId),
-      stub => stub.describe(),
-      'describe'
-    ),
+    getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId).describe(),
   ]);
   if (targetSessionId === null && workspace.worktreeId === null) {
     throw new TRPCError({
@@ -344,8 +335,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
       const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
       if (
         sidebarAdmission !== null &&
-        (ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
-          ctx.cloudAgentAuthority !== undefined ||
+        (ctx.cloudAgentAuthority !== undefined ||
           ctx.botId !== undefined ||
           ctx.botWorkGrant !== undefined ||
           sidebarAdmission.length === 0 ||
@@ -431,11 +421,11 @@ const prepareSessionHandler = internalApiProtectedProcedure
                 signal: ctx.request.signal,
               });
       if (sidebarAdmission !== null && 'replayed' in result && result.replayed === true) {
-        await withDORetry(
-          () => getSandboxSessionStub(ctx.env, ctx.userId, result.cloudAgentSessionId),
-          stub => stub.assertRegisteredSidebarParent(sidebarAdmission),
-          'assertRegisteredSidebarParent'
-        );
+        await getSandboxSessionStub(
+          ctx.env,
+          ctx.userId,
+          result.cloudAgentSessionId
+        ).assertRegisteredSidebarParent(sidebarAdmission);
       }
 
       const response = {

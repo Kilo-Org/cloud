@@ -1,6 +1,5 @@
 import {
   encodeBase64Url,
-  FeedListHashSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_HEAD_AGE_HEADER,
   UTS_FEED_HEAD_PATH,
@@ -82,14 +81,15 @@ function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Respo
 
 /**
  * The revocation feed over HTTPS, for Vercel and Fly verifiers (design 5.6), in every environment
- * behind the switch and the caller check of `src/https-auth.ts`. The answers carry the feed's
+ * behind the caller check of `src/https-auth.ts`. The answers carry the feed's
  * names, so a shared cache keeps none (`private`); the caller's own cache may revalidate:
  *
  * - head: `no-cache` with a weak `ETag` of the head's time and list hash; an `If-None-Match` that
  *   matches answers 304 with no body. Two feed objects can sign the same time and list under
  *   different keys; either head says the same, so the tag is weak (RFC 9110 section 8.8.1).
  * - list: named by its hash, so it never changes: `max-age=600, immutable` and the hash as a
- *   strong `ETag`; a matching `If-None-Match` answers 304 without reading a feed object.
+ *   strong `ETag`. The route reads the list before deciding a conditional answer, so a match on an
+ *   absent list answers 404, never 304.
  * - bootstrap: `no-store`; it runs once per cold verifier.
  */
 type FeedRoute = { kind: 'head' } | { kind: 'list'; hash: string } | { kind: 'bootstrap' };
@@ -148,14 +148,14 @@ async function revocationFeed(
       });
     }
     case 'list': {
-      const etag = `"${route.hash}"`;
-      // The client holds exactly the bytes this hash names, so nothing needs reading.
-      if (FeedListHashSchema.safeParse(route.hash).success && noneMatch(request, etag)) {
-        return new Response(null, { status: 304, headers: { ETag: etag, ...LIST_CACHE } });
-      }
       const read = await serveList(env.UTS_FEED_READS, config, route.hash, ctx, https);
       if (read.status === 'not_found') return errorResponse('not_found', 404);
       if (read.status !== 'ok') return feedFailure(read);
+      const etag = `"${route.hash}"`;
+      // The bytes hash to the requested name, so only an existing list may answer 304.
+      if (noneMatch(request, etag)) {
+        return new Response(null, { status: 304, headers: { ETag: etag, ...LIST_CACHE } });
+      }
       return new Response(read.bytes, {
         headers: { 'Content-Type': 'application/json', ETag: etag, ...LIST_CACHE },
       });
@@ -183,9 +183,9 @@ async function revocationFeed(
 }
 
 /**
- * The key set is public. The feed paths answer 503 with `Retry-After` while the switch is off or
- * no STS issuer is set, then 401 or 403 without a valid STS token of an admitted workload; only an
- * admitted request reads the feed.
+ * The key set is public. The feed paths answer 503 with `Retry-After` while no STS issuer is set,
+ * then 401 or 403 without a valid STS token of an admitted workload; only an admitted request
+ * reads the feed.
  */
 export async function handleRequest(
   request: Request,

@@ -17,13 +17,26 @@
   ],
   "vars": {
     "GITHUB_APP_SLUG": "kiloconnect",
+    "GITHUB_APP_ID": "2193792",
+    "GITHUB_APP_CLIENT_ID": "Iv23liqBUYl6hSadD9Us",
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
+    "GITHUB_LITE_APP_ID": "2745442",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
-    // E003: deploy the receiver in legacy-only; enable legacy-and-sts only after supplying the
-    // environment's STS_ENVIRONMENT, STS_RESOURCE_ORIGIN and GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS
-    // (public Ed25519 keys only). Roll back the Web sender to legacy before dropping dual acceptance.
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-only",
+    "GITLAB_CLIENT_ID": "1af99d7521316c04e99f06aceac76b6c7fe062825472ff336feccbf08cefe6ed",
+    // Public Bitbucket OAuth consumer key, shared with the Web app that mints the refresh token.
+    "BITBUCKET_CLIENT_ID": "Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5",
+    "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID": "bitbucket-oauth-prod-2026-06",
+    "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFwdmhOMFZLbmFhOHB2ZERuSExDdQpMOW4xZi9vT0ZYUm9acXlNMXNvK2p4U0dJMjRRS1RMUW5kOHpscGFUTHpnejIyZ3U0N2dBUFdpQmFWYnpydm00CkZ4MFoxRWtuTXlXanIveEVQYjlQOEppN0VjWVlYc0N3QTZTU2M1WHF5WmttR0RmSkhWVjhCT2NBelFrcGVnNFcKNDR1WGFlMHhWWk1PWSs4dzUweFY0a2hDa2ZaR0l0TVhCOWppREhOTjFlZk9obDJMN2F4d3lsejJQL0Z5K3dpLwo3MS9oUkdzUUFZd1hEUmJEVVlCQzI1eWVTK2c0RXVaMnFlYjB4Z0p2cnpFRVFmcmJraVU0STdoUWJXM20yNENkCkwvNEJnM1RyNkZqNmZLbXI4SUVRdVF3aTkyWGlFdHVJWTFRaDNMWDd6ZUZaWVFhZCtkdUtobHBvWWVsdk1QcVAKR3M5WXJGQmR3cm9lUWI3c3l3UXhGUkZBUUgwK2N3WnRLbE00ZVE5QVc3Zzd2TGpvRm01enJOVmFqalorZjZOKwpHU25LUTdzYzRRT0FyWkh2NVNaRzJ0eE82NTVLQ0RJL09FajljOWJ2dlZTdHo4L1JHeml5aE9NM0t4c1BnSFgwCm9SM1d2MS9RSHV0WFI0UVYyZkQ2eVFmak1vOWRMeGREYzhFR0xsS3ZaT2Q1U2N0a21MUEN4a0w0bXNVbnBISEcKL240eCtkM20yVTU5SG9ZWUE2cFlYaG5uN25pZFovV1NlVEpZb1BHc1VsUEUrdU5vQzJXSkllVUZIcGtuVXUxQQpqT21tTXpWTS8xeUNBRUNzTWNsajFsck4zeEFtOFhYNXR3Zmdrb25mM3hhenp0bkQvaFBwOFVSZENTQnJBOW5WCk1HUFZPek1MZ3pzc2hZRTRoMzYzbHdVQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=",
+    "USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID": "github-user-token-prod-v1",
+    "USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFpbmRPOVowTzY0R3VvK3ZPRkphMQpuKzVSUzJFOWRVUS9wNlB3Q0ZkcXljQ3FWRWpoQXZQK0tFOG00UHkrTlVjNCtJZDgxV2NhMDczYUkvV0lJVG9yCmMzQWRoa0xDKzR1MDVoMEhBM09HejVkS3RYcFlnM202NUF2N2N6aU5EUHBqSFZLUXZPVnQ0VldsTUYrV2p0TmIKNVRkVy8ycjFtcVJQMUVrWmcxaGo4Nm45NWFicmswL1U2NHRJNjM4M0ZjRUUwOWF3NHJHMXBCK1BVNEJURFkxLwprYWU2NktpQS8rOGIvTFVqcytlaXkzSlJUbzQzdjkwL2ZhZmVhMWE2UTk4ZWtKa1k4MkZ6VWZQT0NXejdxNzU2CndDNEZBL3p5dW9zNGJHQldzTEI1bEh6LzBEUElBVWNRYlRhRTRCbGVmeHhiV2V2a1M1TXZKMEs4UVZZVGJPSEoKQy92Smt6VURPQnh0UkIxNEMzYmVvdStsVXJ6cGtxT3RwaXRRMGR1c3IvMDZUamthVXFBb3lPOXRSczJyTjg1Vgo4M0g4bUdtVUI0aWFDU2wrVy9jcWNMODU1K2ZmWnB5ZnRwNk5MWE92K1JJQ2tpTHo2VldrN3pzSzQrVERMdlhxCmQvT1U0US9kaEhjZ1hKVG1Sa1ZMMmFVU1hiaDlnOGhUcjJFQy9FbkVya0FGOUR3UXVkNUU0Q3dWRUwvQlRFK00KUzhUL05kcnpTQ0tzZWEzSGgwN2ZGbThXd2twK3N0WTYvR2lGaER5Mlg3aHBibllVVlBXQm1Vd2dPa3RHdlN2VgpwVXEzeDJrNlAxTnNqUHQrcm5uSUJBNEpmalBUeklXTWJ5ak85UVl1UndocEJRaHRkSGhOa3orNE9CdCtSY2N0CklaTTFxTCtNMlRsdjRtZHl4MG92dWpFQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=",
+    // Public Ed25519 keys only. The matching private key is the Web workload secret
+    // GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY, delivered to Web by STS.
+    "GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"kilo-web-gts-20261204\",\"x\":\"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs\"}]}",
+    // Production admits only STS service tokens; the switch governs non-production deployments.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",
   },
   "observability": {
@@ -64,33 +77,6 @@
       "props": { "caller": "git-token-service" },
     },
   ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_PROD",
-    },
-    {
-      "binding": "BITBUCKET_CLIENT_ID",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "BITBUCKET_CLIENT_ID_PROD",
-    },
-    {
-      "binding": "BITBUCKET_CLIENT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "BITBUCKET_CLIENT_SECRET_PROD",
-    },
-    {
-      "binding": "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID_PROD",
-    },
-  ],
   "dev": {
     "port": 8802,
   },
@@ -106,6 +92,9 @@
       "vars": {
         "GIT_TOKEN_DEV_SECRET_BINDINGS": "true",
         "WORKER_ENV": "development",
+        // A named environment does not inherit the production var; this public identifier only
+        // needs to be defined so a local refresh does not fail closed.
+        "BITBUCKET_CLIENT_ID": "local-bitbucket-client-id",
         "GITHUB_APP_SLUG": "kiloconnect-development",
         "GITHUB_APP_BOT_USER_ID": "242397087",
         "GITHUB_LITE_APP_SLUG": "",
@@ -139,19 +128,9 @@
           "secret_name": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_DEV",
         },
         {
-          "binding": "BITBUCKET_CLIENT_ID",
-          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "BITBUCKET_CLIENT_ID_DEV",
-        },
-        {
           "binding": "BITBUCKET_CLIENT_SECRET",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
           "secret_name": "BITBUCKET_CLIENT_SECRET_DEV",
-        },
-        {
-          "binding": "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID",
-          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID_DEV",
         },
       ],
     },

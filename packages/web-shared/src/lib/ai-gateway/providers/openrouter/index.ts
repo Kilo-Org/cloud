@@ -2,6 +2,7 @@ import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 import { isPdfSupportingModel } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   getLocalFakeTranscriptionModelsUrl,
   LOCAL_FAKE_LLM_API_KEY,
@@ -147,12 +148,20 @@ function buildAutoModels(): OpenRouterCatalogModel[] {
  * The name every consumer renders, without any locale-specific copy: the retirement note travels
  * as `retires_on` so each client words it in its own language. The English note the web and the
  * extension show is `modelNameWithRetirement` in `./retirement`.
+ *
+ * An entry listed in the custom pricing config's `expensive_models` carries `($$$$)` instead of
+ * `(new)`, since the price warning matters most.
  */
-export function formatName(model: OpenRouterCatalogModel, preferredIndex: number) {
+export function formatName(
+  model: OpenRouterCatalogModel,
+  preferredIndex: number,
+  isExpensive: boolean
+) {
   const name =
     model.id.startsWith('openrouter/') && !model.name.includes('OpenRouter')
       ? 'OpenRouter ' + model.name
       : model.name;
+  if (isExpensive) return name + ' ($$$$)';
   const marker = nameMarkerFor(model, preferredIndex);
   return marker === 'new' ? name + ' (new)' : name;
 }
@@ -360,7 +369,11 @@ async function enrichCatalogModels(
 ) {
   const { dataCollectionRequiredModelIds, preferredModels } = inputs;
   const providerLookupId = (model: OpenRouterCatalogModel) => model.alias_target ?? model.id;
-  const indexedProviders = await getProviderSlugsForModels(catalogModels.map(providerLookupId));
+  const [indexedProviders, { expensive_models }] = await Promise.all([
+    getProviderSlugsForModels(catalogModels.map(providerLookupId)),
+    getCustomPricingConfig(),
+  ]);
+  const expensiveModelIds = new Set(expensive_models);
   return Promise.all(
     catalogModels.map(async (model: OpenRouterCatalogModel) => {
       const preferredIndex = preferredModels.indexOf(model.id);
@@ -375,6 +388,7 @@ async function enrichCatalogModels(
       // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
       const servedModelId = providerLookupId(model);
       const isFree = await isFreeModel(servedModelId);
+      const listedFree = model.isFree ?? isFree;
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&
@@ -386,11 +400,16 @@ async function enrichCatalogModels(
       return {
         ...model,
         inference_provider_ids: inferenceProviderIds,
-        name: formatName(model, preferredIndex),
+        name: formatName(
+          model,
+          preferredIndex,
+          // A free model is never marked expensive, whatever the config lists.
+          !listedFree && expensiveModelIds.has(servedModelId.toLowerCase())
+        ),
         retires_on: retirementDate(model, preferredIndex),
         description,
         preferredIndex: preferredIndex >= 0 ? preferredIndex : undefined,
-        isFree: model.isFree ?? isFree,
+        isFree: listedFree,
         mayTrainOnYourPrompts:
           model.mayTrainOnYourPrompts ??
           (isFree || dataCollectionRequiredModelIds.has(servedModelId)),

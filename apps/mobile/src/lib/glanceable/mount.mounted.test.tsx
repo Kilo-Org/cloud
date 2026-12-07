@@ -52,21 +52,22 @@ vi.mock('./persist', () => ({
 vi.mock('./widget-store', () => ({
   migrateWidgetStoreAccessibility: vi.fn().mockResolvedValue(undefined),
 }));
-const syncWidget = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock('./home-widget-native-response', () => ({
+  restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('./home-widget-refresh', () => ({
   clearHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
-  restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
-  syncHomeWidgetRefresh: syncWidget,
+  syncHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), off: vi.fn() } }));
-vi.mock('react-native', () => ({
-  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => ({ userId: 'u1' }),
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: null, isLoaded: true }),
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ utsUserId: 'u1', isLoading: false, restoreFailed: false }),
+  useAuth: () => ({ hasSession: true, token: 'account', isLoading: false, restoreFailed: false }),
 }));
 vi.mock('@/lib/trpc', () => {
   const trpc = {
@@ -119,7 +120,6 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     attentionPhase.current = 'ready';
     followCardsMock.mockReset();
-    syncWidget.mockClear();
     publisherMock.handleSessions.mockReset();
     publisherMock.handleFetchStarted.mockReset();
     publisherMock.handleFetchError.mockReset();
@@ -158,18 +158,5 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
     expect(publisherMock.handleSessions).toHaveBeenCalledTimes(1);
     const [[rows]] = publisherMock.handleSessions.mock.calls as [[{ id: string }[]]];
     expect(rows.map(row => row.id)).toEqual(['ses_wait']);
-  });
-
-  it('schedules widget provisioning for a managed session before the tray cache exists', async () => {
-    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
-      queryClient: makeTestQueryClient(),
-    });
-    mounts.push(result);
-
-    await waitFor(() => syncWidget.mock.calls.length > 0);
-    expect(syncWidget).toHaveBeenCalledWith(
-      { userId: 'u1', organizationId: null },
-      expect.any(Function)
-    );
   });
 });

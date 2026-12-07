@@ -244,7 +244,7 @@ describe('the admin routes', () => {
     expect(reads).toEqual([]);
     expect(bundleCalls()).toBe(0);
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-    expect(logged).toContain('o11y_admin_sts_refused');
+    expect(logged).toContain('internal_receiver_sts_refused');
     expect(logged).not.toContain(bearer);
   });
 
@@ -390,7 +390,7 @@ const METRICS_SCOPE = ADMIN_ROUTES.apiMetricsWrite.scope;
 function refusals(warn: { mock: { calls: unknown[][] } }): unknown[] {
   return warn.mock.calls
     .map(([line]) => String(line))
-    .filter(line => line.includes('"o11y_admin_sts_refused"'))
+    .filter(line => line.includes('"internal_receiver_sts_refused"'))
     .map(line => {
       const decoded: unknown = JSON.parse(line);
       return decoded;
@@ -431,7 +431,13 @@ describe('the api-metrics write', () => {
       expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
       expect(response.headers.get('www-authenticate')).toContain(`scope="${METRICS_SCOPE}"`);
       expect(refusals(warn)).toEqual([
-        { event: 'o11y_admin_sts_refused', route: 'apiMetricsWrite', status: 403, reason },
+        {
+          event: 'internal_receiver_sts_refused',
+          receiver: 'o11y',
+          route: 'api_metrics_write',
+          status: 403,
+          reason,
+        },
       ]);
       expect(reads).toEqual([]);
       expect(bundleCalls()).toBe(0);
@@ -544,7 +550,13 @@ describe('POST /ingest/api-metrics on the Worker', () => {
     const result = await ingest({ Authorization: `Bearer ${await token({}, workload, scope)}` });
     expect(result.response.status).toBe(403);
     expect(refusals(warn)).toEqual([
-      { event: 'o11y_admin_sts_refused', route: 'apiMetricsWrite', status: 403, reason },
+      {
+        event: 'internal_receiver_sts_refused',
+        receiver: 'o11y',
+        route: 'api_metrics_write',
+        status: 403,
+        reason,
+      },
     ]);
     expect(result.sinkWrites).toEqual([]);
     expect(result.reads).toEqual([]);

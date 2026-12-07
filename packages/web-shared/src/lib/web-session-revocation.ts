@@ -4,6 +4,12 @@ import { eq } from 'drizzle-orm';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
+import { webAccountCopyEnabled } from './uts-bff/account-import-config';
+import {
+  advanceUserAuthorityVersion,
+  enqueueUserAuthority,
+  withWebAuthorityWriter,
+} from './uts-bff/web-authority-outbox';
 
 export function isWebSessionCurrent(
   sessionPepper: string | null | undefined,
@@ -36,8 +42,23 @@ export type WebSessionRevocation = {
 /** Rotates the web-session pepper; resolves null when no such user exists. */
 export async function revokeWebSessions(
   kiloUserId: User['id'],
-  fromDb: DrizzleConnection = db
+  fromDb: DrizzleConnection = db,
+  signOutEverywhere = false
 ): Promise<WebSessionRevocation | null> {
+  if (fromDb === db && webAccountCopyEnabled()) {
+    return withWebAuthorityWriter(async tx => {
+      const revocation = await revokeWebSessions(kiloUserId, tx);
+      if (revocation && signOutEverywhere) {
+        await enqueueUserAuthority(tx, kiloUserId, {
+          kind: 'end-browser-sessions',
+          body: { actor: `user:${kiloUserId}`, reason: 'sign_out' },
+        });
+      } else if (revocation) {
+        await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
+      }
+      return revocation;
+    });
+  }
   const rotation = newPepperRotation();
   const [user] = await fromDb
     .update(kilocode_users)

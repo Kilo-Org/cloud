@@ -26,6 +26,13 @@ describe('terminalReasonFromCloudAgentFailure', () => {
         subtype: 'git_authentication_failed',
       })
     ).toBe('repository_auth_failed');
+
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'git_ip_allow_list_blocked',
+      })
+    ).toBe('repository_auth_failed');
   });
 
   it('falls back to the generic workspace reason without a subtype', () => {

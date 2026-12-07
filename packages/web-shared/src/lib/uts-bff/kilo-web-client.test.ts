@@ -1,4 +1,9 @@
-import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+  KILO_CHAT_USE_SCOPE,
+  UTS_PATS_MANAGE_SCOPE,
+} from '@kilocode/uts-contracts';
 import {
   createKiloWebClient,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
@@ -247,6 +252,21 @@ it('mints the Event subscription scope for the canonical Event Service resource'
   expect(sent?.get('resource')).toBe('http://localhost:8809');
 });
 
+it('mints the GitHub disconnect scope for the canonical Git Token Service resource', async () => {
+  const scope = 'git-token-service:github-user-authorizations.disconnect';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(scope);
+  expect(sent?.get('resource')).toBe('https://git-token-service.kilosessions.ai');
+});
+
 describe.each([
   'session-ingest:sessions.read',
   'session-ingest:sessions.share',
@@ -360,6 +380,79 @@ it.each([
     clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.write'])(
+  'refuses %s, which is not an account-mint scope, before calling the issuer',
+  async scope => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
+
+it.each([...new Set([...BFF_PERSONAL_RESOURCE_SCOPES, ...BFF_ORG_RESOURCE_SCOPES])])(
+  'mints %s, which the resource-token routes offer, in production',
+  async scope => {
+    const fetchImpl = jest.fn(async () => answer(scope));
+    await expect(
+      clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('asks for the session deadline and parses it', async () => {
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent.push(new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined));
+    return Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+        session_deadline: 1_800_000_000,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, { scope: KILO_CHAT_USE_SCOPE })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 1_800_000_000 },
+  });
+  await expect(client.mintAccountToken(HANDLE, { scope: KILO_CHAT_USE_SCOPE })).resolves.toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+
+  expect(sent[0]?.get('include_session_deadline')).toBe('true');
+  expect(sent[1]?.get('include_session_deadline')).toBe('true');
+});
+
+it('reports a mint without a session deadline as null', async () => {
+  const fetchImpl = jest.fn(async () =>
+    Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  );
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope: KILO_CHAT_USE_SCOPE,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: { token: 'minted-token', sessionDeadline: null } });
 });
 
 it.each([

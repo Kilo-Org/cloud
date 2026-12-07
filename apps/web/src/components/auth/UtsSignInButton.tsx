@@ -10,13 +10,17 @@ import { startUtsBrowserSignIn } from '@/lib/auth/uts-browser-start';
  */
 export function UtsSignInButton({
   callbackPath,
+  sso = false,
+  domain = null,
   children,
 }: {
   callbackPath: string;
+  sso?: boolean;
+  domain?: string | null;
   children: ReactNode;
 }) {
   return (
-    <Button type="button" onClick={() => startUtsBrowserSignIn(callbackPath)}>
+    <Button type="button" onClick={() => startUtsBrowserSignIn(callbackPath, { sso, domain })}>
       {children}
     </Button>
   );

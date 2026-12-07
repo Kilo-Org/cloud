@@ -587,36 +587,6 @@ describe('useSignInFlow discovery cancellation', () => {
     expect(mounted.container.querySelector('#state')?.textContent).toBe('magic-link-sent');
   });
 
-  it('starts required SSO from guided signup on the previous-method callback with the same flow', async () => {
-    const flow = '123e4567-e89b-12d3-a456-426614174000';
-    fetchMock.mockResolvedValue(response({ success: true }));
-    mockSendMagicLink.mockResolvedValueOnce({
-      success: false,
-      error: 'SSO-REQUIRED',
-      ssoOrganizationId: 'org-guided',
-    } as never);
-    mounted = mountFlow({
-      searchParams: {},
-      isSignUp: true,
-      guidedCallbackPath: `/users/move-account/signup?flow=${flow}`,
-    });
-
-    act(() => button(mounted!.container, 'show-email').click());
-    act(() => button(mounted!.container, 'new-email').click());
-    act(() => button(mounted!.container, 'submit-email').click());
-    await act(async () => {
-      button(mounted!.container, 'first').click();
-      await flushAsyncWork();
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
-
-    expect(mockSignIn).toHaveBeenCalledWith(
-      'workos',
-      { callbackUrl: `/users/move-account?flow=${flow}` },
-      { organization: 'org-guided' }
-    );
-  });
-
   it('returns a refused sign-up Email to the provider buttons with the pause notice', async () => {
     fetchMock.mockResolvedValueOnce(response({ success: true }));
     mockSendMagicLink.mockResolvedValueOnce({

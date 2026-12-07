@@ -33,7 +33,7 @@ import type {
   FinishResult,
   NoticeStore,
 } from '../../src/notices/store';
-import { mailgunEmail, notificationsServicePush } from '../../src/notices/transports';
+import { mailgunEmail } from '../../src/notices/transports';
 
 const CREATED_AT = new Date('2026-11-26T14:05:09Z');
 const LINK_LIKE = /:\/\/|www\.|[\p{L}\p{N}-]\.\p{L}{2,}|@|https?:/iu;
@@ -121,19 +121,22 @@ describe('notice kinds', () => {
     kind => {
       for (const details of [{}, HOSTILE_DETAILS, { deviceLabel: 42, country: 'not a code' }]) {
         const rendered = renderNotice(kind, details, CREATED_AT);
-        const email = noticeEmail(rendered);
+        const email = noticeEmail(rendered, 2026);
         const push = noticePush(rendered);
         for (const text of [
           rendered.title,
           rendered.text,
           email.subject,
           email.text,
+          // What a reader of the HTML part sees: the body without its tags.
+          email.html.replace(/<head>[\s\S]*<\/head>/, '').replace(/<[^>]+>/g, ' '),
           push.title,
           push.body,
         ]) {
           expect(text).not.toMatch(LINK_LIKE);
           expect(text).not.toMatch(HOSTILE_WORDS);
         }
+        expect(email.html).not.toMatch(/<a\b|href=|src=|<img|<script|<link|url\(/i);
         expect(rendered.text).toContain('Time: 2026-11-26 14:05 UTC');
       }
     }
@@ -160,7 +163,18 @@ describe('notice kinds', () => {
         'Device: a desktop client, such as the Kilo CLI',
       ].join('\n'),
     });
-    expect(noticeEmail(rendered).text).toContain('This email holds no links.');
+    const email = noticeEmail(rendered, 2026);
+    expect(email.text).toContain('This email holds no links.');
+    // The HTML holds the same words in Web's layout: title, event, facts, the boxed note.
+    expect(email.html).toContain('>New sign-in from a new device and network</h1>');
+    expect(email.html).toContain(
+      'Time: 2026-11-26 14:05 UTC<br />Approximate location, from the network: Berlin, DE<br />Device: a desktop client, such as the Kilo CLI'
+    );
+    expect(email.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">If it was not you,</strong> sign in to Kilo as usual'
+    );
+    expect(email.html).toContain('This email holds no links.');
+    expect(email.html).toContain('2026 Kilo Code, Inc');
     expect(
       renderNotice('new_device_network', { deviceKind: 'browser' }, CREATED_AT).text
     ).toContain('Device: a web browser');
@@ -460,9 +474,10 @@ describe('Mailgun email', () => {
     to: ['a@example.com', 'b@example.com'],
     subject: 'Kilo security notice',
     text: 'Line',
+    html: '<p>Line</p>',
   };
 
-  it('posts plain text with tracking off and one message per address', async () => {
+  it('posts a text and an HTML part with tracking off and one message per address', async () => {
     const requests: Request[] = [];
     const send = mailgunEmail(config, async (input, init) => {
       requests.push(new Request(input, init));
@@ -479,7 +494,7 @@ describe('Mailgun email', () => {
       'b@example.com': {},
     });
     expect(form.get('text')).toBe('Line');
-    expect(form.has('html')).toBe(false);
+    expect(form.get('html')).toBe('<p>Line</p>');
     expect([
       form.get('o:tracking'),
       form.get('o:tracking-clicks'),
@@ -502,98 +517,5 @@ describe('Mailgun email', () => {
       throw new TypeError('network');
     });
     expect(await send(message)).toBe('retryable_failure');
-  });
-});
-
-describe('push through the notifications Worker', () => {
-  const message = {
-    accountId: 'oauth/u',
-    idempotencyKey: 'uts-notice:n',
-    kind: 'sessions_revoked',
-    title: 'T',
-    body: 'B',
-  } as const;
-
-  it.each([
-    [{ kind: 'delivered', tokenCount: 2 }, 'sent'],
-    [{ kind: 'delivered', tokenCount: 0 }, 'no_target'],
-    [{ kind: 'duplicate' }, 'sent'],
-    [{ kind: 'no_tokens' }, 'no_target'],
-    [{ kind: 'failed', error: 'expo' }, 'retryable_failure'],
-    [{ kind: 'refused', error: 'invalid_payload' }, 'permanent_failure'],
-    [{ kind: 'something_else' }, 'permanent_failure'],
-  ] as const)('maps %o to %s', async (answer, outcome) => {
-    const inputs: unknown[] = [];
-    const push = notificationsServicePush({
-      dispatchSecurityNotice: async input => {
-        inputs.push(input);
-        return answer;
-      },
-    });
-    expect(await push(message)).toBe(outcome);
-    expect(inputs).toEqual([
-      {
-        userId: 'oauth/u',
-        idempotencyKey: 'uts-notice:n',
-        kind: 'sessions_revoked',
-        title: 'T',
-        body: 'B',
-      },
-    ]);
-  });
-
-  it('takes a thrown call as a retryable failure: the binding cannot tell a refusal from a network fault', async () => {
-    const push = notificationsServicePush({
-      dispatchSecurityNotice: async () => {
-        throw new Error('network connection lost');
-      },
-    });
-    expect(await push(message)).toBe('retryable_failure');
-  });
-
-  it('retries a push-only notice whose push call threw', async () => {
-    const { store, finished } = memoryStore([], { outcome: 'finished', delivery: 'pending' });
-    await deliverClaimed(
-      {
-        notices: work => work(store),
-        transports: {
-          push: notificationsServicePush({
-            dispatchSecurityNotice: async () => {
-              throw new Error('network connection lost');
-            },
-          }),
-          email: fakeTransports(ALWAYS_SENT, []).email,
-        },
-        now: () => CREATED_AT,
-      },
-      claimed('sign_in_code_stopped')
-    );
-    expect(finished[0].attempts.map(attempt => [attempt.channel, attempt.outcome])).toEqual([
-      ['push', 'retryable_failure'],
-    ]);
-  });
-
-  it('still emails, and does not retry push, when the receiver answers a refusal', async () => {
-    const outbox: RecordedMessage[] = [];
-    const { store, finished } = memoryStore([]);
-    const result = await deliverClaimed(
-      {
-        notices: work => work(store),
-        transports: {
-          push: notificationsServicePush({
-            dispatchSecurityNotice: async () => ({ kind: 'refused', error: 'invalid_payload' }),
-          }),
-          email: fakeTransports(ALWAYS_SENT, outbox).email,
-        },
-        now: () => CREATED_AT,
-      },
-      claimed('new_device_network')
-    );
-    expect(finished[0].attempts.map(attempt => [attempt.channel, attempt.outcome])).toEqual([
-      ['push', 'permanent_failure'],
-      ['email', 'sent'],
-    ]);
-    expect(outbox.map(entry => entry.channel)).toEqual(['email']);
-    expect(result.finish).toEqual({ outcome: 'finished', delivery: 'delivered' });
   });
 });

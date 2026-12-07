@@ -1,4 +1,7 @@
-import { UTS_APPS_PAGE_PATH } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_APPS_PAGE_PATH,
+} from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -16,7 +19,7 @@ import {
   signInPage,
   unavailablePage,
 } from '../signin/pages';
-import { isSameOriginPost } from '../signin/requests';
+import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { sha256 } from '../token/credentials';
@@ -76,6 +79,13 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return { status: 'denied' };
     }
     const client = pending.client;
+    const selected =
+      pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        ? {
+            organizationId: pending.orgHint,
+            binding: await authorizationFormBinding(session.sessionId, request),
+          }
+        : undefined;
     const view = (state: ConsentView['state']): HandoffResult =>
       interaction(
         consentPage({
@@ -85,6 +95,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           orgId: pending.orgHint,
           redirectUri: pending.redirectUri,
           rpId: deps.config.relyingParty.rpId,
+          confirmation: selected?.binding,
           state,
         })
       );
@@ -98,6 +109,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
+          ...(selected !== undefined && {
+            selectedOrganizationBrowser: {
+              sessionId: session.sessionId,
+              authTime: session.authTime,
+            },
+          }),
         })
       );
 
@@ -113,7 +130,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       // can listen on a loopback port, so a request that returns to either completes only from
       // the confirm page's same-origin POST, never a GET.
       if (client.redirectKind !== 'https') {
-        return interaction(confirmAppPage(client.name, pending.redirectUri));
+        return interaction(confirmAppPage(client.name, pending.redirectUri, undefined, selected));
       }
       return approved(session, pending, consentId);
     }
@@ -124,6 +141,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const form = await readForm(request);
     if (form.status === 'invalid') {
       return interaction(messagePage('Allow an app', 'Open this page again.', 400, null));
+    }
+    if (selected !== undefined) {
+      const confirmation = form.params.one('confirmation');
+      if (confirmation.status !== 'present' || confirmation.value !== selected.binding) {
+        return { status: 'denied' };
+      }
     }
     const decision = form.params.one('decision');
     if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };
@@ -171,7 +194,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(
-          signInPage(signInChoices(methods, returnPathOf(`${pathname}${search}`)))
+          signInPage(signInChoices(methods, request, returnPathOf(`${pathname}${search}`)))
         );
       }
       case 'unknown_client':
@@ -213,7 +236,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
   if (request.method !== 'GET' && request.method !== 'POST') {
     return messagePage('Apps with access', 'Use the apps page.', 405, null);
   }
-  const signIn = () => signInPage(signInChoices(deps.methods, UTS_APPS_PAGE_PATH));
+  const signIn = () => signInPage(signInChoices(deps.methods, request, UTS_APPS_PAGE_PATH));
   const cookie = sessionCookieValue(request);
   if (cookie === null) return signIn();
   let message: string | null = null;
@@ -256,6 +279,6 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
     }));
     return appsPage(apps, message, status);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable');
+    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', UTS_APPS_PAGE_PATH);
   }
 }

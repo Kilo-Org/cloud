@@ -18,8 +18,8 @@ import { getCache } from '@vercel/functions';
 import { getVercelOidcToken } from '@vercel/oidc';
 
 /**
- * The token client of the shared Bouncer client, loaded by `sts-auth.ts` on the first call with
- * `BOUNCER_CLIENT_AUTH=dual` (or at install with the flag on). One client per process: it holds the
+ * The token client of the shared Bouncer client, loaded by `sts-auth.ts` at install (and on the
+ * next call when that load failed). One client per process: it holds the
  * Bouncer tokens in memory, starts a token's renewal on a read after 80 % of its lifetime, and
  * batches concurrent reads into one attempt (one STS call per scope: the client sends one token per
  * audience per call).
@@ -40,8 +40,8 @@ type Connection = {
  * Builds the transport, or throws `BouncerStsConfigError` unless this is a Vercel production
  * deployment whose `stsUrl` is the production STS issuer. Bouncer runs in production only and
  * accepts only production STS tokens, and only production STS grants them
- * (`services/sts/policy/web.yaml`, `ai-gateway.yaml`): a preview or staging deployment with the
- * flag on makes no STS call at all and keeps the legacy key alone, and no deployment presents its
+ * (`services/sts/policy/web.yaml`, `ai-gateway.yaml`): a preview or staging deployment makes no
+ * STS call at all (it calls no Bouncer either, `BOUNCER_URL`), and no deployment presents its
  * identity to another environment's STS.
  */
 export function createBouncerTransportFor(options: {
@@ -83,10 +83,9 @@ export function createBouncerTransportFor(options: {
  *   before it goes to STS, so a deployment's instances spread out. `skipJitter` is a one-shot
  *   request: the next jitter decision skips the jitter (or a running one ends), however long the
  *   exchange before it took, and the request clears with that decision or when the mint settles.
- *   Only an `sts` admission call asks for it, so `dual` and background renewals keep the jitter. A
- *   deployment's first `sts`
- *   mints are then spread only by the exchange step itself (one instance exchanges, the others
- *   poll the Runtime Cache with backoff for its token).
+ *   Only an admission call asks for it, so background renewals keep the jitter. A deployment's
+ *   first mints are then spread only by the exchange step itself (one instance exchanges, the
+ *   others poll the Runtime Cache with backoff for its token).
  * - Counter: every STS answer reaches `hooks.mint`: `true` only for an answer that issued a token,
  *   `false` for a denial, any other answer, or a request that failed.
  */
@@ -231,7 +230,7 @@ const NO_EXCHANGE: Exchange = async () => ({ kind: 'failed', detail: 'readiness 
  * token, the token again, the refusal marker), never an exchange or a write.
  *
  * This identity is separate from the usage publisher's (`ai-gateway/usage-publish-token.ts`) on
- * purpose: each module loads only when its own flag is on, so neither pulls the other's token
+ * purpose: each module loads only where it is used, so neither pulls the other's token
  * client into a deployment that does not use it. Both read and write the same `sts-exchange`
  * Runtime Cache entry, so a deployment still exchanges once per issuer; the cost of keeping them
  * apart is one extra exchanged token held in memory per process. The readiness check reads its base

@@ -20,13 +20,12 @@ import {
  * set code or the STS client.
  */
 
-/** A `kilo-api` user verifier: UTS issuer only, without PAT acceptance. */
+/** A UTS access-token verifier for the Kilo API. */
 export type KiloApiUserVerifier = Verifier<false>;
 
 /**
  * One verifier per instance for `kilo-api` user routes: UTS issuer only, so an STS token on a user
- * route fails its issuer check, and no PAT port until the authenticated PAT lookup exists, so a
- * PAT is refused with 401.
+ * route fails its issuer check. Only the Gateway accepts PATs.
  */
 export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloApiUserVerifier {
   return createVerifier({

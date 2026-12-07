@@ -61,6 +61,8 @@ import { VERCEL_RUNTIME_UPGRADE_REASON } from '../sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from '../byoc/vercel-runtime-base.js';
 import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
+import type * as LoggerModule from '../logger.js';
+import type * as BotWorkGrantModule from '../bot-work-grant.js';
 
 const {
   admitOperationMock,
@@ -104,6 +106,37 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   sealRuntimeAuthorization: vi.fn(),
 }));
 vi.mock('../model-validation.js', () => ({ assertKiloModelAvailable: vi.fn() }));
+
+const logging = vi.hoisted(() => {
+  const entries: { level: string; message: string; fields: Record<string, unknown> }[] = [];
+  const logger = {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    setTags: vi.fn(),
+    setLogLevel: vi.fn(),
+    getTags: vi.fn(() => ({})),
+    withFields: vi.fn((fields: Record<string, unknown>) => ({
+      debug: vi.fn(),
+      info: (message: string) => void entries.push({ level: 'info', message, fields }),
+      warn: (message: string) => void entries.push({ level: 'warn', message, fields }),
+      error: (message: string) => void entries.push({ level: 'error', message, fields }),
+    })),
+  };
+  return { entries, logger };
+});
+
+vi.mock('../logger.js', async importOriginal => ({
+  ...(await importOriginal<typeof LoggerModule>()),
+  logger: logging.logger,
+}));
+
+const authorizeBotSessionMock = vi.hoisted(() => vi.fn());
+vi.mock('../bot-work-grant.js', async importOriginal => ({
+  ...(await importOriginal<typeof BotWorkGrantModule>()),
+  authorizeBotSession: authorizeBotSessionMock,
+}));
 // These cases cover allocation and ledger behavior, not the unverified Vercel SCM gate.
 vi.mock('../scm-broker/vercel-identity.js', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -151,14 +184,6 @@ vi.mock('@kilocode/db/operation-ledger', () => ({
 vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
 }));
-
-vi.mock(import('../utils/do-retry.js'), async importOriginal => {
-  const actual = await importOriginal();
-  return {
-    withDORetry: (getStub, operation, name, config) =>
-      config?.scope ? actual.withDORetry(getStub, operation, name, config) : operation(getStub()),
-  };
-});
 
 vi.mock('../session-identity.js', async importOriginal => {
   const actual = await importOriginal<typeof SessionPlaneModule>();
@@ -408,6 +433,20 @@ function makeRequest(overrides: Partial<SessionCreateRequest> = {}): SessionCrea
 
 const CREATE_OPTIONS = { operationKey: OPERATION_KEY, startedAt: 1_700_000_000_000 };
 
+const DROP_WARNING = 'Dropping built-in agent model override that failed availability validation';
+
+function expectDropWarning(procedure: string) {
+  expect(logging.entries).toContainEqual({
+    level: 'warn',
+    message: DROP_WARNING,
+    fields: expect.objectContaining({
+      slug: 'plan',
+      model: 'blocked/model',
+      procedure,
+    }),
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -519,6 +558,7 @@ describe('explicit sandbox session creation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     admitOperationMock.mockReset();
+    authorizeBotSessionMock.mockReset();
     fetchByocVercelEnrollmentMock.mockReset();
     getPgDbMock.mockReturnValue(
       makeDb([[{ id: 'member' }], [{ email: 'test@example.com' }], [{ id: 'member' }]])
@@ -708,6 +748,66 @@ describe('explicit sandbox session creation', () => {
       orchestrator: { disable: true },
       compaction: { model: 'blocked/model', variant: 'high' },
     });
+  });
+
+  it('logs the model and the catalog procedure when the catalog refuses an override', async () => {
+    const doStub = makeDoStub();
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY, kilocodeOrganizationId: orgId },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub), orgId);
+    vi.mocked(assertKiloModelAvailable).mockImplementation(async ({ submittedModel }) => {
+      if (submittedModel === 'blocked/model') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'model unavailable' });
+      }
+    });
+    logging.entries.length = 0;
+
+    await registerNewSession(request, ctx);
+
+    expectDropWarning('builtin_agent_model_validation');
+  });
+
+  it('logs the model and the bot work-grant procedure when a grant refuses an override', async () => {
+    const doStub = Object.assign(makeDoStub(), {
+      reserveBotRuntime: vi.fn().mockResolvedValue({
+        kind: 'issued',
+        token: 'bot-runtime-token',
+        kiloSessionId: KILO_SESSION_ID,
+        initialMessageId: INITIAL_MESSAGE_ID,
+      }),
+    });
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub));
+    ctx.botWorkGrant = {
+      binding: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: USER_ID,
+        target: 'installation:22222222-2222-4222-8222-222222222222',
+        organizationId: null,
+        purpose: 'github-bot',
+      },
+      platform: 'github',
+      token: 'bot-launch-token',
+      launch: {
+        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        deadline: Math.floor(Date.now() / 1000) + 600,
+      },
+    };
+    authorizeBotSessionMock.mockImplementation(async ({ modelId }: { modelId?: string }) => {
+      if (modelId === 'blocked/model') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' });
+      }
+    });
+    logging.entries.length = 0;
+
+    await registerNewSession(request, ctx);
+
+    expectDropWarning('builtin_agent_model_bot_grant');
   });
 
   it('seeds split registration from the session ID when there is no worktree', async () => {
@@ -8455,7 +8555,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
         resourceKind: 'cloud-agent-next',
         resourceId: SANDBOX_SESSION_ID,
         environment: 'development',
-        audienceMode: 'combined',
+        audienceMode: 'per-destination',
         onAdmissionRejected: expect.any(Function),
         ...(organizationId ? { organizationId } : {}),
         onBindingRejected: expect.any(Function),
@@ -8489,7 +8589,6 @@ describe('createSessionWithLedger clone reconciliation', () => {
     getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
     const stub = makeDoStub();
     const ctx = modernContext(makeContext(stub), 'org-registration-test');
-    Object.assign(ctx.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
     const tokens = {
       'kilo-api': 'api-runtime-token',
       'kilo-gateway': 'gateway-runtime-token',

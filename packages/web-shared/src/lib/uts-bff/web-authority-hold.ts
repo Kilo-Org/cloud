@@ -17,8 +17,6 @@ import {
   AuthorityHoldPrepareSchema,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_ENDPOINTS,
-  UTS_INTERNAL_AUDIENCE,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
   type AuthorityHoldCancelAnswer,
@@ -29,7 +27,10 @@ import {
   type AuthorityHoldReference,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAuthorityTransportConfig } from './web-authority-transport';
+import { webAccountCopyEnabled } from './account-import-config';
+import { markUtsAccountCopy } from './account-import-marker';
+import { invalidatesWebAccountCopy } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
@@ -184,6 +185,7 @@ export function createWebAuthorityHoldTransport({
 
 async function prepareHold(
   transport: WebAuthorityHoldTransport,
+  requireReadiness: boolean,
   request: AuthorityHoldPrepare,
   multipart: Multipart | undefined,
   stage: (nextOffset: number) => Promise<boolean>
@@ -191,7 +193,7 @@ async function prepareHold(
   const { effects, ...reference } = request;
   const signal = AbortSignal.timeout(45_000);
   const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
-    transport === production
+    requireReadiness
       ? ((await withWebAuthorityReadiness(signal, call, {
           stream: 'user',
           intentId: request.intent_id,
@@ -231,12 +233,10 @@ async function prepareHold(
   return null;
 }
 
-const production = createWebAuthorityHoldTransport({
-  issuer: UTS_ENDPOINTS.production.issuer,
-  mint: scope => stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope }),
-});
-const isProduction = () =>
-  process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+function configuredTransport() {
+  const config = webAuthorityTransportConfig();
+  return config === null ? null : createWebAuthorityHoldTransport(config);
+}
 
 export class WebAuthorityHoldUnavailable extends Error {
   constructor() {
@@ -272,14 +272,13 @@ function matchesReceipt(
 
 export async function runHeldWebAuthorityMutation<Result>(
   mutation: SourceMutation<Result> | OrganizationAuthorityMutation<Result>,
-  transport = production
+  suppliedTransport?: WebAuthorityHoldTransport
 ): Promise<Result | null> {
   if ('organizationId' in mutation) return runHeldWebOrganizationAuthorityMutation(mutation);
-  if (!webAuthorityHoldEnabled() || (transport === production && !isProduction())) {
-    throw new WebAuthorityHoldUnavailable();
-  }
-  if (transport !== production && !(await transport.ready()))
-    throw new WebAuthorityHoldUnavailable();
+  if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
+  const transport = suppliedTransport ?? configuredTransport();
+  if (!transport) throw new WebAuthorityHoldUnavailable();
+  if (suppliedTransport && !(await transport.ready())) throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
   const reservation = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
@@ -389,7 +388,7 @@ export async function runHeldWebAuthorityMutation<Result>(
         subject: request.subject,
         batch_digest: batchDigest,
       })
-    : await prepareHold(transport, request, multipart, async nextOffset => {
+    : await prepareHold(transport, !suppliedTransport, request, multipart, async nextOffset => {
         if (!multipart) return false;
         const saved = await db
           .update(uts_web_authority_intents)
@@ -488,13 +487,31 @@ export async function runHeldWebAuthorityMutation<Result>(
     const deleted = actual.effects.some(
       event => event.kind === 'revoke' && event.body.reason === 'account_deleted'
     );
+    const sourceVersion = request.predecessor_version + request.effects.length;
+    const mailbox = actual.effects.findLast(effect => effect.kind === 'email');
+    const copy = webAccountCopyEnabled();
     await tx
       .update(uts_web_authority_versions)
       .set({
-        source_version: request.predecessor_version + request.effects.length,
+        source_version: sourceVersion,
+        ...(mailbox?.kind === 'email'
+          ? { mailbox_unconfirmed: mailbox.body.move?.kind === 'unconfirmed' }
+          : {}),
+        ...(copy && actual.effects.some(invalidatesWebAccountCopy)
+          ? { last_invalidating_version: sourceVersion }
+          : {}),
         deleted,
       })
       .where(subjectVersion(mutation.subject));
+    if (copy) {
+      await markUtsAccountCopy(tx, [
+        {
+          subject: mutation.subject,
+          source_version: sourceVersion,
+          deleted,
+        },
+      ]);
+    }
     await tx
       .update(uts_web_authority_intents)
       .set({ phase: 'committed', due_at: sql`clock_timestamp()`, recovery_required: false })
@@ -532,11 +549,12 @@ async function claimIntent() {
 }
 
 export async function drainWebAuthorityHold(
-  transport = production,
+  suppliedTransport?: WebAuthorityHoldTransport,
   reconcileDeletion?: (subject: string) => Promise<void>
 ) {
-  if (!webAuthorityHoldEnabled() || (transport === production && !isProduction()))
-    return 'disabled';
+  if (!webAuthorityHoldEnabled()) return 'disabled';
+  const transport = suppliedTransport ?? configuredTransport();
+  if (!transport) return 'disabled';
   const row = await claimIntent();
   if (!row) {
     const [custody] = await db

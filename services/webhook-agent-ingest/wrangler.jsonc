@@ -5,12 +5,12 @@
   "name": "cloudflare-webhook-agent-ingest",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2025-09-27",
-  // The execution callback's STS check verifies with jose (@kilocode/verify). Before 2026-03-03
-  // workerd reports a caught jose verification failure as an unhandled rejection unless this flag
-  // defers rejection processing to the microtask checkpoint (panva/jose#892). `env.dev` inherits
-  // the date and flags. Drop the flag when the date reaches 2026-03-03: workerd refuses it there.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The execution callback's STS check verifies with jose (@kilocode/verify). Rejection processing
+  // at the microtask checkpoint, which keeps a caught verification failure from surfacing as an
+  // unhandled rejection (panva/jose#892), is the default from 2026-03-03; workerd refuses the old
+  // flag there. `env.dev` inherits the date and flags.
+  "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "dev": {
@@ -42,17 +42,18 @@
     },
   ],
   "vars": {
-    // Fixes where every INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and
-    // NEXTAUTH_SECRET read goes (src/secrets.ts): `production` reads the STS
-    // bundle over the `STS` binding and never falls back; `development`
-    // (`env.dev`) reads its own bindings. Any other value refuses every read.
+    // Fixes where the CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET reads go
+    // (src/secrets.ts): `production` reads the STS bundle over the `STS` binding
+    // and never falls back; `development` (`env.dev`) reads its own bindings,
+    // including INTERNAL_API_SECRET for the legacy control API. Any other value
+    // refuses every read.
     "ENVIRONMENT": "production",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://hooks.kilosessions.ai",
-    // `POST /api/callbacks/execution` also admits an STS service token
-    // (`webhook-agent-ingest:execution.callback`) beside the legacy request-bound callback token
-    // (src/util/callback-sts.ts). Unset it to return that route to legacy-only (rollback).
-    "EXECUTION_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // `POST /api/callbacks/execution` requires the STS service token
+    // (`webhook-agent-ingest:execution.callback`) plus the live capability. Production pins this
+    // in code (src/util/callback-sts.ts); the switch governs `env.dev` only.
+    "EXECUTION_CALLBACK_CREDENTIAL_ACCEPT": "sts-only",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "WEBHOOK_AGENT_URL": "https://hooks.kilosessions.ai",
     "KILOCLAW_API_URL": "https://claw.kilosessions.ai",
@@ -73,8 +74,9 @@
     // `props.caller` is what STS authorizes on and must equal this Worker's
     // top-level name. This block deploys production only, so it binds the
     // production `sts`; services/sts/policy/cloudflare-webhook-agent-ingest.yaml
-    // grants INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET,
-    // each resolved from /shared. Production reads its secrets only here.
+    // grants CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET, both resolved from
+    // /shared. Production authenticates its control API with a scoped STS
+    // token (#13809), so it reads no shared internal secret.
     {
       "binding": "STS",
       "service": "sts",
@@ -135,26 +137,6 @@
     {
       "tag": "v3",
       "new_sqlite_classes": [],
-    },
-  ],
-  // PRODUCTION Secrets Store (shared Kilo secrets store). Production never
-  // reads these bindings (src/secrets.ts); they stay bound so reverting the
-  // change that fixed production on STS needs no binding change.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "CALLBACK_TOKEN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "CALLBACK_TOKEN_SECRET_PROD",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
     },
   ],
   // ============================================

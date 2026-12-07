@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { classifyWrapperSocketLoss } from '../../control-plane/sandbox/wrapper-control-errors.js';
 import type { ControlPlaneControlResult } from '../../shared/control-plane-protocol.js';
 import type { TRPCContext } from '../../types.js';
@@ -109,6 +110,7 @@ describe.each([
     ).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: `${label} is temporarily unavailable`,
+      cause: { error: WRAPPER_SOCKET_LOSS_ERROR_CODE, retryable: true },
     });
     await vi.advanceTimersByTimeAsync(300);
     await assertion;
@@ -128,6 +130,22 @@ describe.each([
     kiloRequest.mockResolvedValue(offline);
     await expect(caller[procedure]({ cloudAgentSessionId: sessionId })).resolves.toBeNull();
     expect(kiloRequest).toHaveBeenCalledExactlyOnceWith({ name: operation });
+  });
+
+  it('keeps a session without a runtime registration null without replay', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { caller, kiloRequest } = fixture();
+    kiloRequest.mockResolvedValue(failure('not_found', 'Session not found'));
+
+    await expect(caller[procedure]({ cloudAgentSessionId: sessionId })).resolves.toBeNull();
+    expect(kiloRequest).toHaveBeenCalledExactlyOnceWith({ name: operation });
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: 'passive_read_session_absent',
+        procedure,
+        code: 'not_found',
+      })
+    );
   });
 
   it.each([
@@ -196,14 +214,16 @@ describe.each([
     expect(JSON.stringify(log.mock.calls)).not.toContain('not for logs');
   });
 
-  it('keeps the thrown DO RPC error mapping', async () => {
+  it('keeps the thrown DO RPC error mapping without the socket-loss marker', async () => {
     const { caller, kiloRequest } = fixture();
     kiloRequest.mockRejectedValue(new Error('RPC failed'));
 
-    await expect(caller[procedure]({ cloudAgentSessionId: sessionId })).rejects.toMatchObject({
+    const error = await caller[procedure]({ cloudAgentSessionId: sessionId }).catch(e => e);
+    expect(error).toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: `${label} is temporarily unavailable`,
     });
+    expect(error.cause).toBeUndefined();
     expect(kiloRequest).toHaveBeenCalledExactlyOnceWith({ name: operation });
   });
 });

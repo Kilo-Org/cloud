@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import { FEED_MAX_ENTRIES } from '../../src/revocation/entries';
-import { readFeedEntries } from '../../src/revocation/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { identityStoreSubjects } from '../../src/subjects/store';
+import { FEED_MAX_ENTRIES, StoredFeedEntrySchema } from '../../src/revocation/entries';
+import { type FeedEntriesRead, readFeedEntries } from '../../src/revocation/store';
+import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 /**
  * The feed objects' backfill reads (`src/revocation/store.ts`) as the app login, and the entry
@@ -21,6 +23,34 @@ beforeAll(async () => {
   store = new IdentityStore(await db.connect('uts_app_a'));
 });
 afterAll(() => db.drop());
+
+async function expectSameProjection(store: IdentityStore, read: FeedEntriesRead) {
+  const base = `SELECT kind, subject_id AS id,
+    floor(extract(epoch FROM revoked_before) * 1000)::float8 AS revoked_before,
+    floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
+    floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at
+    FROM uts.revocations`;
+  const limit = FEED_MAX_ENTRIES + 1;
+  const old = await store.rows(
+    read.kind === 'recent'
+      ? {
+          text: `${base} WHERE revoked_at >= $1 AND feed_expires_at > now() LIMIT $2`,
+          values: [read.since, limit],
+        }
+      : { text: `${base} WHERE feed_expires_at > now() LIMIT $1`, values: [limit] },
+    StoredFeedEntrySchema
+  );
+  const result = await readFeedEntries(store, read);
+  if (old.length > FEED_MAX_ENTRIES) {
+    expect(result).toEqual({ status: 'too_many', limit: FEED_MAX_ENTRIES });
+    return;
+  }
+  if (result.status !== 'read') throw new Error(result.status);
+  const key = ({ kind, id }: { kind: string; id: string }) => `${kind}:${id}`;
+  expect(result.entries.sort((a, b) => key(a).localeCompare(key(b)))).toEqual(
+    old.sort((a, b) => key(a).localeCompare(key(b)))
+  );
+}
 
 const MINUTE = 60_000;
 
@@ -128,6 +158,15 @@ describe('backfill reads', () => {
     expect(found).not.toContain(ids.expired);
   });
 
+  it('matches the legacy projection for full, recent and empty windows', async () => {
+    await expectSameProjection(store, { kind: 'all' });
+    await expectSameProjection(store, {
+      kind: 'recent',
+      since: new Date(Date.now() - 20 * MINUTE),
+    });
+    await expectSameProjection(store, { kind: 'recent', since: new Date('2100-01-01T00:00:00Z') });
+  });
+
   it('refuses a PAT entry kept other than 15 minutes, as the table always has', async () => {
     expect(
       await sqlStateOf(() => insertEntry('pat', randomUUID(), '0 minutes', '20 minutes'))
@@ -157,8 +196,70 @@ describe('a feed past its size limit', () => {
           since: new Date(Date.now() - 20 * MINUTE),
         })
       ).toEqual({ status: 'too_many', limit: FEED_MAX_ENTRIES });
+      await expectSameProjection(crowdedStore, { kind: 'all' });
     } finally {
       await crowded.drop();
     }
+  });
+});
+
+describe('the retained revocation guards', () => {
+  it('keeps live revocations monotonic and requires a covering unblock before shortening a block', async () => {
+    const accountId = await insertAccount(owner);
+    const app = await db.connect('uts_app_a');
+    await app.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+      VALUES ('subject', $1, now(), now() + interval '1 hour'),
+        ('blocked_account', $1, NULL, now() + interval '1 hour')`,
+      [accountId]
+    );
+    expect(await sqlStateOf(() => app.query('DELETE FROM uts.revocations'))).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query(`UPDATE uts.revocations
+      SET revoked_before = revoked_before - interval '1 minute' WHERE kind = 'subject'`)
+      )
+    ).toBe('23514');
+    const shorten = sql`UPDATE uts.revocations SET feed_expires_at = now() + interval '10 minutes'
+      WHERE kind = 'blocked_account' AND subject_id = ${accountId}`;
+    await expect(
+      new IdentityStore(app).transaction(tx => tx.execute(shorten))
+    ).rejects.toMatchObject({ sqlState: '23514' });
+    await expect(
+      new IdentityStore(app).transaction(async tx => {
+        await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+          VALUES ('unblocked_account', ${accountId}, now() + interval '5 minutes')`);
+        await tx.execute(shorten);
+      })
+    ).rejects.toMatchObject({ sqlState: '23514' });
+    await new IdentityStore(app).transaction(async tx => {
+      await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+        VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
+      await tx.execute(shorten);
+    });
+    const shortened = await owner.query<{ minutes: number }>(
+      `SELECT round(extract(epoch FROM feed_expires_at - now()) / 60)::int AS minutes
+       FROM uts.revocations WHERE kind = 'blocked_account' AND subject_id = $1`,
+      [accountId]
+    );
+    expect(shortened.rows).toEqual([{ minutes: 10 }]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() - interval '61 seconds' WHERE id = $1",
+      [accountId]
+    );
+    const result = await identityStoreSubjects(new IdentityStore(app)).applyOperation({
+      environment: 'development',
+      workload: 'web',
+      operation: 'unblock',
+      operationId: 'c35fe7f3-d5db-4a21-983f-01054f960add',
+      actor: 'system:test',
+      reason: 'access_unblock',
+      sourceVersion: 1,
+      subject: accountId,
+    });
+    if (result.outcome !== 'applied') throw new Error('expected authority unblock');
+    const entries = result.feedEntries.toSorted((a, b) => a.kind.localeCompare(b.kind));
+    expect(entries.map(entry => entry.kind)).toEqual(['blocked_account', 'unblocked_account']);
+    expect(entries[1].expiresAt - entries[0].expiresAt).toBe(600_000);
   });
 });

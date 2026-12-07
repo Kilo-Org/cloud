@@ -9,9 +9,7 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
-  type EnvironmentBuildRequestResult,
 } from '../../shared/environment-build-status.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
 
@@ -97,19 +95,14 @@ export const buildEnvironment = protectedProcedure
     if (!balance.success && balance.status === 402) {
       return { status: 'rejected' as const, reason: 'billing_blocked' as const };
     }
-    return withDORetry(
-      coordinator(ctx, input.environmentId),
-      async (stub): Promise<EnvironmentBuildRequestResult> =>
-        stub.requestBuild({
-          environmentId: input.environmentId,
-          owner: reference.owner,
-          expectedRevision: input.expectedRevision,
-          requestId: input.requestId,
-          trigger: 'manual',
-          actorUserId: ctx.userId,
-        }),
-      'environmentBuild.request'
-    );
+    return coordinator(ctx, input.environmentId)().requestBuild({
+      environmentId: input.environmentId,
+      owner: reference.owner,
+      expectedRevision: input.expectedRevision,
+      requestId: input.requestId,
+      trigger: 'manual',
+      actorUserId: ctx.userId,
+    });
   });
 
 export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
@@ -117,16 +110,11 @@ export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
   .output(environmentBuildStatusSchema)
   .query(async ({ input, ctx }) => {
     const reference = await authorize(ctx, input, 'read');
-    return withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub =>
-        stub.status({
-          environmentId: input.environmentId,
-          owner: reference.owner,
-          configurationRevision: reference.configurationRevision,
-        }),
-      'environmentBuild.status'
-    );
+    return coordinator(ctx, input.environmentId)().status({
+      environmentId: input.environmentId,
+      owner: reference.owner,
+      configurationRevision: reference.configurationRevision,
+    });
   });
 
 export const getEnvironmentBuildLogs = personalEnvironmentBuildReadProcedure
@@ -140,17 +128,12 @@ export const getEnvironmentBuildLogs = personalEnvironmentBuildReadProcedure
   .output(environmentBuildLogsSchema)
   .query(async ({ input, ctx }) => {
     await authorize(ctx, input, 'manage');
-    const logs = await withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub =>
-        stub.logs({
-          environmentId: input.environmentId,
-          buildId: input.buildId,
-          cursor: input.cursor,
-          limit: input.limit,
-        }),
-      'environmentBuild.logs'
-    );
+    const logs = await coordinator(ctx, input.environmentId)().logs({
+      environmentId: input.environmentId,
+      buildId: input.buildId,
+      cursor: input.cursor,
+      limit: input.limit,
+    });
     if (logs === null) throw new TRPCError({ code: 'NOT_FOUND', message: 'Build not found' });
     return logs;
   });
@@ -160,11 +143,10 @@ export const cancelEnvironmentBuild = protectedProcedure
   .output(environmentBuildCancelResultSchema)
   .mutation(async ({ input, ctx }) => {
     await authorize(ctx, input, 'manage');
-    return withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub => stub.cancel({ environmentId: input.environmentId, buildId: input.buildId }),
-      'environmentBuild.cancel'
-    );
+    return coordinator(ctx, input.environmentId)().cancel({
+      environmentId: input.environmentId,
+      buildId: input.buildId,
+    });
   });
 
 /**
@@ -176,10 +158,8 @@ export const notifyEnvironmentDeleted = protectedProcedure
   .input(z.object({ environmentId: z.string().uuid() }).strict())
   .output(z.object({ ok: z.literal(true) }))
   .mutation(async ({ input, ctx }) => {
-    await withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub => stub.environmentDeleted({ environmentId: input.environmentId }),
-      'environmentBuild.deleted'
-    );
+    await coordinator(ctx, input.environmentId)().environmentDeleted({
+      environmentId: input.environmentId,
+    });
     return { ok: true as const };
   });

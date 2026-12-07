@@ -1,11 +1,11 @@
-import { STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaRecord } from './exa-usage.test-fixture';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import type { Env } from './publish-usage';
-import { publishVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
+import { stsVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 import { usage } from './usage.test-fixture';
 
@@ -126,14 +126,14 @@ async function expectLegacyRefusal(response: Response, status: 401 | 503) {
   expect(response.headers.get('www-authenticate')).toBeNull();
 }
 
-describe('publishVerifyConfig', () => {
+describe('stsVerifyConfig', () => {
   it('accepts a loopback issuer outside production, and refuses it in production', () => {
     const loopback = 'http://127.0.0.1:8825';
-    expect(publishVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'staging' })).toEqual({
+    expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'staging' })).toEqual({
       stsUrl: loopback,
       environment: 'staging',
     });
-    expect(publishVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'production' })).toBeNull();
+    expect(stsVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'production' })).toBeNull();
   });
 });
 
@@ -281,21 +281,22 @@ describe('production STS mode', () => {
     expect(logged).not.toContain('eyJ');
   });
 
-  it('answers 503 when STS verification cannot run, without trying the secret', async () => {
+  it('answers a configuration error when STS cannot verify, without trying the secret', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const unconfigured = setup({ STS_URL: undefined });
+    const unconfigured = setup({ STS_ENVIRONMENT: undefined });
     stubKeySet();
-    expect((await worker.fetch(publish(await stsBearer()), unconfigured.env)).status).toBe(503);
+    const misconfigured = await worker.fetch(publish(await stsBearer()), unconfigured.env);
+    expect(misconfigured.status).toBe(500);
+    await expect(misconfigured.json()).resolves.toEqual({ error: 'server_misconfigured' });
 
-    const isolatedIssuer = 'http://127.0.0.1:8910';
     stubKeySet({ keySet: false });
     const staging = setup({
       USAGE_INGEST_PUBLISH_AUTH: 'dual',
-      STS_URL: isolatedIssuer,
+      STS_URL: LOCAL_STS_ISSUER,
       STS_ENVIRONMENT: 'staging',
     });
     const unavailable = await worker.fetch(
-      publish(await stsBearer({ iss: isolatedIssuer, env: 'staging' })),
+      publish(await stsBearer({ iss: LOCAL_STS_ISSUER, env: 'staging' })),
       staging.env
     );
     expect(unavailable.status).toBe(503);
@@ -340,7 +341,13 @@ describe('production STS mode', () => {
       const bearer = await stsBearer({}, { workload });
       const refused = await worker.fetch(publish(bearer, path, body), env);
       expect(refused.status).toBe(403);
-      expect(await refused.json()).toEqual({ error: 'insufficient_scope' });
+      expect(await refused.json()).toEqual({
+        error: 'insufficient_scope',
+        scope: STS_USAGE_PUBLISH.scope,
+      });
+      expect(refused.headers.get('www-authenticate')).toBe(
+        `Bearer error="insufficient_scope", scope="${STS_USAGE_PUBLISH.scope}", ${CHALLENGE_METADATA}`
+      );
       expect(watch.read).toBe(false);
     }
     expect(send).not.toHaveBeenCalled();
@@ -406,8 +413,20 @@ describe('strict default without rollout configuration', () => {
       STS_ENVIRONMENT: undefined,
       USAGE_INGEST_PUBLISH_AUTH: 'legacy',
     });
-    expect((await worker.fetch(publish(`Bearer ${SECRET}`), env)).status).toBe(503);
+    expect((await worker.fetch(publish(`Bearer ${SECRET}`), env)).status).toBe(500);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses STS admission without an STS URL, as discovery does', async () => {
+    const fetch = stubKeySet();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { send, env } = setup({ STS_URL: undefined });
+    const refused = await worker.fetch(publish(await stsBearer()), env);
+    expect(refused.status).toBe(503);
+    await expect(refused.json()).resolves.toEqual({ error: 'Service unavailable' });
+    expect(refused.headers.get('www-authenticate')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -471,6 +490,30 @@ describe('protected-resource metadata', () => {
       }
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('advertises the local run’s loopback origin and issuer, matching its challenge', async () => {
+    stubKeySet();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env } = setup({
+      USAGE_INGEST_PUBLISH_AUTH: 'sts',
+      STS_URL: LOCAL_STS_ISSUER,
+      STS_ENVIRONMENT: 'staging',
+    });
+    const challenge = (await worker.fetch(publish(`Bearer ${SECRET}`), env)).headers.get(
+      'www-authenticate'
+    );
+    const named = /resource_metadata="([^"]+)"/.exec(challenge ?? '')?.[1];
+    expect(named).toBe(`http://localhost:8787${RESOURCE_METADATA_PATH}`);
+    const served = await worker.fetch(new Request(named ?? 'https://missing.test/'), env);
+    expect(served.status).toBe(200);
+    await expect(served.json()).resolves.toEqual({
+      resource: 'http://localhost:8787',
+      authorization_servers: [LOCAL_STS_ISSUER],
+      scopes_supported: ['usage-ingest:usage.publish'],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo usage ingest',
+    });
   });
 
   it('serves only GET on the exact path', async () => {

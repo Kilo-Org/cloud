@@ -300,7 +300,9 @@ describe('internal web credentials', () => {
   });
 
   it('admits a scoped web STS token without reading the shared secret', async () => {
-    const readSecret = vi.spyOn(CONTROL_ENV.INTERNAL_API_SECRET, 'get');
+    const binding = CONTROL_ENV.INTERNAL_API_SECRET;
+    if (binding === undefined) throw new Error('INTERNAL_API_SECRET fixture is missing');
+    const readSecret = vi.spyOn(binding, 'get');
     const response = await worker.fetch(
       manualRemediationRequest(await controlHeaders()),
       CONTROL_ENV
@@ -363,6 +365,23 @@ describe('security analysis callback ingress', () => {
     expect(response.status).toBe(401);
     expect(get).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 'legacy-only', 'legacy-and-binding'] as const)(
+    'pins production to binding-only when the switch is %j',
+    async mode => {
+      const get = vi.fn(async () => CALLBACK_SECRET);
+      const response = await worker.fetch(
+        callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
+        {
+          ENVIRONMENT: 'production',
+          ...(mode === undefined ? {} : { SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode }),
+          CALLBACK_TOKEN_SECRET: { get },
+        } as unknown as CloudflareEnv
+      );
+      expect(response.status).toBe(401);
+      expect(get).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {

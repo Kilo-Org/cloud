@@ -97,8 +97,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     failure,
     refresh,
   } = data;
-  const sessionPending = !personalDiffAvailable && sessionQuery.isPending;
-  const sessionFailed = !personalDiffAvailable && sessionQuery.isError;
+  const sessionPending = sessionQuery.isPending;
+  const sessionFailed = sessionQuery.isError;
   const refreshing = feedback.status === 'pending';
   const {
     dialog,
@@ -129,9 +129,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   }
 
   const diffHasCapture =
-    personalDiffAvailable &&
-    legacyDiffQuery.isSuccess &&
-    legacyDiffQuery.data.kind !== 'unavailable';
+    legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
@@ -155,13 +153,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   // successfully without a capture time: the title then centres alone instead of
   // keeping a line no label fills.
   const captureReadPending =
-    cloudAgentSessionId === null
-      ? personalDiffAvailable && legacyDiffQuery.isPending
-      : changesQuery.isPending;
+    cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isPending : changesQuery.isPending;
   const captureReadFailed =
-    cloudAgentSessionId === null
-      ? personalDiffAvailable && legacyDiffQuery.isError
-      : changesQuery.isError;
+    cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isError : changesQuery.isError;
   let eyebrow: HeaderEyebrow = { kind: 'none' };
   if (asOf !== undefined) {
     eyebrow = { kind: 'ready', text: asOf };
@@ -241,10 +235,10 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
             legacyFiles={legacyFiles}
             legacyTooLarge={legacyDiffQuery.data?.kind === 'too_large'}
             legacyUnavailable={
-              !personalDiffAvailable || legacyDiffQuery.data?.kind === 'unavailable'
+              personalDiffAvailable && legacyDiffQuery.data?.kind === 'unavailable'
             }
-            legacyPending={personalDiffAvailable && legacyDiffQuery.isPending}
-            legacyFailed={personalDiffAvailable && legacyDiffQuery.isError}
+            legacyPending={legacyDiffQuery.isPending}
+            legacyFailed={legacyDiffQuery.isError}
             onRetryLegacy={() => {
               void legacyDiffQuery.refetch();
             }}

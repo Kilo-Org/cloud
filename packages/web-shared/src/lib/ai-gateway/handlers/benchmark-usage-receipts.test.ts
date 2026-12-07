@@ -4,6 +4,7 @@ import type * as AdminClient from '@kilocode/web-shared/lib/ai-gateway/auto-rout
 import type { PaidBenchmarkWorkerResult } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { insertUsageRecord } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installAutoRoutingSender } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { defineMicrodollarUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -26,6 +27,12 @@ let pausePoolBenchmark: typeof AdminClient.pausePoolBenchmark;
 let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 
 beforeAll(async () => {
+  // The admin client's credential is the process-installed auto-routing sender; install a stub
+  // that returns the bearer this suite expects the transport to carry.
+  installAutoRoutingSender(async () => ({
+    kind: 'sts',
+    authorization: `Bearer ${internalApiSecret}`,
+  }));
   jest.resetModules();
   ({ pausePoolBenchmark } =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'));

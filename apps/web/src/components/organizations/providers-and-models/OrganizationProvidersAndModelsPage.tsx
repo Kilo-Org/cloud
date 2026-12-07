@@ -40,6 +40,11 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
+import {
+  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+  kiloByokOnlyOfferings,
+  NO_KILO_BYOK_ONLY_OFFERINGS,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -105,6 +110,16 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       { organizationId },
       { enabled: organizationData?.plan === 'enterprise' }
     )
+  );
+  const { data: kiloByokOnlyProviderRules } = useQuery(
+    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
+  );
+  const isKiloByokOnlyOffering = useMemo(
+    () =>
+      kiloByokOnlyProviderRules
+        ? kiloByokOnlyOfferings(kiloByokOnlyProviderRules.rules)
+        : NO_KILO_BYOK_ONLY_OFFERINGS,
+    [kiloByokOnlyProviderRules]
   );
   // The tab holds policies for every enterprise organization; `available` only adds the
   // gateway routing policies to it.
@@ -292,13 +307,17 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       );
       if (!model || !model.endpoint) continue;
 
+      const providerSlug = normalizeInferenceProviderId(provider.slug);
+      const kiloByokOnly =
+        !provider.byokOnly && isKiloByokOnlyOffering(infoModel.modelId, providerSlug);
       offerings.push({
-        providerSlug: normalizeInferenceProviderId(provider.slug),
+        providerSlug,
         providerDisplayName: provider.displayName,
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-        byokOnly: provider.byokOnly,
+        byokOnly: provider.byokOnly || kiloByokOnly,
+        ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
       });
@@ -306,7 +325,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
     offerings.sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
     return offerings;
-  }, [infoModel, openRouterProviders]);
+  }, [infoModel, openRouterProviders, isKiloByokOnlyOffering]);
 
   const enabledModelCountByProviderSlug = useMemo(() => {
     const map = new Map<string, number>();
@@ -519,6 +538,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
               allowedModelIds={allowedModelIds}
               enabledProviderSlugs={enabledProviderSlugs}
               byokOnlyProviderSlugs={byokOnlyProviderSlugs}
+              isKiloByokOnlyOffering={isKiloByokOnlyOffering}
               filteredModelRows={filteredModelRows}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
@@ -607,6 +627,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           enabledProviderSlugs={enabledProviderSlugs}
           infoProviderModels={infoProviderModels}
           allowedModelIds={allowedModelIds}
+          isKiloByokOnlyOffering={isKiloByokOnlyOffering}
           formatPriceCompact={formatPriceCompact}
           onToggleProviderEnabled={handleToggleProviderEnabled}
           onToggleModelAllowed={handleToggleModelAllowed}

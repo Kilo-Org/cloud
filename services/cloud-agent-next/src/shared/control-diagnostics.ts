@@ -173,6 +173,8 @@ export const controlDiagnosticFieldsSchema = z
       'publication_receipt',
       'publication_summary',
       'forward_response_timeout',
+      'wakeup_cleanup_failed',
+      'wakeup_rejected',
       'outbox_rejected',
       'socket_overflow',
       'kilo_unavailable',
@@ -299,6 +301,7 @@ export const controlDiagnosticFieldsSchema = z
       ])
       .optional(),
     operation: z.enum([...CONTROL_OPERATIONS, 'other']).optional(),
+    wakeupAction: z.enum(['schedule', 'cancel']).optional(),
     retirementCause: z
       .enum([
         'event_feed_unhealthy',
@@ -497,6 +500,7 @@ export const runtimeDiagnosticRecordSchema = z
       'control.feed',
       'control.socket',
       'control.request',
+      'control.wakeup',
       'control.event',
       'control.upload',
       'control.workload',
@@ -579,6 +583,14 @@ export function isProjectableControlDiagnostic(
       );
     case 'control.request':
       return phase === 'response_failed' || phase === 'forward_response_timeout';
+    case 'control.wakeup':
+      return (
+        phase === 'deadline_expired' ||
+        phase === 'send_failed' ||
+        phase === 'closed' ||
+        phase === 'wakeup_cleanup_failed' ||
+        phase === 'wakeup_rejected'
+      );
     case 'wrapper.status':
       return phase === 'status';
     default:

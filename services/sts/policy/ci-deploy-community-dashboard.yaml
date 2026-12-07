@@ -1,0 +1,22 @@
+# community-contributions-dashboard production deploy: the deploy job of deploy-production.yml in
+# the GitHub environment production-vercel-community-dashboard, which no other job names, so this
+# bundle holds only this project's token, read only from its own /ci folder and never from /shared.
+# Kilo-Org's GitHub IP allow-list blocks Vercel's GitHub App, so the project deploys through this
+# workflow and STS instead of Vercel's Git integration.
+workload: ci-deploy-community-dashboard
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/community-contributions-dashboard
+  repositoryId: '1195622595'
+  repositoryOwnerId: '201822503'
+  environment: production-vercel-community-dashboard
+  refs: [refs/heads/main]
+  jobWorkflowRefs:
+    [
+      Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml@refs/heads/main,
+    ]
+  events: [push, workflow_dispatch]
+  directWorkflow: true
+secrets: [VERCEL_TOKEN_COMMUNITY_DASHBOARD]
+localOnlySecrets: [VERCEL_TOKEN_COMMUNITY_DASHBOARD]

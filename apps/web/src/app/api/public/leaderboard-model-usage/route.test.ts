@@ -1,6 +1,6 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { insertUsageHourly } from '@/tests/helpers/usage-hourly.helper';
+import { insertUsageDaily } from '@/tests/helpers/usage-daily.helper';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
@@ -35,7 +35,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
-    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(0) }, { usage_date: utcDaysAgo(8) }]);
+    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(0) }, { usage_date: utcDaysAgo(31) }]);
 
     const response = await GET();
 
@@ -43,12 +43,12 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
-  test('reads the seven complete UTC days before today', async () => {
+  test('reads the 30 complete UTC days before today', async () => {
     await insertLeaderboardUsage([
       { usage_date: utcDaysAgo(0), input_tokens: 1, output_tokens: 0 },
       { usage_date: utcDaysAgo(1), input_tokens: 10, output_tokens: 5 },
-      { usage_date: utcDaysAgo(7), input_tokens: 20, output_tokens: 0 },
-      { usage_date: utcDaysAgo(8), input_tokens: 40, output_tokens: 0 },
+      { usage_date: utcDaysAgo(30), input_tokens: 20, output_tokens: 0 },
+      { usage_date: utcDaysAgo(31), input_tokens: 40, output_tokens: 0 },
     ]);
 
     const response = await GET();
@@ -58,15 +58,15 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(await response.json()).toEqual([
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 15 },
-      { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 20 },
+      { usageDate: utcDaysAgo(30), model: 'model', mode: 'code', tokens: 20 },
     ]);
   });
 
-  test('sums the hours of each UTC day', async () => {
+  test('sums the rows of each UTC day', async () => {
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(2)}T00:00:00.000Z`, input_tokens: 1, output_tokens: 2 },
-      { hour_start: `${utcDaysAgo(2)}T23:00:00.000Z`, input_tokens: 4, output_tokens: 8 },
-      { hour_start: `${utcDaysAgo(1)}T00:00:00.000Z`, input_tokens: 16, output_tokens: 0 },
+      { usage_date: utcDaysAgo(2), user_numeric_id: 1, input_tokens: 1, output_tokens: 2 },
+      { usage_date: utcDaysAgo(2), user_numeric_id: 2, input_tokens: 4, output_tokens: 8 },
+      { usage_date: utcDaysAgo(1), user_numeric_id: 1, input_tokens: 16, output_tokens: 0 },
     ]);
 
     const response = await GET();
@@ -78,12 +78,20 @@ describe('GET /api/public/leaderboard-model-usage', () => {
   });
 
   test('sums usage that differs only in dimensions the leaderboard ignores', async () => {
-    const hour = `${utcDaysAgo(1)}T12:00:00.000Z`;
+    const day = utcDaysAgo(1);
     const model = { requestedModel: 'acme/model', model: 'acme/model', provider: 'openrouter' };
-    await insertUsageHourly({ hour, ...model, userNumericId: 1, feature: 'a', inputTokens: 3 });
-    await insertUsageHourly({ hour, ...model, userNumericId: 2, feature: 'b', inputTokens: 4 });
-    await insertUsageHourly({ hour, ...model, organizationNumericId: 9, inputTokens: 5 });
-    await insertLeaderboardUsage([{ hour_start: hour, model: 'acme/other', requested_model: 'acme/other', input_tokens: 100, output_tokens: 0 }]);
+    await insertUsageDaily({ day, ...model, userNumericId: 1, feature: 'a', inputTokens: 3 });
+    await insertUsageDaily({ day, ...model, userNumericId: 2, feature: 'b', inputTokens: 4 });
+    await insertUsageDaily({ day, ...model, organizationNumericId: 9, inputTokens: 5 });
+    await insertLeaderboardUsage([
+      {
+        usage_date: day,
+        model: 'acme/other',
+        requested_model: 'acme/other',
+        input_tokens: 100,
+        output_tokens: 0,
+      },
+    ]);
 
     const response = await GET();
 
@@ -93,10 +101,10 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('applies the input filter per day, so an hour without input still counts', async () => {
+  test('applies the input filter per day, so a row without input still counts', async () => {
     await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(1)}T08:00:00.000Z`, input_tokens: 10, output_tokens: 0 },
-      { hour_start: `${utcDaysAgo(1)}T09:00:00.000Z`, input_tokens: 0, output_tokens: 5 },
+      { user_numeric_id: 1, input_tokens: 10, output_tokens: 0 },
+      { user_numeric_id: 2, input_tokens: 0, output_tokens: 5 },
     ]);
 
     const response = await GET();
@@ -106,25 +114,9 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('reads only the hours of the seven complete UTC days before today', async () => {
-    await insertLeaderboardUsage([
-      { hour_start: `${utcDaysAgo(8)}T23:00:00.000Z`, input_tokens: 1, output_tokens: 0 },
-      { hour_start: `${utcDaysAgo(7)}T00:00:00.000Z`, input_tokens: 2, output_tokens: 0 },
-      { hour_start: `${utcDaysAgo(1)}T23:00:00.000Z`, input_tokens: 4, output_tokens: 0 },
-      { hour_start: `${utcDaysAgo(0)}T00:00:00.000Z`, input_tokens: 8, output_tokens: 0 },
-    ]);
-
-    const response = await GET();
-
-    expect(await response.json()).toEqual([
-      { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 4 },
-      { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 2 },
-    ]);
-  });
-
-  test('leaves out a day with an hour that was not built', async () => {
+  test('leaves out a day that the daily rollup has not built', async () => {
     await insertLeaderboardUsage([{ usage_date: utcDaysAgo(1), input_tokens: 10 }], {
-      recordedHours: 23,
+      recorded: false,
     });
     await insertLeaderboardUsage([{ usage_date: utcDaysAgo(2), input_tokens: 20 }]);
 
@@ -135,8 +127,8 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
-  test('answers 502 while no day in the window is complete', async () => {
-    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(1) }], { recordedHours: 23 });
+  test('answers 502 while no day in the window is built', async () => {
+    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(1) }], { recorded: false });
 
     const response = await GET();
 

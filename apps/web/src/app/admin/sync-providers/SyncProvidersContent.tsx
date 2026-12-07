@@ -4,9 +4,10 @@ import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
-import { RefreshCw, TriangleAlert } from 'lucide-react';
+import { ChevronDown, RefreshCw, TriangleAlert } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
@@ -47,6 +48,56 @@ function CompletedAt({
       {relative}
       <span className="sr-only"> (out of date)</span>
     </span>
+  );
+}
+
+type StaleMetadataSource = { url: string; updated_at: string | null };
+
+function StaleMetadataSources({
+  count,
+  sources,
+}: {
+  count: number;
+  sources: StaleMetadataSource[];
+}) {
+  const hidden = count - sources.length;
+  return (
+    <Collapsible className="mt-2">
+      <CollapsibleTrigger className="text-status-warning group focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-xs font-medium focus-visible:ring-2 focus-visible:outline-none">
+        <TriangleAlert className="text-status-warning-icon size-3.5 shrink-0" aria-hidden />
+        {count === 1
+          ? '1 source has not refreshed in over a day'
+          : `${count} sources have not refreshed in over a day`}
+        <ChevronDown
+          className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+          aria-hidden
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="mt-2 space-y-1 text-xs">
+          {sources.map(source => (
+            <li key={source.url} className="flex gap-3">
+              <span
+                className="text-muted-foreground w-16 shrink-0"
+                title={source.updated_at ? new Date(source.updated_at).toLocaleString() : undefined}
+              >
+                {source.updated_at ? formatDistanceToNow(new Date(source.updated_at)) : 'Never'}
+              </span>
+              <span className="font-mono break-all">{source.url}</span>
+            </li>
+          ))}
+        </ul>
+        {hidden > 0 && (
+          <p className="text-muted-foreground mt-1 text-xs">
+            and {hidden} more; the oldest sources are listed first
+          </p>
+        )}
+        <p className="text-muted-foreground mt-1 text-xs">
+          Ages are time since the last successful refresh; never means no copy is stored. The
+          gateway keeps serving the stored copy; check Vercel logs for why these sources fail.
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -162,6 +213,7 @@ export function SyncProvidersContent() {
   );
 
   const lastSync = lastSyncQuery.data;
+  const staleMetadataSourceCount = lastSync?.metadata_cache_stale_source_count ?? 0;
 
   return (
     <Card>
@@ -199,6 +251,12 @@ export function SyncProvidersContent() {
                       <CompletedAt completedAt={lastSync.metadata_cache_oldest_updated_at} />
                     </span>
                   )}
+                  {staleMetadataSourceCount > 0 && (
+                    <StaleMetadataSources
+                      count={staleMetadataSourceCount}
+                      sources={lastSync?.metadata_cache_stale_sources ?? []}
+                    />
+                  )}
                 </>
               }
               manualResult={manualResults.metadata_cache ?? null}
@@ -207,7 +265,10 @@ export function SyncProvidersContent() {
                 pending: metadataCacheRefreshMutation.isPending,
                 disabled: manualSyncDisabled,
               }}
-              stale={lastSync?.metadata_cache_newest_updated_stale ?? false}
+              stale={
+                (lastSync?.metadata_cache_newest_updated_stale ?? false) ||
+                staleMetadataSourceCount > 0
+              }
             />
             <JobRow
               name="Provider and model sync"

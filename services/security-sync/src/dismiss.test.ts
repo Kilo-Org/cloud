@@ -5,6 +5,7 @@ import { URL } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
 import { processSecurityFindingDismissal } from './dismiss.js';
+import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import type { SecurityDismissMessage } from './index.js';
 
 const finding = {
@@ -604,10 +605,13 @@ describe('processSecurityFindingDismissal', () => {
     expect(auditRows).toHaveLength(0);
   });
 
-  it('dismisses non-Dependabot findings locally without upstream writeback', async () => {
+  it('dismisses non-Dependabot findings locally without upstream writeback or egress resolution', async () => {
     const { db, updates, auditRows } = createDb({ ...finding, source: 'pnpm_audit' });
     const getToken = vi.fn().mockResolvedValue('github-token');
     const fetchSpy = vi.fn();
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for a local-only dismissal');
+    });
     vi.stubGlobal('fetch', fetchSpy);
 
     await expect(
@@ -615,6 +619,7 @@ describe('processSecurityFindingDismissal', () => {
         db,
         gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
+        githubEgress,
       })
     ).resolves.toEqual({
       dismissed: true,
@@ -624,6 +629,7 @@ describe('processSecurityFindingDismissal', () => {
     });
 
     expect(getToken).not.toHaveBeenCalled();
+    expect(githubEgress).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(updates[0]).toMatchObject({
       status: 'ignored',
@@ -636,10 +642,13 @@ describe('processSecurityFindingDismissal', () => {
     });
   });
 
-  it('leaves already ignored findings untouched', async () => {
+  it('leaves already ignored findings untouched without resolving the egress', async () => {
     const { db, updates, auditRows } = createDb({ ...finding, status: 'ignored' });
     const getToken = vi.fn().mockResolvedValue('github-token');
     const fetchSpy = vi.fn();
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for an already-dismissed finding');
+    });
     vi.stubGlobal('fetch', fetchSpy);
 
     await expect(
@@ -647,6 +656,7 @@ describe('processSecurityFindingDismissal', () => {
         db,
         gitTokenService: { getToken } as unknown as DismissTokenService,
         message: createMessage(),
+        githubEgress,
       })
     ).resolves.toEqual({
       dismissed: false,
@@ -656,6 +666,33 @@ describe('processSecurityFindingDismissal', () => {
     });
 
     expect(getToken).not.toHaveBeenCalled();
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(updates).toHaveLength(0);
+    expect(auditRows).toHaveLength(0);
+  });
+
+  it('fails closed at the GitHub writeback when an enrolled organization has no egress configuration', async () => {
+    const { db, updates, auditRows } = createDb(finding);
+    const getToken = vi.fn().mockResolvedValue('github-token');
+    const fetchSpy = vi.fn();
+    const organizationId = finding.owned_by_organization_id;
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await expect(
+      processSecurityFindingDismissal({
+        db,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
+        message: createMessage(),
+        githubEgress: () =>
+          gitHubEgressFetchForOrganization(
+            { GITHUB_EGRESS_ORG_IDS: organizationId },
+            organizationId
+          ),
+      })
+    ).rejects.toThrow('STS');
+
+    expect(getToken).toHaveBeenCalledOnce();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(updates).toHaveLength(0);
     expect(auditRows).toHaveLength(0);

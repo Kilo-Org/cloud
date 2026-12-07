@@ -6,7 +6,7 @@ import type { NextRequest } from 'next/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
-import { createOrUpdateUser, findAndSyncExistingUser } from '@/lib/user';
+import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
@@ -86,7 +86,7 @@ import {
   legacyBrowserReturnPath,
   parkLegacyBrowserVerification,
 } from '@/lib/auth/legacy-browser-attempt';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import type { OpenAiConnectSessionProof } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   authAuditCode,
@@ -98,15 +98,6 @@ import { whenOk } from '@kilocode/web-shared/lib/maybe-result';
 import type { AuthErrorType, SignupStepUpMethod } from '@kilocode/web-shared/lib/auth/constants';
 import { hosted_domain_specials, SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
-import {
-  guidedFlowIdFromReturn,
-  guidedMigrationEnvironment,
-  guidedLegacyIntent,
-  guidedRefusalPath,
-  guidedLegacyReturn,
-} from '@/lib/auth/guided-migration-config';
-import { guidedMethodKey } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
-import { guidedWorkosProfile, verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
   OPENAI_DISCOVERY_URL,
@@ -1263,7 +1254,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           },
           authorize: credentials =>
             authorizeWithAudit('email', async () => {
-              if (utsBrowserSessionEnvironment() !== null && !legacyBrowserAttempt()?.original) {
+              if (servesUtsBrowserSignIn() && !legacyBrowserAttempt()?.original) {
                 return null;
               }
               if (!credentials?.token) {
@@ -1299,7 +1290,9 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           },
           authorize: credentials =>
             authorizeWithAudit('passkey', async subject => {
-              if (utsBrowserSessionEnvironment() !== null) return null;
+              if (servesUtsBrowserSignIn()) {
+                return null;
+              }
               if (!credentials?.ticket) {
                 await recordCredentialsSignInFailure('passkey', 'missing_ticket');
                 return null;
@@ -1429,19 +1422,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         decision = { outcome: 'failure', failureReason };
       };
       const browserAttempt = legacyBrowserAttempt();
-      const scopedOpenAi =
-        account?.provider === 'openai' && utsBrowserSessionEnvironment() !== null;
+      const utsBrowserSignIn = servesUtsBrowserSignIn();
+      const scopedOpenAi = account?.provider === 'openai' && utsBrowserSignIn;
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
       const connectingOpenAi = openAiLink?.kind === 'connect';
       const redirectContext = await getSignInRedirectContext();
-      const movingAccount =
-        guidedLegacyReturn(redirectContext.callbackPath) !== null ||
-        (browserAttempt?.mode === 'migration' &&
-          guidedLegacyIntent(browserAttempt.returnPath)?.kind === 'previous');
-      const guidedFlowId =
-        guidedFlowIdFromReturn(browserAttempt?.returnPath) ??
-        guidedFlowIdFromReturn(redirectContext.callbackPath);
-      const guidedFailurePath = () => guidedRefusalPath('failed', guidedFlowId);
       const redirectUrlForCode = (
         error: AuthErrorType,
         stepUpMethods?: readonly SignupStepUpMethod[]
@@ -1450,10 +1435,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath) {
           return `${browserAttempt.returnPath}?${new URLSearchParams({ openai_error: error })}`;
         }
-        // A guided refusal before its proof exists returns to the move-account page
-        // with the issuer flow, where the user can retry; the generic sign-in
-        // redirect only carries a nested callback path and would lose the flow.
-        if (movingAccount && !isAccountLinking) return guidedFailurePath();
         const redirectUrl = new URL(
           authFailureRedirectUrl(error, Boolean(isAccountLinking), stepUpMethods),
           'http://localhost'
@@ -1502,19 +1483,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         accountInfo = createAccountInfo(account, user, profile);
         const readProof = readImportObservation(accountInfo, account, profile);
 
-        if (
-          movingAccount &&
-          (isFakeLogin ||
-            (accountInfo.provider !== 'passkey' &&
-              !(await findUserIdByAuthProvider(
-                accountInfo.provider,
-                accountInfo.provider_account_id
-              ))))
-        ) {
-          refuse('migration_method_not_linked');
-          return guidedRefusalPath('another-method', guidedFlowId);
-        }
-
         if (scopedOpenAi) {
           if (browserAttempt?.provider !== 'openai' || !browserAttempt.savedStart) {
             refuse('legacy_authority_unavailable');
@@ -1541,7 +1509,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             )
               return redirectUrlForCode('LINKING-FAILED');
           }
-        } else if (browserAttempt?.mode !== 'migration') {
+        } else {
           linkingSession = await getAccountLinkingSession(browserAttempt?.linkFingerprint);
           isAccountLinking =
             linkingSession && linkingSession.targetProvider === accountInfo.provider;
@@ -1549,7 +1517,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (browserAttempt?.mode === 'link' && !isAccountLinking) {
           return redirectUrlForCode('LINKING-FAILED');
         }
-        if (isAccountLinking && movingAccount) return redirectUrlForCode('LINKING-FAILED');
         if (isAccountLinking && browserAttempt?.mode === 'reauth') {
           return redirectUrlForCode('LINKING-FAILED');
         }
@@ -1685,14 +1652,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (
           !isAccountLinking &&
           (account.provider !== 'openai' || scopedOpenAi) &&
-          (browserAttempt !== undefined || utsBrowserSessionEnvironment() !== null)
+          (browserAttempt !== undefined || utsBrowserSignIn)
         ) {
           const attempt = browserAttempt;
           if (attempt === undefined || (!attempt.original && !attempt.savedStart)) {
             refuse('legacy_authority_unavailable');
-            return movingAccount
-              ? guidedFailurePath()
-              : `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+            return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
           }
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
@@ -1744,9 +1709,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
           const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
-            ...(accountInfo.provider === 'workos' && guidedMigrationEnvironment() !== null
-              ? { guidedWorkosProfile: guidedWorkosProfile.safeParse(profile).data }
-              : {}),
             account: accountInfo,
             verifiedEmail,
             githubMailboxProof,
@@ -1765,9 +1727,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             : null;
           if (continuation === null) {
             refuse('legacy_authority_unavailable');
-            return movingAccount
-              ? guidedFailurePath()
-              : `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+            return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
           }
           if (handoffId && readProof) {
             const authenticatedMethod = accountInfo;
@@ -1840,7 +1800,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (existingProviderOwnerId && existingProviderOwnerId !== linkingSession?.existingUserId) {
           return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
         }
-        const existingUser = connectingOpenAi ? null : await findAndSyncExistingUser(accountInfo);
+        const existingUser = connectingOpenAi
+          ? null
+          : await findExistingUserByAuthProvider(accountInfo);
         if (!isAccountLinking) {
           auditUserId = existingUser?.id ?? null;
           auditSignInEmail = existingUser?.google_user_email ?? null;
@@ -1910,7 +1872,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // account-status gate refuses a blocked account for every provider: a
         // deletion in progress writes its `blocked_reason` through
         // `disableUserAccessForDeletion`, and the `isBlockedAccount` check right
-        // after `findAndSyncExistingUser` then answers the BLOCKED redirect. No
+        // after `findExistingUserByAuthProvider` then answers the BLOCKED redirect. No
         // `user_auth_provider` row is written for a passkey: the jwt callback
         // resolves it by user id.
         if (accountInfo.provider === 'passkey') {
@@ -1921,14 +1883,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         const requestHeaders = await headers();
 
         if (accountInfo.provider === 'workos') {
-          if (movingAccount) {
-            if (!existingUser || !(await verifyGuidedWorkosAccount(existingUser, profile))) {
-              refuse('migration_requires_company_setup');
-              return guidedRefusalPath('company-help', guidedFlowId);
-            }
-            decision = { outcome: 'success' };
-            return true;
-          }
           const { affiliateTrackingId, trackingContext } =
             await getImpactTrackingContextFromAuthFlow(requestHeaders);
 
@@ -1994,15 +1948,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             provider: accountInfo.provider,
             outcome: 'validated',
           });
-        }
-
-        if (movingAccount && !isAccountLinking) {
-          if (!existingUser) {
-            refuse('migration_method_not_linked');
-            return guidedRefusalPath('another-method', guidedFlowId);
-          }
-          decision = { outcome: 'success' };
-          return true;
         }
 
         // Check if this is an account linking operation
@@ -2239,12 +2184,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       try {
         if (!trigger) return token;
         if (!account) throw new Error(`TRAP: No account found: ${trigger}`);
-        if (account.provider === 'openai' && utsBrowserSessionEnvironment() !== null) {
+        if (account.provider === 'openai' && servesUtsBrowserSignIn()) {
           throw new Error('ChatGPT sign-in requires the scoped browser handoff');
         }
 
         accountInfo = createAccountInfo(account, user, profile);
-        const existingUser = await findAndSyncExistingUser(accountInfo);
+        const existingUser = await findExistingUserByAuthProvider(accountInfo);
 
         assert(existingUser, `TRAP: No existing user found for ${accountInfo.google_user_email}`);
         signedInUser = existingUser;
@@ -2268,12 +2213,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         token.isAdmin = existingUser.is_admin;
         token.authProvider = accountInfo.provider;
         token.authenticatedAt = token.iat;
-        if (guidedMigrationEnvironment() !== null && accountInfo.provider !== 'fake-login') {
-          token.guidedMethodKey = guidedMethodKey(
-            accountInfo.provider,
-            accountInfo.provider_account_id
-          );
-        }
         delete token.ssoSourceOrganizationId;
 
         if (accountInfo.provider === 'workos') {
@@ -2285,8 +2224,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             `WorkOS user does not have one active SSO authority for ${domain}`
           );
           token.ssoSourceOrganizationId = ssoAuthority.sourceOrganizationId;
-          if (guidedMigrationEnvironment() !== null)
-            token.guidedWorkos = await verifyGuidedWorkosAccount(existingUser, profile);
         }
 
         if (existingUser.is_admin) {

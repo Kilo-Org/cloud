@@ -386,6 +386,7 @@ export async function processManualAnalysisStart(params: {
     result = await startSecurityAnalysis({
       db: params.db,
       env: params.env,
+      ctx: params.ctx,
       findingId: finding.id,
       actorUser: actor,
       githubToken: repository.token,

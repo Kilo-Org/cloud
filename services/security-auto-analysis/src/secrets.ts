@@ -1,17 +1,15 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding local development reads instead. All three resolve
- * from `/shared`; services/sts/policy/security-auto-analysis.yaml grants them.
+ * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
+ * no environment suffix) mapped to the binding local development reads instead. Both resolve from
+ * `/shared`; services/sts/policy/security-auto-analysis.yaml grants them.
  */
 const BINDINGS = {
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
 } as const;
@@ -30,6 +28,8 @@ type LegacySecretValue = string | { get(): Promise<string> };
  * absent one included, reads neither and refuses.
  */
 export type SecurityAutoAnalysisSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
+  /** The pre-STS shared secret of the legacy Web push; no STS bundle grants it. */
+  INTERNAL_API_SECRET?: LegacySecretValue;
   ENVIRONMENT?: string;
   STS?: BundleBinding;
 };
@@ -49,9 +49,6 @@ export function secretsSource(
       return undefined;
   }
 }
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
  * Reads one secret from the selected source and returns it as stored, empty included, so every
@@ -88,10 +85,21 @@ function readBundleSecret(
   name: SecurityAutoAnalysisSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
+  return workerSecretsFor(binding).get(name, ctx);
+}
+
+/**
+ * The legacy shared secret the development Web push presents. Production pins the lifecycle push
+ * to STS, so no STS bundle grants it (services/sts/policy/security-auto-analysis.yaml); only the
+ * development Secrets Store profile serves it, and every other environment refuses the read.
+ */
+export async function readSecurityAutoAnalysisInternalApiSecret(
+  env: SecurityAutoAnalysisSecretsEnv
+): Promise<string> {
+  if (secretsSource(env) !== 'secrets-store') {
+    throw new Error('INTERNAL_API_SECRET is only served by the development Secrets Store profile');
   }
-  return client.get(name, ctx);
+  const value = env.INTERNAL_API_SECRET;
+  if (value === undefined) throw new Error('INTERNAL_API_SECRET is not configured');
+  return typeof value === 'string' ? value : value.get();
 }

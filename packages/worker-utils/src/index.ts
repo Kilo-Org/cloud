@@ -1,15 +1,13 @@
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
 
-export { withDORetry, DEFAULT_DO_RETRY_CONFIG } from './do-retry.js';
-export type { DORetryConfig, DORetryScope } from './do-retry.js';
+export { withCallScope, stubRetryForDeadline } from './call-scope.js';
+export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
   isTransientDurableObjectFailure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
-
-export { backendAuthMiddleware } from './backend-auth-middleware.js';
 
 export { withTimeout } from './timeout.js';
 
@@ -295,3 +293,6 @@ export {
   autoCommitRecordSchema,
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
+
+export { honoExecutionCtx } from './sts-sender.js';
+export type { HonoExecutionContext, StsBinding } from './sts-sender.js';

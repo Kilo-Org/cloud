@@ -4,14 +4,13 @@
  * Each transport is the single source of truth for what it can do.
  * Command methods are optional — present only on interactive transports.
  */
-import type { ChatEvent, ChatEventVersion, ServiceEvent } from './normalizer';
+import type { ChatEvent, ServiceEvent } from './normalizer';
 import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
 import type {
   CloudAgentSessionId,
   KiloSessionId,
   SendMessagePayload,
   SessionSnapshot,
-  SessionSnapshotPage,
 } from './types';
 import type { ModelRef, RemoteModelOverride } from './remote-model-catalog';
 
@@ -82,14 +81,6 @@ type CloudAgentStreamTicketResult = string | CloudAgentStreamTicket;
 type TransportSink = {
   onChatEvent: (event: ChatEvent) => void;
   onServiceEvent: (event: ServiceEvent) => void;
-  /**
-   * A server replay gap: the socket could not replay every event after the
-   * client cursor because retention pruned them. The transport already moved
-   * its own cursor to the page's and projected the page's message order; the
-   * session reconciles its cached rows against the same page. This is not a
-   * connect: it emits no `session.created` and starts no replay.
-   */
-  onSnapshotReconcile?: (page: SessionSnapshotPage, version?: ChatEventVersion) => void;
   onReplayStarted?: () => void;
   onReplayCanceled?: () => void;
   /**

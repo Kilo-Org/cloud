@@ -6,7 +6,7 @@
  * CLI live, or CLI historical transport.
  */
 import type { ToolDisplayMode } from './tool-detail-marker';
-import type { ChatEventVersion, NormalizedEvent, ServiceEvent } from './normalizer';
+import type { NormalizedEvent, ServiceEvent } from './normalizer';
 import type { RemoteModelState } from './remote-model-catalog';
 import type { RemoteCommandState } from './remote-command-catalog';
 import { createChatProcessor } from './chat-processor';
@@ -93,15 +93,6 @@ type CloudAgentSessionConfig = {
     | ((capabilities: { attachments?: boolean | undefined } | undefined) => void)
     | undefined;
   onReplayComplete?: () => void;
-  /**
-   * A server replay gap: the transport fetched a fresh page because retention
-   * pruned events after the client cursor. The session reconciles its cached
-   * rows against it without treating the read as a connect (no
-   * `session.created`, no replay bookkeeping).
-   */
-  onSnapshotReconcile?:
-    | ((page: SessionSnapshotPage, version?: ChatEventVersion) => void)
-    | undefined;
   onEvent?: (event: NormalizedEvent) => void;
   /**
    * Optional sink for tool attachment bytes, called just before the chat
@@ -503,7 +494,6 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
       if (event.type === 'cloud.message.completed') replayedQueuedMessages.delete(event.messageId);
       emitEventToListener(event);
     },
-    onSnapshotReconcile: config.onSnapshotReconcile,
     onReplayStarted: () => {
       replaying = true;
       replayedQueuedMessages.clear();

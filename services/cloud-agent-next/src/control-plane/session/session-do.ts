@@ -183,12 +183,11 @@ import { generateSessionTitle } from '../../session/generate-session-title.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
 import {
-  EVENT_PRUNE_AT_KEY,
-  EVENT_PRUNE_CONTINUE_AT_KEY,
-  EVENT_PRUNE_INTERVAL_MS,
+  EVENT_PRUNE_BATCH_DELAY_MS,
+  EVENT_PRUNE_NEXT_AT_KEY,
+  EVENT_PRUNE_RETRY_MS,
+  EVENT_RETENTION_KEEP,
   eventPruneDue,
-  nextEventPruneSchedule,
-  sweepEventRetention,
 } from './event-pruning.js';
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
@@ -1053,7 +1052,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.botRuntime = createBotSessionRuntime(ctx, env, this.sessionId);
     this.db = drizzle(ctx.storage, { logger: false });
     this.wakeups = createCloudWakeups(this.db);
-    this.eventQueries = createSessionEventQueries(this.db, ctx.storage);
+    this.eventQueries = createSessionEventQueries(this.db, ctx.storage, {
+      // A prunable write that overflows the window schedules its own sweep;
+      // nothing else ever arms an alarm for retention.
+      onPruneScheduled: () => {
+        this.armAlarm().catch(error => {
+          logger
+            .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+            .warn('Failed to arm the event retention alarm');
+        });
+      },
+    });
     this.partText = createPartTextBuffer({
       queries: this.eventQueries,
       onFlushError: error =>
@@ -1509,6 +1518,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     } else {
       this.wipeLocator = parsedLocator.locator;
     }
+    await this.scheduleOversizedLogPrune();
   }
 
   async assertRegisteredSidebarParent(admission: string): Promise<void> {
@@ -4094,30 +4104,53 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Bounded event-log retention. A caught-up session sweeps once a day; a
-   * backlog keeps sweeping every minute until it drains. The predicate in
-   * `eventQueries.pruneBeyondRetention` already excludes every row a replay or
-   * a cost total reads, so this never waits for cost backfill.
+   * Bounded event-log retention. Runs only while `event_prune_next_at` is due;
+   * an over-window batch schedules the next one shortly, a caught-up batch
+   * clears the deadline, and a failure keeps the alarm armed on a retry delay.
    */
   private async pruneEventRetention(now = Date.now()): Promise<void> {
-    const storedPruneAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_AT_KEY);
-    const storedContinueAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_CONTINUE_AT_KEY);
-    if (
-      !eventPruneDue({
-        lastPruneAt: typeof storedPruneAt === 'number' ? storedPruneAt : undefined,
-        continueAt: typeof storedContinueAt === 'number' ? storedContinueAt : undefined,
-        now,
-      })
-    )
+    if (!eventPruneDue(this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY), now)) {
       return;
-    const schedule = nextEventPruneSchedule(
-      now,
-      sweepEventRetention((keep, batch) => this.eventQueries.pruneBeyondRetention(keep, batch))
-    );
-    if (schedule.pruneAt === null) await this.ctx.storage.delete(EVENT_PRUNE_AT_KEY);
-    else await this.ctx.storage.put(EVENT_PRUNE_AT_KEY, schedule.pruneAt);
-    if (schedule.continueAt === null) await this.ctx.storage.delete(EVENT_PRUNE_CONTINUE_AT_KEY);
-    else await this.ctx.storage.put(EVENT_PRUNE_CONTINUE_AT_KEY, schedule.continueAt);
+    }
+    try {
+      const { deleted, hasMore } = this.eventQueries.pruneBeyondRetention();
+      this.ctx.storage.kv.put(
+        EVENT_PRUNE_NEXT_AT_KEY,
+        hasMore ? now + EVENT_PRUNE_BATCH_DELAY_MS : null
+      );
+      if (deleted > 0) {
+        logControlDiagnostic('session_event_prune', {
+          sessionId: this.sessionId,
+          deleted,
+          hasMore,
+        });
+      }
+    } catch (error) {
+      this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_RETRY_MS);
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Session event retention sweep failed');
+    }
+  }
+
+  /**
+   * A session that wakes up already over the window drains without waiting for
+   * a new message. Below the window, nothing is scheduled at all.
+   */
+  private async scheduleOversizedLogPrune(now = Date.now()): Promise<void> {
+    if (typeof this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY) === 'number') return;
+    if ((this.eventQueries.getLatestEventId() ?? 0) <= EVENT_RETENTION_KEEP) return;
+    if (!this.eventQueries.hasPrunableOverflow(EVENT_RETENTION_KEEP)) return;
+    this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_BATCH_DELAY_MS);
+    try {
+      await this.armAlarm();
+    } catch (error) {
+      // Initialization must not fail over a retention alarm; the deadline is
+      // stored and the next alarm pass arms it.
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Failed to arm the event retention alarm');
+    }
   }
 
   /** One obligation failing must not leave the remaining work unscheduled. */
@@ -4210,11 +4243,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
     const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
-    const storedPruneAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_AT_KEY);
-    const storedPruneContinueAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_CONTINUE_AT_KEY);
-    const eventPruneAt = typeof storedPruneAt === 'number' ? storedPruneAt : null;
-    const eventPruneContinueAt =
-      typeof storedPruneContinueAt === 'number' ? storedPruneContinueAt : null;
+    const storedPruneNextAt = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+    const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
@@ -4244,11 +4274,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
-        at: eventPruneContinueAt,
-      },
-      {
-        obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
-        at: eventPruneAt === null ? null : eventPruneAt + EVENT_PRUNE_INTERVAL_MS,
+        at: eventPruneNextAt,
       },
     ];
     // A write replaces the pending alarm, and the runtime cancels a delivery
@@ -5451,11 +5477,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.terminals.handleError(ws, error);
   }
 
-  /** The newest mutation cursor the retention sweep deleted for this session. */
-  prunedThroughCursor(): number {
-    return this.eventQueries.prunedThroughCursor();
-  }
-
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
       deriveCloudStatus: async () => this.deriveCloudStatus(),
@@ -5465,7 +5486,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAvailableCommands: async () => this.availableCommands,
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
-      getPrunedThroughCursor: () => this.prunedThroughCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
     });
   }

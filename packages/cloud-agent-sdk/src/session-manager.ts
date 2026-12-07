@@ -54,7 +54,6 @@ import type { SessionSnapshotFailure, SessionSnapshotFailureKind } from './snaps
 import { createJotaiStorage } from './storage/jotai';
 import type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 import type { SessionStorage } from './storage/types';
-import { messageVersionKey, rowVersionKey, storageVersions } from './storage/versions';
 import { orderMessageIds } from './storage/helpers';
 import type { CloudAgentApi, CloudAgentStreamTicketResult } from './transport';
 import type { ConnectionLifecycleHooks, WebSocketHeaders } from './base-connection';
@@ -1238,7 +1237,6 @@ type OpenSessionCallbacks = Pick<
   | 'onComposerCapabilityChange'
   | 'onCliCapabilitiesReported'
   | 'onReplayComplete'
-  | 'onSnapshotReconcile'
   | 'onBranchChanged'
   | 'onError'
   | 'onChildSessionError'
@@ -3755,39 +3753,6 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         }
       },
 
-      // A replay gap is a refresh of rows the server still has, not a connect:
-      // it emits no `session.created`, starts no replay, and redelivers no
-      // queued turns. With `/clear` active only rows still in storage are
-      // reconciled, so a pre-clear message cannot come back.
-      onSnapshotReconcile: (page, version) => {
-        const storage = store.get(sessionStorageAtom);
-        if (!storage) return;
-        const messages = store.get(transcriptClearedAtom)
-          ? page.messages.filter(message => storage.getMessageInfo(message.info.id) !== undefined)
-          : page.messages;
-        if (messages.length === 0) return;
-        const updateCursor = page.updateCursor ?? version?.cursor;
-        // Parts the page no longer carries were deleted while this client could
-        // not see the deletion. Drop the cached ones the page covers before
-        // the page re-adds its own, so a pruned terminal tool update cannot
-        // leave a part running forever.
-        if (updateCursor !== undefined) {
-          const versions = storageVersions.get(storage);
-          for (const message of messages) {
-            const messageKey = messageVersionKey(message.info.sessionID, message.info.id);
-            const pagePartIds = new Set(message.parts.map(part => part.id));
-            for (const partId of storage.getPartIds(message.info.id)) {
-              if (pagePartIds.has(partId)) continue;
-              const tracked = versions?.rows.get(rowVersionKey(messageKey, partId));
-              // A part created after this page is newer than the snapshot.
-              if (tracked === undefined || tracked.version.cursor > updateCursor) continue;
-              storage.deletePart(message.info.id, partId);
-            }
-          }
-        }
-        replayMessagesIntoStorage(storage, messages, updateCursor);
-      },
-
       onBranchChanged: branch => {
         const currentFetched = store.get(fetchedSessionDataAtom);
         if (currentFetched) {
@@ -4070,7 +4035,6 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       onComposerCapabilityChange: fence(handlers.onComposerCapabilityChange),
       onCliCapabilitiesReported: fence(handlers.onCliCapabilitiesReported),
       onReplayComplete: fence(handlers.onReplayComplete),
-      onSnapshotReconcile: fence(handlers.onSnapshotReconcile),
       onBranchChanged: fence(handlers.onBranchChanged),
       onError: fence(handlers.onError),
       onChildSessionError: fence(handlers.onChildSessionError),

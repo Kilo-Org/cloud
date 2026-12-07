@@ -260,12 +260,6 @@ export type SessionStatus =
 
 /** Data included in 'connected' events. */
 export type ConnectedEventData = {
-  /**
-   * The client's `afterCursor` was below the session's retention floor, so the
-   * replay that just ran cannot contain every event after it. Clients
-   * reconcile their cached transcript against a fresh snapshot page.
-   */
-  replayGap?: boolean;
   bootstrapPending?: boolean;
   ancillaryOmittedItemCount?: number;
   sessionStatus?: SessionStatus;

@@ -96,6 +96,15 @@ async function copiedChannel(stub: DurableObjectStub<NotificationChannelSqlDO>) 
   }));
 }
 
+// Catch DO RPC rejections inline so @cloudflare/vitest-plugin does not flag
+// expected cross-DO failures as unhandled rejections.
+async function rejectMessage(promise: Promise<unknown>): Promise<string | null> {
+  return promise.then(
+    () => null,
+    (error: unknown) => (error instanceof Error ? error.message : String(error))
+  );
+}
+
 beforeEach(() => {
   installEmptyDbMock();
 });
@@ -259,18 +268,20 @@ describe('legacy state migration', () => {
       ['total', 3],
     ]);
 
-    await expect(legacy.markBucketRead('conv-1')).rejects.toThrow(MIGRATED_ERROR);
-    await expect(legacy.dispatchPush(pushInput(populated, 'fenced'))).rejects.toThrow(
+    expect(await rejectMessage(legacy.markBucketRead('conv-1'))).toContain(MIGRATED_ERROR);
+    expect(await rejectMessage(legacy.dispatchPush(pushInput(populated, 'fenced')))).toContain(
       MIGRATED_ERROR
     );
-    await expect(
-      legacy.refreshGlanceableSnapshot({ userId: populated, organizationId: null })
-    ).rejects.toThrow(MIGRATED_ERROR);
+    expect(
+      await rejectMessage(
+        legacy.refreshGlanceableSnapshot({ userId: populated, organizationId: null })
+      )
+    ).toContain(MIGRATED_ERROR);
 
     // A full migration leaves the tombstone behind, so the fence outlives it.
     await sqlStub(populated).listNonZeroBuckets();
-    await expect(legacy.markBucketRead('conv-1')).rejects.toThrow(MIGRATED_ERROR);
-    await expect(legacy.dispatchPush(pushInput(populated, 'after-clear'))).rejects.toThrow(
+    expect(await rejectMessage(legacy.markBucketRead('conv-1'))).toContain(MIGRATED_ERROR);
+    expect(await rejectMessage(legacy.dispatchPush(pushInput(populated, 'after-clear')))).toContain(
       MIGRATED_ERROR
     );
 
@@ -280,7 +291,9 @@ describe('legacy state migration', () => {
     expect(await sqlStub(empty).listNonZeroBuckets()).toEqual([]);
     const emptyLegacy = await drainedLegacy(empty);
     expect(emptyLegacy.fence).toMatchObject({ userId: empty, hadStorage: false });
-    await expect(legacyStub(empty).markBucketRead('conv-1')).rejects.toThrow(MIGRATED_ERROR);
+    expect(await rejectMessage(legacyStub(empty).markBucketRead('conv-1'))).toContain(
+      MIGRATED_ERROR
+    );
   });
 
   it('answers a late badge read from the destination, not its drained storage', async () => {
@@ -314,7 +327,9 @@ describe('legacy state migration', () => {
 
     await runInDurableObject(legacy, async (_instance, state) => {
       const withoutDestination = new NotificationChannelDO(state, {} as never);
-      await expect(withoutDestination.listNonZeroBuckets(userId)).rejects.toThrow(MIGRATED_ERROR);
+      expect(await rejectMessage(withoutDestination.listNonZeroBuckets(userId))).toContain(
+        MIGRATED_ERROR
+      );
     });
   });
 
@@ -365,7 +380,7 @@ describe('legacy state migration', () => {
       };
     });
 
-    await expect(stub.markBucketRead('conv-1')).rejects.toThrow(/legacy_state_drain/);
+    expect(await rejectMessage(stub.markBucketRead('conv-1'))).toMatch(/legacy_state_drain/);
     // Nothing was acknowledged or half-copied: no marker here, and the legacy
     // object still owns its state (no tombstone either).
     expect(await storedState(stub)).toEqual({ entries: [], alarm: null });
@@ -574,7 +589,7 @@ describe('legacy migration recovery', () => {
       vi.spyOn(state.storage, 'setAlarm').mockRejectedValueOnce(new Error('alarm unavailable'));
     });
 
-    await expect(stub.listNonZeroBuckets()).rejects.toThrow();
+    expect(await rejectMessage(stub.listNonZeroBuckets())).toContain('alarm unavailable');
     const stuck = await copiedChannel(stub);
     expect(stuck.marker).toEqual({
       state: 'pending_alarm',

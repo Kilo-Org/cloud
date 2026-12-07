@@ -487,12 +487,9 @@ describe('NotificationChannelDO.dispatchPush', () => {
         (error: unknown) => error
       );
 
-    // Workers RPC folds the class name into the message; the label is otherwise exact.
     expect(failure).toBeInstanceOf(Error);
     const message = failure instanceof Error ? failure.message : '';
-    expect(message).toBe(
-      'NotificationDiagnosticError: notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'
-    );
+    expect(message).toBe('notifications_stale_push_token_cleanup_failed (DrizzleQueryError)');
     expect(message).not.toContain('stale-secret');
     expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
       'notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'

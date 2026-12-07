@@ -97,6 +97,7 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
       failed_count: 0,
       over_budget_count: 0,
       not_monthly_run_count: expect.any(Number),
+      not_owner_count: 0,
     });
   });
 
@@ -128,6 +129,13 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
           outcome: 'skipped',
           reason: 'over_budget',
         },
+        {
+          table: 'exa_usage_log',
+          partitionCount: 1,
+          estimatedPages: 1,
+          outcome: 'skipped',
+          reason: 'not_owner',
+        },
       ],
       durationMs: 600_010,
     });
@@ -146,6 +154,7 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
       failed_count: 1,
       over_budget_count: 1,
       not_monthly_run_count: 0,
+      not_owner_count: 1,
     });
   });
 

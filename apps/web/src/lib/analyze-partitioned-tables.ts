@@ -67,6 +67,8 @@ export type PartitionedTable = {
   partitionCount: number;
   /** Heap pages ANALYZE samples: each leaf partition's sample plus the parent's own. */
   estimatedPages: number;
+  /** Whether the current role owns the table, which ANALYZE requires. */
+  owned: boolean;
 };
 
 /**
@@ -79,12 +81,17 @@ export async function listPartitionedTables(db: DrizzleDatabase): Promise<Partit
     qualified_name: string;
     partition_count: number;
     estimated_pages: number;
+    owned: boolean;
   }>(sql`
     WITH RECURSIVE settings AS (
       SELECT 300 * current_setting('default_statistics_target')::int AS sample_pages
     ),
     parents AS (
-      SELECT c.oid, c.relname, format('%I.%I', n.nspname, c.relname) AS qualified_name
+      SELECT
+        c.oid,
+        c.relname,
+        format('%I.%I', n.nspname, c.relname) AS qualified_name,
+        pg_has_role(c.relowner, 'USAGE') AS owned
       FROM pg_partitioned_table pt
       JOIN pg_class c ON c.oid = pt.partrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -110,11 +117,12 @@ export async function listPartitionedTables(db: DrizzleDatabase): Promise<Partit
       (
         COALESCE(sum(least(leaves.pages, settings.sample_pages)), 0)
         + least(COALESCE(sum(leaves.pages), 0), settings.sample_pages)
-      )::int AS estimated_pages
+      )::int AS estimated_pages,
+      parents.owned
     FROM parents
     CROSS JOIN settings
     LEFT JOIN leaves ON leaves.parent = parents.oid
-    GROUP BY parents.relname, parents.qualified_name, settings.sample_pages
+    GROUP BY parents.relname, parents.qualified_name, parents.owned, settings.sample_pages
     ORDER BY estimated_pages, parents.relname
   `);
   return rows.map(row => ({
@@ -122,6 +130,7 @@ export async function listPartitionedTables(db: DrizzleDatabase): Promise<Partit
     qualifiedName: row.qualified_name,
     partitionCount: row.partition_count,
     estimatedPages: row.estimated_pages,
+    owned: row.owned,
   }));
 }
 
@@ -138,7 +147,7 @@ export type PartitionedTableResult = TableFields &
         code: string | null;
         error: string;
       }
-    | { outcome: 'skipped'; reason: 'not_monthly_run' | 'over_budget' }
+    | { outcome: 'skipped'; reason: 'not_monthly_run' | 'over_budget' | 'not_owner' }
   );
 
 export type AnalyzePartitionedTablesSummary = {
@@ -164,10 +173,12 @@ function errorMessage(error: unknown): string {
 async function analyzeTable(
   db: DrizzleDatabase,
   qualifiedName: string,
-  statementTimeoutMs: number,
-  limits: AnalyzeLimits
+  limits: AnalyzeLimits,
+  /** Read once the transaction has started, so connection waits count against the deadline. */
+  statementTimeout: () => number
 ): Promise<void> {
   await db.transaction(async tx => {
+    const statementTimeoutMs = statementTimeout();
     await tx.execute(
       sql.raw(
         [
@@ -187,7 +198,8 @@ async function analyzeTable(
  * Analyzes every partitioned table in `public`, one statement per table, cheapest first. No
  * statement runs past `deadline`: each gets the time left as its statement timeout, capped by
  * `statementTimeoutMs`, and once less than `minStatementMs` is left the remaining tables are
- * skipped. A failed table does not stop the others.
+ * skipped. A failed table does not stop the others. A table the role does not own is reported
+ * instead of run, because ANALYZE skips it with only a warning.
  */
 export async function analyzePartitionedTables({
   db,
@@ -218,6 +230,10 @@ export async function analyzePartitionedTables({
       results.push({ ...fields, outcome: 'skipped', reason: 'not_monthly_run' });
       continue;
     }
+    if (!table.owned) {
+      results.push({ ...fields, outcome: 'skipped', reason: 'not_owner' });
+      continue;
+    }
     if (overBudget) {
       results.push({ ...fields, outcome: 'skipped', reason: 'over_budget' });
       continue;
@@ -229,9 +245,13 @@ export async function analyzePartitionedTables({
       results.push({ ...fields, outcome: 'skipped', reason: 'over_budget' });
       continue;
     }
-    const statementTimeoutMs = Math.min(limits.statementTimeoutMs, remainingMs);
+    let statementTimeoutMs = Math.min(limits.statementTimeoutMs, remainingMs);
     try {
-      await analyzeTable(db, table.qualifiedName, statementTimeoutMs, limits);
+      await analyzeTable(db, table.qualifiedName, limits, () => {
+        // At least 1 ms: a statement_timeout of 0 would disable it.
+        statementTimeoutMs = Math.max(1, Math.min(limits.statementTimeoutMs, deadline - clock()));
+        return statementTimeoutMs;
+      });
       results.push({
         ...fields,
         outcome: 'analyzed',

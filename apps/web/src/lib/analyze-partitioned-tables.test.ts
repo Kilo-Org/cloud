@@ -1,3 +1,5 @@
+import { computeDatabaseUrl } from '@kilocode/db';
+import { createDrizzleClient } from '@kilocode/db/client';
 import { db, pool, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   DEFAULT_ANALYZE_LIMITS,
@@ -99,6 +101,7 @@ describe('analyze-partitioned-tables', () => {
       partitionCount: 2,
       // Each partition is smaller than the sample, so both are read whole, then sampled again.
       estimatedPages: 2 * (await testTablePages()),
+      owned: true,
     });
     const pages = tables.map(table => table.estimatedPages);
     expect(pages).toEqual([...pages].sort((left, right) => left - right));
@@ -191,8 +194,9 @@ describe('analyze-partitioned-tables', () => {
   });
 
   it('does not run statements past the deadline and reports the tables it skipped', async () => {
-    // Every clock read advances 10s: the first table starts at 10s with 35s left, and the second
-    // would start at 30s with 15s left, under the 30s minimum.
+    // Every clock read advances 10s: the first table starts at 10s with 35s left, but its
+    // transaction starts at 20s, so its statement gets 25s. The second would start at 40s with 5s
+    // left, under the 30s minimum.
     let now = -10_000;
     const clock = () => (now += 10_000);
 
@@ -204,12 +208,53 @@ describe('analyze-partitioned-tables', () => {
     });
 
     const [first, ...rest] = summary.tables;
-    expect(first).toMatchObject({ outcome: 'analyzed', statementTimeoutMs: 35_000 });
+    expect(first).toMatchObject({ outcome: 'analyzed', statementTimeoutMs: 25_000 });
     expect(rest.map(table => table.table)).toContain(TEST_TABLE);
     expect(rest.length).toBeGreaterThan(0);
     expect(rest.map(table => [table.outcome, 'reason' in table && table.reason])).toEqual(
       rest.map(() => ['skipped', 'over_budget'])
     );
     expect(await inheritedStatsCount('public', TEST_TABLE)).toBe(0);
+  });
+
+  it('reports a table the role does not own instead of letting ANALYZE skip it', async () => {
+    // ANALYZE only warns and skips a table its role does not own, so the run must not count it.
+    const role = `analyze_test_${process.env.JEST_WORKER_ID ?? '0'}`;
+    await db.execute(
+      sql.raw(`
+        DO $$ BEGIN CREATE ROLE ${role} NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+        ALTER TABLE ${QUALIFIED_TEST_TABLE} OWNER TO ${role};
+      `)
+    );
+    const asRole = createDrizzleClient({
+      connectionString: computeDatabaseUrl(),
+      poolConfig: { max: 1, options: `-c role=${role}` },
+      ssl: false,
+    });
+    try {
+      const tables = await listPartitionedTables(asRole.db);
+      expect(tables.find(table => table.name === TEST_TABLE)?.owned).toBe(true);
+      expect(tables.find(table => table.name === 'enkrypt_usage_v2')?.owned).toBe(false);
+
+      const summary = await analyzePartitionedTables({
+        db: asRole.db,
+        deadline: farDeadline(),
+        runDate: MONTHLY_RUN,
+      });
+
+      expect(summary.tables.filter(table => table.outcome !== 'skipped')).toEqual([
+        expect.objectContaining({ table: TEST_TABLE, outcome: 'analyzed' }),
+      ]);
+      expect(summary.tables.find(table => table.table === 'enkrypt_usage_v2')).toMatchObject({
+        outcome: 'skipped',
+        reason: 'not_owner',
+      });
+      expect(await inheritedStatsCount('public', TEST_TABLE)).toBe(2);
+    } finally {
+      await asRole.pool.end();
+      await db.execute(
+        sql.raw(`ALTER TABLE ${QUALIFIED_TEST_TABLE} OWNER TO CURRENT_USER; DROP ROLE ${role}`)
+      );
+    }
   });
 });

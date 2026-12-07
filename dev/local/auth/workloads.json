@@ -159,7 +159,8 @@
       "code-review:review.dispatch",
       "code-review:review.status-read",
       "code-review:review.cancel",
-      "code-review:review.retry-fresh"
+      "code-review:review.retry-fresh",
+      "notifications:internal.call"
     ]
   },
   "ai-gateway": {
@@ -201,13 +202,5 @@
   "container-usage-meter": {
     "secrets": [],
     "scopes": ["web:compute-balance-alert.send"]
-  },
-  "cloudflare-gmail-push": {
-    "secrets": ["INTERNAL_API_SECRET"],
-    "scopes": []
-  },
-  "kiloclaw-inbound-email": {
-    "secrets": ["INTERNAL_API_SECRET"],
-    "scopes": []
   }
 }

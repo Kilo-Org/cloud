@@ -4,3 +4,6 @@
 # .env.local from being copied here.
 # @override
 WORKER_ENV=development
+
+# Local development reads the plain INTERNAL_API_SECRET from .dev.vars.
+INTERNAL_API_SECRET=

@@ -135,6 +135,7 @@ export function glanceableDeliveryDeps(
           {
             WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
             STS: env.STS,
+            STS_ISSUER: env.STS_ISSUER,
           },
           env.WORKER_ENV === 'production'
         ),

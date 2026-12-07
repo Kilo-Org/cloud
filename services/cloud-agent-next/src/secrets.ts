@@ -7,8 +7,12 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
- * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the three secrets that live
- * in `/workloads/cloud-agent-next`.
+ * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the secrets that live in
+ * `/workloads/cloud-agent-next`.
+ *
+ * The AWS BYOC names are the bootstrap principal, its role, the pinned release manifest and the
+ * approved host images. `BYOC_AWS_IDS` stays a `vars` entry instead, because
+ * `sandboxAllocationUnavailableReason` reads it synchronously (src/sandbox-selection.ts).
  *
  * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
  * `x-internal-api-key` checks read the plain Worker secret of that name, and outbound requests
@@ -35,6 +39,10 @@ const BINDINGS = {
   AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
   R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
+  AWS_BYOC_CREDENTIALS: 'AWS_BYOC_CREDENTIALS',
+  AWS_BYOC_KILO_ROLE_ARN: 'AWS_BYOC_KILO_ROLE_ARN',
+  AWS_EC2_BYOC_RELEASE: 'AWS_EC2_BYOC_RELEASE',
+  AWS_EC2_HOST_AMI_IDS: 'AWS_EC2_HOST_AMI_IDS',
 } as const;
 
 /** The Secrets Store copies of canonical names whose legacy value is a store binding. */

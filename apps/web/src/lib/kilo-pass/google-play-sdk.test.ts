@@ -33,6 +33,11 @@ jest.mock('@googleapis/androidpublisher', () => ({
   androidpublisher: mockAndroidPublisher,
 }));
 
+const mockCreateVercelWifAuthClient = jest.fn();
+jest.mock('../gcp/vercel-wif-auth', () => ({
+  createVercelWifAuthClient: (options: unknown) => mockCreateVercelWifAuthClient(options),
+}));
+
 function loadGooglePlaySdk(): typeof GooglePlaySdk {
   return jest.requireActual<typeof GooglePlaySdk>('./google-play-sdk');
 }
@@ -41,11 +46,13 @@ describe('google-play-sdk', () => {
   beforeEach(() => {
     jest.resetModules();
     globalThis.__kilocodeServerSecretRead = undefined;
+    mockCreateVercelWifAuthClient.mockReset();
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
       private_key: 'private-key',
     });
     jest.clearAllMocks();
+    mockCreateVercelWifAuthClient.mockReturnValue({ kind: 'vercel-wif-auth' });
   });
 
   afterEach(() => {
@@ -74,6 +81,7 @@ describe('google-play-sdk', () => {
       }),
       scopes: ['https://www.googleapis.com/auth/androidpublisher'],
     });
+    expect(mockCreateVercelWifAuthClient).not.toHaveBeenCalled();
   });
 
   it('reads order fields for credit-pack refunds and propagates provider errors', async () => {
@@ -253,25 +261,37 @@ describe('google-play-sdk', () => {
     expect(mockGoogleAuth).not.toHaveBeenCalled();
   });
 
-  it('fails closed in exact Production without the STS reader instead of either raw env value', async () => {
-    const credentials = JSON.stringify({
-      client_email: 'publisher@example.com',
-      private_key: 'private-key',
-    });
+  it('uses keyless Vercel WIF in exact Production without reading either raw value', async () => {
+    const staticRead = () => {
+      throw new Error('static publisher credential was read');
+    };
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON: credentials,
-      WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON: credentials,
+      get GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): string {
+        return staticRead();
+      },
+      get WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): string {
+        return staticRead();
+      },
     });
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
+    const client = await createGooglePlayAndroidPublisherClient();
 
-    // Both raw spellings are set; a production deployment must send neither.
-    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
-      'Missing required environment variable GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
-    );
+    expect(mockCreateVercelWifAuthClient).toHaveBeenCalledWith({
+      serviceAccountEmail: 'kilo-pass-publisher@kilo-app-expo.iam.gserviceaccount.com',
+      scopes: ['https://www.googleapis.com/auth/androidpublisher'],
+    });
+    expect(mockAndroidPublisher).toHaveBeenCalledWith({
+      version: 'v3',
+      auth: { kind: 'vercel-wif-auth' },
+    });
+    // The static service-account path never runs in production.
     expect(mockGoogleAuth).not.toHaveBeenCalled();
+    // The keyless client is cached like the JSON-keyed one.
+    expect(await createGooglePlayAndroidPublisherClient()).toBe(client);
+    expect(mockCreateVercelWifAuthClient).toHaveBeenCalledTimes(1);
   });
 });

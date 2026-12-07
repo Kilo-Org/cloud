@@ -11,6 +11,7 @@ import m0008 from './0008_existing_chat_target.sql';
 import m0009 from './0009_callback_capability.sql';
 import m0010 from './0010_automation_runtime_claim.sql';
 import m0011 from './0011_skip_if_running.sql';
+import m0012 from './0012_requests_created_at_index.sql';
 
 export default {
   journal,
@@ -27,5 +28,6 @@ export default {
     m0009,
     m0010,
     m0011,
+    m0012,
   },
 };

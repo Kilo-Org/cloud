@@ -6,11 +6,21 @@ import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { createVercelWifAuthClient } from '../gcp/vercel-wif-auth';
 
 export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
 
 const ANDROID_PUBLISHER_SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
+
+/**
+ * The service account production impersonates through Vercel OIDC. The key is
+ * the cached client's identity, so a keyless client is never confused with one
+ * built from a static document.
+ */
+const GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT =
+  'kilo-pass-publisher@kilo-app-expo.iam.gserviceaccount.com';
+const VERCEL_WIF_CLIENT_KEY = 'vercel-wif';
 
 const GOOGLE_PLAY_CREDENTIALS_INVALID = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid';
 
@@ -45,18 +55,25 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
 }
 
 export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
-  let serviceAccountJson: string;
   if (isConfirmedProductionRuntime()) {
-    // Production reads only the enrolled STS name; no environment value of either spelling may
-    // stand in for it.
-    serviceAccountJson = serverSecretFromSts(GOOGLE_PLAY_PUBLISHER_SECRET_NAME)
-      ? await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () => '')
-      : '';
-  } else {
-    serviceAccountJson = await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () =>
-      getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
-    );
+    // Production authenticates through Vercel OIDC and never reads a static key.
+    if (cachedPublisherClient?.key === VERCEL_WIF_CLIENT_KEY) {
+      return cachedPublisherClient.value;
+    }
+    const client = androidpublisher({
+      version: 'v3',
+      auth: createVercelWifAuthClient({
+        serviceAccountEmail: GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT,
+        scopes: [ANDROID_PUBLISHER_SCOPE],
+      }),
+    });
+    cachedPublisherClient = { key: VERCEL_WIF_CLIENT_KEY, value: client };
+    return client;
   }
+
+  const serviceAccountJson = await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () =>
+    getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
+  );
   requireEnv(GOOGLE_PLAY_PUBLISHER_ENV_NAME, serviceAccountJson);
   if (cachedPublisherClient?.key === serviceAccountJson) {
     return cachedPublisherClient.value;

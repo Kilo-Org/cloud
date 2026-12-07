@@ -85,6 +85,10 @@
     "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
     "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+    // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
+    // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
+    // same name in the same version.
+    "BYOC_AWS_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",

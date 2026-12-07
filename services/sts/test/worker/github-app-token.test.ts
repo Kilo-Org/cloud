@@ -19,6 +19,7 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   MINTING_FOLDER,
 } from '../../src/constants';
+import migrations from '../../drizzle.github-app-token/migrations';
 import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
@@ -39,6 +40,10 @@ const INSTALLATION_ID = 77;
 /** The installation's owner: every repository in the grant must belong to it. */
 const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
+const VERCEL_ISSUER = 'https://oidc.vercel.com/kilocode';
+const VERCEL_TEAM_ID = 'team_ItxRShuUkJaEd9GmXMEEgunb';
+const VERCEL_PROJECT_ID = 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR';
+const VERCEL_CUSTOM_ENV = 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b';
 
 function appPolicy(workload: string, limits: string): string {
   return `
@@ -205,7 +210,7 @@ function installFakes(
     omitRelayUpstreamHeader: false,
     rawInstallationBody: null,
   };
-  const issuer = providerFetch([github]).fetch;
+  const issuer = providerFetch([github, vercel]).fetch;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -375,10 +380,12 @@ function installFakes(
 
 let pending: Promise<unknown>[] = [];
 let github: TestProvider;
+let vercel: TestProvider;
 let key: { publicKey: CryptoKey; pem: string };
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
+  vercel = await createProvider(VERCEL_ISSUER, config.issuer);
   const pair = await generateKeyPair('RS256', { extractable: true });
   key = { publicKey: pair.publicKey, pem: await exportPKCS8(pair.privateKey) };
 });
@@ -1081,6 +1088,27 @@ describe('mint', () => {
     expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('refuses a GitHub grant above twelve mints an hour, even to a direct call', async () => {
+    fake();
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const found = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (found === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: { ...found, maxPerHour: 13 },
+      repositories: found.repositories,
+      permissions: found.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
   it('refuses a request that reaches the object after its budget', async () => {
     fake();
     const policy = authority.policies.get('staging', 'ci-app-token');
@@ -1220,6 +1248,80 @@ describe('mint', () => {
   });
 });
 
+/** The shipped shape of the Web policy: the read-only grant on the production target alone. */
+const webAuthority: MintAuthority = {
+  scopes: {},
+  policies: loadPolicies({
+    'web.yaml': `
+workload: web
+environments: [staging, production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: ${VERCEL_TEAM_ID}
+  projectId: ${VERCEL_PROJECT_ID}
+  projectName: kilocode-app
+  environments:
+    - production
+    - preview
+    - customEnvironmentId: ${VERCEL_CUSTOM_ENV}
+secrets: []
+environmentGrants:
+  preview:
+    secrets: [APP_PREVIEW_SECRET]
+  custom:${VERCEL_CUSTOM_ENV}:
+    secrets: [APP_CUSTOM_SECRET]
+  production:
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories: [Kilo-Org/kilocode]
+        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 60
+`,
+  }),
+};
+
+async function vercelToken(environment: string, customEnvironmentId?: string): Promise<string> {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  return await signToken(
+    vercel,
+    {
+      sub: `owner:kilocode:project:kilocode-app:environment:${environment}`,
+      owner: 'kilocode',
+      owner_id: VERCEL_TEAM_ID,
+      project: 'kilocode-app',
+      project_id: VERCEL_PROJECT_ID,
+      environment,
+      ...(customEnvironmentId === undefined ? {} : { custom_environment_id: customEnvironmentId }),
+      act: { iat: issuedAt - 60, aud: 'https://vercel.com/kilocode' },
+    },
+    { issuedAt, expiresAt: issuedAt + 3600 }
+  );
+}
+
+async function postVercel(token: string, bindings = env): Promise<Response> {
+  const ctx = {
+    waitUntil: (promise: Promise<unknown>) => {
+      pending.push(promise);
+    },
+    passThroughOnException: () => undefined,
+    props: {},
+  };
+  return await handleRequest(
+    new Request(`${config.issuer}${TOKEN_PATH}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: '{}',
+    }),
+    bindings,
+    ctx as unknown as ExecutionContext,
+    webAuthority
+  );
+}
+
 describe('appTokenAuditCaller', () => {
   const run = { jobWorkflowRef: WORKFLOW, runId: '1' };
 
@@ -1330,6 +1432,87 @@ environmentGrants:
       status: 'denied',
       reason: 'request_exceeds_grant',
     });
+  });
+
+  it('refuses a write permission, even to a direct call', async () => {
+    fake();
+    expect(
+      await mintVercel({ grant: { ...grant(), permissions: { pull_requests: 'write' } } })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('keeps the stored mints and their hourly counts across the nullable-run migration', async () => {
+    fake();
+    const now = Date.now();
+    const rows = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => {
+        // Rebuild the object's pre-upgrade table exactly as 0000 created it, with a live mint row.
+        state.storage.sql.exec('DROP TABLE github_app_token');
+        state.storage.sql.exec(`CREATE TABLE github_app_token (
+        slot integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+        workload text NOT NULL,
+        run_id text NOT NULL,
+        run_attempt text,
+        installation text NOT NULL,
+        repositories text NOT NULL,
+        permissions text NOT NULL,
+        state text NOT NULL,
+        created_at integer NOT NULL,
+        expires_at integer NOT NULL
+      )`);
+        state.storage.sql.exec(
+          `INSERT INTO github_app_token (workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at)
+         VALUES ('ci-app-token', '7001', '1', 'kilo-maintainer', '["Kilo-Org/widgets"]', '{"contents":"read"}', 'minted', ?, ?)`,
+          now - 1000,
+          now + 3600_000
+        );
+        for (const statement of migrations.migrations.m0001.split('--> statement-breakpoint')) {
+          if (statement.trim() !== '') state.storage.sql.exec(statement.trim());
+        }
+        return state.storage.sql
+          .exec<{ workload: string; run_id: string; state: string }>(
+            'SELECT workload, run_id, state FROM github_app_token'
+          )
+          .toArray();
+      }
+    );
+    expect(rows).toEqual([{ workload: 'ci-app-token', run_id: '7001', state: 'minted' }]);
+    // The preserved row still counts against the hour: a grant limited to one mint is spent.
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const found = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (found === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '7001', runAttempt: '1' },
+      },
+      grant: { ...found, maxPerHour: 1 },
+      repositories: found.repositories,
+      permissions: found.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+  });
+});
+
+describe('the Vercel route', () => {
+  // A production-identity token cannot reach the object in this worker: the Durable Object runs
+  // with the worker's own STS_ENVIRONMENT (staging), so the production identity and its
+  // production-only grant are proven by the policy tests and the object-level Vercel mint test.
+  it.each([
+    ['a preview deployment', 'preview', undefined, 403, 'grant_not_allowed'],
+    ['a custom staging deployment', 'staging', VERCEL_CUSTOM_ENV, 403, 'grant_not_allowed'],
+    ['the development environment', 'development', undefined, 401, 'identity_rejected'],
+  ] as const)('refuses %s', async (_label, environment, custom, status, reason) => {
+    const installed = fake();
+    const response = await postVercel(await vercelToken(environment, custom));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ status: 'denied', reason });
+    expect(installed.calls).toEqual([]);
   });
 });
 

@@ -748,10 +748,14 @@ const EnvironmentGrantsSchema = z.strictObject({
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
   secrets: z.array(SecretNameSchema).max(256).default([]),
-  /** Dynamic grants for this exact environment or Vercel target; empty grants none. */
+  /**
+   * Dynamic grants for this exact environment or Vercel target. Only an installation-token grant
+   * may sit here: the deploy-token capacity check reads the base policy, and a Vercel deployment
+   * holds no deploy or migration grant.
+   */
   dynamic: z
-    .array(DynamicGrantSchema)
-    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+    .array(GithubAppTokenGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
     .default([]),
   aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
 });

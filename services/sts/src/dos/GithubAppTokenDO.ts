@@ -40,7 +40,12 @@ import {
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
-import { GithubAppTokenGrantSchema, type GithubAppTokenGrant } from '../policy/schema';
+import {
+  GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
+  GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
+  GithubAppTokenGrantSchema,
+  type GithubAppTokenGrant,
+} from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 import { GithubAppTokenCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
@@ -179,10 +184,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     const callStartedAt = Date.now();
+    // The policy loader enforces these too; a stub caller can skip it, so the object repeats them.
     if (caller.run === null && grant.maxPerRun !== undefined) {
-      // The loader refuses a run limit on a policy whose caller names no run; this holds for a
-      // stub caller too.
       return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
+    if (caller.identity === 'github') {
+      if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    } else {
+      const asksWrite = Object.entries({ ...grant.permissions, ...input.permissions }).some(
+        ([, level]) => level === 'write'
+      );
+      if (grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING || asksWrite) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
     }
     const deadline = Math.min(input.requestedAt, callStartedAt) + GITHUB_APP_TOKEN_MINT_BUDGET_MS;
     if (callStartedAt >= deadline) {

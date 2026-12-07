@@ -420,6 +420,22 @@ ${fields}`);
     );
   });
 
+  it('refuses any dynamic grant but github-app-token in an environment grant', () => {
+    expect(() =>
+      loadPolicies({
+        'web.yaml': vercelPolicy(`environmentGrants:
+  production:
+    dynamic:
+      - grant: cloudflare-deploy
+        permissionSet: deploy-web
+        permissionGroups:
+          - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+        maxActive: 1
+        maxPerHour: 1`),
+      })
+    ).toThrow(/environmentGrants/);
+  });
+
   it('refuses the grant outside the production target', () => {
     expect(
       problems(

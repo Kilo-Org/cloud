@@ -54,12 +54,15 @@ export function UsageViewNavigation({
   tabs,
   onValueChange,
   header,
+  status,
   children,
 }: {
   value: UsageView;
   tabs: readonly UsageViewTab[];
   onValueChange: (value: UsageView) => void;
   header?: ReactNode;
+  /** Shown beside the tab list, such as a loading indicator. */
+  status?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -73,16 +76,19 @@ export function UsageViewNavigation({
     >
       <div className="space-y-4">
         {header}
-        <TabsList
-          aria-label="Usage reports"
-          className="h-auto w-full max-w-full justify-start overflow-x-auto sm:w-fit"
-        >
-          {tabs.map(tab => (
-            <TabsTrigger key={tab.value} value={tab.value}>
-              {tab.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <div className="flex items-center gap-3">
+          <TabsList
+            aria-label="Usage reports"
+            className="h-auto w-full max-w-full justify-start overflow-x-auto sm:w-fit"
+          >
+            {tabs.map(tab => (
+              <TabsTrigger key={tab.value} value={tab.value}>
+                {tab.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {status}
+        </div>
       </div>
       {/* One panel per tab so every trigger's `aria-controls` resolves; Radix
           only mounts the active panel's children. */}

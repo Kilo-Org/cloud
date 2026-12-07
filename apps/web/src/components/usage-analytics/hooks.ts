@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { skipToken, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
 import type { CostSource, Dimension, Granularity, MetricKey, PeriodOption } from './types';
@@ -9,23 +9,23 @@ export type DateRange = {
   endDate: string; // ISO
 };
 
+const HOUR_MS = 60 * 60 * 1000;
+
+const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
+
 /**
  * Day buckets are aligned to UTC calendar days, and the server widens day and
  * month windows to whole UTC days and months, so snapping boundaries to UTC
  * midnight keeps the filter window consistent with the buckets the UI will
  * display. Using local midnight would let a negative-offset viewer's "today"
  * span two UTC days.
+ *
+ * Rolling windows end at the next whole UTC hour (the server rounds live-read
+ * bounds up to the hour the same way), so every mount within an hour sends the
+ * same query keys and React Query can reuse its cache. The end may therefore be
+ * up to an hour in the future; it is a query bound, not a display value.
  */
-export function periodToDateRange(period: PeriodOption): DateRange {
-  const now = new Date();
-  const end = now.toISOString();
-
-  if (period === 'today') {
-    const start = new Date(now);
-    start.setUTCHours(0, 0, 0, 0);
-    return { startDate: start.toISOString(), endDate: end };
-  }
-
+export function periodToDateRange(period: PeriodOption, now: Date = new Date()): DateRange {
   if (period === 'yesterday') {
     const start = new Date(now);
     start.setUTCDate(start.getUTCDate() - 1);
@@ -35,8 +35,16 @@ export function periodToDateRange(period: PeriodOption): DateRange {
     return { startDate: start.toISOString(), endDate: endOfYesterday.toISOString() };
   }
 
-  const start = new Date(now);
+  const end = new Date(Math.ceil(now.getTime() / HOUR_MS) * HOUR_MS);
+  const start = new Date(end);
   switch (period) {
+    case 'today':
+      // Anchored on `now`: the rounded end is tomorrow's midnight in the last hour of the day.
+      start.setTime(now.getTime());
+      start.setUTCHours(0, 0, 0, 0);
+      // Exactly at UTC midnight the end stays put, which would leave today empty.
+      if (end.getTime() <= start.getTime()) end.setTime(start.getTime() + HOUR_MS);
+      break;
     case '7d':
       start.setUTCDate(start.getUTCDate() - 7);
       break;
@@ -47,7 +55,7 @@ export function periodToDateRange(period: PeriodOption): DateRange {
       start.setUTCFullYear(start.getUTCFullYear() - 1);
       break;
   }
-  return { startDate: start.toISOString(), endDate: end };
+  return { startDate: start.toISOString(), endDate: end.toISOString() };
 }
 
 /** The window of available usage history, which the server clamps every query to. */
@@ -78,6 +86,7 @@ export type UsageCoverageState = {
 export function useUsageCoverage(scope: {
   organizationId: string | null;
   organizationIds: string[] | null;
+  enabled?: boolean;
 }) {
   const trpc = useTRPC();
   const organizationIds =
@@ -90,8 +99,9 @@ export function useUsageCoverage(scope: {
           ? { organizationId: scope.organizationId }
           : undefined
     ),
+    enabled: scope.enabled ?? true,
     // The coverage start only moves as the backfill grows, and its end is the current hour.
-    staleTime: 5 * 60 * 1000,
+    staleTime: USAGE_STALE_TIME_MS,
     select: (data): UsageCoverageState => ({
       coverage:
         data.startDate && data.endDate
@@ -236,6 +246,8 @@ export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
   return useQuery({
     ...trpc.usageAnalytics.getSummary.queryOptions(commonFilters(args)),
     enabled: args.enabled ?? true,
+    staleTime: USAGE_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -254,6 +266,8 @@ export function useUsageTimeseries(
       splitBy: args.splitBy,
     }),
     enabled: args.enabled ?? true,
+    staleTime: USAGE_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -274,6 +288,8 @@ export function useUsageBreakdown(
       limit: args.limit ?? 15,
     }),
     enabled: args.enabled ?? true,
+    staleTime: USAGE_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -292,6 +308,8 @@ export function useUsageTable(
       limit: args.limit ?? 1000,
     }),
     enabled: args.enabled ?? true,
+    staleTime: USAGE_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -303,6 +321,8 @@ export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
   return useQuery({
     ...trpc.usageAnalytics.getBenchmarkCharges.queryOptions(commonFilters(args)),
     enabled: args.enabled ?? true,
+    staleTime: USAGE_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
   });
 }
 

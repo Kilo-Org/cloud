@@ -186,7 +186,14 @@ export function SubOrganizationsPage({
   ]);
 
   const usageError = usageCost.error ?? usageRequests.error ?? usageTokens.error;
-  const usageLoading = usageCost.isLoading || usageRequests.isLoading || usageTokens.isLoading;
+  // Placeholder data is the previous period's, so it counts as loading.
+  const usageLoading =
+    usageCost.isLoading ||
+    usageRequests.isLoading ||
+    usageTokens.isLoading ||
+    usageCost.isPlaceholderData ||
+    usageRequests.isPlaceholderData ||
+    usageTokens.isPlaceholderData;
 
   return (
     <div className="flex w-full flex-col gap-y-6">

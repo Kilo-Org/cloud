@@ -3,15 +3,28 @@ import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import type { Env } from '../types.js';
 import {
+  assertAwsEc2ApprovedImage,
   awsEc2ApprovedImages,
   awsEc2ControllerRoleArn,
   awsEc2SetupEnrollment,
   awsEc2SetupValidation,
   awsEc2StackVerificationFailure,
 } from './aws-ec2-setup.js';
+import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
+const byocConfiguration = {
+  imageId: 'ami-0123456789abcdef0',
+} as unknown as AwsEc2ByocConfiguration;
+function thrown(fn: () => void): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected a thrown error');
+}
 function poll(input: { assume?: () => Promise<string>; status?: string; read?: () => never }) {
   return awsEc2SetupValidation({
     assume: input.assume ?? (async () => 'credentials'),
@@ -78,10 +91,24 @@ it('derives the controller role ARN that the template creates', () => {
 });
 
 describe('AWS setup outage reporting', () => {
-  it('reports a rejected host image as a setup outage, not a stack failure', () => {
-    expect(
-      awsEc2StackVerificationFailure(new ByocAwsProviderError('byoc_aws_not_ready')).code
-    ).toBe('byoc_aws_setup_unavailable');
+  it('reports an unapproved image as a setup outage before the stack is read', () => {
+    expect(() =>
+      assertAwsEc2ApprovedImage(byocConfiguration, 'ami-0123456789abcdef0')
+    ).not.toThrow();
+    expect(thrown(() => assertAwsEc2ApprovedImage(byocConfiguration, 'ami-other'))).toMatchObject({
+      code: 'byoc_aws_setup_unavailable',
+    });
+  });
+
+  it('reports a failed customer stack with an approved image as a stack failure', () => {
+    const failure = thrown(() =>
+      assertAwsEc2Stack(
+        { status: 'UPDATE_ROLLBACK_FAILED', outputs: {} } as unknown as AwsStack,
+        byocConfiguration
+      )
+    );
+    expect(failure).toMatchObject({ reason: 'byoc_aws_not_ready' });
+    expect(awsEc2StackVerificationFailure(failure).code).toBe('byoc_aws_stack_unavailable');
   });
 
   it('keeps AWS-side stack, role and connection failures on the stack', () => {

@@ -66,18 +66,26 @@ export async function awsEc2ApprovedImages(
 }
 
 /**
- * Maps a stack check failure to the fixed code the customer sees. Only an AWS-side stack or role
- * failure is `byoc_aws_stack_unavailable`; a rejected host image means our allowlist does not
- * match, which is `byoc_aws_setup_unavailable`.
+ * Rejects an image the allowlist does not name before the stack is read. The allowlist is ours:
+ * a rejected image is a setup outage, never the customer's stack or role.
+ */
+export function assertAwsEc2ApprovedImage(
+  config: Pick<AwsEc2ByocConfiguration, 'imageId'>,
+  approvedImages: string
+): void {
+  if (!isApprovedAwsEc2Image(approvedImages, config.imageId))
+    throw new AwsSetupError('byoc_aws_setup_unavailable');
+}
+
+/**
+ * Maps a stack check failure to the fixed code the customer sees. `validateAwsEc2Stack` runs after
+ * the image gate, so its `byoc_aws_not_ready` means the customer's CloudFormation stack is in a
+ * failed state and keeps the stack code; only a changed connection is reported differently.
  */
 export function awsEc2StackVerificationFailure(error: unknown): AwsSetupError {
   if (error instanceof AwsSetupError) return error;
-  if (error instanceof ByocAwsProviderError) {
-    if (error.reason === 'byoc_aws_connection_changed')
-      return new AwsSetupError('byoc_aws_stack_mismatch');
-    if (error.reason === 'byoc_aws_not_ready')
-      return new AwsSetupError('byoc_aws_setup_unavailable');
-  }
+  if (error instanceof ByocAwsProviderError && error.reason === 'byoc_aws_connection_changed')
+    return new AwsSetupError('byoc_aws_stack_mismatch');
   return new AwsSetupError('byoc_aws_stack_unavailable');
 }
 
@@ -310,6 +318,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   ) {
     const client = createAwsEc2Client({ credentials, region: config.region });
     const approvedImages = await awsEc2ApprovedImages(env, ctx);
+    assertAwsEc2ApprovedImage(config, approvedImages);
     let egressIp: string | undefined;
     try {
       await validateAwsEc2Stack({

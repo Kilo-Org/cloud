@@ -1,6 +1,6 @@
 import { ByocAwsProviderError } from './aws-errors.js';
 import { decryptKeyedEnvelope } from '@kilocode/encryption';
-import { readAwsResponse } from '@kilocode/worker-utils/aws-client';
+import { AwsRequestError, readAwsResponse } from '@kilocode/worker-utils/aws-client';
 import {
   awsEc2ByocConfigurationSchema,
   type AwsEc2ByocConfiguration,
@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { byocOwnerKey, byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
 import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
 import {
   WEB_BYOC_CREDENTIALS_READ,
@@ -89,19 +89,25 @@ export async function fetchAwsByocConnection(
   }
   if (response.status === 404) throw new ByocAwsProviderError('byoc_credential_missing');
   if (!response.ok) throw lookupFailure('response', { httpStatus: response.status });
-  let parsed: ReturnType<typeof connectionSchema.safeParse>;
+  let connection: z.infer<typeof connectionSchema>;
   try {
-    parsed = connectionSchema.safeParse(JSON.parse(await readAwsResponse(response)));
-  } catch {
+    const parsed = connectionSchema.safeParse(JSON.parse(await readAwsResponse(response)));
+    if (!parsed.success) throw new ByocAwsProviderError('byoc_aws_not_ready');
+    connection = parsed.data;
+  } catch (error) {
+    if (error instanceof ByocAwsProviderError) throw error;
+    // A body that stops mid-stream after the headers leaves the connection unknown, so the same
+    // lookup can succeed later. A malformed or oversized body is a contract failure no retry fixes.
+    if (error instanceof AwsRequestError && error.code === 'ResponseReadError')
+      throw lookupFailure('request');
     throw lookupFailure('contract');
   }
   if (
-    !parsed.success ||
-    byocOwnerKey(parsed.data) !== byocOwnerKey(owner) ||
-    (credentialId !== undefined && parsed.data.credentialId !== credentialId)
+    byocOwnerKey(connection) !== byocOwnerKey(owner) ||
+    (credentialId !== undefined && connection.credentialId !== credentialId)
   )
     throw new ByocAwsProviderError('byoc_aws_not_ready');
-  return parsed.data;
+  return connection;
 }
 
 export async function resolveAwsEc2ByocConfiguration(
@@ -110,9 +116,12 @@ export async function resolveAwsEc2ByocConfiguration(
   ctx?: SecretsExecutionContext
 ): Promise<AwsEc2ByocConfiguration> {
   const connection = await fetchAwsByocConnection(env, source, source.credentialId, ctx);
-  // A missing key stays optional here; the caller maps it to the same not-ready error.
+  // A transient bundle outage stays retryable; a missing or invalid key is permanently not ready.
   const privateKey = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
-    () => undefined
+    error => {
+      if (error instanceof SecretUnavailableError && error.retryable) throw error;
+      return undefined;
+    }
   );
   if (connection.setupStatus !== 'ready' || !privateKey)
     throw new ByocAwsProviderError('byoc_aws_not_ready');

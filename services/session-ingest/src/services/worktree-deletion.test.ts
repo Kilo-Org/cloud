@@ -518,7 +518,12 @@ function database(rootCount = 1, descendantCount = 0) {
       events.push(`clear:${session}`);
     },
   }));
-  mocks.cache.mockReturnValue({ deleteSession: async () => undefined });
+  const cacheDeletes: string[] = [];
+  mocks.cache.mockReturnValue({
+    deleteSession: async (sessionId: string) => {
+      cacheDeletes.push(sessionId);
+    },
+  });
   const notifications: { kiloUserId: string; event: SessionEventPayload }[] = [];
   const pendingNotifications: Promise<unknown>[] = [];
   const executionContext: ExecutionContext = {
@@ -551,6 +556,7 @@ function database(rootCount = 1, descendantCount = 0) {
     ownershipUpdates,
     ledgerReads,
     cleared,
+    cacheDeletes,
     readSnapshot,
     notifications,
     pendingNotifications,
@@ -629,6 +635,96 @@ describe('durable worktree deletion journal', () => {
       }
     }
   );
+
+  it('re-arms the access-cache tombstones only after the delete transaction commits', async () => {
+    const f = database();
+    await beginWorktreeDeletion(env, params);
+    await recordWorktreeCleanup(env, params);
+    await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [kiloId(0)],
+    });
+    // Once from the pre-transaction cleanup pass, once for the fence that starts after the rows.
+    expect(f.cacheDeletes).toEqual([kiloId(0), kiloId(0)]);
+
+    const failed = database();
+    await beginWorktreeDeletion(env, params);
+    await recordWorktreeCleanup(env, params);
+    failed.failCommit(new Error('commit unavailable'));
+    await expect(completeWorktreeDeletion(env, params)).rejects.toThrow('commit unavailable');
+    // A delete that never committed leaves the fence to the pre-transaction pass only.
+    expect(failed.cacheDeletes).toEqual([kiloId(0)]);
+  });
+
+  it('returns committed deletions when the post-commit tombstone refresh fails', async () => {
+    const f = database();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let cacheCalls = 0;
+    mocks.cache.mockReturnValue({
+      deleteSession: async () => {
+        cacheCalls += 1;
+        if (cacheCalls > 1) throw new Error('cache unavailable');
+      },
+    });
+    try {
+      await beginWorktreeDeletion(env, params);
+      await recordWorktreeCleanup(env, params);
+
+      await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+        success: true,
+        deletedSessionIds: [kiloId(0)],
+      });
+
+      expect(f.members).toEqual([]);
+      expect(cacheCalls).toBe(2);
+      expect(error).toHaveBeenCalledWith(
+        'Failed to re-arm the access-cache tombstone after deletion',
+        { errorClass: 'Error' }
+      );
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('registers session.deleted before the post-commit cache refresh settles', async () => {
+    const f = database();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const refresh = Promise.withResolvers<undefined>();
+    let cacheCalls = 0;
+    mocks.cache.mockReturnValue({
+      deleteSession: async () => {
+        cacheCalls += 1;
+        if (cacheCalls === 2) await refresh.promise;
+      },
+    });
+    try {
+      await beginWorktreeDeletion(env, params);
+      await recordWorktreeCleanup(env, params);
+
+      const completing = completeWorktreeDeletion(env, params, f.executionContext);
+      for (let turn = 0; turn < 200 && cacheCalls < 2; turn += 1) {
+        await Promise.resolve();
+      }
+
+      // The refresh is held, yet delivery is already registered.
+      expect(cacheCalls).toBe(2);
+      expect(f.notifications).toHaveLength(1);
+      expect(f.pendingNotifications).toHaveLength(1);
+
+      refresh.resolve(undefined);
+      await expect(completing).resolves.toEqual({
+        success: true,
+        deletedSessionIds: [kiloId(0)],
+      });
+      await Promise.all(f.pendingNotifications);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it.each([null, organizationId])(
     'publishes only committed root and descendant deletions in scope %s, once per deleted row',

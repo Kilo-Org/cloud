@@ -4,6 +4,7 @@ import {
   organization_audit_logs,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import {
@@ -325,7 +326,6 @@ describe('dispatcher contract replay', () => {
         parent: organizations.parent_organization_id,
         externalOrgId: organizations.external_org_id,
         directoryGroupId: organizations.directory_group_id,
-        ssoDomain: organizations.sso_domain,
       })
       .from(organizations)
       .where(and(eq(organizations.directory_id, DIRECTORY_ID), isNull(organizations.deleted_at)));
@@ -338,7 +338,11 @@ describe('dispatcher contract replay', () => {
     expect(parent.externalOrgId).toBe(WORKOS_ORGANIZATION_ID);
     // The Okta *tenant hostname*, which is what the directory captured — not an
     // email domain, which is why every user bind below is refused.
-    expect(parent.ssoDomain).toBe(CAPTURED_DOMAIN);
+    const parentDomains = await db
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, parent.id));
+    expect(parentDomains.map(row => row.domain)).toEqual([CAPTURED_DOMAIN]);
 
     const children = rows
       .filter(row => row.parent !== null)

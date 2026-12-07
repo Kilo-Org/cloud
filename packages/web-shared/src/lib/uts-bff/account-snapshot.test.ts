@@ -3,6 +3,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   user_auth_provider,
@@ -1186,9 +1187,12 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
 
     const [organization] = await db
       .insert(organizations)
-      .values({ name: `Mirror parity ${suffix}`, sso_domain: ssoDomain })
+      .values({ name: `Mirror parity ${suffix}` })
       .returning();
     organizationId = organization.id;
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organization.id, domain: ssoDomain });
     const ssoEmail = `member-${suffix}@${ssoDomain}`;
     const ssoUser = await insertTestUserAndGoogleAuth({
       id: ids.sso,

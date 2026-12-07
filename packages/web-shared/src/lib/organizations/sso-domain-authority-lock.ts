@@ -7,12 +7,13 @@ import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/compa
  * The mailbox (SSO) domain authority writer contract.
  *
  * `resolveSsoAuthorityForDomain` and the effective-policy resolver read the live
- * organizations whose `sso_domain` normalizes to a domain: an organization that
- * claims a domain while it has a parent is a child claim, and a domain claimed
- * by no live root is unclaimed. Four kinds of write can change that answer:
+ * organizations that claim a domain in `organization_sso_domains`: an
+ * organization that claims a domain while it has a parent is a child claim, and
+ * a domain claimed by no live root is unclaimed. Three kinds of write can change
+ * that answer:
  *
- * - claiming, reassigning, or releasing a domain (`updateSsoDomain`,
- *   `releaseSsoDomain`, SCIM capture, `deleteConfig`);
+ * - claiming, or releasing a domain (`addSsoDomain`, `removeSsoDomain`, SCIM
+ *   capture, `deleteConfig`);
  * - making a domain owner a child or a root (`setParent`, directory group
  *   binding);
  * - making a claim live or not (`markOrganizationAsDeleted`).

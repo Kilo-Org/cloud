@@ -1131,6 +1131,8 @@ export const AdminActionAuditAction = z.enum([
   'organization.member.admin_add',
   'organization.sso.domain.set',
   'organization.sso.domain.clear',
+  'organization.sso.domain.add',
+  'organization.sso.domain.remove',
   'maintenance.create',
   'maintenance.cancel',
   'coding_plan.inventory.upload_keys',

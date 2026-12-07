@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 
-import { organizations } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
   resolveSsoAuthoritiesForDomains,
@@ -13,9 +14,20 @@ import {
 describe('organization SSO policy', () => {
   const createdOrganizationIds: string[] = [];
 
-  async function createOrganization(values: typeof organizations.$inferInsert) {
+  async function createOrganization(
+    values: typeof organizations.$inferInsert,
+    domains: readonly string[] = []
+  ) {
     const [organization] = await db.insert(organizations).values(values).returning();
     createdOrganizationIds.push(organization.id);
+    if (domains.length > 0) {
+      await db.insert(organization_sso_domains).values(
+        domains.map(domain => ({
+          organization_id: organization.id,
+          domain,
+        }))
+      );
+    }
     return organization;
   }
 
@@ -27,25 +39,41 @@ describe('organization SSO policy', () => {
   });
 
   test('resolves a direct organization SSO policy', async () => {
-    const organization = await createOrganization({
-      name: 'Direct SSO Organization',
-      sso_domain: 'Example.COM',
-    });
+    const organization = await createOrganization({ name: 'Direct SSO Organization' }, [
+      'example.com',
+    ]);
 
     await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
       status: 'required',
       organizationId: organization.id,
       source: 'self',
       sourceOrganizationId: organization.id,
-      domain: 'example.com',
+      domains: ['example.com'],
+    });
+  });
+
+  test('resolves every claimed domain of a direct organization', async () => {
+    const organization = await createOrganization({ name: 'Multi Domain Organization' }, [
+      'beta.example.com',
+      'alpha.example.com',
+    ]);
+
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['alpha.example.com', 'beta.example.com'],
+    });
+    await expect(resolveSsoAuthorityForDomain('beta.example.com')).resolves.toEqual({
+      status: 'required',
+      domain: 'beta.example.com',
+      sourceOrganizationId: organization.id,
     });
   });
 
   test('inherits SSO from a direct parent', async () => {
-    const parent = await createOrganization({
-      name: 'Parent Organization',
-      sso_domain: 'example.com',
-    });
+    const parent = await createOrganization({ name: 'Parent Organization' }, ['example.com']);
     const child = await createOrganization({
       name: 'Child Organization',
       parent_organization_id: parent.id,
@@ -56,15 +84,12 @@ describe('organization SSO policy', () => {
       organizationId: child.id,
       source: 'direct_parent',
       sourceOrganizationId: parent.id,
-      domain: 'example.com',
+      domains: ['example.com'],
     });
   });
 
   test('does not inherit through a nested parent', async () => {
-    const root = await createOrganization({
-      name: 'Root Organization',
-      sso_domain: 'example.com',
-    });
+    const root = await createOrganization({ name: 'Root Organization' }, ['example.com']);
     const parent = await createOrganization({
       name: 'Parent Organization',
       parent_organization_id: root.id,
@@ -82,15 +107,14 @@ describe('organization SSO policy', () => {
   });
 
   test('rejects a child with its own SSO domain', async () => {
-    const parent = await createOrganization({
-      name: 'Parent Organization',
-      sso_domain: 'example.com',
-    });
-    const child = await createOrganization({
-      name: 'Child Organization',
-      parent_organization_id: parent.id,
-      sso_domain: 'child.example.com',
-    });
+    const parent = await createOrganization({ name: 'Parent Organization' }, ['example.com']);
+    const child = await createOrganization(
+      {
+        name: 'Child Organization',
+        parent_organization_id: parent.id,
+      },
+      ['child.example.com']
+    );
 
     await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
       status: 'misconfigured',
@@ -104,58 +128,42 @@ describe('organization SSO policy', () => {
     });
   });
 
-  test('fails closed when legacy organizations claim the same normalized domain', async () => {
-    const first = await createOrganization({
-      name: 'First Organization',
-      sso_domain: 'example.com',
-    });
-    await createOrganization({
-      name: 'Second Organization',
-      sso_domain: 'EXAMPLE.COM',
-    });
+  test('the database refuses a second organization claiming the same domain', async () => {
+    await createOrganization({ name: 'First Organization' }, ['example.com']);
+    const second = await createOrganization({ name: 'Second Organization' });
 
-    await expect(resolveSsoAuthorityForDomain('example.com')).resolves.toEqual({
-      status: 'misconfigured',
-      domain: 'example.com',
-      reason: 'ambiguous_domain',
-    });
-    await expect(resolveEffectiveOrganizationSsoPolicy(first.id)).resolves.toEqual({
-      status: 'misconfigured',
-      organizationId: first.id,
-      reason: 'ambiguous_domain',
-    });
+    await expect(
+      db.insert(organization_sso_domains).values({
+        organization_id: second.id,
+        domain: 'example.com',
+      })
+    ).rejects.toMatchObject({ cause: { code: '23505' } });
+
+    const authorities = await db
+      .select({ id: organization_sso_domains.id })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.domain, 'example.com'));
+    expect(authorities).toHaveLength(1);
   });
 
-  test('reports an unclaimed domain as its own reason', async () => {
-    // The authority lookup compares the stored value with the trimmed domain, so an
-    // organization that stored its domain with surrounding whitespace owns no authority row.
-    const whitespaceClaim = await createOrganization({
-      name: 'Whitespace Claim Organization',
-      sso_domain: ' whitespace-claim.example.com ',
-    });
-    const claimant = await createOrganization({
-      name: 'Claimant Organization',
-      sso_domain: 'claimant-organization.example.com',
-    });
+  test('a domain held by a soft-deleted organization is not a live authority', async () => {
+    const retired = await createOrganization({ name: 'Retired Claim Organization' }, [
+      'retired-claim.example.com',
+    ]);
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, retired.id));
 
-    await expect(resolveEffectiveOrganizationSsoPolicy(claimant.id)).resolves.toEqual({
-      status: 'required',
-      organizationId: claimant.id,
-      source: 'self',
-      sourceOrganizationId: claimant.id,
-      domain: 'claimant-organization.example.com',
-    });
-    await expect(resolveEffectiveOrganizationSsoPolicy(whitespaceClaim.id)).resolves.toEqual({
-      status: 'misconfigured',
-      organizationId: whitespaceClaim.id,
-      reason: 'domain_unclaimed',
+    await expect(resolveSsoAuthorityForDomain('retired-claim.example.com')).resolves.toEqual({
+      status: 'not_required',
+      domain: 'retired-claim.example.com',
     });
   });
 
   test('fails closed when the direct parent was soft deleted', async () => {
     const parent = await createOrganization({
       name: 'Deleted Parent',
-      sso_domain: 'example.com',
       deleted_at: new Date().toISOString(),
     });
     const child = await createOrganization({
@@ -180,10 +188,9 @@ describe('organization SSO policy', () => {
   });
 
   test('releases domain authority when the claiming organization drops its domain', async () => {
-    const organization = await createOrganization({
-      name: 'Releasing Organization',
-      sso_domain: 'released-domain.example.com',
-    });
+    const organization = await createOrganization({ name: 'Releasing Organization' }, [
+      'released-domain.example.com',
+    ]);
 
     await expect(resolveSsoAuthorityForDomain('released-domain.example.com')).resolves.toEqual({
       status: 'required',
@@ -192,9 +199,8 @@ describe('organization SSO policy', () => {
     });
 
     await db
-      .update(organizations)
-      .set({ sso_domain: null })
-      .where(eq(organizations.id, organization.id));
+      .delete(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, organization.id));
 
     await expect(resolveSsoAuthorityForDomain('released-domain.example.com')).resolves.toEqual({
       status: 'not_required',
@@ -207,14 +213,12 @@ describe('organization SSO policy', () => {
   });
 
   test('batch resolution preserves scalar semantics for every policy outcome', async () => {
-    const direct = await createOrganization({
-      name: 'Batch Direct SSO Organization',
-      sso_domain: 'Batch-Direct.EXAMPLE.com',
-    });
-    const parent = await createOrganization({
-      name: 'Batch Parent Organization',
-      sso_domain: 'batch-parent.example.com',
-    });
+    const direct = await createOrganization({ name: 'Batch Direct SSO Organization' }, [
+      'batch-direct.example.com',
+    ]);
+    const parent = await createOrganization({ name: 'Batch Parent Organization' }, [
+      'batch-parent.example.com',
+    ]);
     const child = await createOrganization({
       name: 'Batch Child Organization',
       parent_organization_id: parent.id,
@@ -225,11 +229,13 @@ describe('organization SSO policy', () => {
       name: 'Batch Standard Child',
       parent_organization_id: standardParent.id,
     });
-    const conflictingChild = await createOrganization({
-      name: 'Batch Conflicting Child',
-      parent_organization_id: parent.id,
-      sso_domain: 'batch-conflicting.example.com',
-    });
+    const conflictingChild = await createOrganization(
+      {
+        name: 'Batch Conflicting Child',
+        parent_organization_id: parent.id,
+      },
+      ['batch-conflicting.example.com']
+    );
     const nestedRoot = await createOrganization({ name: 'Batch Nested Root' });
     const nestedParent = await createOrganization({
       name: 'Batch Nested Parent',
@@ -247,18 +253,9 @@ describe('organization SSO policy', () => {
       name: 'Batch Deleted Parent Child',
       parent_organization_id: deletedParent.id,
     });
-    const invalidDomain = await createOrganization({
-      name: 'Batch Invalid Domain',
-      sso_domain: 'not a domain',
-    });
-    const firstAmbiguous = await createOrganization({
-      name: 'Batch First Ambiguous Organization',
-      sso_domain: 'batch-ambiguous.example.com',
-    });
-    await createOrganization({
-      name: 'Batch Second Ambiguous Organization',
-      sso_domain: 'BATCH-AMBIGUOUS.EXAMPLE.COM',
-    });
+    const invalidDomain = await createOrganization({ name: 'Batch Invalid Domain' }, [
+      'not a domain',
+    ]);
     const deletedOrganization = await createOrganization({
       name: 'Batch Deleted Organization',
       deleted_at: new Date().toISOString(),
@@ -273,7 +270,7 @@ describe('organization SSO policy', () => {
           organizationId: direct.id,
           source: 'self',
           sourceOrganizationId: direct.id,
-          domain: 'batch-direct.example.com',
+          domains: ['batch-direct.example.com'],
         },
       },
       {
@@ -283,7 +280,7 @@ describe('organization SSO policy', () => {
           organizationId: child.id,
           source: 'direct_parent',
           sourceOrganizationId: parent.id,
-          domain: 'batch-parent.example.com',
+          domains: ['batch-parent.example.com'],
         },
       },
       {
@@ -327,14 +324,6 @@ describe('organization SSO policy', () => {
         },
       },
       {
-        organizationId: firstAmbiguous.id,
-        policy: {
-          status: 'misconfigured',
-          organizationId: firstAmbiguous.id,
-          reason: 'ambiguous_domain',
-        },
-      },
-      {
         organizationId: deletedOrganization.id,
         policy: {
           status: 'misconfigured',
@@ -364,14 +353,12 @@ describe('organization SSO policy', () => {
   });
 
   test('batch resolution uses a fixed select count', async () => {
-    const direct = await createOrganization({
-      name: 'Query Count Direct Organization',
-      sso_domain: 'query-count-direct.example.com',
-    });
-    const parent = await createOrganization({
-      name: 'Query Count Parent Organization',
-      sso_domain: 'query-count-parent.example.com',
-    });
+    const direct = await createOrganization({ name: 'Query Count Direct Organization' }, [
+      'query-count-direct.example.com',
+    ]);
+    const parent = await createOrganization({ name: 'Query Count Parent Organization' }, [
+      'query-count-parent.example.com',
+    ]);
     const child = await createOrganization({
       name: 'Query Count Child Organization',
       parent_organization_id: parent.id,
@@ -396,10 +383,9 @@ describe('organization SSO policy', () => {
       name: 'No Domain Standard Child',
       parent_organization_id: standardParent.id,
     });
-    const invalidDomain = await createOrganization({
-      name: 'No Domain Invalid Domain Organization',
-      sso_domain: 'not a domain',
-    });
+    const invalidDomain = await createOrganization({ name: 'No Domain Invalid Domain' }, [
+      'not a domain',
+    ]);
     const selectSpy = jest.spyOn(db, 'select');
 
     const policies = await resolveEffectiveOrganizationSsoPolicies([
@@ -422,10 +408,9 @@ describe('organization SSO policy', () => {
   });
 
   test('resolves many domains from one read, bucketed by the database lowercase', async () => {
-    const organization = await createOrganization({
-      name: 'Batch Domain Organization',
-      sso_domain: 'Example.COM',
-    });
+    const organization = await createOrganization({ name: 'Batch Domain Organization' }, [
+      'example.com',
+    ]);
 
     const authorities = await resolveSsoAuthoritiesForDomains([
       'EXAMPLE.com',
@@ -444,21 +429,20 @@ describe('organization SSO policy', () => {
       domain: 'unclaimed.example',
     });
 
-    // A second live claimant makes PostgreSQL's own lowercase key ambiguous for every input.
-    await createOrganization({ name: 'Second Domain Organization', sso_domain: 'example.com' });
-    const ambiguous = await resolveSsoAuthoritiesForDomains(['Example.com']);
-    expect(ambiguous.get('Example.com')).toEqual({
-      status: 'misconfigured',
-      domain: 'example.com',
-      reason: 'ambiguous_domain',
-    });
+    // A second live claimant cannot exist: the table's unique key rejects it.
+    const second = await createOrganization({ name: 'Second Domain Organization' });
+    await expect(
+      db.insert(organization_sso_domains).values({
+        organization_id: second.id,
+        domain: 'example.com',
+      })
+    ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
   test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
-    const organization = await createOrganization({
-      name: 'Greek Case Organization',
-      sso_domain: 'Example.ΟΣ',
-    });
+    const organization = await createOrganization({ name: 'Greek Case Organization' }, [
+      'example.οσ',
+    ]);
 
     // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
     // (example.ος). The claim matches the query through the database expression, so it stays
@@ -474,5 +458,5 @@ describe('organization SSO policy', () => {
 
 type EffectivePolicyExpectation = {
   organizationId: string;
-  policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
+  policy: EffectiveOrganizationSsoPolicy;
 };

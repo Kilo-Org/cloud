@@ -45,9 +45,8 @@ describe('VercelSnapshotBuild terminal cleanup', () => {
       const erased = await instance['erase'](ownership);
       return {
         erased,
-        rows: state.storage.sql
-          .exec('SELECT count(*) AS count FROM vercel_snapshot_builds')
-          .one().count,
+        rows: state.storage.sql.exec('SELECT count(*) AS count FROM vercel_snapshot_builds').one()
+          .count,
         alarm: await state.storage.getAlarm(),
         // The schema must exist again: a missing table throws here.
         replayed: instance['load'](),

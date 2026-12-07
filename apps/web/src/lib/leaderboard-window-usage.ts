@@ -1,10 +1,10 @@
 import { sql } from 'drizzle-orm';
 
-const WINDOW_START_DAY = sql`((now() at time zone 'UTC')::date - 7)`;
+const WINDOW_START_DAY = sql`((now() at time zone 'UTC')::date - 30)`;
 const TODAY = sql`(now() at time zone 'UTC')::date`;
 
 /**
- * Per-day usage of the complete UTC days in the leaderboard window, the seven
+ * Per-day usage of the complete UTC days in the leaderboard window, the 30
  * days before today, summed from `usage_daily` by provider, models, mode and
  * BYOK with `usage_date`. The dimension ids are summed first and only the
  * grouped rows are joined to the lookup tables, so the join runs once per

@@ -7,6 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   organizationUnavailableCause,
+  organizationUnavailableRecord,
   readOrganizationVisibilityFacts,
   type OrganizationVisibilityFacts,
 } from './organization-visibility.js';
@@ -85,12 +86,53 @@ describe('organizationUnavailableCause', () => {
     expect(organizationUnavailableCause(facts({}))).toBe('not_explained');
   });
 
-  it('keeps trial expiry ahead of the parent-organization rule when both hold', () => {
+  it('applies the parent-organization filter before trial expiry, as the profile does', () => {
     expect(
       organizationUnavailableCause(
         facts({ trialExpiredForEnforcement: true, childMembership: true })
       )
-    ).toBe('trial_expired');
+    ).toBe('parent_organization_hidden');
+  });
+});
+
+describe('organizationUnavailableRecord', () => {
+  it('carries the closed cause, the affected turn count and the profile inputs', () => {
+    const record = organizationUnavailableRecord({
+      affectedTurns: 3,
+      cause: 'trial_expired',
+      facts: {
+        organizationState: 'live',
+        directMembership: true,
+        trialExpiredForEnforcement: true,
+        childMembership: false,
+      },
+      now: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    expect(record).toEqual({
+      message: 'Cloud Agent organization unavailable cause',
+      level: 'warn',
+      time: '2026-12-07T12:00:00.000Z',
+      logTag: 'cloud_agent_organization_unavailable_cause',
+      cause: 'trial_expired',
+      affectedTurns: 3,
+      organizationState: 'live',
+      directMembership: true,
+      trialExpiredForEnforcement: true,
+      childMembership: false,
+    });
+  });
+
+  it('holds no tag object and no identifier fields', () => {
+    const record = organizationUnavailableRecord({
+      affectedTurns: 1,
+      cause: 'check_unavailable',
+    });
+
+    expect(record).not.toHaveProperty('tags');
+    expect(Object.keys(record).sort()).toEqual(
+      ['affectedTurns', 'cause', 'level', 'logTag', 'message', 'time'].sort()
+    );
   });
 });
 

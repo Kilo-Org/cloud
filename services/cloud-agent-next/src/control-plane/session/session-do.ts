@@ -338,7 +338,12 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
-import { logOrganizationUnavailableCause } from '../../telemetry/organization-visibility.js';
+import {
+  logOrganizationUnavailableCause,
+  readOrganizationVisibilityFacts,
+  type OrganizationVisibilityFacts,
+} from '../../telemetry/organization-visibility.js';
+import { getPgDb } from '../../db/pg.js';
 import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
 import {
   createReportOutbox,
@@ -998,6 +1003,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   sandboxPeerFor: (sandboxId: string) => ControlPlaneSandboxPeer | null = sandboxId =>
     this.resolveSandboxPeer(sandboxId);
+
+  /**
+   * Account-profile inputs for a failed `organization_unavailable` turn. The
+   * default reads PostgreSQL through Hyperdrive; tests inject a fake to drive
+   * slow and failed reads without a database.
+   */
+  organizationVisibilityFacts: (input: {
+    userId: string;
+    organizationId: string;
+  }) => Promise<OrganizationVisibilityFacts> = input =>
+    readOrganizationVisibilityFacts(getPgDb(this.env), input);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -6231,35 +6247,42 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.persistBatchCallback(changed, facts);
     await this.repairOutboxes();
     await this.armAlarm();
-    await this.recordOrganizationUnavailableCause(changed, facts);
+    this.recordOrganizationUnavailableCause(changed, facts);
   }
 
   /**
    * Attributes a settled `organization_unavailable` failure to the Cloud-side
    * state that keeps the organization out of the account profile. Diagnostic
-   * only: the turn has already settled, and the check runs last so a slow read
-   * never delays the alarm or the callbacks.
+   * only: it is scheduled with `waitUntil`, so settlement, readiness and the
+   * outcome acknowledgment never wait on PostgreSQL. One batch produces one
+   * observation and one profile read.
    */
-  private async recordOrganizationUnavailableCause(
+  private recordOrganizationUnavailableCause(
     changed: readonly SessionMessage[],
     facts: ControlPlaneReportFacts | undefined
-  ): Promise<void> {
+  ): void {
     if (facts?.assistantReason !== 'organization_unavailable') return;
-    if (!changed.some(message => message.state === 'failed')) return;
-    try {
-      const metadata = await this.getMetadata();
-      const userId = metadata?.identity.userId;
-      const organizationId = metadata?.identity.orgId;
-      if (userId === undefined || organizationId === undefined) return;
-      await logOrganizationUnavailableCause({
-        env: this.env,
-        userId,
-        organizationId,
-        sessionId: this.sessionId,
-      });
-    } catch {
-      // Diagnostic only: a failed attribution never fails a settled turn.
-    }
+    const affectedTurns = changed.filter(message => message.state === 'failed').length;
+    if (affectedTurns === 0) return;
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          const metadata = await this.getMetadata();
+          const userId = metadata?.identity.userId;
+          const organizationId = metadata?.identity.orgId;
+          await logOrganizationUnavailableCause({
+            affectedTurns,
+            ...(userId === undefined || organizationId === undefined
+              ? {}
+              : {
+                  readFacts: () => this.organizationVisibilityFacts({ userId, organizationId }),
+                }),
+          });
+        } catch {
+          // Diagnostic only: a failed attribution never fails a settled turn.
+        }
+      })()
+    );
   }
 
   /**

@@ -7,19 +7,13 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { withTimeout } from '@kilocode/worker-utils';
-import { getPgDb } from '../db/pg.js';
-import { logger } from '../logger.js';
-import type { Env } from '../types.js';
 
 /**
  * Closed set of reasons a turn can fail with `organization_unavailable`: the
  * Kilo runtime reported that the session's team is not in the account profile,
  * which is the one list the runtime loads before it can serve a model. The
- * names are the Cloud-side state at the moment of the failure; the runtime's
- * own check is the profile's `getProfileOrganizations` view, which lists a live
- * organization only while the account holds a direct membership and the
- * organization is not access-blocked, and hides a parent organization of a
- * live child the account belongs to.
+ * names are the Cloud-side state observed after settlement; the runtime's own
+ * check is the profile's `getProfileOrganizations` view.
  */
 export const ORGANIZATION_UNAVAILABLE_CAUSES = [
   'organization_deleted',
@@ -40,23 +34,26 @@ export type OrganizationVisibilityFacts = {
   childMembership: boolean;
 };
 
+export const ORGANIZATION_UNAVAILABLE_LOG_TAG = 'cloud_agent_organization_unavailable_cause';
+
 const CHECK_TIMEOUT_MS = 2_000;
 
 /**
  * Names the Cloud-side state that keeps the organization out of the account
- * profile. The order follows the profile's own filters: a deleted organization
- * and a missing membership never produce a row, then the access-blocked filter
- * runs, then the parent-organization filter. `not_explained` means the profile
- * should list the organization, so the cause is elsewhere (a different account
- * or token than the one that started the session).
+ * profile. The order follows the profile's own filters in
+ * `profileOrganizationsFromRows`: the parent-organization filter runs before the
+ * access-blocked filter, so both holding means the parent rule removes the row
+ * first. A deleted organization and a missing membership never produce a row at
+ * all. `not_explained` means the profile rule would list the organization, so
+ * this observation does not resolve the cause.
  */
 export function organizationUnavailableCause(
   facts: OrganizationVisibilityFacts
 ): OrganizationUnavailableCause {
   if (facts.organizationState !== 'live') return 'organization_deleted';
   if (!facts.directMembership) return 'membership_missing';
-  if (facts.trialExpiredForEnforcement === true) return 'trial_expired';
   if (facts.childMembership) return 'parent_organization_hidden';
+  if (facts.trialExpiredForEnforcement === true) return 'trial_expired';
   return 'not_explained';
 }
 
@@ -149,45 +146,68 @@ export async function readOrganizationVisibilityFacts(
 }
 
 /**
- * Emits one bounded diagnostic for a turn that failed with
- * `organization_unavailable`. The fields are the profile's own inputs plus the
- * closed cause, never an identifier. A failed read is `check_unavailable`, so a
- * broken diagnostic can never be mistaken for a healthy organization.
+ * The bounded record for one settlement batch. It is built here, not by the
+ * logger, so it carries exactly these fields and no inherited tags: the
+ * logger's `withFields` merges the request's async tag context, which can hold
+ * account, organization and session identifiers.
+ */
+export function organizationUnavailableRecord(input: {
+  affectedTurns: number;
+  cause: OrganizationUnavailableCause;
+  facts?: OrganizationVisibilityFacts;
+  now?: Date;
+}) {
+  return {
+    message: 'Cloud Agent organization unavailable cause',
+    level: 'warn' as const,
+    time: (input.now ?? new Date()).toISOString(),
+    logTag: ORGANIZATION_UNAVAILABLE_LOG_TAG,
+    cause: input.cause,
+    affectedTurns: input.affectedTurns,
+    ...(input.facts === undefined
+      ? {}
+      : {
+          organizationState: input.facts.organizationState,
+          directMembership: input.facts.directMembership,
+          trialExpiredForEnforcement: input.facts.trialExpiredForEnforcement,
+          childMembership: input.facts.childMembership,
+        }),
+  };
+}
+
+/**
+ * Emits one diagnostic for a settlement batch that failed with
+ * `organization_unavailable`. A missing identity or a failed read is
+ * `check_unavailable`, so a broken observation is never reported as a healthy
+ * organization. The emitted record holds no identifier.
  */
 export async function logOrganizationUnavailableCause(input: {
-  env: Pick<Env, 'HYPERDRIVE'>;
-  userId: string;
-  organizationId: string;
-  sessionId: string;
+  affectedTurns: number;
+  readFacts?: () => Promise<OrganizationVisibilityFacts>;
 }): Promise<void> {
-  const record = (cause: OrganizationUnavailableCause, facts?: OrganizationVisibilityFacts) =>
-    logger
-      .withFields({
-        logTag: 'cloud_agent_organization_unavailable_cause',
-        cause,
-        ...(facts === undefined
-          ? {}
-          : {
-              organizationState: facts.organizationState,
-              directMembership: facts.directMembership,
-              trialExpiredForEnforcement: facts.trialExpiredForEnforcement,
-              childMembership: facts.childMembership,
-            }),
-        sessionId: input.sessionId,
-      })
-      .warn('Cloud Agent organization unavailable cause');
+  const emit = (cause: OrganizationUnavailableCause, facts?: OrganizationVisibilityFacts) =>
+    console.log(
+      JSON.stringify(
+        organizationUnavailableRecord({
+          affectedTurns: input.affectedTurns,
+          cause,
+          ...(facts === undefined ? {} : { facts }),
+        })
+      )
+    );
 
+  if (input.readFacts === undefined) {
+    emit('check_unavailable');
+    return;
+  }
   try {
     const facts = await withTimeout(
-      readOrganizationVisibilityFacts(getPgDb(input.env), {
-        userId: input.userId,
-        organizationId: input.organizationId,
-      }),
+      input.readFacts(),
       CHECK_TIMEOUT_MS,
       'Organization visibility check timed out'
     );
-    record(organizationUnavailableCause(facts), facts);
+    emit(organizationUnavailableCause(facts), facts);
   } catch {
-    record('check_unavailable');
+    emit('check_unavailable');
   }
 }

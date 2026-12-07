@@ -1,0 +1,223 @@
+import { useState, type ReactNode } from 'react';
+import { useQueryClient, type DataTag } from '@tanstack/react-query';
+import type { Meta, StoryObj } from '@storybook/nextjs';
+import { fn } from 'storybook/test';
+import { useRouter, useSearchParams } from '@storybook/nextjs/navigation.mock';
+import { useTRPC } from '@/lib/trpc/utils';
+import { ConfirmProvider } from '@/components/ui/confirm';
+import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
+import { PageTitleProvider, usePageTitle } from '@/contexts/PageTitleContext';
+import { BYOKContent } from '@/components/organizations/BYOKContent';
+import PersonalBYOKPage from '@/app/(app)/byok/page';
+import { mockOrganization } from '../../../src/mockData/organizations';
+
+type Trpc = ReturnType<typeof useTRPC>;
+type QueryData<Key> = Key extends DataTag<unknown, infer Data, unknown> ? Data : never;
+type Outputs = {
+  byok: {
+    list: QueryData<ReturnType<Trpc['byok']['list']['queryKey']>>;
+    listSupportedModels: QueryData<ReturnType<Trpc['byok']['listSupportedModels']['queryKey']>>;
+  };
+  models: { selectorList: QueryData<ReturnType<Trpc['models']['selectorList']['queryKey']>> };
+  claudeBilling: { status: QueryData<ReturnType<Trpc['claudeBilling']['status']['queryKey']>> };
+  organizations: {
+    withMembers: QueryData<ReturnType<Trpc['organizations']['withMembers']['queryKey']>>;
+  };
+};
+
+const ORGANIZATION_ID = '3f1b7a52-8c4e-4d0a-9a53-6e2d1c9b7f10';
+
+const organization: Outputs['organizations']['withMembers'] = {
+  ...mockOrganization,
+  id: ORGANIZATION_ID,
+  name: 'Example Corp',
+};
+
+const keys: Outputs['byok']['list'] = [
+  {
+    id: '6d2f0c1e-0b7a-4a55-8d0e-2f6c3a9b1e01',
+    provider_id: 'anthropic',
+    provider_name: 'Anthropic',
+    management_source: 'user',
+    is_enabled: true,
+    serve_catalog_models: false,
+    supports_catalog_mode: true,
+    can_change_catalog_mode: true,
+    created_at: '2026-10-02T09:15:00.000Z',
+    updated_at: '2026-10-02T09:15:00.000Z',
+    created_by: 'user-1',
+    is_private_provider: false,
+    private_provider: null,
+  },
+  {
+    id: '6d2f0c1e-0b7a-4a55-8d0e-2f6c3a9b1e02',
+    provider_id: 'openai',
+    provider_name: 'OpenAI',
+    management_source: 'user',
+    is_enabled: false,
+    serve_catalog_models: false,
+    supports_catalog_mode: true,
+    can_change_catalog_mode: true,
+    created_at: '2026-10-14T13:40:00.000Z',
+    updated_at: '2026-11-03T08:05:00.000Z',
+    created_by: 'user-1',
+    is_private_provider: false,
+    private_provider: null,
+  },
+];
+
+const supportedModels: Outputs['byok']['listSupportedModels'] = {
+  anthropic: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5'],
+  openai: ['openai/gpt-6.1-terra', 'openai/gpt-6-luna'],
+};
+
+function modelEntry(id: string, name: string): Outputs['models']['selectorList']['data'][number] {
+  return {
+    id,
+    name,
+    created: 1_760_000_000,
+    description: name,
+    architecture: {
+      input_modalities: ['text'],
+      output_modalities: ['text'],
+      tokenizer: 'Other',
+    },
+    top_provider: { is_moderated: false },
+    pricing: { prompt: '0.000003', completion: '0.000015' },
+    context_length: 200_000,
+    hasUserByokAvailable: true,
+  };
+}
+
+const models: Outputs['models']['selectorList'] = {
+  data: [
+    modelEntry('anthropic/claude-sonnet-5.5', 'Anthropic: Claude Sonnet 5.5'),
+    modelEntry('anthropic/claude-haiku-5.5', 'Anthropic: Claude Haiku 5.5'),
+    modelEntry('openai/gpt-6.1-terra', 'OpenAI: GPT-6.1 Terra'),
+  ],
+};
+
+const claudeStatus: Outputs['claudeBilling']['status'] = {
+  state: 'not_connected',
+  connectedAt: null,
+  lastRefusalCode: null,
+  providerId: 'claude-billing',
+  providerName: 'Linked billing with Claude Platform',
+  canManage: true,
+  linkingAvailable: true,
+  canSharePersonal: false,
+  shareableLinks: [],
+  sharedWith: [],
+};
+
+/**
+ * Fills the React Query cache with every query the page issues on mount, before the first render,
+ * so nothing fetches (Storybook has no tRPC server).
+ */
+function SeededQueries({
+  organizationId,
+  fallbackEnabled,
+  children,
+}: {
+  organizationId?: string;
+  fallbackEnabled: boolean;
+  children: ReactNode;
+}) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  useState(() => {
+    const scope = { organizationId };
+    queryClient.setQueryData(trpc.byok.list.queryKey(organizationId ? scope : {}), keys);
+    queryClient.setQueryData(trpc.byok.listSupportedModels.queryKey(), supportedModels);
+    queryClient.setQueryData(trpc.byok.listCatalogModeSupportedModels.queryKey(), supportedModels);
+    queryClient.setQueryData(
+      trpc.byok.privateProvidersEnabled.queryKey(organizationId ? scope : {}),
+      false
+    );
+    queryClient.setQueryData(trpc.byok.getKiloCreditsFallback.queryKey(scope), {
+      enabled: fallbackEnabled,
+      isDefault: fallbackEnabled,
+    });
+    queryClient.setQueryData(trpc.claudeBilling.status.queryKey(scope), claudeStatus);
+    queryClient.setQueryData(
+      trpc.models.selectorList.queryKey({ organizationId, audience: 'member' }),
+      models
+    );
+    queryClient.setQueryData(trpc.models.preferred.queryKey(), ['anthropic/claude-sonnet-5.5']);
+    if (organizationId) {
+      queryClient.setQueryData(
+        trpc.organizations.withMembers.queryKey({ organizationId }),
+        organization
+      );
+    }
+    return null;
+  });
+  return children;
+}
+
+/** The app shell renders the page title in its top bar, outside the page. */
+function TopBarTitle() {
+  const { title } = usePageTitle();
+  return <h1 className="type-title px-6 pt-6">{title}</h1>;
+}
+
+function PageShell({ children }: { children: ReactNode }) {
+  return (
+    <PageTitleProvider>
+      <RoleTestingProvider>
+        <ConfirmProvider>
+          <div className="bg-background min-h-screen">
+            <TopBarTitle />
+            {children}
+          </div>
+        </ConfirmProvider>
+      </RoleTestingProvider>
+    </PageTitleProvider>
+  );
+}
+
+const meta: Meta = {
+  title: 'Organizations/BYOK/Pages',
+  parameters: {
+    layout: 'fullscreen',
+    nextjs: { appDirectory: false },
+  },
+  // The Claude billing card reads next/navigation, whose mocks are only installed with
+  // appDirectory: true; that mode's AppRouterProvider fails to render here, so stub the hooks.
+  beforeEach: () => {
+    useSearchParams.mockReturnValue(new URLSearchParams() as ReturnType<typeof useSearchParams>);
+    useRouter.mockReturnValue({
+      push: fn(),
+      replace: fn(),
+      forward: fn(),
+      back: fn(),
+      prefetch: fn(),
+      refresh: fn(),
+    });
+  },
+};
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+export const OrganizationOwner: Story = {
+  render: () => (
+    <PageShell>
+      <SeededQueries organizationId={ORGANIZATION_ID} fallbackEnabled={false}>
+        <div className="container m-auto max-w-[1140px] p-4 md:p-6">
+          <BYOKContent organizationId={ORGANIZATION_ID} role="owner" />
+        </div>
+      </SeededQueries>
+    </PageShell>
+  ),
+};
+
+export const Personal: Story = {
+  render: () => (
+    <PageShell>
+      <SeededQueries fallbackEnabled>
+        <PersonalBYOKPage />
+      </SeededQueries>
+    </PageShell>
+  ),
+};

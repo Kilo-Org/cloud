@@ -12,6 +12,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { authorize, exchange, type AuthEnv } from './auth';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { stsBinding } from '../test/sts-fixture';
 
 const NEXTAUTH_SECRET = 'synthetic-nextauth-secret-0123456789abcdef';
@@ -716,21 +717,43 @@ describe('exchange with a UTS access token', () => {
 
   it('returns a refusal without waiting for a stalled STS bundle', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const pending: Promise<unknown>[] = [];
+    const held = Promise.withResolvers<Awaited<ReturnType<BundleBinding['getBundle']>>>();
+    const stalled: BundleBinding = { getBundle: () => held.promise };
+    // Fake timers keep the client's attempt timeout and backoff controlled; wall-clock
+    // promptness is still measured with `performance.now`.
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
     try {
-      const pending: Promise<unknown>[] = [];
-      const stalled = { getBundle: () => new Promise<never>(() => {}) };
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const response = await exchange(
         exchangeRequest('kilo_pat_' + 'A'.repeat(49), { version: 1, organizationID: ORGANIZATION }),
         env({ ENVIRONMENT: 'production', STS: stalled }),
         { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
         refusingGate()
       );
+      // The refusal settles while the bundle is still held.
       expect(response.status).toBe(403);
-      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      expect(performance.now() - startedAt).toBeLessThan(1_000);
       // The line is scheduled, not awaited: its key read is still stalled on the bundle.
       expect(pending).toHaveLength(1);
     } finally {
+      // Release the held load and drain the scheduled line before the spy goes away, so the
+      // client's retry timers stop and no line lands after `mockRestore`.
+      held.resolve({
+        status: 'ok',
+        workload: 'session-sync',
+        environment: 'production',
+        etag: '"released-bundle"',
+        stale: false,
+        fetchedAt: '2026-12-02T00:00:00.000Z',
+        secrets: { CLIENT_GEO_HASH_KEY: { value: 'released-client-geo-key', version: 1 } },
+        missing: [],
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.allSettled(pending);
+      vi.useRealTimers();
       warn.mockRestore();
     }
   });

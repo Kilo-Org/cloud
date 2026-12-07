@@ -20,6 +20,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
@@ -515,10 +516,14 @@ it('does not join a WorkOS member whose primary address left the proven domain',
 it('links the live WorkOS identity onto the pre-SSO account that holds the proven mailbox', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: randomUUID() }]);
-  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  // Replacing the Google method publishes an authority effect before the copy can settle, so the
+  // attempt that links answers retry, exactly as it does for any other replaced method.
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
+  await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
       app_user_id: id,
@@ -539,10 +544,12 @@ it('reconciles a pre-SSO account whose stored address differs only in case', asy
     { email: input.email.replace('member@', 'Member@') },
     [{ provider: 'google', subject: randomUUID() }]
   );
-  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
+  await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
 });
 
 it('refuses a removed pre-SSO account before replacing its sign-in methods', async () => {

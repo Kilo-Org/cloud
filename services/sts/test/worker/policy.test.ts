@@ -164,7 +164,10 @@ const WEB_PRODUCTION_SECRETS = [
   'PYLON_API_KEY',
   'PYLON_IDENTITY_SECRET',
   'QDRANT_API_KEY',
+  'R2_ACCESS_KEY_ID',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
   'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
   'R2_SECRET_ACCESS_KEY',
   'REDIS_URL',
@@ -330,11 +333,25 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'OPENAI_CHATGPT_API_KEY',
   'OPENAI_CLIENT_SECRET',
   'OPENROUTER_API_KEY',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
   'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'STRIPE_SECRET_KEY',
   'UPSTASH_REDIS_REST_TOKEN',
+];
+
+/**
+ * R2 key ids the Web and Gateway policies grant ahead of the reader enrollment that follows in
+ * its own change: the grant is live in production before either Vercel app reads it, because
+ * `promote-app`, `promote-ai-gateway` and `deploy-workers` run beside each other
+ * (`.github/workflows/deploy-production.yml`). The enrollment change deletes this list.
+ */
+const STAGED_R2_KEY_ID_GRANTS: readonly string[] = [
+  'R2_ACCESS_KEY_ID',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
 ];
 
 function withGrants(grants: string): string {
@@ -1755,12 +1772,16 @@ describe('dual-accept grants of the shipped policies', () => {
 
   it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+    expect(
+      granted.filter(name => !STAGED_R2_KEY_ID_GRANTS.includes(name)).sort()
+    ).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'ai-gateway')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...GATEWAY_PRODUCTION_SECRET_NAMES].sort());
+    expect(
+      granted.filter(name => !STAGED_R2_KEY_ID_GRANTS.includes(name)).sort()
+    ).toEqual([...GATEWAY_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {

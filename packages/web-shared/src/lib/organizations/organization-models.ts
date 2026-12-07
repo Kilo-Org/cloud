@@ -35,6 +35,10 @@ import type { OrganizationModelAudience } from '@kilocode/app-shared/organizatio
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { Organization } from '@kilocode/db/schema';
 import { kiloRoutesExhaustedFor } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   getEnkryptBenchmarks,
@@ -145,6 +149,11 @@ export async function getAvailableModelsForOrganization(
   availableModels = availableModels.filter(
     model => !keyOnlyModelIds.has(model.id) || model.hasUserByokAvailable === true
   );
+  availableModels = await withoutModelsOutsideInferenceRegion(
+    organization,
+    policy,
+    availableModels
+  );
 
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
@@ -154,6 +163,41 @@ export async function getAvailableModelsForOrganization(
       snapshot
     ),
   };
+}
+
+/**
+ * Leaves out the models the organization's inference region refuses: those no route Kilo pays
+ * for serves in the region, unless the caller's own key or connection serves them, since the
+ * region exempts those (see `getGatewaySettingsRefusal`).
+ */
+async function withoutModelsOutsideInferenceRegion(
+  organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
+  policy: EffectiveOrganizationModelPolicy,
+  models: OpenRouterCatalogModel[]
+): Promise<OpenRouterCatalogModel[]> {
+  const { dataRegion } = getOrganizationGatewaySettings(
+    await getRuntimeOrganizationFeatures(),
+    organization
+  );
+  if (!dataRegion) return models;
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  const ineligible = new Set(
+    await kiloRouteIneligibleCandidates(
+      {
+        region: dataRegion,
+        // A model list serves every API, so a model any of them can use stays listed.
+        apiKind: null,
+        policy,
+        settings: organization.settings,
+        requestProvider: undefined,
+        effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
+        isNonTrialEnterprise: () =>
+          (isNonTrialEnterprise ??= isNonTrialEnterpriseOrganization(organization.id, readDb)),
+      },
+      models.filter(model => model.hasUserByokAvailable !== true).map(model => model.id)
+    )
+  );
+  return models.filter(model => !ineligible.has(model.id));
 }
 
 /**

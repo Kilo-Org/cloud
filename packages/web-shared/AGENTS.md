@@ -127,7 +127,9 @@ Auto routes, static fallbacks) are not filtered and get the refusal.
 
 Deliberate limitations until users ask:
 
-- Model endpoint lists are not filtered by these policies.
+- Organization model lists leave out models a region refuses (no Kilo-paid route serves them
+  in the region and no key or connection of the caller does), but are not filtered by OpenRouter
+  off alone.
 - Embeddings and System One use Vercel only when `mapModelIdToVercel` maps the id to a
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.

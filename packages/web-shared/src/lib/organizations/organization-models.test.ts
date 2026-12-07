@@ -18,6 +18,8 @@ import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-ca
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type { OrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import type { GatewaySettingsRouting } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
@@ -34,7 +36,11 @@ const mockGetContext = jest.fn(
   async (_params: { organizationId: string; subject: OrganizationPolicySubject }) => mockContext
 );
 /** Only the grant mode is read from the policy by the catalog filter under test. */
-type MockModelPolicy = { policyRevision: number; memberGrant: { mode: string } };
+type MockModelPolicy = {
+  policyRevision: number;
+  memberGrant: { mode: string };
+  dataCollection?: 'allow' | 'deny';
+};
 const mockPolicy: MockModelPolicy = {
   policyRevision: 7,
   memberGrant: { mode: 'selected' },
@@ -105,6 +111,19 @@ const mockAvailability = jest.fn(
 );
 const mockTagChatGpt = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
 const mockTagClaude = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
+const NO_FEATURES: OrganizationFeatures = {
+  byok_private_providers: [],
+  gateway_settings: [],
+  org_permission_policy: [],
+};
+let mockFeatures: OrganizationFeatures = NO_FEATURES;
+let mockKiloRouteIneligible: string[] = [];
+const mockKiloRouteIneligibleCandidates = jest.fn(
+  async (
+    _routing: Omit<GatewaySettingsRouting, 'caller' | 'loadStoredByokKeys'>,
+    _candidateIds: ReadonlyArray<string>
+  ) => mockKiloRouteIneligible
+);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: async () => new Map(),
@@ -180,6 +199,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-con
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
   isNonTrialEnterpriseOrganization: mockIsNonTrialEnterprise,
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
+  kiloRouteIneligibleCandidates: mockKiloRouteIneligibleCandidates,
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/organization-features'),
+  getRuntimeOrganizationFeatures: async () => mockFeatures,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   openAiChatGptSharedServicesOwner: (organizationId: string) => ({
@@ -285,6 +311,8 @@ beforeEach(async () => {
     .mockRejectedValue(new Error('Unexpected network request'));
   mockPublicationEnabled = true;
   mockAutoEnabled = false;
+  mockFeatures = NO_FEATURES;
+  mockKiloRouteIneligible = [];
   mockProviderRoutes = { 'provider/allowed': ALLOWED_MODEL_ROUTES };
   mockContext = {
     organization: organization(),
@@ -903,5 +931,95 @@ describe('organization model producer publication', () => {
     expect(mockDecision).not.toHaveBeenCalled();
     expect(mockInferenceProviderUserByok).not.toHaveBeenCalled();
     expect(mockAvailability.mock.calls[0][2]?.('provider/allowed')).toBeUndefined();
+  });
+
+  describe('with an inference region', () => {
+    beforeEach(() => {
+      mockFeatures = { ...NO_FEATURES, gateway_settings: ['fixture-org'] };
+      mockContext.organization.settings = { data_region: 'eu' };
+      mockCatalog = {
+        ...mockCatalog,
+        data: [
+          catalogModel('provider/allowed'),
+          catalogModel('provider/training'),
+          catalogModel('provider/us-only'),
+        ],
+      };
+    });
+
+    it('leaves out the models the region refuses, but not those a key or connection serves', async () => {
+      mockKiloRouteIneligible = ['provider/training', 'provider/us-only'];
+
+      const result = await resultFor();
+
+      expect(result.data.map(model => model.id)).toEqual([
+        'provider/allowed',
+        'morph-byok/private',
+        'kilo-internal/private',
+      ]);
+      expect(mockKiloRouteIneligibleCandidates).toHaveBeenCalledTimes(1);
+      const [routing, candidateIds] = mockKiloRouteIneligibleCandidates.mock.calls[0];
+      expect(routing).toMatchObject({
+        region: 'eu',
+        apiKind: null,
+        policy: mockPolicy,
+        settings: { data_region: 'eu' },
+        requestProvider: undefined,
+        effectivePrivacy: {},
+      });
+      expect(candidateIds).not.toContain('provider/allowed');
+      expect(candidateIds).toEqual(
+        expect.arrayContaining(['provider/training', 'provider/us-only'])
+      );
+    });
+
+    it('passes the organization data collection policy as the effective privacy', async () => {
+      mockEvaluatePolicy.mockReturnValueOnce({ ...mockPolicy, dataCollection: 'deny' });
+
+      await resultFor();
+
+      expect(mockKiloRouteIneligibleCandidates.mock.calls[0][0].effectivePrivacy).toEqual({
+        data_collection: 'deny',
+      });
+    });
+
+    it('looks up the enterprise subscription only when asked', async () => {
+      await resultFor();
+      expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+
+      const { isNonTrialEnterprise } = mockKiloRouteIneligibleCandidates.mock.calls[0][0];
+      await isNonTrialEnterprise();
+      await isNonTrialEnterprise();
+      expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
+      expect(mockIsNonTrialEnterprise).toHaveBeenCalledWith('fixture-org', expect.anything());
+    });
+
+    it.each([
+      ['has no data region', { disable_openrouter: true }, ['gateway_settings'], 'enterprise'],
+      ['is not in the gateway_settings feature', { data_region: 'eu' }, [], 'enterprise'],
+      ['is not on the enterprise plan', { data_region: 'eu' }, ['gateway_settings'], 'teams'],
+    ] as const)(
+      'lists every model when the organization %s',
+      async (_name, settings, features, plan) => {
+        mockFeatures = {
+          ...NO_FEATURES,
+          gateway_settings: features.length > 0 ? ['fixture-org'] : [],
+        };
+        mockContext.organization.settings = settings;
+        mockContext.organization.plan = plan;
+        mockKiloRouteIneligible = ['provider/us-only'];
+
+        const result = await resultFor();
+
+        expect(mockKiloRouteIneligibleCandidates).not.toHaveBeenCalled();
+        expect(result.data.map(model => model.id)).toEqual([
+          'provider/allowed',
+          'provider/training',
+          'provider/us-only',
+          'morph-byok/private',
+          'kilo-internal/private',
+        ]);
+      }
+    );
   });
 });

@@ -920,6 +920,26 @@ describe('notifications-worker-client account security credential failures', () 
     });
   });
 
+  it('keeps a glanceable refresh credential failure reportable', async () => {
+    mint.mockRejectedValue(await mintFailure());
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(
+      client.refreshGlanceableScope({ userId: 'user-1', organizationId: null })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).name).toBe('ServiceSenderCredentialError');
+    expect(context.tags).toEqual({
+      source: 'notifications-worker-client',
+      endpoint: 'glanceable-refresh',
+    });
+  });
+
   it('keeps an unexpected mint failure reportable', async () => {
     mint.mockRejectedValue(new Error('local STS issuer is not configured'));
     const client = await load('sts');

@@ -14,10 +14,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { resolveModelProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import {
-  getIgnoredProviders,
-  withIgnoredProviders,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { createDirectByokReferenceResolver } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getRequestIgnoredVercelProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -98,7 +96,10 @@ async function isCatalogModelServable(
   });
   if (access.providerPreferencesExhausted) return false;
   const routingConfig = access.effectiveProviderConfig ?? routing.requestProvider;
-  const kiloIgnoredProviders = getIgnoredProviders(model, await routing.isNonTrialEnterprise());
+  const kiloIgnoredProviders = await getByokOnlyProviders(
+    model,
+    await routing.isNonTrialEnterprise()
+  );
   if (
     await kiloRouteServes(routing, model, withIgnoredProviders(routingConfig, kiloIgnoredProviders))
   ) {

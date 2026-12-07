@@ -17,6 +17,7 @@ import type * as Producer from './organization-models';
 import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
+import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
@@ -51,14 +52,16 @@ const DENIAL_SOURCES: Record<string, string> = {
   'provider/ungranted-inference': 'no_grant',
   'provider/ungranted-catalog': 'no_grant',
 };
+let mockProviderRoutes: Record<string, ReadonlySet<string>>;
 const mockDecision = jest.fn(async (_policy: unknown, id: string) =>
   DENIAL_SOURCES[id]
     ? { allowed: false, denialSource: DENIAL_SOURCES[id] }
     : {
         allowed: true,
-        ...(id === 'provider/allowed' && { eligibleProviderRoutes: ALLOWED_MODEL_ROUTES }),
+        ...(mockProviderRoutes[id] && { eligibleProviderRoutes: mockProviderRoutes[id] }),
       }
 );
+const mockIsNonTrialEnterprise = jest.fn(async (_organizationId: string, _db: unknown) => false);
 const INFERENCE_PROVIDER_BYOK_MODELS = new Set([
   'provider/ceiling-inference',
   'provider/deny-listed-inference',
@@ -105,6 +108,7 @@ const mockTagClaude = jest.fn(async (_owner: unknown, models: OpenRouterCatalogM
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: async () => new Map(),
+  isCustomLlm: async (modelId: string) => modelId === 'vendor/claude-custom',
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get ENKRYPT_PUBLICATION_ENABLED() {
@@ -167,6 +171,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => ({
   tagClaudeBillingByokModels: mockTagClaude,
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: async () =>
+    jest.requireActual<typeof ByokOnlyProviders>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+    ).DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
+  isNonTrialEnterpriseOrganization: mockIsNonTrialEnterprise,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   openAiChatGptSharedServicesOwner: (organizationId: string) => ({
@@ -271,6 +284,7 @@ beforeEach(async () => {
     .mockRejectedValue(new Error('Unexpected network request'));
   mockPublicationEnabled = true;
   mockAutoEnabled = false;
+  mockProviderRoutes = { 'provider/allowed': ALLOWED_MODEL_ROUTES };
   mockContext = {
     organization: organization(),
     defaultPolicies: [{ type: 'model_access', data: { mode: 'none' } }],
@@ -781,6 +795,88 @@ describe('organization model producer publication', () => {
     expect(mockInferenceProviderUserByok).toHaveBeenCalledTimes(2);
     expect(debug).toHaveBeenCalledTimes(1);
     expect(debug.mock.calls[0]?.[0]).toContain('1 of 2 models');
+  });
+
+  describe('with models only BYOK-only providers serve', () => {
+    let byokAvailableModelIds: ReadonlySet<string>;
+
+    beforeEach(() => {
+      byokAvailableModelIds = new Set();
+      mockProviderRoutes = {
+        'openai/gpt-5.5': new Set(['amazon-bedrock']),
+        'openai/gpt-5.4': new Set(['amazon-bedrock', 'virtual']),
+        'openai/gpt-5.3': new Set(['amazon-bedrock', 'azure']),
+        'anthropic/claude-opus-5': new Set(['anthropic']),
+        'vendor/claude-custom': new Set(['anthropic']),
+      };
+      mockCatalog = {
+        ...mockCatalog,
+        data: Object.keys(mockProviderRoutes).map(id => catalogModel(id)),
+      };
+      mockAvailability.mockImplementationOnce(async models =>
+        models.map(model => ({
+          ...model,
+          hasUserByokAvailable: byokAvailableModelIds.has(model.id),
+        }))
+      );
+    });
+
+    it('leaves out a model whose allowed providers Kilo never routes it to, but not a custom LLM', async () => {
+      const result = await resultFor();
+
+      expect(result.data.map(model => model.id)).toEqual([
+        'openai/gpt-5.3',
+        'vendor/claude-custom',
+        'morph-byok/private',
+        'kilo-internal/private',
+      ]);
+      expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
+      expect(mockIsNonTrialEnterprise).toHaveBeenCalledWith('fixture-org', expect.anything());
+    });
+
+    it("keeps such a model when one of the organization's keys serves it", async () => {
+      byokAvailableModelIds = new Set(['openai/gpt-5.5']);
+
+      const result = await resultFor();
+
+      expect(result.data.map(model => model.id)).toContain('openai/gpt-5.5');
+      expect(result.data.map(model => model.id)).not.toContain('openai/gpt-5.4');
+    });
+
+    it('keeps such a model when a connection serves it', async () => {
+      mockTagClaude.mockImplementationOnce(async (_owner, models) =>
+        models.map(model =>
+          model.id === 'anthropic/claude-opus-5' ? { ...model, hasUserByokAvailable: true } : model
+        )
+      );
+
+      const ids = (await resultFor()).data.map(model => model.id);
+
+      expect(ids).toContain('anthropic/claude-opus-5');
+    });
+
+    it('keeps Claude allowed only through Anthropic for a non-trial enterprise', async () => {
+      mockIsNonTrialEnterprise.mockResolvedValueOnce(true);
+
+      const result = await resultFor();
+
+      expect(result.data.map(model => model.id)).toEqual([
+        'openai/gpt-5.3',
+        'anthropic/claude-opus-5',
+        'vendor/claude-custom',
+        'morph-byok/private',
+        'kilo-internal/private',
+      ]);
+    });
+
+    it('does not look up the subscription of an organization that is not on the enterprise plan', async () => {
+      mockContext = { ...mockContext, organization: { ...organization(), plan: 'teams' } };
+
+      const result = await resultFor();
+
+      expect(result.data.map(model => model.id)).not.toContain('anthropic/claude-opus-5');
+      expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+    });
   });
 
   it('lists the whole catalog without per-model access lookups for an unrestricted grant', async () => {

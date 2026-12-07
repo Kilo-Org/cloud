@@ -3081,6 +3081,13 @@
       "when": 1796654447345,
       "tag": "0439_maintenance_windows_notices",
       "breakpoints": true
+    },
+    {
+      "idx": 440,
+      "version": "7",
+      "when": 1796658131348,
+      "tag": "0440_byok_only_providers",
+      "breakpoints": true
     }
   ]
 }

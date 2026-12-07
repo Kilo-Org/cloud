@@ -71,10 +71,17 @@ export type VercelWifAccessToken = { accessToken: string; expiresAt: number };
 
 const subjectTokenResponseSchema = z.object({ token: z.string().min(1) });
 
-const stsResponseSchema = z.object({ access_token: z.string().min(1) });
+/**
+ * A token that is safe to place in an HTTP `Authorization` header: printable
+ * ASCII, so no whitespace, CR, LF, NUL, or other control character can reach
+ * `Headers.set`. Google access tokens (`ya29...`) match this charset.
+ */
+const bearerTokenSchema = z.string().regex(/^[\x21-\x7e]+$/);
+
+const stsResponseSchema = z.object({ access_token: bearerTokenSchema });
 
 const impersonationResponseSchema = z.object({
-  accessToken: z.string().min(1),
+  accessToken: bearerTokenSchema,
   expireTime: z.iso.datetime({ offset: true }),
 });
 

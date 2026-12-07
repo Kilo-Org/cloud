@@ -313,6 +313,46 @@ it.each([
   expect(mockFetch).toHaveBeenCalledTimes(6);
 });
 
+it.each(['\r\n', '\0', ' '])(
+  'rejects an IAM token containing %j without caching it',
+  async control => {
+    mockFetch
+      .mockResolvedValueOnce(subjectTokenResponse())
+      .mockResolvedValueOnce(stsTokenResponse())
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          accessToken: `super-secret-iam${control}token`,
+          expireTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        }),
+      });
+
+    const error = expectWifError(
+      await rejectionOf(mintVercelWifAccessToken(OPTIONS)),
+      'impersonation'
+    );
+    expect(error.message).not.toContain('super-secret-iam');
+
+    // Nothing was cached, so the next caller exchanges again.
+    queueExchange();
+    await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+      expect.objectContaining({ accessToken: 'gcp-fixture' })
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(6);
+  }
+);
+
+it('rejects an STS token containing control characters without a body leak', async () => {
+  mockFetch.mockResolvedValueOnce(subjectTokenResponse()).mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ access_token: 'super-secret-federated\r\n' }),
+  });
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'sts');
+  expect(error.message).not.toContain('super-secret-federated');
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+});
+
 it('refuses an empty Vercel token before calling Vercel', async () => {
   mockGetVercelOidcToken.mockResolvedValue('');
 

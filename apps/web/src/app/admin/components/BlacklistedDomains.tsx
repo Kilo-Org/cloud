@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/table';
 import { AlertTriangle, CheckCircle2, Shield, Users } from 'lucide-react';
 import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
+import { unconfirmedClosureWarning } from '@/lib/abuse/unconfirmed-closures';
 import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
 function EditTab({
@@ -204,7 +205,7 @@ function EditTab({
           )}
         </div>
 
-        <UnconfirmedSocketClosuresWarning totals={unconfirmed} />
+        <UnconfirmedSocketClosuresWarning message={unconfirmedClosureWarning(unconfirmed)} />
 
         <div className="text-muted-foreground text-xs">
           <p>

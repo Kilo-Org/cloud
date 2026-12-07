@@ -36,6 +36,7 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
+import { unconfirmedClosureWarning } from '@/lib/abuse/unconfirmed-closures';
 import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
 function BulkBlockTab() {
@@ -142,7 +143,7 @@ function BulkBlockTab() {
                 </AlertDescription>
               </Alert>
               <UnconfirmedSocketClosuresWarning
-                totals={result.unconfirmedClosures}
+                message={unconfirmedClosureWarning(result.unconfirmedClosures)}
                 className="mt-2"
               />
             </>
@@ -150,7 +151,7 @@ function BulkBlockTab() {
 
           {result && !result.success && result.batchFailure && (
             <UnconfirmedSocketClosuresWarning
-              totals={result.batchFailure.unconfirmedClosures}
+              message={unconfirmedClosureWarning(result.batchFailure.unconfirmedClosures)}
               className="mt-2"
             />
           )}

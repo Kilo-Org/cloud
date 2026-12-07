@@ -10,7 +10,10 @@ import { Badge } from '@/components/ui/badge';
 import type { BlockBlacklistedDomainsCountsResponse } from '../api/backfills/block-blacklisted-domains/route';
 import type { BlockBlacklistedDomainsBackfillResponse } from '@/lib/abuse/block-blacklisted-domains';
 import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
-import { addUnconfirmedClosures } from '@/lib/abuse/unconfirmed-closures';
+import {
+  addUnconfirmedClosures,
+  unconfirmedClosureAttemptsWarning,
+} from '@/lib/abuse/unconfirmed-closures';
 import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
 type BatchLog = {
@@ -97,7 +100,9 @@ export function BlockBlacklistedDomainsBackfill() {
           {mutation.isPending ? 'Blocking...' : isDone ? 'Nothing to do' : 'Block next 50 000'}
         </Button>
 
-        <UnconfirmedSocketClosuresWarning totals={unconfirmed} />
+        <UnconfirmedSocketClosuresWarning
+          message={unconfirmedClosureAttemptsWarning(unconfirmed)}
+        />
       </div>
 
       {logs.length > 0 && (

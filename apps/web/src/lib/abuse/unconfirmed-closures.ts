@@ -15,15 +15,28 @@ export function describeUnconfirmedClosures(totals: UnconfirmedDeviceClosures): 
 }
 
 /**
- * The warning text shared by every surface. The count is accounts: a receiver
- * counts a blocked account once, however many sockets it had. A timeout can
- * also mean the receiver closed the sockets but did not confirm it, so the
- * warning never claims that every listed session is still open.
+ * The warning text shared by surfaces that report one request. The count is
+ * accounts: a receiver counts a blocked account once, however many sockets it
+ * had. A timeout can also mean the receiver closed the sockets but did not
+ * confirm it, so the warning never claims that every listed session is open.
  */
 export function unconfirmedClosureWarning(totals: UnconfirmedDeviceClosures): string | null {
   const summary = describeUnconfirmedClosures(totals);
   if (summary === null) return null;
   return `Accounts with unconfirmed closures, by service: ${summary}. A timeout can also mean a service closed the sockets without confirming it, so some sessions may still be open.`;
+}
+
+/**
+ * The manual backfill adds the totals of many runs in one page visit, and an
+ * account can be blocked again after an unblock. The running total therefore
+ * counts closure attempts, not distinct accounts.
+ */
+export function unconfirmedClosureAttemptsWarning(
+  totals: UnconfirmedDeviceClosures
+): string | null {
+  const summary = describeUnconfirmedClosures(totals);
+  if (summary === null) return null;
+  return `Unconfirmed account closure attempts this page visit, by service: ${summary}. A timeout can also mean a service closed the sockets without confirming it, so some sessions may still be open.`;
 }
 
 /** Adds the unconfirmed closures of one request to a running total per receiver. */

@@ -29,7 +29,11 @@ type BuiltinAgentsSectionProps = {
 };
 
 export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgentsSectionProps) {
-  const { data: modelsData, isLoading: modelsLoading } = useModelSelectorList(undefined);
+  const {
+    data: modelsData,
+    isLoading: modelsLoading,
+    error: modelsError,
+  } = useModelSelectorList(undefined);
   const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
   const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
 
@@ -50,9 +54,10 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
     [modelsData]
   );
 
-  // A successful catalog response is the only proof that a saved model is gone.
-  // While the list loads or fails, the saved override may still be usable.
-  const catalogLoaded = modelsData !== undefined;
+  // Only a successful catalog response proves a saved model is gone. While the
+  // list loads, or a refresh fails while React Query keeps the last response,
+  // the saved override may still be usable.
+  const catalogLoaded = modelsData !== undefined && !modelsError;
   const modelIds = useMemo(() => new Set(modelOptions.map(model => model.id)), [modelOptions]);
 
   const save = (next: BuiltinAgentSettings) => {

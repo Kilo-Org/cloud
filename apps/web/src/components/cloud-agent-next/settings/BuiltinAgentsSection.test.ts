@@ -14,6 +14,7 @@ type CatalogResponse = { data: Array<{ id: string; name: string }> } | undefined
 
 let mockCatalog: CatalogResponse;
 let mockCatalogLoading: boolean;
+let mockCatalogError: Error | null;
 
 const mockMutate = jest.fn<(input: { agents: AgentSettings }, options: unknown) => void>();
 const mockToastError = jest.fn();
@@ -23,7 +24,11 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: mockCatalog, isLoading: mockCatalogLoading }),
+  useModelSelectorList: () => ({
+    data: mockCatalog,
+    isLoading: mockCatalogLoading,
+    error: mockCatalogError,
+  }),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
@@ -85,6 +90,7 @@ describe('BuiltinAgentsSection background model availability', () => {
     jest.clearAllMocks();
     mockCatalog = { data: [{ id: AVAILABLE_MODEL, name: 'Available model' }] };
     mockCatalogLoading = false;
+    mockCatalogError = null;
     const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
     document.oninput = null;
     const globals = {
@@ -231,8 +237,24 @@ describe('BuiltinAgentsSection background model availability', () => {
     expect(combobox('Explore').getAttribute('data-value')).toBe(RETIRED_EXPLORE_MODEL);
 
     mockCatalogLoading = false;
+    mockCatalogError = new Error('Catalog request failed');
     await render({ explore: { model: RETIRED_EXPLORE_MODEL } });
 
     expect(unavailableBadge('Explore')).toBeNull();
+  });
+
+  it('does not mark a saved model unavailable when a refresh fails with a cached catalog', async () => {
+    mockCatalog = { data: [{ id: AVAILABLE_MODEL, name: 'Available model' }] };
+    mockCatalogError = new Error('Catalog refresh failed');
+    await render({ explore: { model: RETIRED_EXPLORE_MODEL } });
+
+    expect(unavailableBadge('Explore')).toBeNull();
+    expect(combobox('Explore').getAttribute('data-value')).toBe(RETIRED_EXPLORE_MODEL);
+    expect(combobox('Explore').querySelector(`[data-model="${RETIRED_EXPLORE_MODEL}"]`)).toBeNull();
+
+    mockCatalogError = null;
+    await render({ explore: { model: RETIRED_EXPLORE_MODEL } });
+
+    expect(unavailableBadge('Explore')?.textContent).toBe('Unavailable');
   });
 });

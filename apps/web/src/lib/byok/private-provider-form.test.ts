@@ -1050,7 +1050,7 @@ describe('applyModelsDevProposal', () => {
     type: 'vertex' as const,
     name: 'Vertex',
     project: '',
-    location: 'global',
+    location: '',
   };
   const openRouter = {
     type: 'openai-compatible' as const,
@@ -1075,7 +1075,7 @@ describe('applyModelsDevProposal', () => {
     expect(result.success && result.data.models[0]).toMatchObject({ endpoint: 'mantle-openai' });
   });
 
-  test('takes the location values the proposal states and keeps the others', () => {
+  test('keeps the location values the proposal leaves empty, such as a region the user entered', () => {
     const form = {
       ...toPrivateProviderForm(null),
       project: 'my-project',
@@ -1086,9 +1086,12 @@ describe('applyModelsDevProposal', () => {
     expect(applyModelsDevProposal(form, vertex, [])).toMatchObject({
       type: 'vertex',
       project: 'my-project',
-      location: 'global',
+      location: 'us-central1',
       base_url: 'https://gateway.example.com/v1',
     });
+    expect(applyModelsDevProposal(form, { ...vertex, location: 'europe-west4' }, [])).toMatchObject(
+      { location: 'europe-west4' }
+    );
     expect(applyModelsDevProposal(form, { ...openRouter, base_url: '' }, []).base_url).toBe(
       'https://gateway.example.com/v1'
     );

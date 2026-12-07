@@ -233,7 +233,7 @@ function toValidDefinition(
     ...definition,
     credentials_type: proposal.credentials_type,
     ...(definition.type === 'bedrock' && { region: 'eu-west-1' }),
-    ...(definition.type === 'vertex' && { project: 'my-project' }),
+    ...(definition.type === 'vertex' && { project: 'my-project', location: 'global' }),
     ...('api_kinds' in definition && { send_prompt_cache_key: false }),
     models: definition.models.map(({ guessed: _guessed, ...model }) => model),
   });
@@ -492,7 +492,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       type: 'vertex',
       name: 'Vertex',
       project: '',
-      location: 'global',
+      location: '',
     });
     expect(proposal.placeholders).toEqual([]);
     expect(
@@ -555,7 +555,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       type: 'vertex',
       name: 'Vertex Anthropic',
       project: '',
-      location: 'global',
+      location: '',
     });
     expect(
       definition.models.map(({ id, internal_id, family }) => ({ id, internal_id, family }))

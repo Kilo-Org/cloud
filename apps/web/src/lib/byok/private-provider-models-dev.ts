@@ -261,12 +261,13 @@ function collectCandidates(
       connection = { type: 'bedrock', region: '' };
       selected = selectBedrockCandidates(provider);
       break;
+    // models.dev knows neither, so the form keeps its project and location (`global` by default).
     case GOOGLE_VERTEX_ID:
-      connection = { type: 'vertex', project: '', location: 'global' };
+      connection = { type: 'vertex', project: '', location: '' };
       selected = selectVertexCandidates(provider);
       break;
     case GOOGLE_VERTEX_ANTHROPIC_ID:
-      connection = { type: 'vertex', project: '', location: 'global' };
+      connection = { type: 'vertex', project: '', location: '' };
       selected = selectVertexAnthropicCandidates(provider);
       break;
     default:

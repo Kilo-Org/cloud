@@ -6,6 +6,8 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -182,8 +184,27 @@ export class GitHubInstallationLoginRepairIncompleteError extends Error {
 export class GitHubTokenService {
   constructor(
     private env: CloudflareEnv,
-    private readonly ctx?: SecretsExecutionContext
+    private readonly ctx?: SecretsExecutionContext,
+    private readonly egress: GitHubEgressRoutes = createGitHubEgressRoutes(env, ctx)
   ) {}
+
+  /**
+   * The `request` option for an Octokit client that must carry the egress `fetch` and the
+   * caller's abort signal. It returns undefined on the direct path without a signal, so the
+   * client keeps its own defaults.
+   */
+  private octokitRequest(
+    githubFetch: GitHubEgressFetch | null,
+    signal?: AbortSignal
+  ): InstanceType<typeof Octokit>['request'] | undefined {
+    if (githubFetch === null && signal === undefined) return undefined;
+    return new Octokit({
+      request: {
+        ...(githubFetch === null ? {} : { fetch: githubFetch }),
+        ...(signal === undefined ? {} : { signal }),
+      },
+    }).request;
+  }
 
   /**
    * Get a token scoped to a specific repository.
@@ -259,7 +280,11 @@ export class GitHubTokenService {
         const credentials = await this.getCredentials(appType);
         const auth = createAppAuth(credentials);
         const { token } = await auth({ type: 'app' });
-        const octokit = new Octokit({ auth: token });
+        const githubFetch = await this.egress.forInstallation(String(numericId));
+        const octokit = new Octokit({
+          auth: token,
+          ...(githubFetch === null ? {} : { request: { fetch: githubFetch } }),
+        });
         const { data } = await octokit.apps.getInstallation({ installation_id: numericId });
         installationPermissions = data.permissions ?? null;
       } catch {
@@ -383,9 +408,11 @@ export class GitHubTokenService {
       });
       const { token } = await auth({ type: 'app' });
       const silent = () => {};
+      const githubFetch = await this.egress.forInstallation(String(numericId));
       const octokit = new Octokit({
         auth: token,
         log: { debug: silent, info: silent, warn: silent, error: silent },
+        ...(githubFetch === null ? {} : { request: { fetch: githubFetch } }),
       });
       const installation = await octokit.apps
         .getInstallation({
@@ -417,11 +444,16 @@ export class GitHubTokenService {
   /**
    * Get a token for the entire installation (not scoped to a specific repo).
    * Use getTokenForRepo when you know the specific repository.
+   *
+   * `allowAuthenticationRecovery` is set only after the caller admitted an association marked
+   * `auth_invalid_at` for an already-authorized recovery mint. It keeps an enrolled installation
+   * on the egress when the association is otherwise active.
    */
   async getToken(
     installationId: string,
     appType: GitHubAppType = 'standard',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    allowAuthenticationRecovery = false
   ): Promise<string> {
     const numericId = this.validateInstallationId(installationId);
 
@@ -432,7 +464,10 @@ export class GitHubTokenService {
     }
 
     const credentials = await this.getCredentials(appType);
-    const { token, expiresAt } = await this.generateToken(numericId, credentials, { signal });
+    const { token, expiresAt } = await this.generateToken(numericId, credentials, {
+      signal,
+      allowAuthenticationRecovery,
+    });
     await this.cacheToken(cacheKey, token, expiresAt);
 
     return token;
@@ -509,20 +544,27 @@ export class GitHubTokenService {
       repositoryIds,
       signal,
       refresh,
+      allowAuthenticationRecovery = false,
     }: {
       repositoryNames?: string[];
       permissions?: RepositoryPermissions;
       repositoryIds?: number[];
       signal?: AbortSignal;
       refresh?: true;
+      allowAuthenticationRecovery?: boolean;
     }
   ): Promise<Token> {
     try {
+      const githubFetch = await this.egress.forInstallation(String(installationId), {
+        allowAuthenticationRecovery,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const request = this.octokitRequest(githubFetch, signal);
       const auth = createAppAuth({
         appId: credentials.appId,
         privateKey: credentials.privateKey,
         installationId,
-        ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
+        ...(request === undefined ? {} : { request }),
       });
 
       const result = await auth({

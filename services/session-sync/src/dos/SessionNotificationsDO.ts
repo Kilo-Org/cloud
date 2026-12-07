@@ -30,6 +30,33 @@ const frameSchema = z.discriminatedUnion('type', [
 const publishSchema = z.strictObject({ userID: userIDSchema, event: sessionNotificationSchema });
 const encoder = new TextEncoder();
 
+/** A close frame carries at most 123 bytes of reason. */
+const CLOSE_REASON_MAX_BYTES = 123;
+
+/**
+ * A close code that may be sent. 1005, 1006 and 1015 only report a close that had no frame and
+ * `close()` refuses them, so 1000 stands in for those and for anything outside the ranges.
+ */
+export function sendableCloseCode(code: number): number {
+  if (code === 1000 || (code >= 1001 && code <= 1003) || (code >= 1007 && code <= 1014))
+    return code;
+  if (code >= 3000 && code <= 4999) return code;
+  return 1000;
+}
+
+/** A close reason cut to the 123 bytes a frame can carry, on a character boundary. */
+export function sendableCloseReason(reason: string): string {
+  if (encoder.encode(reason).byteLength <= CLOSE_REASON_MAX_BYTES) return reason;
+  let kept = '';
+  let bytes = 0;
+  for (const char of reason) {
+    bytes += encoder.encode(char).byteLength;
+    if (bytes > CLOSE_REASON_MAX_BYTES) break;
+    kept += char;
+  }
+  return kept;
+}
+
 function name(userID: string): string {
   return JSON.stringify(['notifications', userID]);
 }
@@ -196,9 +223,15 @@ export class SessionNotificationsDO extends DurableObject<Env> {
 
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
     if (state.closed) return;
-    ws.serializeAttachment({ ...state, closed: true });
+    // Both calls can throw once the peer has closed: the marker is best effort, and a socket that
+    // is already going away is left as it is so one dead socket never fails its siblings' close.
     try {
-      ws.close(code, reason);
+      ws.serializeAttachment({ ...state, closed: true });
+    } catch {
+      // The peer can close before this handler runs.
+    }
+    try {
+      ws.close(sendableCloseCode(code), sendableCloseReason(reason));
     } catch {
       // The peer can close before this handler runs.
     }

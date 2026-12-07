@@ -11,9 +11,11 @@ const PublicKey = z.strictObject({
   alg: z.literal('EdDSA'),
 });
 
+export type CheckpointPublicKey = z.infer<typeof PublicKey>;
+
 /** Archived legacy checkpoints stay readable; this object cannot create a key or sign. */
 export class SignerDO extends DurableObject<Env> {
-  async publicKeys(): Promise<z.infer<typeof PublicKey>[]> {
+  async publicKeys(): Promise<CheckpointPublicKey[]> {
     const stored = await this.ctx.storage.get<{ publicKey: unknown }>('checkpoint_signing_key');
     return stored === undefined ? [] : [PublicKey.parse(stored.publicKey)];
   }

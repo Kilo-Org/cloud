@@ -1,4 +1,4 @@
-import { env, reset } from 'cloudflare:test';
+import { env, reset, runInDurableObject } from 'cloudflare:test';
 import {
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
@@ -143,6 +143,66 @@ describe('AWS stack proxy DO', () => {
     link.send({ type: 'heartbeat' });
     await link.next('renew');
     expect(await proxy.revoke(sandbox.address, sandbox.allocationId)).toBe('revoked');
+  });
+
+  it('removes the grant and records the revocation together', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.grant(stack, sandbox);
+
+    expect(await proxy.revoke(sandbox.address, sandbox.allocationId)).toBe('pending');
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      grant: await state.storage.get(`grant:${sandbox.address}`),
+      revocation: await state.storage.get(`revocation:${sandbox.address}/${sandbox.allocationId}`),
+    }));
+
+    expect(stored.grant).toBeUndefined();
+    expect(stored.revocation).toEqual({ requestedAt: expect.any(Number) });
+  });
+
+  it('rolls back a revoke when deleting the grant fails', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.grant(stack, sandbox);
+
+    const error = await runInDurableObject(proxy, async instance => {
+      const storage = (
+        instance as unknown as {
+          ctx: {
+            storage: {
+              transaction: (fn: (txn: unknown) => Promise<unknown>) => Promise<unknown>;
+            };
+          };
+        }
+      ).ctx.storage;
+      const original = storage.transaction.bind(storage);
+      storage.transaction = fn =>
+        original(async txn => {
+          (txn as { delete: () => Promise<void> }).delete = () =>
+            Promise.reject(new Error('delete failed'));
+          return fn(txn);
+        });
+      try {
+        await instance.revoke(sandbox.address, sandbox.allocationId);
+        return null;
+      } catch (caught) {
+        return caught instanceof Error ? caught.message : String(caught);
+      } finally {
+        storage.transaction = original;
+      }
+    });
+
+    expect(error).toBe('delete failed');
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      grant: await state.storage.get(`grant:${sandbox.address}`),
+      revocation: await state.storage.get(`revocation:${sandbox.address}/${sandbox.allocationId}`),
+    }));
+    expect(stored.grant).toEqual(sandbox);
+    expect(stored.revocation).toBeUndefined();
   });
 
   it('settles a pending revoke when a new link applies a snapshot without the grant', async () => {

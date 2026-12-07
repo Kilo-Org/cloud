@@ -52,6 +52,7 @@ import {
 } from './kilo-facade/user-kilo-facade.js';
 import type { HostedTenant } from './hosted-tenant.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
+import { streamFilterQueryError } from './websocket/filters.js';
 import { isControlSession } from './session-identity.js';
 import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
@@ -985,6 +986,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   if (!isAllowedStreamWebSocketOrigin(c.env, c.req.header('Origin'))) {
     logger.withFields({ cloudAgentSessionId }).warn('/stream: Origin not allowed');
     return c.text('Origin not allowed', 403);
+  }
+
+  const filterError = streamFilterQueryError(url);
+  if (filterError !== null) {
+    logger.withFields({ cloudAgentSessionId }).warn('/stream: Invalid stream filters');
+    return c.text(filterError, 400);
   }
 
   const ticket = url.searchParams.get('ticket');

@@ -32,7 +32,7 @@ const createEnv = (overrides: Partial<Env> = {}): Env =>
 
 const ETAG = '"0123456789abcdef"';
 
-function okBundle(secrets: Record<string, string>) {
+function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   return {
     status: 'ok' as const,
     workload: 'cloud-agent-next',
@@ -43,13 +43,13 @@ function okBundle(secrets: Record<string, string>) {
     secrets: Object.fromEntries(
       Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
     ),
-    missing: [],
+    missing,
   };
 }
 
 /** A production env whose pair is served by a fresh STS bundle, with a stale env pair beside it. */
-function stsEnv(secrets: Record<string, string>): Env {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(secrets));
+function stsEnv(secrets: Record<string, string>, missing: string[] = []): Env {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(secrets, missing));
   return {
     ...createEnv({
       R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'stale-env-access-key-id',
@@ -189,6 +189,28 @@ describe('buildSignedPromptAttachments', () => {
     });
     expect(r2Mocks.createR2Client).toHaveBeenLastCalledWith({
       accessKeyId: 'rotated-bundle-access-key-id',
+      secretAccessKey: 'bundle-secret-access-key',
+      endpoint: 'https://example.r2.cloudflarestorage.com',
+    });
+  });
+
+  it('signs with the phase-one key id while the bundle has not projected the grant', async () => {
+    const env = stsEnv({ R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'bundle-secret-access-key' }, [
+      'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+    ]);
+    const attachments = {
+      path: '00000000-0000-4000-8000-000000000000',
+      files: ['33333333-3333-4333-8333-333333333333.png'],
+    } satisfies Attachments;
+
+    await buildSignedPromptAttachments({
+      env,
+      userId: 'user_test',
+      sessionId: 'agent_test',
+      attachments,
+    });
+    expect(r2Mocks.createR2Client).toHaveBeenLastCalledWith({
+      accessKeyId: '0ebd35a0ab4771f6d230dd09364e0cc0',
       secretAccessKey: 'bundle-secret-access-key',
       endpoint: 'https://example.r2.cloudflarestorage.com',
     });

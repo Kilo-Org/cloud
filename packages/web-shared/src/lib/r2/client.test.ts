@@ -89,6 +89,34 @@ describe('getR2Client', () => {
     expect(mockCreateR2Client).toHaveBeenCalledTimes(2);
   });
 
+  it('reads both halves from one snapshot so a refresh cannot mix a rotated pair', async () => {
+    // Each single read moves to the next bundle; a sequential pair read would take the id from
+    // one bundle and the secret from the next, which is the SigV4 mismatch this guards against.
+    const snapshots: Array<Record<string, string>> = [
+      { R2_ACCESS_KEY_ID: 'first-access-key-id', R2_SECRET_ACCESS_KEY: 'first-secret' },
+      { R2_ACCESS_KEY_ID: 'rotated-access-key-id', R2_SECRET_ACCESS_KEY: 'rotated-secret' },
+    ];
+    let next = 0;
+    const single = jest.fn(async (key: string) => snapshots[next++ % snapshots.length][key] ?? '');
+    const many = jest.fn(async (names: readonly string[]) => {
+      const snapshot = snapshots[next++] ?? {};
+      return names.map(name => snapshot[name] ?? '');
+    });
+    installServerSecretRead(Object.assign(single, { fromSts: () => true, many }));
+
+    const { getR2Client } = loadClientModule();
+    await expect(getR2Client()).resolves.toEqual({
+      credentials: { accessKeyId: 'first-access-key-id', secretAccessKey: 'first-secret' },
+    });
+    expect(many).toHaveBeenCalledTimes(1);
+    expect(single).not.toHaveBeenCalled();
+
+    await expect(getR2Client()).resolves.toEqual({
+      credentials: { accessKeyId: 'rotated-access-key-id', secretAccessKey: 'rotated-secret' },
+    });
+    expect(many).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects when the secret read fails', async () => {
     installServerSecretRead(async () => {
       throw new Error('STS unavailable');

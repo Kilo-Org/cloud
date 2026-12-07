@@ -20,7 +20,10 @@ import { policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
-import { GATEWAY_PRODUCTION_SECRET_NAMES } from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
+import {
+  GATEWAY_OPTIONAL_SECRET_NAMES,
+  GATEWAY_PRODUCTION_SECRET_NAMES,
+} from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -356,14 +359,6 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'STRIPE_SECRET_KEY',
   'UPSTASH_REDIS_REST_TOKEN',
 ];
-
-/**
- * The one R2 key id the Gateway policy grants ahead of the rotation that fills its manager: the
- * app enrolls a name only once the bundle holds it, because `requireCompleteBundle` fails every
- * read while one granted name is missing. The Web enrollment needs no allowance: its three key
- * ids are live in the manager and enrolled.
- */
-const STAGED_GATEWAY_R2_KEY_ID_GRANT = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
 
 function withGrants(grants: string): string {
   return `${valid}${grants}`;
@@ -1786,10 +1781,10 @@ describe('dual-accept grants of the shipped policies', () => {
     expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
-  it('grants exactly the production Gateway secrets the reader enrolls, less the staged key id', () => {
+  it('grants exactly the production Gateway secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'ai-gateway')?.secrets ?? [];
-    expect(granted.filter(name => name !== STAGED_GATEWAY_R2_KEY_ID_GRANT).sort()).toEqual(
-      [...GATEWAY_PRODUCTION_SECRET_NAMES].sort()
+    expect([...granted].sort()).toEqual(
+      [...GATEWAY_PRODUCTION_SECRET_NAMES, ...GATEWAY_OPTIONAL_SECRET_NAMES].sort()
     );
   });
 

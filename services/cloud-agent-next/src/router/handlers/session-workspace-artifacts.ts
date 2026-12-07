@@ -20,7 +20,11 @@ import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../../secrets.js';
+import {
+  readCloudAgentNextAttachmentsAccessKeyId,
+  readCloudAgentNextSecret,
+  type CloudAgentNextSecretsEnv,
+} from '../../secrets.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
@@ -240,13 +244,10 @@ export function createSessionWorkspaceArtifactsHandlers() {
           });
 
           // Both key halves are read for this request, so a rotated pair takes effect without a
-          // redeploy. A missing or unreadable secret keeps the explicit configuration error.
+          // redeploy, and the key id keeps the phase-one value until the bundle projects the
+          // grant. A missing or unreadable secret keeps the explicit configuration error.
           const [accessKeyId, secretAccessKey] = await Promise.all([
-            readCloudAgentNextSecret(
-              ctx.env,
-              'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
-              ctx.executionCtx
-            ).catch(() => undefined),
+            readCloudAgentNextAttachmentsAccessKeyId(ctx.env, ctx.executionCtx),
             readCloudAgentNextSecret(
               ctx.env,
               'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',

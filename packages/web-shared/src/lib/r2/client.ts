@@ -1,6 +1,6 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 // R2 configuration from environment variables. The account and bucket names are configuration;
 // both the access key id and the secret access key are read for each request, so a rotated pair
@@ -20,11 +20,13 @@ if (!R2_CLI_SESSIONS_BUCKET_NAME) {
 }
 
 async function sharedR2Credentials() {
-  const accessKeyId = await readServerSecret('R2_ACCESS_KEY_ID');
+  const [accessKeyId, secretAccessKey] = await readServerSecrets([
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+  ]);
   if (!accessKeyId) {
     throw new Error('R2_ACCESS_KEY_ID environment variable is required');
   }
-  const secretAccessKey = await readServerSecret('R2_SECRET_ACCESS_KEY');
   if (!secretAccessKey) {
     throw new Error('R2_SECRET_ACCESS_KEY environment variable is required');
   }

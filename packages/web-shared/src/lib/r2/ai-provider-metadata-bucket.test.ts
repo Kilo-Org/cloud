@@ -6,11 +6,13 @@ import {
 } from '@kilocode/web-shared/lib/server-secret';
 
 const ACCESS_KEY_ID = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
+const SECRET_ACCESS_KEY = 'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY';
 
-/** An STS reader that answers from `read` for every name the deployment enrolls. */
-function enrolledRead(read: (name: string) => string): ServerSecretRead {
-  const serverRead: ServerSecretRead = async name => read(name);
+/** An STS reader whose snapshot read answers for every name the deployment enrolls. */
+function snapshotRead(many: NonNullable<ServerSecretRead['many']>): ServerSecretRead {
+  const serverRead: ServerSecretRead = async () => '';
   serverRead.fromSts = () => true;
+  serverRead.many = many;
   return serverRead;
 }
 
@@ -30,47 +32,33 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it('serves both halves from STS once the bundle holds them', async () => {
-  installServerSecretRead(
-    enrolledRead(name => (name === ACCESS_KEY_ID ? 'sts-access-key-id' : 'sts-secret'))
-  );
+it('serves both halves from one snapshot read', async () => {
+  const many = jest.fn(async () => ['sts-access-key-id', 'sts-secret']);
+  installServerSecretRead(snapshotRead(many));
 
   await expect(getAiProviderMetadataBucket('test')).resolves.toEqual({
     bucket: 'test-bucket',
     accessKeyId: 'sts-access-key-id',
     secretAccessKey: 'sts-secret',
   });
-});
-
-it('serves the environment access key id while the bundle reports it missing', async () => {
-  installServerSecretRead(
-    enrolledRead(name => {
-      if (name === ACCESS_KEY_ID) {
-        throw new SecretUnavailableError('missing', { secretName: name });
-      }
-      return 'sts-secret';
-    })
+  expect(many).toHaveBeenCalledTimes(1);
+  expect(many).toHaveBeenCalledWith(
+    [ACCESS_KEY_ID, SECRET_ACCESS_KEY],
+    ['environment-access-key-id', 'environment-secret']
   );
-
-  await expect(getAiProviderMetadataBucket('test')).resolves.toEqual({
-    bucket: 'test-bucket',
-    accessKeyId: 'environment-access-key-id',
-    secretAccessKey: 'sts-secret',
-  });
 });
 
 it('keeps a bundle outage fatal instead of serving a mixed environment pair', async () => {
   installServerSecretRead(
-    enrolledRead(name => {
-      if (name === ACCESS_KEY_ID) throw new SecretUnavailableError('unavailable');
-      return 'sts-secret';
+    snapshotRead(async () => {
+      throw new SecretUnavailableError('unavailable');
     })
   );
 
   await expect(getAiProviderMetadataBucket('test')).rejects.toThrow(SecretUnavailableError);
 });
 
-it('reads the environment pair when the deployment does not enroll the key', async () => {
+it('reads the environment pair when the deployment does not enroll the keys', async () => {
   await expect(getAiProviderMetadataBucket('test')).resolves.toEqual({
     bucket: 'test-bucket',
     accessKeyId: 'environment-access-key-id',

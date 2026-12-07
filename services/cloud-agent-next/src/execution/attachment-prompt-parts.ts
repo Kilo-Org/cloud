@@ -7,7 +7,11 @@ import {
   deriveAttachmentService,
 } from '../utils/attachment-download.js';
 import type { WrapperBootstrapAttachment } from '../shared/wrapper-bootstrap.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../secrets.js';
+import {
+  readCloudAgentNextAttachmentsAccessKeyId,
+  readCloudAgentNextSecret,
+  type CloudAgentNextSecretsEnv,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 type R2AttachmentDownloadEnv = CloudAgentNextSecretsEnv & {
@@ -113,11 +117,10 @@ export async function buildSignedPromptAttachments({
   if (!attachments) return [];
 
   // A missing or unreadable secret keeps the existing fail-closed configuration error. Both key
-  // halves are read for this request, so a rotated pair takes effect without a redeploy.
+  // halves are read for this request, so a rotated pair takes effect without a redeploy, and the
+  // key id keeps the phase-one value while the bundle has not projected the grant.
   const [accessKeyId, secretAccessKey] = await Promise.all([
-    readCloudAgentNextSecret(env, 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID', ctx).catch(
-      () => undefined
-    ),
+    readCloudAgentNextAttachmentsAccessKeyId(env, ctx),
     readCloudAgentNextSecret(env, 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY', ctx).catch(
       () => undefined
     ),

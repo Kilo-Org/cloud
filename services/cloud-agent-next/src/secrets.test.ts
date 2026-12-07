@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  readCloudAgentNextAttachmentsAccessKeyId,
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
   secretsSource,
@@ -168,6 +169,30 @@ describe('readCloudAgentNextSecret', () => {
     expect(await readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('readCloudAgentNextAttachmentsAccessKeyId', () => {
+  const NAME = 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID';
+
+  it('serves the bundle value once the policy grant is projected', async () => {
+    const sts = stsBinding(okBundle({ [NAME]: 'bundle-access-key-id' }));
+    const env = legacyEnv(NAME, 'legacy-value', { STS: sts.binding, SECRETS_SOURCE: 'sts' });
+
+    expect(await readCloudAgentNextAttachmentsAccessKeyId(env)).toBe('bundle-access-key-id');
+  });
+
+  it('serves the phase-one key id while the bundle reports the grant missing', async () => {
+    const sts = stsBinding(okBundle({}, [NAME]));
+    const env = legacyEnv(NAME, 'legacy-value', { STS: sts.binding, SECRETS_SOURCE: 'sts' });
+
+    expect(await readCloudAgentNextAttachmentsAccessKeyId(env)).toBe(
+      '0ebd35a0ab4771f6d230dd09364e0cc0'
+    );
+  });
+
+  it('keeps an absent legacy binding failing closed', async () => {
+    expect(await readCloudAgentNextAttachmentsAccessKeyId({})).toBeUndefined();
   });
 });
 

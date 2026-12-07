@@ -1,4 +1,5 @@
 import {
+  SecretUnavailableError,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -143,4 +144,37 @@ export async function readCloudAgentNextStoreSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+/**
+ * The attachment read-only key id the deployment holds before the bundle projects its grant: the
+ * same non-secret key id the deployment carried as the `R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID`
+ * `vars` entry. `services/sts/policy/cloud-agent-next.yaml` grants the name in this change, and
+ * the bundle answers `missing` until the refresher pushes the policy's bundle (one cycle after
+ * the ordered `sts` deploy), so attachment signing keeps working through that window.
+ *
+ * The value lives here rather than in the manifest because the copier table
+ * (`services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts`) refuses a `vars` entry for
+ * any name a reader serves from the bundle. Delete it, and the whole helper, once
+ * `sts_bundle_delivered` reports the workload's `missing: []`.
+ */
+const PHASE_ONE_ATTACHMENTS_ACCESS_KEY_ID = '0ebd35a0ab4771f6d230dd09364e0cc0';
+
+/**
+ * The attachment read-only key id. It comes from the bundle once the grant is projected, from the
+ * phase-one value while the bundle reports the name missing, and `undefined` for every other
+ * failure, which keeps the caller's fail-closed pair check.
+ */
+export async function readCloudAgentNextAttachmentsAccessKeyId(
+  env: CloudAgentNextSecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  try {
+    return await readCloudAgentNextSecret(env, 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID', ctx);
+  } catch (error) {
+    if (error instanceof SecretUnavailableError && error.reason === 'missing') {
+      return PHASE_ONE_ATTACHMENTS_ACCESS_KEY_ID;
+    }
+    return undefined;
+  }
 }

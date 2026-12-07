@@ -164,6 +164,62 @@ describe('createStsSecretReader', () => {
     return { etag, fetchedAt: new Date().toISOString(), stale: false, values };
   }
 
+  it('serves a multi-name read from one getMany snapshot and omits absent names', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'from-a-later-bundle'),
+      getMany: jest.fn(async () =>
+        bundleValues('"etag-pair"', {
+          REQUIRED_NAME: 'required',
+          FIRST_HALF: 'first',
+          SECOND_HALF: 'second',
+        })
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const readMany = read.readMany;
+    if (readMany === undefined) throw new Error('expected a snapshot read');
+
+    await expect(readMany(['FIRST_HALF', 'SECOND_HALF', 'ABSENT_NAME'])).resolves.toEqual({
+      FIRST_HALF: 'first',
+      SECOND_HALF: 'second',
+    });
+    expect(secrets.getMany).toHaveBeenCalledTimes(1);
+    expect(secrets.getMany).toHaveBeenCalledWith(
+      ['REQUIRED_NAME', 'FIRST_HALF', 'SECOND_HALF', 'ABSENT_NAME'],
+      {
+        waitUntil: expect.any(Function),
+      }
+    );
+    expect(secrets.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses a snapshot read whose bundle omits a required name', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'rotated-required'),
+      getMany: jest.fn(async () => bundleValues('"etag-pair-missing"', { FIRST_HALF: 'first' })),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const readMany = read.readMany;
+    if (readMany === undefined) throw new Error('expected a snapshot read');
+
+    await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'missing' });
+    expect(secrets.get).toHaveBeenCalledWith('REQUIRED_NAME', {
+      waitUntil: expect.any(Function),
+    });
+  });
+
   it('validates the required names and serves the requested value from one getMany read', async () => {
     const secrets: Secrets = {
       // A background refresh could serve this later bundle; the read below must not use it for a

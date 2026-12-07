@@ -7,8 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2Client } from '@kilocode/web-shared/lib/r2/create-client';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { after } from 'next/server';
 
@@ -38,6 +37,8 @@ export function aiProviderMetadataKey(usageId: string): string {
   return `${usageId}.json`;
 }
 
+const ACCESS_KEY_ID = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
+
 /**
  * The bucket name when capture is configured, or undefined. A request uses this to decide whether
  * to capture at all, synchronously as it always did: STS supplying either key half counts as
@@ -47,8 +48,7 @@ export function aiProviderMetadataBucketName(logSource: string): string | undefi
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
   const bucket = getEnvVariable('R2_AI_PROVIDER_METADATA_BUCKET_NAME');
   const accessKeyIdConfigured =
-    serverSecretFromSts('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID') ||
-    Boolean(getEnvVariable('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID'));
+    serverSecretFromSts(ACCESS_KEY_ID) || Boolean(getEnvVariable(ACCESS_KEY_ID));
   const secretAccessKeyConfigured =
     serverSecretFromSts('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY') ||
     Boolean(getEnvVariable('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY'));
@@ -65,30 +65,17 @@ export function aiProviderMetadataBucketName(logSource: string): string | undefi
 }
 
 /**
- * The access key id, from STS when the deployment enrolls it. The Web policy grants it before the
- * manager holds its value, so an enrolled read answers `missing` until the paired rotation lands;
- * the deployment's environment value serves that window, and the STS value wins from the first
- * bundle that holds it. Any other failure stays fatal.
- */
-async function readAccessKeyId(): Promise<string> {
-  try {
-    return await readServerSecret('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
-  } catch (error) {
-    if (stsSecretReadFailureReason(error) !== 'missing') throw error;
-    return getEnvVariable('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
-  }
-}
-
-/**
  * The credentials, or undefined when the access key id or the secret access key is unset. A
- * missing key has always switched capture off without an error. Both halves are read per request,
- * so a rotated pair takes effect without a redeploy.
+ * missing key has always switched capture off without an error. Both halves are read from one
+ * bundle snapshot, so a rotation takes effect without a redeploy and never mixes the pair.
  */
 async function readBucketCredentials(
   logSource: string
 ): Promise<Pick<AiProviderMetadataBucket, 'accessKeyId' | 'secretAccessKey'> | undefined> {
-  const accessKeyId = await readAccessKeyId();
-  const secretAccessKey = await readServerSecret('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY');
+  const [accessKeyId, secretAccessKey] = await readServerSecrets([
+    ACCESS_KEY_ID,
+    'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
+  ]);
   if (!accessKeyId || !secretAccessKey) {
     console.debug(`[${logSource}] capture disabled: missing configuration`, {
       accessKeyIdConfigured: Boolean(accessKeyId),

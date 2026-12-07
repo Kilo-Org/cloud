@@ -37,6 +37,17 @@ function legacyFloorOverride(env: Env, stream: string): number {
   }
 }
 
+/**
+ * Keeps post-cutover holes (and their ages) when a configured floor rises. Only ranges at or
+ * below the new floor are dropped; cursor state is restarted above the floor.
+ */
+function trimHolesToFloor(state: HoleScanState, floor: number): HoleScanState | undefined {
+  const holes = state.holes.filter(hole => hole.toSeq > floor);
+  const highSeq = Math.max(state.highSeq, floor);
+  if (holes.length === 0 && state.highSeq <= floor) return undefined;
+  return { legacyFloor: floor, highSeq, holes, next: 'forward' };
+}
+
 /** The per-stream object name, shared by the stub helper and the `check` identity guard. */
 function verifierName(stream: string): string {
   return `holes:${stream}`;
@@ -68,8 +79,15 @@ export class VerifierDO extends DurableObject<Env> {
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
     ]);
-    const floor = Math.max(savedFloor ?? 0, legacyFloorOverride(this.env, stream));
-    const state = stored?.legacyFloor === floor ? stored : undefined;
+    const floor = Math.max(
+      savedFloor ?? 0,
+      stored?.legacyFloor ?? 0,
+      legacyFloorOverride(this.env, stream)
+    );
+    const state =
+      stored === undefined || stored.legacyFloor === floor
+        ? stored
+        : trimHolesToFloor(stored, floor);
     let legacyFloor = floor;
     if (state === undefined) {
       // Existing counters are the migration inventory. A new archive writes no custody rows.

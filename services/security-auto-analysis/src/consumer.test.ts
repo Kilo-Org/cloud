@@ -905,6 +905,78 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
           (payload as { to_state?: string } | undefined)?.to_state === 'completed'
       )
     ).toBe(false);
+
+    const summary = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(summary?.[1]).toMatchObject({
+      processed: 1,
+      completed: 0,
+      skipped: 0,
+      failed: 0,
+      requeued: 0,
+    });
+  });
+
+  it('logs a sandbox start as running rather than a requeue', async () => {
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const transition = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'running'
+    );
+    expect(transition?.[1]).toMatchObject({
+      transition_outcome: 'applied',
+      disposition: 'running',
+    });
+    const summary = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(summary?.[1]).toMatchObject({ launched: 1, requeued: 0 });
+  });
+
+  it('settles a status-race skip through the completed transition, not a failure', async () => {
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: false,
+      error: "Analysis rejected: analysis requires 'open' status",
+      failureNeedsLifecycleTransition: true,
+    });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    expect(transitionAnalysisStartLifecycle).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    const transition = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'completed'
+    );
+    expect(transition?.[1]).toMatchObject({
+      failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      transition_outcome: 'applied',
+      disposition: 'skipped',
+    });
+    const summary = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(summary?.[1]).toMatchObject({ skipped: 1, failed: 0, completed: 0 });
   });
 
   it('records an ineligible completion as a skipped disposition instead of a completed count', async () => {

@@ -13,20 +13,20 @@
 --   WHERE n.nspname = 'drizzle' AND c.relname = '__drizzle_migrations';
 --
 -- Run as `postgres` against the primary database using PG* environment variables and a 0600
--- PGPASSFILE (never pass passwords on command-line argv):
+-- PGPASSFILE (never pass passwords on command-line argv). Use `psql -X -f`:
 --
 --   PGHOST=<host> PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
 --   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
---   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
---     psql -v ON_ERROR_STOP=1 -v migration_role=kilocode_app \
+--   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char base64url secret>" \
+--     psql -X -v ON_ERROR_STOP=1 -v migration_role=kilocode_app \
 --       -f services/sts/sql/setup-lease-issuer-app.sql
 --
--- `psql -f` sends each top-level statement as its own round trip, so the script's first
--- `SET log_statement = 'none'` takes effect before any statement carries the password. A client
--- that instead submits the whole file as one multi-statement query logs the entire query text
--- (including the password literal) before any SET runs: send `SET log_statement = 'none';` as a
--- separate first command in that client, then the rest. The script fails closed while statement
--- logging is enabled.
+-- `psql -X -f` is the only supported workflow. Do NOT paste this file, or any later statement
+-- that follows it, into the Supabase Dashboard SQL editor: the dashboard wraps each request in its
+-- own transaction and backend session, so the script's `SET LOCAL` protections do not carry to the
+-- statement that receives the password. The password never appears in SQL text: it is read with
+-- the client-side `\copy ... FROM PROGRAM` below, and the transaction-local logging overrides are
+-- verified before it is read.
 --
 -- Privilege isolation: `kilo_lease_issuer` has NOCREATEROLE and NO membership in `migration_role`,
 -- so it cannot SELECT/WRITE app tables or SET ROLE into `migration_role` at rest or in-session.
@@ -73,53 +73,128 @@
   DO $$ BEGIN RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD is not set'; END $$;
 \endif
 
--- STATEMENT LOGGING MUST BE OFF BEFORE THE PASSWORD REACHES SQL.
---
--- The set_config() calls below carry the issuer password as a literal in their statement text.
--- With log_statement=ddl (or all), PostgreSQL logs the whole simple-query string of a
--- multi-statement batch before executing any of it, so a bundled run leaks the verifier no matter
--- where a SET sits inside that batch. Run this section as its OWN round trip, in the same
--- session, before the rest of the file:
---   * `psql -f services/sts/sql/setup-lease-issuer-app.sql` already sends each top-level
---     statement separately.
---   * A client that submits the file as one multi-statement query must submit this section first
---     and the remainder second. Never paste the whole file into a single-query console.
-SET log_statement = 'none';
-
--- pgaudit is optional; when installed, silence it for the same reason.
-DO $$
-BEGIN
-  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL THEN
-    PERFORM pg_catalog.set_config('pgaudit.log', 'none', false);
-  END IF;
-EXCEPTION WHEN insufficient_privilege THEN
-  NULL;
-END
-$$;
-
--- Fail closed: never pass the password while statement logging is still enabled.
-DO $$
-BEGIN
-  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
-    RAISE EXCEPTION
-      'statement logging is enabled (log_statement=%); run SET log_statement = ''none'' as a separate first command in this session, then run the rest of this script',
-      pg_catalog.current_setting('log_statement');
-  END IF;
-  IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
-    RAISE EXCEPTION
-      'pgaudit logging is enabled (pgaudit.log=%); disable it before this script passes the password',
-      pg_catalog.current_setting('pgaudit.log');
-  END IF;
-END
-$$;
-
+-- The password is never interpolated into SQL: it is read with client-side `\copy` into a
+-- transaction-local table, then handed to `set_config` as a column value. Statement, sample and
+-- parameter logging therefore cannot capture it. Before it is read, every logging path that could
+-- still record a statement is disabled when it is unsafe and then verified. Run only through
+-- `psql -X -f` (header); the Supabase SQL editor cannot carry these transaction-local protections
+-- between its per-request sessions.
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
+-- Disable logging only when unsafe, so a non-superuser `postgres` (CI, managed platforms) still
+-- works when the server already logs nothing. An unsafe setting the session cannot change fails
+-- closed before the password is read.
+DO $$
+DECLARE
+  v text;
+BEGIN
+  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_statement = ''none''';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_statement=% cannot be disabled by %',
+        pg_catalog.current_setting('log_statement'), session_user;
+    END;
+  END IF;
+  v := pg_catalog.current_setting('log_min_duration_statement');
+  IF v <> '-1' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_min_duration_statement = -1';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_min_duration_statement=% cannot be disabled', v;
+    END;
+  END IF;
+  v := pg_catalog.current_setting('log_min_duration_sample');
+  IF v <> '-1' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_min_duration_sample = -1';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_min_duration_sample=% cannot be disabled', v;
+    END;
+  END IF;
+  v := pg_catalog.current_setting('log_statement_sample_rate');
+  IF v NOT IN ('0', '1') THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_statement_sample_rate = 0';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_statement_sample_rate=% cannot be disabled', v;
+    END;
+  END IF;
+  v := pg_catalog.current_setting('log_parameter_max_length');
+  IF v <> '-1' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_parameter_max_length = -1';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_parameter_max_length=% cannot be disabled', v;
+    END;
+  END IF;
+  v := pg_catalog.current_setting('log_parameter_max_length_on_error');
+  IF v <> '0' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_parameter_max_length_on_error = 0';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_parameter_max_length_on_error=% cannot be disabled', v;
+    END;
+  END IF;
+  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
+    AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
+    BEGIN
+      -- Supautils' utility-command hook permits this form; set_config is refused there.
+      EXECUTE 'SET LOCAL pgaudit.log = ''none''';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'pgaudit.log=% cannot be disabled',
+        pg_catalog.current_setting('pgaudit.log');
+    END;
+  END IF;
+END
+$$;
+
+-- Fail closed: verify the session state before the password is read.
+DO $$
+BEGIN
+  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
+    RAISE EXCEPTION 'statement logging is enabled (log_statement=%)',
+      pg_catalog.current_setting('log_statement');
+  END IF;
+  IF pg_catalog.current_setting('log_min_duration_statement') <> '-1' THEN
+    RAISE EXCEPTION 'duration logging is enabled (log_min_duration_statement=%)',
+      pg_catalog.current_setting('log_min_duration_statement');
+  END IF;
+  IF pg_catalog.current_setting('log_min_duration_sample') <> '-1' THEN
+    RAISE EXCEPTION 'sampled duration logging is enabled (log_min_duration_sample=%)',
+      pg_catalog.current_setting('log_min_duration_sample');
+  END IF;
+  IF pg_catalog.current_setting('log_parameter_max_length') <> '-1' THEN
+    RAISE EXCEPTION 'parameter logging is enabled (log_parameter_max_length=%)',
+      pg_catalog.current_setting('log_parameter_max_length');
+  END IF;
+  IF pg_catalog.current_setting('log_parameter_max_length_on_error') <> '0' THEN
+    RAISE EXCEPTION 'error parameter logging is enabled (log_parameter_max_length_on_error=%)',
+      pg_catalog.current_setting('log_parameter_max_length_on_error');
+  END IF;
+  IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
+    RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',
+      pg_catalog.current_setting('pgaudit.log');
+  END IF;
+END
+$$;
+
+CREATE TEMP TABLE kilo_mig_lease_secret (password text NOT NULL) ON COMMIT DROP;
+\copy kilo_mig_lease_secret (password) FROM PROGRAM 'printf %s "$KILO_LEASE_ISSUER_PASSWORD"'
+
 SELECT FROM pg_catalog.set_config('kilo_mig_lease.migration_role', :'migration_role', true);
-SELECT FROM pg_catalog.set_config('kilo_mig_lease.issuer_password', :'issuer_password', true);
+DO $$
+DECLARE
+  pw text;
+BEGIN
+  SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
+  PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', pw, true);
+END
+$$;
+
 
 -- 1. Validate caller, password strength, and the existing migration role (fail closed).
 DO $$
@@ -139,8 +214,8 @@ BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'setup-lease-issuer-app.sql must be run as postgres, not %', session_user;
   END IF;
-  IF length(pw) < 32 THEN
-    RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD must be at least 32 characters';
+  IF pw !~ '^[A-Za-z0-9._~+/=-]{32,}$' THEN
+    RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD must be 32+ characters from [A-Za-z0-9._~+/=-]';
   END IF;
   IF mig_role IS NULL OR length(trim(mig_role)) = 0 THEN
     RAISE EXCEPTION 'migration_role must be non-empty';
@@ -243,18 +318,27 @@ DO $$
 DECLARE
   mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
   pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
+  state text;
 BEGIN
-  IF to_regrole('kilo_lease_issuer') IS NULL THEN
-    EXECUTE format(
-      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
-      pw
-    );
-  ELSE
-    EXECUTE format(
-      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
-      pw
-    );
-  END IF;
+  BEGIN
+    IF to_regrole('kilo_lease_issuer') IS NULL THEN
+      EXECUTE format(
+        'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+        pw
+      );
+    ELSE
+      EXECUTE format(
+        'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+        pw
+      );
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    -- A caught error is not reported to the client, so Postgres never logs the failing
+    -- password-bearing statement under log_min_error_statement. Re-raise without SQLERRM.
+    GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+    RAISE EXCEPTION 'kilo_lease_issuer role setup failed (SQLSTATE %)', btrim(state)
+      USING ERRCODE = btrim(state);
+  END;
   PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', '', true);
 
   IF EXISTS (
@@ -1015,15 +1099,7 @@ GRANT EXECUTE ON FUNCTION kilo_mig_lease.drop_lease(text) TO kilo_lease_issuer;
 
 COMMIT;
 
--- The password is out of every remaining statement's text; restore the session defaults.
-RESET log_statement;
-DO $$
-BEGIN
-  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL THEN
-    EXECUTE 'RESET pgaudit.log';
-  END IF;
-END
-$$;
+-- All logging overrides were SET LOCAL, so COMMIT has already restored the session defaults.
 
 SELECT rolname, rolinherit, rolcreaterole, rolcanlogin, rolconnlimit
 FROM pg_catalog.pg_roles

@@ -76,11 +76,11 @@ Once direct writes begin, roll forward rather than rollback to the old ordered c
 
 The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4 queues. It checks the exact producer and deployment, source, stream, system actor, and bounded receipt labels. Web can submit an encoded audit batch to `POST /v1/credential-issuance/batches` using `Content-Type: application/gzip` and a Web STS service token for audience `audit-relay` and scope `audit-relay:credential-issuance.publish`. HTTP 202 proves only queue acceptance. The sender keeps its durable outbox rows pending until acceptance, with the same event UUIDs on retry. Web ingress rebuilds the queue message after validation, and R2 stores only the validated receipts' canonical JSON in gzip. A refused C4 delivery retains only refusal metadata, including when a malformed batch carries a C4 marker on a legacy queue.
 
-| Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix     | Receipt environment |
-| ---------------- | ----------------------------------------------------------- | ---------- | ------------------- |
-| Production       | `kilo-audit-credential-issuance`                            | —          | `production`        |
-| Staging          | `kilo-audit-credential-issuance`                            | `-staging` | `staging`           |
-| Local            | `kilo-audit-credential-issuance`                            | `-local`   | `development`       |
+| Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
+|---|---|---|---|
+| Production | `kilo-audit-credential-issuance` | — | `production` |
+| Staging | `kilo-audit-credential-issuance` | `-staging` | `staging` |
+| Local | `kilo-audit-credential-issuance` | `-local` | `development` |
 
 Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`; the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS audit queue carries these receipts. The relay alone binds `CREDENTIAL_ISSUANCE_WEB_QUEUE`; no UTS sender is enrolled here.
 

@@ -52,7 +52,7 @@ import {
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
 import { resolveNotificationRecipientUserIds } from './notifications/recipients';
-import { redactedRepoRef, redactRepoName } from './log-redaction.js';
+import { errorClass, redactedRepoRef } from './log-redaction.js';
 
 const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 
@@ -228,23 +228,25 @@ export type SyncResult = {
   holderRunId?: string | null;
 };
 
+type AlertsDisabledReason =
+  | 'dependabot_alerts_disabled'
+  | 'dependabot_alerts_not_available'
+  | 'repository_archived';
+
 type FetchAlertsResult =
   | { status: 'success'; alerts: DependabotAlertRaw[] }
   | { status: 'repo_not_found' }
-  | { status: 'alerts_disabled'; httpStatus: number; bodyExcerpt: string }
+  | { status: 'alerts_disabled'; httpStatus: number; reason: AlertsDisabledReason }
   | { status: 'access_blocked' }
   | { status: 'auth_invalid' };
 
-const ALERTS_DISABLED_BODY_EXCERPT_LIMIT = 200;
-
-/** Collapse whitespace, redact token-shaped values, then bound the excerpt. */
-function redactAlertsDisabledBody(body: string): string {
-  return body
-    .replace(/\s+/g, ' ')
-    .replace(/bearer\s+\S+/gi, 'bearer [redacted]')
-    .replace(/gh[pousr]_[A-Za-z0-9]+/g, '[redacted]')
-    .replace(/github_pat_[A-Za-z0-9_]+/g, '[redacted]')
-    .slice(0, ALERTS_DISABLED_BODY_EXCERPT_LIMIT);
+/** Classify the GitHub refusal without retaining any of its body text. */
+function classifyAlertsDisabledBody(body: string): AlertsDisabledReason {
+  if (body.includes('Dependabot alerts are disabled')) return 'dependabot_alerts_disabled';
+  if (body.includes('Dependabot alerts are not available')) {
+    return 'dependabot_alerts_not_available';
+  }
+  return 'repository_archived';
 }
 
 function createEmptySyncResult(): SyncResult {
@@ -1090,7 +1092,7 @@ export async function fetchAllDependabotAlerts(
         return {
           status: 'alerts_disabled',
           httpStatus: response.status,
-          bodyExcerpt: redactAlertsDisabledBody(body),
+          reason: classifyAlertsDisabledBody(body),
         };
       }
 
@@ -2507,10 +2509,7 @@ export async function syncOwner(params: {
       });
       console.error(`Failed to sync repo ${repoRef}`, {
         repo_ref: repoRef,
-        error: redactRepoName(
-          error instanceof Error ? error.message : String(error),
-          selectedRepoFullName
-        ),
+        ...errorClass(error),
       });
       if (!firstError && error instanceof Error) {
         firstError = error;
@@ -2680,8 +2679,10 @@ export async function syncOwner(params: {
       },
     });
   } catch (error) {
-    console.error('Failed to write audit log', {
-      error: error instanceof Error ? error.message : String(error),
+    console.error('Security sync audit write failed', {
+      runId,
+      repository_count: repositories.length,
+      ...errorClass(error),
     });
   }
 
@@ -2847,7 +2848,7 @@ async function syncRepo(params: {
       runId,
       repo_ref: redactedRepoRef(repoFullName),
       httpStatus: fetchResult.httpStatus,
-      bodyExcerpt: redactRepoName(fetchResult.bodyExcerpt, repoFullName),
+      reason: fetchResult.reason,
     });
     result.skipped = 1;
     await recordSecurityAgentRepositorySyncFailure(database, {
@@ -2975,9 +2976,10 @@ async function syncRepo(params: {
         continue;
       }
       result.errors++;
-      console.error(`Error upserting finding for ${redactedRepoRef(repoFullName)}`, {
+      console.error('Security finding upsert failed', {
+        repo_ref: redactedRepoRef(repoFullName),
         alertNumber: finding.source_id,
-        error: redactRepoName(error instanceof Error ? error.message : String(error), repoFullName),
+        ...errorClass(error),
       });
     }
   }

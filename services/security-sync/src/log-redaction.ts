@@ -11,9 +11,14 @@ export function redactedRepoRef(repoFullName: string): string {
   return `sha256:${digest.slice(0, 12)}`;
 }
 
-/** Replaces every occurrence of the repository name in free-form text, including in messages. */
-export function redactRepoName(text: string, repoFullName: string): string {
-  if (text.length === 0 || repoFullName.length === 0) return text;
-  const escaped = repoFullName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return text.replace(new RegExp(escaped, 'gi'), redactedRepoRef(repoFullName));
+/**
+ * Allowlisted error identity for logs. Driver messages can embed bound parameters (repository
+ * names, arrays), so emit only the class name and a SQLSTATE-shaped code.
+ */
+export function errorClass(error: unknown): { error_class: string; sql_state?: string } {
+  if (!(error instanceof Error)) return { error_class: 'UnknownError' };
+  const error_class = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name) ? error.name : 'Error';
+  const code = (error as { code?: unknown }).code;
+  const sql_state = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
+  return sql_state === undefined ? { error_class } : { error_class, sql_state };
 }

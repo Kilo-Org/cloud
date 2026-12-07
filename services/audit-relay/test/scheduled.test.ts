@@ -101,6 +101,50 @@ it('never lowers a stored legacy floor to the configured override', async () => 
   expect(state).toMatchObject({ legacyFloor: 300, highSeq: 300, holes: [] });
 });
 
+it('preserves the age of a post-cutover hole above a raised floor', async () => {
+  freezeClock();
+  const stream = uniqueStream('legacy-floor-override-hole');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(202, 300, stream));
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      value: {
+        ...env,
+        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
+      },
+    });
+  });
+  const start = Date.now();
+  const firstSeenAtMs = start - 25 * HOUR;
+  await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.put({
+      legacy_floor: 100,
+      sequence_holes: {
+        legacyFloor: 100,
+        highSeq: 300,
+        holes: [
+          { fromSeq: 50, toSeq: 60, firstSeenAtMs: start - 30 * HOUR },
+          { fromSeq: 201, toSeq: 201, firstSeenAtMs },
+        ],
+        next: 'forward',
+      } satisfies HoleScanState,
+    })
+  );
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+
+  await stub.check(stream);
+
+  const state = await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(state?.legacyFloor).toBe(200);
+  expect(state?.holes).toEqual([{ fromSeq: 201, toSeq: 201, firstSeenAtMs }]);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 201..201`),
+  ]);
+});
+
 it('does not replay a page-capable check on a retryable object error', async () => {
   const stream = uniqueStream('hourly-check-reset');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(2, 2, stream));

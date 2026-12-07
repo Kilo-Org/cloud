@@ -16,6 +16,7 @@ import {
   transitionSecurityAgentCommandWithCurrentState,
 } from '@kilocode/db';
 import type * as DbModule from '@kilocode/db';
+import { redactedRepoRef } from './log-redaction.js';
 import { getWorkerDb } from '@kilocode/db/client';
 import { settleOperation } from '@kilocode/db/operation-ledger';
 import worker, { collectScheduledSyncOwners, type SecuritySyncQueueMessage } from './index.js';
@@ -473,8 +474,13 @@ describe('manual sync dispatch', () => {
   });
 
   it('enables sync-time notification staging only for exact true rollout flag', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
+    vi.mocked(syncOwner).mockResolvedValue({
+      synced: 1,
+      errors: 0,
+      staleRepos: ['acme/widgets'],
+    } as never);
     const ack = vi.fn();
     const retry = vi.fn();
 
@@ -510,6 +516,15 @@ describe('manual sync dispatch', () => {
     );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+
+    const completion = info.mock.calls.find(
+      ([message]) => message === 'Security sync completed for owner'
+    );
+    expect(completion?.[1]).toMatchObject({ staleRepos: [redactedRepoRef('acme/widgets')] });
+    const emitted = JSON.stringify(info.mock.calls);
+    expect(emitted).toContain(redactedRepoRef('acme/widgets'));
+    expect(emitted).not.toContain('acme/widgets');
+    info.mockRestore();
   });
 
   it('enqueues a continuation and keeps a manual command running when the owner budget is exhausted', async () => {

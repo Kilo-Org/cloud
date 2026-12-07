@@ -3,10 +3,10 @@ import {
   api_kind,
   auto_model,
   editor_name,
-  enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
   feature,
   finish_reason,
   http_user_agent,
@@ -15,16 +15,15 @@ import {
   microdollar_usage,
   microdollar_usage_metadata,
   mode,
+  organizations,
   reasoning_setting,
   routing_model,
   routing_table_version,
   routing_variant,
+  usage_model,
+  usage_session,
 } from '@kilocode/db/schema';
-import type {
-  EnkryptDetectorId,
-  EnkryptGuardrailDecision,
-  EnkryptGuardrailDirection,
-} from '@kilocode/db/schema-types';
+import type { EnkryptDetectorId, EnkryptGuardrailDecision } from '@kilocode/db/schema-types';
 import {
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
@@ -126,26 +125,39 @@ function withinRequestLogWindow(startTime: string | undefined) {
   );
 }
 
-/** Rows recorded before the output guardrail existed have no guardrail and are input scans. */
-const enkryptGuardrail = sql<EnkryptGuardrailDirection>`coalesce(${enkrypt_usage_guardrail.guardrail}, 'input')`;
-
 /** Sorted by detector so the order is stable. An empty array when none fired. */
 const firedDetectors = sql<EnkryptDetectorId[]>`array(
   select ${enkrypt_usage_detector.detector} from ${enkrypt_usage_detector}
-  where ${enkrypt_usage_detector.detector_id} = any(${enkrypt_usage.fired_detector_ids})
+  where ${enkrypt_usage_detector.detector_id} = any(${enkrypt_usage_v2.fired_detector_ids})
   order by ${enkrypt_usage_detector.detector}
 )`;
 
-const hasFiredDetectors = sql`coalesce(cardinality(${enkrypt_usage.fired_detector_ids}), 0) > 0`;
+/** `fired_detector_ids` is null when none fired. */
+const hasFiredDetectors = sql`coalesce(cardinality(${enkrypt_usage_v2.fired_detector_ids}), 0) > 0`;
 
 function withinEnkryptUsageWindow(startTime: string | undefined) {
   const windowEnd = startTime === undefined ? sql`NOW()` : sql`${startTime}::timestamptz`;
   return and(
-    lte(enkrypt_usage.created_at, windowEnd),
+    lte(enkrypt_usage_v2.created_at, windowEnd),
     gt(
-      enkrypt_usage.created_at,
+      enkrypt_usage_v2.created_at,
       sql`${windowEnd} - make_interval(hours => ${ENKRYPT_USAGE_WINDOW_HOURS})`
     )
+  );
+}
+
+/** Calls of the organization, resolved to its numeric id once, so the ledger index serves it. */
+function enkryptUsageOfOrganization(organizationId: string): SQL {
+  return eq(
+    enkrypt_usage_v2.organization_numeric_id,
+    sql`(select ${organizations.organization_numeric_id} from ${organizations} where ${organizations.id} = ${organizationId})`
+  );
+}
+
+function enkryptUsageOfUser(kiloUserId: string): SQL {
+  return eq(
+    enkrypt_usage_v2.user_numeric_id,
+    sql`(select ${kilocode_users.user_numeric_id} from ${kilocode_users} where ${kilocode_users.id} = ${kiloUserId})`
   );
 }
 
@@ -172,37 +184,48 @@ function enkryptOutcome(
 
 /**
  * Guardrail calls with their user. Joining `microdollar_usage` for the model made cold replica
- * reads slow enough to hit the statement timeout, so the request sheet loads the model instead.
+ * reads slow enough to hit the statement timeout, so each call carries its requested model and the
+ * request sheet loads the rest.
  */
 function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
-  return tx
-    .select({
-      id: enkrypt_usage.id,
-      created_at: enkrypt_usage.created_at,
-      kilo_user_id: enkrypt_usage.kilo_user_id,
-      user_name: kilocode_users.google_user_name,
-      user_email: kilocode_users.google_user_email,
-      session_id: enkrypt_usage.session_id,
-      request_id: enkrypt_usage.microdollar_usage_id,
-      api_kind: api_kind.api_kind,
-      decision: enkrypt_usage_decision.decision,
-      fired_detectors: firedDetectors,
-      guardrail: enkryptGuardrail,
-      charged_microdollars: enkrypt_usage.charged_microdollars,
-      added_latency_ms: enkrypt_usage.added_latency_ms,
-    })
-    .from(enkrypt_usage)
-    .innerJoin(api_kind, eq(api_kind.api_kind_id, enkrypt_usage.api_kind_id))
-    .innerJoin(
-      enkrypt_usage_decision,
-      eq(enkrypt_usage_decision.decision_id, enkrypt_usage.decision_id)
-    )
-    .leftJoin(
-      enkrypt_usage_guardrail,
-      eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
-    )
-    .leftJoin(kilocode_users, eq(kilocode_users.id, enkrypt_usage.kilo_user_id))
-    .where(where);
+  return (
+    tx
+      .select({
+        id: enkrypt_usage_v2.id,
+        created_at: enkrypt_usage_v2.created_at,
+        kilo_user_id: kilocode_users.id,
+        user_name: kilocode_users.google_user_name,
+        user_email: kilocode_users.google_user_email,
+        session_id: usage_session.session_id,
+        request_id: enkrypt_usage_v2.microdollar_usage_id,
+        requested_model: usage_model.usage_model,
+        decision: enkrypt_usage_decision.decision,
+        fired_detectors: firedDetectors,
+        guardrail: enkrypt_usage_guardrail.guardrail,
+        charged_microdollars: enkrypt_usage_v2.charged_microdollars,
+        latency_ms: enkrypt_usage_v2.latency_ms,
+      })
+      .from(enkrypt_usage_v2)
+      .innerJoin(
+        enkrypt_usage_decision,
+        eq(enkrypt_usage_decision.decision_id, enkrypt_usage_v2.decision_id)
+      )
+      .innerJoin(
+        enkrypt_usage_guardrail,
+        eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage_v2.guardrail_id)
+      )
+      // Users are only ever soft-deleted, so every ledger row has its user.
+      .innerJoin(
+        kilocode_users,
+        eq(kilocode_users.user_numeric_id, enkrypt_usage_v2.user_numeric_id)
+      )
+      .leftJoin(
+        usage_session,
+        eq(usage_session.session_numeric_id, enkrypt_usage_v2.session_numeric_id)
+      )
+      .leftJoin(usage_model, eq(usage_model.usage_model_id, enkrypt_usage_v2.requested_model_id))
+      .where(where)
+  );
 }
 
 type EnkryptCallRow = Awaited<ReturnType<typeof selectEnkryptCalls>>[number];
@@ -214,12 +237,12 @@ function toEnkryptCall(row: EnkryptCallRow) {
     user: { id: row.kilo_user_id, name: row.user_name, email: row.user_email },
     session_id: row.session_id,
     request_id: row.request_id,
-    api_kind: row.api_kind,
+    requested_model: row.requested_model,
     outcome: enkryptOutcome(row.decision, row.fired_detectors),
     fired_detectors: row.fired_detectors,
     guardrail: row.guardrail,
     charged_microdollars: row.charged_microdollars,
-    added_latency_ms: row.added_latency_ms,
+    latency_ms: row.latency_ms,
   };
 }
 
@@ -377,14 +400,16 @@ export const organizationRequestLogsRouter = createTRPCRouter({
           selectEnkryptCalls(
             tx,
             and(
-              eq(enkrypt_usage.organization_id, input.organizationId),
+              enkryptUsageOfOrganization(input.organizationId),
               withinEnkryptUsageWindow(input.startTime),
-              input.userId === undefined ? undefined : eq(enkrypt_usage.kilo_user_id, input.userId),
+              input.userId === undefined ? undefined : enkryptUsageOfUser(input.userId),
               enkryptOutcomeFilter(input.outcome),
-              input.guardrail === undefined ? undefined : eq(enkryptGuardrail, input.guardrail)
+              input.guardrail === undefined
+                ? undefined
+                : eq(enkrypt_usage_guardrail.guardrail, input.guardrail)
             )
           )
-            .orderBy(desc(enkrypt_usage.created_at))
+            .orderBy(desc(enkrypt_usage_v2.created_at))
             .limit(REQUEST_LOGS_LIMIT)
       );
       return rows.map(toEnkryptCall);
@@ -397,10 +422,10 @@ export const organizationRequestLogsRouter = createTRPCRouter({
       const calls = await selectEnkryptCalls(
         readDb,
         and(
-          eq(enkrypt_usage.organization_id, input.organizationId),
-          eq(enkrypt_usage.microdollar_usage_id, input.requestId)
+          enkryptUsageOfOrganization(input.organizationId),
+          eq(enkrypt_usage_v2.microdollar_usage_id, input.requestId)
         )
-      ).orderBy(asc(enkrypt_usage.created_at));
+      ).orderBy(asc(enkrypt_usage_v2.created_at));
       if (calls.length === 0) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
       }

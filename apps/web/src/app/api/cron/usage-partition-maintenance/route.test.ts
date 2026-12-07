@@ -36,7 +36,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       errors: [],
     });
     jest.mocked(provisionEnkryptUsagePartitions).mockResolvedValue({
-      created: ['enkrypt_usage_2026_11'],
+      created: ['enkrypt_usage_v2_2026_11'],
       errors: [],
     });
     jest.mocked(provisionUsageHourlyPartitions).mockResolvedValue({
@@ -85,7 +85,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: [
         'exa_usage_log_2026_11',
         'compute_usage_charge_2026_11',
-        'enkrypt_usage_2026_11',
+        'enkrypt_usage_v2_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
       ],
@@ -109,8 +109,8 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       errors: [{ name: 'compute_usage_charge_2026_12', error: chargeError }],
     });
     jest.mocked(provisionEnkryptUsagePartitions).mockResolvedValue({
-      created: ['enkrypt_usage_2026_11'],
-      errors: [{ name: 'enkrypt_usage_2026_12', error: enkryptError }],
+      created: ['enkrypt_usage_v2_2026_11'],
+      errors: [{ name: 'enkrypt_usage_v2_2026_12', error: enkryptError }],
     });
     jest.mocked(provisionUsageHourlyPartitions).mockResolvedValue({
       created: ['usage_hourly_2026_11'],
@@ -132,21 +132,21 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: [
         'exa_usage_log_2026_11',
         'compute_usage_charge_2026_11',
-        'enkrypt_usage_2026_11',
+        'enkrypt_usage_v2_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
       ],
       errors: [
         'Failed to create partition exa_usage_log_2026_12: Exa partition failed',
         'Failed to create partition compute_usage_charge_2026_12: compute partition failed',
-        'Failed to create partition enkrypt_usage_2026_12: Enkrypt partition failed',
+        'Failed to create partition enkrypt_usage_v2_2026_12: Enkrypt partition failed',
         'Failed to create partition usage_hourly_2026_12: hourly usage partition failed',
         'Failed to create partition usage_daily_2026_12: daily usage partition failed',
       ],
     });
     expect(captureException).toHaveBeenCalledTimes(5);
     expect(captureException).toHaveBeenCalledWith(enkryptError, {
-      tags: { source: 'usage-partition-maintenance', partition: 'enkrypt_usage_2026_12' },
+      tags: { source: 'usage-partition-maintenance', partition: 'enkrypt_usage_v2_2026_12' },
     });
   });
 });

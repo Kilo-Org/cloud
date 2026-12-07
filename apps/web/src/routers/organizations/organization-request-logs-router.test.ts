@@ -10,10 +10,10 @@ import {
   ai_gateway_config,
   api_kind,
   auto_model,
-  enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
   feature,
   finish_reason,
   http_user_agent,
@@ -24,6 +24,8 @@ import {
   routing_model,
   routing_table_version,
   routing_variant,
+  usage_model,
+  usage_session,
 } from '@kilocode/db/schema';
 import {
   CLASSIFICATION_SOURCE_CODES,
@@ -45,7 +47,7 @@ import { REQUEST_LOGS_LIMIT } from '@/lib/request-logs/filters';
 
 type UsageInsert = typeof microdollar_usage.$inferInsert;
 type MetadataInsert = typeof microdollar_usage_metadata.$inferInsert;
-type EnkryptUsageInsert = typeof enkrypt_usage.$inferInsert;
+type EnkryptUsageInsert = typeof enkrypt_usage_v2.$inferInsert;
 type ApiKind = (typeof api_kind.$inferInsert)['api_kind'];
 type EnkryptDecision = (typeof enkrypt_usage_decision.$inferInsert)['decision'];
 type ListFilters = Omit<
@@ -211,8 +213,31 @@ async function enkryptDetectorId(detector: 'pii' | 'toxicity' | 'injection_attac
   return row.id;
 }
 
+async function usageSessionId(sessionId: string): Promise<number> {
+  await db
+    .insert(usage_session)
+    .values({ session_id: sessionId })
+    .onConflictDoNothing({ target: usage_session.session_id });
+  const [row] = await db
+    .select({ id: usage_session.session_numeric_id })
+    .from(usage_session)
+    .where(eq(usage_session.session_id, sessionId));
+  return row.id;
+}
+
+async function usageModelId(model: string): Promise<number> {
+  await db
+    .insert(usage_model)
+    .values({ usage_model: model })
+    .onConflictDoNothing({ target: usage_model.usage_model });
+  const [row] = await db
+    .select({ id: usage_model.usage_model_id })
+    .from(usage_model)
+    .where(eq(usage_model.usage_model, model));
+  return row.id;
+}
+
 type EnkryptLookups = {
-  apiKind: Record<'chat_completions' | 'messages' | 'responses', number>;
   decision: Record<'allowed' | 'blocked' | 'error', number>;
   guardrail: Record<'input' | 'output', number>;
   detector: Record<'pii' | 'toxicity' | 'injection_attack', number>;
@@ -220,11 +245,6 @@ type EnkryptLookups = {
 
 async function enkryptLookups(): Promise<EnkryptLookups> {
   return {
-    apiKind: {
-      chat_completions: await apiKindId('chat_completions'),
-      messages: await apiKindId('messages'),
-      responses: await apiKindId('responses'),
-    },
     decision: {
       allowed: await enkryptDecisionId('allowed'),
       blocked: await enkryptDecisionId('blocked'),
@@ -262,15 +282,25 @@ async function listEnkryptIds(
 
 function enkryptRow(
   lookups: EnkryptLookups,
-  overrides: Partial<EnkryptUsageInsert> & { organization_id: string }
-): EnkryptUsageInsert & { id: string; created_at: string } {
+  overrides: Partial<Omit<EnkryptUsageInsert, 'microdollar_usage_id'>> & {
+    organization_numeric_id: number;
+    microdollar_usage_id?: string;
+  }
+): EnkryptUsageInsert & { id: string; created_at: string; microdollar_usage_id: string } {
   return {
     id: randomUUID(),
-    kilo_user_id: owner.id,
-    api_kind_id: lookups.apiKind.chat_completions,
+    user_numeric_id: owner.user_numeric_id,
+    microdollar_usage_id: randomUUID(),
+    session_numeric_id: null,
+    requested_model_id: null,
+    project_id: null,
     decision_id: lookups.decision.allowed,
+    guardrail_id: lookups.guardrail.input,
+    fired_detector_ids: null,
     enkrypt_credits_cost: 1,
     charged_microdollars: 100,
+    latency_ms: 10,
+    scanned_characters: 100,
     created_at: hoursAgo(1),
     ...overrides,
   };
@@ -316,8 +346,13 @@ describe('organizations.requestLogs trpc router', () => {
       await db.delete(microdollar_usage).where(inArray(microdollar_usage.id, usageIds));
     }
     await db
-      .delete(enkrypt_usage)
-      .where(inArray(enkrypt_usage.organization_id, [organization.id, otherOrganization.id]));
+      .delete(enkrypt_usage_v2)
+      .where(
+        inArray(enkrypt_usage_v2.organization_numeric_id, [
+          organization.organization_numeric_id,
+          otherOrganization.organization_numeric_id,
+        ])
+      );
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
@@ -1087,27 +1122,25 @@ describe('organizations.requestLogs trpc router', () => {
       expect(partitions.errors).toEqual([]);
 
       const errored = enkryptRow(lookups, {
-        organization_id: organization.id,
-        api_kind_id: lookups.apiKind.responses,
+        organization_numeric_id: organization.organization_numeric_id,
         decision_id: lookups.decision.error,
         guardrail_id: lookups.guardrail.input,
         enkrypt_credits_cost: null,
         charged_microdollars: 0,
-        added_latency_ms: null,
+        latency_ms: null,
         created_at: hoursAgo(0.5),
       });
       const blocked = enkryptRow(lookups, {
-        organization_id: organization.id,
-        kilo_user_id: member.id,
-        session_id: 'ses_enkrypt_blocked',
-        microdollar_usage_id: randomUUID(),
-        api_kind_id: lookups.apiKind.messages,
+        organization_numeric_id: organization.organization_numeric_id,
+        user_numeric_id: member.user_numeric_id,
+        session_numeric_id: await usageSessionId('ses_enkrypt_blocked'),
+        requested_model_id: await usageModelId('anthropic/claude-sonnet-4.5'),
         decision_id: lookups.decision.blocked,
         guardrail_id: lookups.guardrail.output,
         fired_detector_ids: [lookups.detector.toxicity, lookups.detector.pii],
         enkrypt_credits_cost: 2,
         charged_microdollars: 200,
-        added_latency_ms: 60,
+        latency_ms: 60,
         created_at: hoursAgo(1),
       });
       const usage = usageRow({
@@ -1117,30 +1150,30 @@ describe('organizations.requestLogs trpc router', () => {
       });
       await db.insert(microdollar_usage).values(usage);
       const allowed = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         microdollar_usage_id: usage.id,
-        api_kind_id: lookups.apiKind.chat_completions,
+        requested_model_id: await usageModelId('kilo-auto/balanced'),
         decision_id: lookups.decision.allowed,
         enkrypt_credits_cost: 1.5,
         charged_microdollars: 150,
-        added_latency_ms: 40,
+        latency_ms: 40,
         created_at: hoursAgo(23),
       });
       const tooOld = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         decision_id: lookups.decision.blocked,
         charged_microdollars: 9_000,
-        added_latency_ms: 9_000,
+        latency_ms: 9_000,
         created_at: tooOldAt,
       });
       const otherOrgRow = enkryptRow(lookups, {
-        organization_id: otherOrganization.id,
+        organization_numeric_id: otherOrganization.organization_numeric_id,
         decision_id: lookups.decision.blocked,
         charged_microdollars: 7_000,
-        added_latency_ms: 7_000,
+        latency_ms: 7_000,
         created_at: hoursAgo(1),
       });
-      await db.insert(enkrypt_usage).values([allowed, tooOld, errored, otherOrgRow, blocked]);
+      await db.insert(enkrypt_usage_v2).values([allowed, tooOld, errored, otherOrgRow, blocked]);
 
       const caller = await createCallerForUser(owner.id);
       const result = await caller.organizations.requestLogs.listEnkryptUsage({
@@ -1154,13 +1187,13 @@ describe('organizations.requestLogs trpc router', () => {
           created_at: errored.created_at,
           user: { id: owner.id, name: owner.google_user_name, email: owner.google_user_email },
           session_id: null,
-          request_id: null,
-          api_kind: 'responses',
+          request_id: errored.microdollar_usage_id,
+          requested_model: null,
           outcome: 'error',
           fired_detectors: [],
           guardrail: 'input',
           charged_microdollars: 0,
-          added_latency_ms: null,
+          latency_ms: null,
         },
         {
           id: blocked.id,
@@ -1168,12 +1201,12 @@ describe('organizations.requestLogs trpc router', () => {
           user: { id: member.id, name: member.google_user_name, email: member.google_user_email },
           session_id: 'ses_enkrypt_blocked',
           request_id: blocked.microdollar_usage_id,
-          api_kind: 'messages',
+          requested_model: 'anthropic/claude-sonnet-4.5',
           outcome: 'blocked',
           fired_detectors: ['pii', 'toxicity'],
           guardrail: 'output',
           charged_microdollars: 200,
-          added_latency_ms: 60,
+          latency_ms: 60,
         },
         {
           id: allowed.id,
@@ -1181,28 +1214,74 @@ describe('organizations.requestLogs trpc router', () => {
           user: { id: owner.id, name: owner.google_user_name, email: owner.google_user_email },
           session_id: null,
           request_id: usage.id,
-          api_kind: 'chat_completions',
+          requested_model: 'kilo-auto/balanced',
           outcome: 'allowed',
           fired_detectors: [],
           guardrail: 'input',
           charged_microdollars: 150,
-          added_latency_ms: 40,
+          latency_ms: 40,
         },
       ]);
       for (const row of result) {
         expect(row).not.toHaveProperty('enkrypt_credits_cost');
+        expect(row).not.toHaveProperty('api_kind');
+        expect(row).not.toHaveProperty('added_latency_ms');
       }
+    });
+
+    it('returns a call without a request id, session or requested model with nulls', async () => {
+      const lookups = await enkryptLookups();
+      const withoutRequestId = {
+        ...enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+          created_at: minutesAgo(1),
+        }),
+        microdollar_usage_id: null,
+      };
+      const otherUserWithoutRequestId = {
+        ...enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+          user_numeric_id: member.user_numeric_id,
+          created_at: minutesAgo(2),
+        }),
+        microdollar_usage_id: null,
+      };
+      await db.insert(enkrypt_usage_v2).values([withoutRequestId, otherUserWithoutRequestId]);
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.requestLogs.listEnkryptUsage({
+        organizationId: organization.id,
+      });
+
+      expect(result).toEqual([
+        expect.objectContaining({
+          id: withoutRequestId.id,
+          session_id: null,
+          request_id: null,
+          requested_model: null,
+          outcome: 'allowed',
+          fired_detectors: [],
+        }),
+        expect.objectContaining({
+          id: otherUserWithoutRequestId.id,
+          session_id: null,
+          request_id: null,
+          requested_model: null,
+          outcome: 'allowed',
+          fired_detectors: [],
+        }),
+      ]);
     });
 
     it(`returns at most ${REQUEST_LOGS_LIMIT} calls, newest first`, async () => {
       const lookups = await enkryptLookups();
       const rows = Array.from({ length: REQUEST_LOGS_LIMIT + 1 }, (_, index) =>
         enkryptRow(lookups, {
-          organization_id: organization.id,
+          organization_numeric_id: organization.organization_numeric_id,
           created_at: isoAt(Date.now() - (index + 1) * MINUTE_MS),
         })
       );
-      await db.insert(enkrypt_usage).values(rows);
+      await db.insert(enkrypt_usage_v2).values(rows);
 
       const caller = await createCallerForUser(owner.id);
       const result = await caller.organizations.requestLogs.listEnkryptUsage({
@@ -1220,22 +1299,22 @@ describe('organizations.requestLogs trpc router', () => {
       const partitions = await provisionEnkryptUsagePartitions(db, new Date(startMs - DAY_MS));
       expect(partitions.errors).toEqual([]);
       const atStart = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         created_at: isoAt(startMs),
       });
       const insideWindow = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         created_at: isoAt(startMs - 23 * HOUR_MS),
       });
       const atBoundary = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         created_at: isoAt(startMs - DAY_MS),
       });
       const afterStart = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         created_at: isoAt(startMs + MINUTE_MS),
       });
-      await db.insert(enkrypt_usage).values([atStart, insideWindow, atBoundary, afterStart]);
+      await db.insert(enkrypt_usage_v2).values([atStart, insideWindow, atBoundary, afterStart]);
 
       await expect(listEnkryptIds({ startTime: isoAt(startMs) })).resolves.toEqual([
         atStart.id,
@@ -1257,30 +1336,31 @@ describe('organizations.requestLogs trpc router', () => {
     it('filters by user, decision outcome, and guardrail', async () => {
       const lookups = await enkryptLookups();
       const allowed = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         guardrail_id: lookups.guardrail.input,
         created_at: minutesAgo(1),
       });
       const flagged = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         guardrail_id: lookups.guardrail.output,
         fired_detector_ids: [lookups.detector.pii],
         created_at: minutesAgo(2),
       });
       const blocked = enkryptRow(lookups, {
-        organization_id: organization.id,
-        kilo_user_id: member.id,
+        organization_numeric_id: organization.organization_numeric_id,
+        user_numeric_id: member.user_numeric_id,
         decision_id: lookups.decision.blocked,
         fired_detector_ids: [lookups.detector.injection_attack],
         created_at: minutesAgo(3),
       });
       const errored = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         decision_id: lookups.decision.error,
         guardrail_id: lookups.guardrail.output,
         created_at: minutesAgo(4),
       });
-      await db.insert(enkrypt_usage).values([allowed, flagged, blocked, errored]);
+      expect(allowed.fired_detector_ids).toBeNull();
+      await db.insert(enkrypt_usage_v2).values([allowed, flagged, blocked, errored]);
 
       await expect(listEnkryptIds({ outcome: 'allowed' })).resolves.toEqual([allowed.id]);
       await expect(listEnkryptIds({ outcome: 'flagged' })).resolves.toEqual([flagged.id]);
@@ -1317,15 +1397,35 @@ describe('organizations.requestLogs trpc router', () => {
     it('returns NOT_FOUND for a request without Enkrypt calls in the organization', async () => {
       const lookups = await enkryptLookups();
       const otherOrgCall = enkryptRow(lookups, {
-        organization_id: otherOrganization.id,
+        organization_numeric_id: otherOrganization.organization_numeric_id,
         microdollar_usage_id: randomUUID(),
       });
-      await db.insert(enkrypt_usage).values(otherOrgCall);
+      await db.insert(enkrypt_usage_v2).values(otherOrgCall);
       const usage = usageRow({ organization_id: organization.id });
       await db.insert(microdollar_usage).values(usage);
 
       const caller = await createCallerForUser(owner.id);
-      for (const requestId of [otherOrgCall.microdollar_usage_id ?? '', usage.id]) {
+      for (const requestId of [otherOrgCall.microdollar_usage_id, usage.id]) {
+        await expect(
+          caller.organizations.requestLogs.getEnkryptRequestDetails({
+            organizationId: organization.id,
+            requestId,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+    });
+
+    it('does not return a call without a request id for any request id', async () => {
+      const lookups = await enkryptLookups();
+      await db.insert(enkrypt_usage_v2).values({
+        ...enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+        }),
+        microdollar_usage_id: null,
+      });
+
+      const caller = await createCallerForUser(owner.id);
+      for (const requestId of [randomUUID(), '00000000-0000-0000-0000-000000000000']) {
         await expect(
           caller.organizations.requestLogs.getEnkryptRequestDetails({
             organizationId: organization.id,
@@ -1338,28 +1438,29 @@ describe('organizations.requestLogs trpc router', () => {
     it('returns the calls of a blocked request without inference usage, oldest first', async () => {
       const lookups = await enkryptLookups();
       const requestId = randomUUID();
+      const sessionNumericId = await usageSessionId('ses_enkrypt_details');
       const logOnly = enkryptRow(lookups, {
-        organization_id: organization.id,
-        session_id: 'ses_enkrypt_details',
+        organization_numeric_id: organization.organization_numeric_id,
+        session_numeric_id: sessionNumericId,
         microdollar_usage_id: requestId,
         fired_detector_ids: [lookups.detector.pii],
-        added_latency_ms: null,
+        latency_ms: 0,
         created_at: minutesAgo(1),
       });
       const blocking = enkryptRow(lookups, {
-        organization_id: organization.id,
-        session_id: 'ses_enkrypt_details',
+        organization_numeric_id: organization.organization_numeric_id,
+        session_numeric_id: sessionNumericId,
         microdollar_usage_id: requestId,
         decision_id: lookups.decision.blocked,
         fired_detector_ids: [lookups.detector.injection_attack],
-        added_latency_ms: 80,
+        latency_ms: 80,
         created_at: minutesAgo(2),
       });
       const otherRequest = enkryptRow(lookups, {
-        organization_id: organization.id,
+        organization_numeric_id: organization.organization_numeric_id,
         microdollar_usage_id: randomUUID(),
       });
-      await db.insert(enkrypt_usage).values([logOnly, blocking, otherRequest]);
+      await db.insert(enkrypt_usage_v2).values([logOnly, blocking, otherRequest]);
 
       const caller = await createCallerForUser(owner.id);
       const result = await caller.organizations.requestLogs.getEnkryptRequestDetails({
@@ -1373,15 +1474,17 @@ describe('organizations.requestLogs trpc router', () => {
             id: blocking.id,
             request_id: requestId,
             outcome: 'blocked',
+            session_id: 'ses_enkrypt_details',
             fired_detectors: ['injection_attack'],
-            added_latency_ms: 80,
+            latency_ms: 80,
           }),
           expect.objectContaining({
             id: logOnly.id,
             request_id: requestId,
             outcome: 'flagged',
+            session_id: 'ses_enkrypt_details',
             fired_detectors: ['pii'],
-            added_latency_ms: null,
+            latency_ms: 0,
           }),
         ],
         inference: null,
@@ -1399,11 +1502,12 @@ describe('organizations.requestLogs trpc router', () => {
         inference_provider: 'deepinfra',
       });
       await db.insert(microdollar_usage).values(usage);
-      await db
-        .insert(enkrypt_usage)
-        .values(
-          enkryptRow(lookups, { organization_id: organization.id, microdollar_usage_id: usage.id })
-        );
+      await db.insert(enkrypt_usage_v2).values(
+        enkryptRow(lookups, {
+          organization_numeric_id: organization.organization_numeric_id,
+          microdollar_usage_id: usage.id,
+        })
+      );
 
       const caller = await createCallerForUser(owner.id);
       const result = await caller.organizations.requestLogs.getEnkryptRequestDetails({

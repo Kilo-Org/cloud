@@ -1043,8 +1043,8 @@ describe('database schema', () => {
     await schemaTestDb.db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const plan = await tx.execute(sql`
-        EXPLAIN SELECT * FROM ${schema.enkrypt_usage}
-        WHERE ${schema.enkrypt_usage.microdollar_usage_id} = ${crypto.randomUUID()}::uuid
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.microdollar_usage_id} = ${crypto.randomUUID()}::uuid
       `);
       expect(JSON.stringify(plan.rows)).toContain('Index Cond: (microdollar_usage_id =');
     });
@@ -1054,10 +1054,21 @@ describe('database schema', () => {
     await schemaTestDb.db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const plan = await tx.execute(sql`
-        EXPLAIN SELECT * FROM ${schema.enkrypt_usage}
-        WHERE ${schema.enkrypt_usage.kilo_user_id} = 'oauth/enkrypt-index-test'
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.user_numeric_id} = 987654321
       `);
-      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (kilo_user_id =');
+      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (user_numeric_id =');
+    });
+  });
+
+  it('indexes Enkrypt usage lookups by organization across monthly partitions', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const plan = await tx.execute(sql`
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.organization_numeric_id} = 987654321
+      `);
+      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (organization_numeric_id =');
     });
   });
 
@@ -1065,73 +1076,136 @@ describe('database schema', () => {
     const partitioning = await schemaTestDb.db.execute(sql`
       SELECT pg_get_partkeydef(partrelid) AS key
       FROM pg_partitioned_table
-      WHERE partrelid = 'public.enkrypt_usage'::regclass
+      WHERE partrelid = 'public.enkrypt_usage_v2'::regclass
     `);
     expect(partitioning.rows).toEqual([{ key: 'RANGE (created_at)' }]);
 
     const rollback = new Error('rollback Enkrypt partition fixtures');
     await expect(
       schemaTestDb.db.transaction(async tx => {
-        const [apiKind] = await tx
-          .insert(schema.api_kind)
-          .values({ api_kind: 'chat_completions' })
-          .onConflictDoUpdate({
-            target: schema.api_kind.api_kind,
-            set: { api_kind: 'chat_completions' },
-          })
-          .returning();
-        const [decision] = await tx
-          .insert(schema.enkrypt_usage_decision)
-          .values({ decision: 'allowed' })
-          .onConflictDoUpdate({
-            target: schema.enkrypt_usage_decision.decision,
-            set: { decision: 'allowed' },
-          })
-          .returning();
-        if (!apiKind || !decision) throw new Error('Missing Enkrypt lookup fixtures');
-
         const now = new Date();
         const timestamps = [0, 1].map(offset =>
           new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)).toISOString()
         );
         const usage = {
           id: crypto.randomUUID(),
-          organization_id: crypto.randomUUID(),
-          kilo_user_id: 'oauth/enkrypt-partition-test',
           microdollar_usage_id: crypto.randomUUID(),
-          api_kind_id: apiKind.api_kind_id,
-          decision_id: decision.decision_id,
+          organization_numeric_id: 987654321,
+          user_numeric_id: 987654321,
+          session_numeric_id: null,
+          requested_model_id: null,
+          project_id: null,
+          decision_id: 1,
+          guardrail_id: 1,
           charged_microdollars: 100,
+          enkrypt_credits_cost: 1,
+          latency_ms: 10,
+          scanned_characters: 100,
+          fired_detector_ids: null,
         };
         await tx
-          .insert(schema.enkrypt_usage)
+          .insert(schema.enkrypt_usage_v2)
           .values(timestamps.map(created_at => ({ ...usage, created_at })));
         const partitions = await tx.execute(sql`
           SELECT tableoid::regclass::text AS name
-          FROM ${schema.enkrypt_usage}
-          WHERE ${schema.enkrypt_usage.id} = ${usage.id}
-          ORDER BY ${schema.enkrypt_usage.created_at}
+          FROM ${schema.enkrypt_usage_v2}
+          WHERE ${schema.enkrypt_usage_v2.id} = ${usage.id}
+          ORDER BY ${schema.enkrypt_usage_v2.created_at}
         `);
         expect(partitions.rows).toEqual(
           timestamps.map(timestamp => ({
-            name: `enkrypt_usage_${timestamp.slice(0, 7).replace('-', '_')}`,
+            name: `enkrypt_usage_v2_${timestamp.slice(0, 7).replace('-', '_')}`,
           }))
         );
         await expect(
           tx.transaction(nested =>
-            nested.insert(schema.enkrypt_usage).values({ ...usage, created_at: timestamps[0] })
+            nested.insert(schema.enkrypt_usage_v2).values({ ...usage, created_at: timestamps[0] })
           )
-        ).rejects.toThrow();
-        await expect(
-          tx.transaction(nested =>
-            nested.insert(schema.enkrypt_usage).values({
-              ...usage,
-              id: crypto.randomUUID(),
-              decision_id: -1,
-              created_at: timestamps[0],
-            })
-          )
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          cause: {
+            code: '23505',
+            constraint: `enkrypt_usage_v2_${timestamps[0].slice(0, 7).replace('-', '_')}_pkey`,
+          },
+        });
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('enforces NOT NULL on exactly the required Enkrypt usage columns and accepts NULL on the rest', async () => {
+    const columns = await schemaTestDb.db.execute(sql`
+      SELECT attname AS name, attnotnull AS not_null
+      FROM pg_attribute
+      WHERE attrelid = 'public.enkrypt_usage_v2'::regclass AND attnum > 0 AND NOT attisdropped
+      ORDER BY attnum
+    `);
+    const notNullColumns = [
+      'id',
+      'created_at',
+      'charged_microdollars',
+      'organization_numeric_id',
+      'user_numeric_id',
+      'decision_id',
+      'guardrail_id',
+    ] as const;
+    const nullableColumns = [
+      'session_numeric_id',
+      'microdollar_usage_id',
+      'requested_model_id',
+      'project_id',
+      'enkrypt_credits_cost',
+      'latency_ms',
+      'scanned_characters',
+      'fired_detector_ids',
+    ] as const;
+    expect(
+      columns.rows
+        .filter(column => column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...notNullColumns].sort());
+    expect(
+      columns.rows
+        .filter(column => !column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...nullableColumns].sort());
+
+    const rollback = new Error('rollback Enkrypt NOT NULL fixtures');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const usage = {
+          id: crypto.randomUUID(),
+          microdollar_usage_id: crypto.randomUUID(),
+          organization_numeric_id: 987654321,
+          user_numeric_id: 987654321,
+          session_numeric_id: 1,
+          requested_model_id: 1,
+          project_id: 1,
+          decision_id: 1,
+          guardrail_id: 1,
+          charged_microdollars: 100,
+          enkrypt_credits_cost: 1,
+          latency_ms: 10,
+          scanned_characters: 100,
+          fired_detector_ids: [1],
+        };
+        // A NULL `created_at` is rejected earlier, as a row no partition accepts (23514).
+        for (const column of notNullColumns.filter(column => column !== 'created_at')) {
+          await expect(
+            tx.transaction(nested =>
+              nested.insert(schema.enkrypt_usage_v2).values({ ...usage, [column]: null as never })
+            )
+          ).rejects.toMatchObject({ cause: { code: '23502', column } });
+        }
+
+        const nulls = Object.fromEntries(nullableColumns.map(column => [column, null]));
+        await tx.insert(schema.enkrypt_usage_v2).values({ ...usage, ...nulls });
+        const [stored] = await tx
+          .select()
+          .from(schema.enkrypt_usage_v2)
+          .where(eq(schema.enkrypt_usage_v2.id, usage.id));
+        expect(stored).toMatchObject(nulls);
         throw rollback;
       })
     ).rejects.toBe(rollback);

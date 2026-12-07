@@ -101,6 +101,9 @@ function makeRequest(
 ): EnkryptGuardrailRequest {
   return {
     sessionId: 'ses_cache',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000006',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: null,
     organizationId,
     kiloUserId: 'oauth/google:123',
     apiKind: 'chat_completions',
@@ -1487,12 +1490,8 @@ describe('scanRequestWithVerdictCache', () => {
         chunks: 5,
       });
       expect(
-        result.usageRecords.map(record => [
-          record.decision,
-          record.scannedCharacters,
-          record.totalCharacters,
-        ])
-      ).toEqual(coldChunks.map(text => ['allowed', text.length, render(cold).length]));
+        result.usageRecords.map(record => [record.decision, record.scannedCharacters])
+      ).toEqual(coldChunks.map(text => ['allowed', text.length]));
       expect(result.cacheEntries).toEqual(allowed(keysFor(cold)));
       const logs = await Promise.all(captured);
       expect(logs.map(log => [log.part, log.chunk, log.request.text])).toEqual([

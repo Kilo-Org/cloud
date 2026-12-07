@@ -33,6 +33,7 @@ import {
   primaryKey,
   decimal,
   serial,
+  bigserial,
   vector,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -3424,6 +3425,17 @@ export const usage_project = pgTable(
     usage_project: text().notNull(),
   },
   table => [uniqueIndex('UQ_usage_project').on(table.usage_project)]
+);
+
+// Session ids, such as `x-kilocode-taskid`, as compact numbers. Unlike the dictionaries above it
+// grows with every session, so its id is a bigint.
+export const usage_session = pgTable(
+  'usage_session',
+  {
+    session_numeric_id: bigserial({ mode: 'number' }).notNull().primaryKey(),
+    session_id: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_session').on(table.session_id)]
 );
 
 // Routing identities stay distinct from request tiers and rollup dictionaries.
@@ -12390,6 +12402,8 @@ export const enkrypt_usage_detector = pgTable(
   table => [uniqueIndex('UQ_enkrypt_usage_detector').on(table.detector)]
 );
 
+// LEGACY: replaced by `enkrypt_usage_v2`. Only the `enkrypt-usage-v2-migration` cron reads it, and it
+// moves every row into `enkrypt_usage_v2`. Drop it once that job reports nothing remaining.
 // Monthly created_at partitioning is defined in the migration; Drizzle cannot express it.
 export const enkrypt_usage = pgTable(
   'enkrypt_usage',
@@ -12439,6 +12453,63 @@ export const enkrypt_usage = pgTable(
 );
 
 export type EnkryptUsage = typeof enkrypt_usage.$inferSelect;
+
+// One row per Enkrypt guardrail call. Monthly range partitions on `created_at`, named
+// `enkrypt_usage_v2_YYYY_MM`, are created by the migration and kept ahead by the
+// `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
+//
+// Columns are ordered widest alignment first so rows carry no padding. Null means unknown or
+// absent; a null costs no column space once a row has any. Ids are logical references without
+// foreign keys, like `usage_hourly`'s: `organization_numeric_id` to `organizations`,
+// `user_numeric_id` to `kilocode_users`, `requested_model_id` to `usage_model`, `project_id` to
+// `usage_project`, `session_numeric_id` to `usage_session`, `decision_id` to
+// `enkrypt_usage_decision` and `guardrail_id` to `enkrypt_usage_guardrail`.
+export const enkrypt_usage_v2 = pgTable(
+  'enkrypt_usage_v2',
+  {
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    charged_microdollars: bigint({ mode: 'number' }).notNull(),
+    // Null when the request had no session id.
+    session_numeric_id: bigint({ mode: 'number' }),
+    id: uuid().notNull(),
+    // The request's `microdollar_usage` id, which a request the guardrail blocked has no row for.
+    // Null only on migrated rows recorded without one.
+    microdollar_usage_id: uuid(),
+    organization_numeric_id: integer().notNull(),
+    user_numeric_id: integer().notNull(),
+    // Null when unknown: writes from a gateway that predates it, and migrated rows whose request
+    // has no `microdollar_usage` row.
+    requested_model_id: integer(),
+    // Null when the request had no project id.
+    project_id: integer(),
+    // Enkrypt's `X-Enkrypt-Credits-Cost` header; null when the call returned none.
+    enkrypt_credits_cost: real(),
+    // How long this Enkrypt call took, from sending the request until the response was read or the
+    // call failed. Null when not measured.
+    latency_ms: integer(),
+    // UTF-16 code units this call sent to Enkrypt: segments no cached verdict covers, packed into
+    // one call, with their separators and the headers of split segments. Parts that the verdict
+    // cache covers entirely make no call and have no row. Null on rows that predate it.
+    scanned_characters: integer(),
+    decision_id: smallint().notNull(),
+    guardrail_id: smallint().notNull(),
+    // `enkrypt_usage_detector` ids of the detectors that fired on this call, blocking or log-only;
+    // null when none fired or the call failed, which is nearly every row. A log-only detection is
+    // an `allowed` row with detectors here.
+    fired_detector_ids: smallint().array(),
+  },
+  table => [
+    primaryKey({ columns: [table.id, table.created_at] }),
+    index('IDX_enkrypt_usage_v2_organization_created_at').on(
+      table.organization_numeric_id,
+      table.created_at
+    ),
+    index('IDX_enkrypt_usage_v2_user_created_at').on(table.user_numeric_id, table.created_at),
+    index('IDX_enkrypt_usage_v2_microdollar_usage_id').on(table.microdollar_usage_id),
+  ]
+);
+
+export type EnkryptUsageV2 = typeof enkrypt_usage_v2.$inferSelect;
 
 // ============ SECURITY ADVISOR SCANS ============
 // Per-scan usage tracking for the security advisor feature.

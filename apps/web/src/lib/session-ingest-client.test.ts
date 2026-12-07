@@ -5,6 +5,7 @@ import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createHash } from 'node:crypto';
 import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
@@ -1181,6 +1182,25 @@ describe('UTS worker answers', () => {
 
     expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBeNull();
     expect(sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])).toEqual({});
+  });
+
+  it('forwards the Retry-After of a typed interactive-credential answer', () => {
+    const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+    expect(sessionIngestResponseHeaders([rateLimited])).toEqual({ 'Retry-After': '34' });
+
+    // The issuer's ambiguous 503 keeps its retry hint even though it reports.
+    const issuerUnavailable = new SessionIngestCredentialUnavailableError(
+      'mint',
+      'unavailable',
+      60
+    );
+    expect(sessionIngestResponseHeaders([issuerUnavailable])).toEqual({ 'Retry-After': '60' });
+
+    expect(
+      sessionIngestResponseHeaders([
+        new SessionIngestCredentialUnavailableError('browser_authority', 'authority_unavailable'),
+      ])
+    ).toEqual({});
   });
 });
 

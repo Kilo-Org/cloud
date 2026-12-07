@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -289,15 +290,17 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
 
 /**
  * The `Retry-After` a session-ingest procedure failure asks for, for the route
- * adapter's `responseMeta`; empty otherwise.
+ * adapter's `responseMeta`; empty otherwise. A worker's own 503 names its retry
+ * window, and so does the typed interactive-credential answer.
  */
 export function sessionIngestResponseHeaders(errors: readonly TRPCError[]): Record<string, string> {
   for (const error of errors) {
-    if (
-      error.cause instanceof SessionIngestUnavailableError &&
-      error.cause.retryAfterSeconds !== null
-    ) {
-      return { 'Retry-After': String(error.cause.retryAfterSeconds) };
+    const retryAfterSeconds =
+      error.cause instanceof SessionIngestUnavailableError
+        ? error.cause.retryAfterSeconds
+        : sessionIngestCredentialRetryAfterSeconds(error);
+    if (retryAfterSeconds !== null) {
+      return { 'Retry-After': String(retryAfterSeconds) };
     }
   }
   return {};

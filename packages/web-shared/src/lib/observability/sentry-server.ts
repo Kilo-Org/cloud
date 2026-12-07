@@ -8,6 +8,7 @@ import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import {
@@ -217,6 +218,18 @@ export function initServerSentry(): void {
         (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
           isSessionMessagesPageTimeout(hint.originalException))
       ) {
+        return null;
+      }
+
+      // An interactive browser-session credential the issuer rate-limited is the
+      // retryable answer the app already renders: the credential helper counts every
+      // failure in one structured line with its stage, so filing the expected one
+      // would only open a defect issue for a request the user can repeat. Only the
+      // confirmed rate limit is dropped. An unexplained issuer 503 keeps reporting,
+      // because the issuer answers 503 both for an outage and for a deployment whose
+      // `kilo-web` client is missing or invalid; a misconfiguration, a rejected
+      // assertion and a refused authorization keep their own error as well.
+      if (isExpectedSessionIngestCredentialFailure(hint.originalException)) {
         return null;
       }
 

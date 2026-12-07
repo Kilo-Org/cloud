@@ -7,6 +7,10 @@ the answer back. The code is deployed by the egress CloudFormation stack; this p
 create AWS resources. The stack, its parameters and the AMI bake step are in
 [deploy/aws](deploy/aws/README.md).
 
+Customer and operator steps for a GitHub organization IP allow list, including the two
+address sets and the v1 limits, are in
+[GitHub IP allow lists with Kilo fixed egress](../../docs/github-ip-allow-list.md).
+
 The request contract is shared with `@kilocode/github-egress-client`: the caller sends
 
 ```

@@ -6,6 +6,7 @@ import m0003 from './0003_free_valkyrie.sql';
 import m0004 from './0004_giant_deathbird.sql';
 import m0005 from './0005_dark_inhumans.sql';
 import m0006 from './0006_vengeful_juggernaut.sql';
+import m0007 from './0007_lucky_poppy.sql';
 
 export default {
   journal,
@@ -17,5 +18,6 @@ export default {
     m0004,
     m0005,
     m0006,
+    m0007,
   },
 };

@@ -4,6 +4,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
     insert: jest.fn(),
     update: jest.fn(),
     delete: jest.fn(),
+    transaction: jest.fn(),
   };
   return { db, readDb: db };
 });
@@ -25,6 +26,7 @@ import {
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
+  setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
 } from './store';
 import type { OpenAiChatGptConnection } from './types';
@@ -34,6 +36,7 @@ type MockDb = {
   insert: jest.Mock;
   update: jest.Mock;
   delete: jest.Mock;
+  transaction: jest.Mock;
 };
 
 type StoredRow = {
@@ -118,9 +121,10 @@ describe('openai-chatgpt connection store', () => {
     mockDb.select.mockReset();
     mockDb.select.mockImplementation(() => ({
       from: jest.fn(() => ({
-        where: jest.fn(() => ({
-          limit: jest.fn(() => Promise.resolve(rows.filter(matchesActiveOwner))),
-        })),
+        where: jest.fn(() => {
+          const limit = jest.fn(() => Promise.resolve(rows.filter(matchesActiveOwner)));
+          return { limit, for: jest.fn(() => ({ limit })) };
+        }),
       })),
     }));
 
@@ -147,11 +151,20 @@ describe('openai-chatgpt connection store', () => {
     mockDb.update.mockImplementation(() => ({
       set: jest.fn((set: Partial<StoredRow>) => ({
         where: jest.fn(() => {
+          const matched = rows.filter(matchesActiveOwner);
           rows = rows.map(row => (matchesActiveOwner(row) ? { ...row, ...set } : row));
-          return Promise.resolve(undefined);
+          // Awaiting the update directly resolves to nothing; `.returning()` yields the matched rows.
+          return Object.assign(Promise.resolve(undefined), {
+            returning: jest.fn(() => Promise.resolve(matched.map(() => ({ id: 'row-id' })))),
+          });
         }),
       })),
     }));
+
+    mockDb.transaction.mockReset();
+    mockDb.transaction.mockImplementation(
+      async (callback: (tx: MockDb) => Promise<unknown>) => await callback(mockDb)
+    );
 
     mockDb.delete.mockReset();
     mockDb.delete.mockImplementation(() => ({
@@ -220,7 +233,7 @@ describe('openai-chatgpt connection store', () => {
 
   it('reports isEnabled false when the row is disabled while the payload still says connected', async () => {
     await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
-    // Mimics the ordinary BYOK toggle, which only flips the row flag.
+    // Mimics the connection card's switch, which only flips the row flag.
     rows = rows.map(row => ({ ...row, is_enabled: false }));
 
     const stored = await getOpenAiChatGptStoredConnection(USER_OWNER);
@@ -296,6 +309,87 @@ describe('openai-chatgpt connection store', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].organization_id).toBe(TEST_ORG_ID);
     await expect(getOpenAiChatGptConnection(USER_OWNER)).resolves.toBeNull();
+  });
+
+  describe('setOpenAiChatGptConnectionEnabled', () => {
+    it('turns a connected row off without touching its payload or asking the KMS', async () => {
+      rows.push(storedRow(buildConnection()));
+      const envelope = rows[0].encrypted_connection_envelope;
+
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, false)).resolves.toBe('updated');
+
+      expect(rows[0].is_enabled).toBe(false);
+      expect(rows[0].encrypted_connection_envelope).toEqual(envelope);
+      expect(kms.requests).toEqual([]);
+      expect(mockDb.transaction).not.toHaveBeenCalled();
+    });
+
+    it('turns a row off even when its payload is in the error state', async () => {
+      rows.push(
+        storedRow(buildConnection({ status: 'error', error_message: 'expired' }), {
+          is_enabled: true,
+        })
+      );
+
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, false)).resolves.toBe('updated');
+
+      expect(rows[0].is_enabled).toBe(false);
+    });
+
+    it('turns a connected row back on under a row lock', async () => {
+      rows.push(storedRow(buildConnection(), { is_enabled: false }));
+
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, true)).resolves.toBe('updated');
+
+      expect(rows[0].is_enabled).toBe(true);
+      expect(mockDb.transaction).toHaveBeenCalledTimes(1);
+      await expect(getOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toMatchObject({
+        isEnabled: true,
+        connection: { status: 'connected' },
+      });
+    });
+
+    it('refuses to turn on an errored row and leaves it off', async () => {
+      rows.push(
+        storedRow(buildConnection({ status: 'error', error_message: 'expired' }), {
+          is_enabled: false,
+        })
+      );
+
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, true)).resolves.toBe(
+        'not_connected'
+      );
+
+      expect(rows[0].is_enabled).toBe(false);
+    });
+
+    it('refuses to turn on a row whose payload does not decrypt', async () => {
+      rows.push({ ...storedRowWithPlaintext('not json'), is_enabled: false });
+
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, true)).resolves.toBe(
+        'not_connected'
+      );
+
+      expect(rows[0].is_enabled).toBe(false);
+    });
+
+    it('reports no_connection when the row is missing', async () => {
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, false)).resolves.toBe(
+        'no_connection'
+      );
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, true)).resolves.toBe(
+        'no_connection'
+      );
+    });
+
+    it('changes only the account row', async () => {
+      rows.push(storedRow(buildConnection()));
+      rows.push(storedRow(buildConnection(), { organization_id: TEST_ORG_ID }));
+
+      await expect(setOpenAiChatGptConnectionEnabled(USER_OWNER, false)).resolves.toBe('updated');
+
+      expect(rows.map(row => row.is_enabled)).toEqual([false, true]);
+    });
   });
 
   describe('KMS envelopes', () => {

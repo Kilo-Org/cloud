@@ -404,7 +404,7 @@ function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
  * Re-reads the connection under the row lock so a sibling instance that already
  * refreshed is not refreshed again, then returns the fresh token, decides to
  * refresh, or reports why it cannot. A disabled row is no connection: the row
- * can be disabled by the ordinary BYOK toggle while the payload still says
+ * can be disabled by the connection card's switch while the payload still says
  * `connected`.
  *
  * A terminal failure is written back inside this same transaction, while the

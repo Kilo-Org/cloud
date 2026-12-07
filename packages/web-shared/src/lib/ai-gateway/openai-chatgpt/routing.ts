@@ -216,7 +216,7 @@ export function openAiChatGptOwnerCandidates(
 /**
  * Whether a stored row may serve traffic. The payload's `status` mirrors a save
  * or a terminal failure, but a person can also disable the row through the
- * ordinary BYOK toggle, which leaves the payload saying `connected`. Both the
+ * connection card's switch, which leaves the payload saying `connected`. Both the
  * enable flag and a connected status must hold for the route to be eligible and
  * for the models list to carry the BYOK tag.
  */

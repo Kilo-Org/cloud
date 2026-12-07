@@ -61,19 +61,22 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       };
     });
 
-    if (!state) {
-      return null;
-    }
-
+    // This attempt burned the ticket, matching secret or not, so the object has no
+    // further purpose: drop its alarm and every stored key. `deleteAll()` also clears
+    // the SQLite metadata Cloudflare keeps for the object, which a bare `delete()`
+    // left behind for every per-connect object.
     await this.ctx.storage.deleteAlarm();
-    return state satisfies ConnectionTicketConsumeResponse;
+    await this.ctx.storage.deleteAll();
+
+    return state;
   }
 
   async alarm(): Promise<void> {
     const stored = await this.ctx.storage.get<TicketState>('ticket');
     const parsed = ticketStateSchema.safeParse(stored);
     if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
-      await this.ctx.storage.delete('ticket');
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
     }
   }
 }

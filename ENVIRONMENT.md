@@ -90,6 +90,12 @@ Keep credentials out of tracked defaults. For local monitor development, generat
 a separate value with `openssl rand -base64 32` and set it in the local environment;
 ordinary local startup does not require this credential.
 
+Production also accepts a scoped `web:code-reviews-health.read` token from the `web-health-check`
+Worker (`services/web-health-check`), which probes this endpoint every minute. The legacy bearer
+stays accepted in production until that Worker's alerts are verified and the external monitor is
+disabled; `CODE_REVIEW_HEALTH_RECEIVER_AUTH` selects the arm outside production only (unset, empty
+or `legacy` keeps the bearer, `dual` also accepts the token, `sts` accepts only the token).
+
 ### Cloud agent dispatch health monitor
 
 `CLOUD_AGENT_DISPATCH_HEALTH_SECRET` is a dedicated server-only monitor credential for
@@ -105,6 +111,12 @@ secret is accepted; deployment and monitor configuration must agree.
 Keep credentials out of tracked defaults. For local monitor development, generate
 a separate value with `openssl rand -base64 32` and set it in the local environment;
 ordinary local startup does not require this credential.
+
+Production also accepts a scoped `web:dispatch-health.read` token from the `web-health-check`
+Worker, which probes this endpoint every minute. The legacy bearer stays accepted in production
+until that Worker's alerts are verified and the external monitor is disabled;
+`DISPATCH_HEALTH_RECEIVER_AUTH` selects the arm outside production only (unset, empty or `legacy`
+keeps the bearer, `dual` also accepts the token, `sts` accepts only the token).
 
 ### Model health monitor
 
@@ -152,6 +164,12 @@ monitor configuration must agree.
 Keep the credential out of tracked defaults. For local probing, generate a separate value
 with `openssl rand -base64 32` and set it in the local environment; ordinary local startup
 does not require this credential.
+
+Production also accepts a scoped `web:uptime.read` token from the `web-health-check` Worker,
+which probes this endpoint every minute. The legacy bearer stays accepted in production until that
+Worker's alerts are verified and the external monitor is disabled; `UPTIME_PROBE_RECEIVER_AUTH`
+selects the arm outside production only (unset, empty or `legacy` keeps the bearer, `dual` also
+accepts the token, `sts` accepts only the token).
 
 ### Configuration & Constant URLs
 
@@ -236,7 +254,7 @@ Usage-accounting transport is selected from deployment labels alone: staging wit
 - `USAGE_WRITER_URL` - Complete LLM usage-writer endpoint (`/api/internal/usage/record`) used by the Cloudflare `usage-ingest` consumer in production and staging, and by older staging `kilocode-ai-gateway` deployments that still contain the retired Vercel Queues consumer. Configure it in each consuming runtime to target the corresponding Frankfurt-only `kilocode-app` writer. The Cloudflare consumer derives the sibling Exa and Enkrypt writer endpoints by replacing that path suffix. No default. [SERVER]
 - `USAGE_WRITER_SECRET` - Writer authentication secret used by the Cloudflare `usage-ingest` consumer in production and staging and by older staging `kilocode-ai-gateway` deployments that still contain the retired Vercel Queues consumer; must match the target `kilocode-app` writer's `INTERNAL_API_SECRET`. That retired publisher and consumer also used it with a queue-specific HMAC purpose to authenticate the complete usage envelope before writer I/O. No additional signing credential is required. `[SECRET]`
 - `USAGE_RECORD_AUTH` - Production always requires the writer's scoped STS token; this switch governs non-production deployments. Unset, empty or `legacy` retains the internal API secret. `dual` also accepts an STS token of one writer's own scope from that writer's workload with its exact `x-usage-write-source`: `web:usage.record` from `usage-ingest` with `queue` (all three routes); `web:usage.region-handoff.record` from `ai-gateway` with `region_handoff` on `/api/internal/usage/record` and with no source on the Enkrypt route; `web:usage.classifier.record` from `auto-routing` and `web:usage.benchmark-grader.record` from `auto-routing-benchmark`, both with no source, on `/api/internal/usage/record` only. No scope admits another writer's source, so the queue scope never admits a region handoff. `sts` accepts only those tokens: any internal API secret header gets 401 before the secret is compared or the body read, and there is no secret fallback after a token refusal, a key-set outage or a missing STS deployment (503). Set `sts` only after every writer (the queue consumer, both `sfo1` region handoffs, the classifier and the grader) sends STS. Use the deployment's canonical app origin and set `STS_URL` to its canonical issuer. Do not send both credentials. Other values refuse requests. To roll back, set `sts` back to `dual` first; from `dual`, set each writer's switch to `legacy` before changing this setting. [SERVER]
-- `*_RECEIVER_AUTH` - Production always requires a scoped STS token on the BYOC, hosted workspace refresh, auto-routing pool pins and production profile, usage receipts, compute balance alert, glanceable snapshot, models health, security notification, data export ready, SCIM, and MCP catalog mint internal routes. Their previous switches still govern non-production deployments. Production does not read those switches or the shared credential for those routes. Other internal routes retain their own settings. [SERVER]
+- `*_RECEIVER_AUTH` - Production always requires a scoped STS token on the BYOC, hosted workspace refresh, auto-routing pool pins and production profile, usage receipts, compute balance alert, glanceable snapshot, models health, security notification, data export ready, SCIM, and MCP catalog mint internal routes. Their previous switches still govern non-production deployments. Production does not read those switches or the shared credential for those routes. The three web health endpoints (`GET /api/up` with `UPTIME_PROBE_RECEIVER_AUTH`, `GET /api/code-reviews/up` with `CODE_REVIEW_HEALTH_RECEIVER_AUTH`, `GET /api/cloud-agent/dispatch-health` with `DISPATCH_HEALTH_RECEIVER_AUTH`) are the dual-phase exception: production accepts both their legacy bearer and the `web-health-check` Worker's scoped token until that Worker's alerts are verified and the external monitors are disabled, then the legacy arm is removed and production pins them to STS. Other internal routes retain their own settings. [SERVER]
 - `USAGE_WRITER_PROTECTION_BYPASS` - Optional target-writer deployment-protection automation bypass, read by the Cloudflare `usage-ingest` consumer in production and staging and by older staging `kilocode-ai-gateway` deployments that still contain the retired Vercel Queues consumer. When configured, sent as `x-vercel-protection-bypass`; needed only when the target writer deployment is protected. `[SECRET]`
 - `SCIM_PROTECTION_BYPASS` - Optional Vercel automation bypass for the `scim-sync` Worker, sent as `x-vercel-protection-bypass`. Needed only under `--env staging`, because `staging-app.kilo.ai` has Deployment Protection enabled and its edge answers before Next.js runs; `app.kilo.ai` is unprotected and binds none. A plain Worker secret (`wrangler secret put`), not a Secrets Store binding, so production can omit it without failing the deploy. Generated by Vercel under the project's Protection Bypass for Automation. `[SECRET]`
 - `USAGE_INGEST_PUBLISH_SECRET` - Optional dedicated Bearer secret for the gateway usage publisher helper when `USAGE_PUBLISHER_AUTH` is absent or `legacy`; not used for STS requests. Must match the usage-ingest Worker's setting of the same name. Separate from `INTERNAL_API_SECRET` and user credentials. Use only a synthetic matching value in local fixtures. `[SECRET]`

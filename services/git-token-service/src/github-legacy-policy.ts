@@ -21,11 +21,54 @@ type GitHubCapabilityUpstream =
       requiresScopedExchange?: true;
     };
 
-// Methods that may reach the recorded repository's REST surface. Everything here is
-// repository-confined before the credential is minted, so the list covers the write
-// operations agent sessions perform (pull requests, reviews, comments, releases).
-const GITHUB_REPOSITORY_API_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE'];
-const GITHUB_UPLOAD_METHODS = ['GET', 'HEAD', 'POST', 'DELETE'];
+// Reads may reach the whole repository-confined REST surface. Writes are confined to
+// the resource families agent sessions actually use, so a sealed legacy capability
+// cannot change repository administration: hooks, settings, secrets, environments,
+// Actions permissions and dispatch, branch protection, collaborators, transfer, or
+// deletion stay unreachable even with a valid session.
+const GITHUB_REPOSITORY_READ_METHODS = ['GET', 'HEAD'];
+const GITHUB_REPOSITORY_WRITE_PATHS: Readonly<Partial<Record<string, readonly RegExp[]>>> = {
+  POST: [
+    /^pulls$/,
+    /^pulls\/[1-9]\d*\/(?:reviews|requested_reviewers|comments)$/,
+    /^pulls\/[1-9]\d*\/comments\/[1-9]\d*\/replies$/,
+    /^pulls\/[1-9]\d*\/reviews\/[1-9]\d*\/events$/,
+    /^pulls\/comments\/[1-9]\d*\/reactions$/,
+    /^issues$/,
+    /^issues\/[1-9]\d*\/(?:comments|labels|assignees|reactions)$/,
+    /^issues\/comments\/[1-9]\d*\/reactions$/,
+    /^labels$/,
+    /^git\/(?:refs|blobs|trees|commits)$/,
+    /^merges$/,
+    /^releases$/,
+    /^releases\/[1-9]\d*\/assets$/,
+  ],
+  PATCH: [
+    /^pulls\/[1-9]\d*$/,
+    /^pulls\/comments\/[1-9]\d*$/,
+    /^issues\/[1-9]\d*$/,
+    /^issues\/comments\/[1-9]\d*$/,
+    /^labels\/[^/]+$/,
+    /^git\/refs\/.+$/,
+    /^releases\/[1-9]\d*$/,
+  ],
+  PUT: [/^pulls\/[1-9]\d*\/merge$/, /^issues\/[1-9]\d*\/labels$/, /^contents\/.+$/],
+  DELETE: [
+    /^pulls\/[1-9]\d*\/requested_reviewers$/,
+    /^pulls\/[1-9]\d*\/reviews\/[1-9]\d*$/,
+    /^pulls\/comments\/[1-9]\d*$/,
+    /^pulls\/comments\/[1-9]\d*\/reactions\/[1-9]\d*$/,
+    /^issues\/comments\/[1-9]\d*$/,
+    /^issues\/comments\/[1-9]\d*\/reactions\/[1-9]\d*$/,
+    /^issues\/[1-9]\d*\/(?:labels(?:\/[^/]+)?|assignees)$/,
+    /^issues\/[1-9]\d*\/reactions\/[1-9]\d*$/,
+    /^labels\/[^/]+$/,
+    /^git\/refs\/.+$/,
+    /^contents\/.+$/,
+    /^releases\/[1-9]\d*$/,
+    /^releases\/assets\/[1-9]\d*$/,
+  ],
+};
 const GITHUB_IDENTITY_METHODS = ['GET', 'HEAD'];
 const GITHUB_REGISTRY_METHODS = ['GET', 'HEAD'];
 
@@ -46,6 +89,26 @@ function parseGitHubRepositoryId(url: URL): number | null {
 function isRepositoryApiPath(path: string, repository: { owner: string; repo: string }): boolean {
   const prefix = repositoryApiPath(repository);
   return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+function isAllowedRepositoryApiWrite(
+  method: string,
+  path: string,
+  encodedPath: string,
+  repository: { owner: string; repo: string }
+): boolean {
+  const patterns = GITHUB_REPOSITORY_WRITE_PATHS[method];
+  if (!patterns) return false;
+  const prefix = repositoryApiPath(repository);
+  const suffix = path.slice(prefix.length).replace(/^\/+/, '');
+  // GitHub decodes a label name containing `%2F` into one segment (`kind%2Fbug` is
+  // the label `kind/bug`), so the still-encoded suffix keeps it in one piece.
+  const encodedSuffix = encodedPath.startsWith(prefix)
+    ? encodedPath.slice(prefix.length).replace(/^\/+/, '')
+    : '';
+  return patterns.some(
+    pattern => pattern.test(suffix) || (encodedSuffix !== '' && pattern.test(encodedSuffix))
+  );
 }
 
 function isRepositoryRootPath(path: string, repository: { owner: string; repo: string }): boolean {
@@ -139,7 +202,7 @@ export function parseGitHubCapabilityRequest(
   | { failure: RedeemGitHubSessionCapabilityFailureReason; request?: never }
   | {
       failure: null;
-      request: { url: URL; method: string; path: string };
+      request: { url: URL; method: string; path: string; encodedPath: string };
     } {
   let url: URL;
   try {
@@ -156,7 +219,12 @@ export function parseGitHubCapabilityRequest(
   }
   return {
     failure: null,
-    request: { url, method: requestMethod.toUpperCase(), path: path.toLowerCase() },
+    request: {
+      url,
+      method: requestMethod.toUpperCase(),
+      path: path.toLowerCase(),
+      encodedPath: url.pathname.toLowerCase(),
+    },
   };
 }
 
@@ -167,7 +235,7 @@ export function validateLegacyGitHubRequest(
 ): GitHubCapabilityUpstream {
   const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
   if (parsed.failure) return { failure: parsed.failure };
-  const { url, method, path } = parsed.request;
+  const { url, method, path, encodedPath } = parsed.request;
 
   if (url.hostname === 'api.github.com') {
     if (path === '/user') {
@@ -183,7 +251,8 @@ export function validateLegacyGitHubRequest(
         : { failure: 'invalid_upstream_request' };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return GITHUB_REPOSITORY_API_METHODS.includes(method)
+    return GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+      isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
       ? { failure: null, credential: 'pinned' }
       : { failure: 'invalid_upstream_request' };
   }
@@ -200,7 +269,12 @@ export function validateLegacyGitHubRequest(
         : { failure: null, credential: 'user', repositoryId, requiresScopedExchange: true };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return GITHUB_UPLOAD_METHODS.includes(method)
+    // The upload host serves release assets only; every other method stays a read.
+    const uploadAllowed =
+      GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+      (method === 'POST' && /^\/repos\/[^/]+\/[^/]+\/releases\/[1-9]\d*\/assets$/.test(path)) ||
+      (method === 'DELETE' && /^\/repos\/[^/]+\/[^/]+\/releases\/assets\/[1-9]\d*$/.test(path));
+    return uploadAllowed
       ? { failure: null, credential: 'pinned' }
       : { failure: 'invalid_upstream_request' };
   }

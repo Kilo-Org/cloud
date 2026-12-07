@@ -43,12 +43,14 @@ import * as erase from './session-sync/erase';
 import * as page from './session-sync/page';
 import * as session from './session-sync/session';
 import { leaseBytes } from './session-sync/lease';
+import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
 import * as notifications from './session-sync/notifications';
 import { publishNotification } from '../notifications/publish';
 import type { SessionNotification } from '../notifications/protocol';
 
 const PURGE_RETRY_MS = 60_000;
+const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 export const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 class LeaseRequired extends Error {
   constructor(readonly bytes: number) {
@@ -172,7 +174,9 @@ export class SessionSyncDO extends DurableObject<Env> {
   /** Migrates once per instance and restores the durable values that methods read. */
   private async initialize(): Promise<void> {
     this.initialized ??= phase(this.env, 'syncInitialize', 'initialize', async () => {
-      await migrate(this.db, migrations);
+      // A hibernation wake of an up-to-date object runs zero migrator work; a newly added
+      // journal entry makes the next wake run it.
+      if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) await migrate(this.db, migrations);
       this.schemaReady = true;
       this.purgeRetryAt = (await this.ctx.storage.get<number>('purgeRetryAt')) ?? 0;
       this.relayUsed = (await this.ctx.storage.get<boolean>('relayUsed')) ?? false;
@@ -431,8 +435,9 @@ export class SessionSyncDO extends DurableObject<Env> {
     const parsed = parse(registerInput, input);
     if (!parsed.ok) return parsed;
     const { principal, sessionID, request } = parsed.value;
-    // No other request observes a partially migrated schema.
-    await this.ctx.blockConcurrencyWhile(() => this.initialize());
+    // `initialize()` is single-flight (`this.initialized`), so concurrent registers share one
+    // migration promise; no request-path `blockConcurrencyWhile` is needed.
+    await this.initialize();
     return this.serial(async () => {
       const existing = session.load(this.db);
       const prior = existing

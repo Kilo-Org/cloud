@@ -481,3 +481,10 @@ export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN = 5;
 
 /** Failed DB migration lease attempts allowed per workload within an hour. */
 export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR = 30;
+
+/**
+ * Denial windows one alarm writes, each an audit append and a queue send. A flood of varied
+ * denials can close thousands in one minute; the rest stay in SQLite and the alarm keeps coming
+ * back a second later (`DenialDO`), so one slow append cannot run the alarm past its budget.
+ */
+export const DENIAL_FLUSH_PER_ALARM = 500;

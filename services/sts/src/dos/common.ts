@@ -12,9 +12,12 @@ export function retryAfterSeconds(ms: number): number {
   return Math.min(3600, Math.max(1, Math.ceil(ms / 1000)));
 }
 
-/** One GitHub run attempt, for `maxPerRun` counting; a request without an attempt is attempt 1. */
-export function runKey(runId: string, runAttempt?: string | null): string {
-  return `${runId}:${runAttempt ?? '1'}`;
+/**
+ * One GitHub run attempt, for `maxPerRun` counting; a request without an attempt is attempt 1. A
+ * row that names no run (a Vercel mint) keys as the empty string, which no run id equals.
+ */
+export function runKey(runId: string | null, runAttempt?: string | null): string {
+  return runId === null ? '' : `${runId}:${runAttempt ?? '1'}`;
 }
 
 /**
@@ -29,3 +32,21 @@ export const GithubHttpCallerSchema = z.strictObject({
 });
 
 export type GithubHttpCaller = z.infer<typeof GithubHttpCallerSchema>;
+
+/**
+ * The verified caller a GitHub App installation-token mint may belong to: a GitHub job, with the
+ * run its limits count, or a Vercel deployment, which names no run and holds read-only grants
+ * counted against its hourly limit alone.
+ */
+export const GithubAppTokenCallerSchema = z
+  .strictObject({
+    workload: WorkloadNameSchema,
+    identity: z.enum(['github', 'vercel']),
+    channel: z.literal('http'),
+    run: GithubRunSchema.nullable(),
+  })
+  .refine(caller => (caller.identity === 'github') === (caller.run !== null), {
+    message: 'only a github caller names a run',
+  });
+
+export type GithubAppTokenCaller = z.infer<typeof GithubAppTokenCallerSchema>;

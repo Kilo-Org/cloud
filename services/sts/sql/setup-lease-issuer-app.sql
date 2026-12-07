@@ -108,7 +108,9 @@ BEGIN
     END;
   END IF;
   v := pg_catalog.current_setting('log_min_duration_sample');
-  IF v <> '-1' THEN
+  -- The sample rate only applies to statements eligible for duration sampling. Either setting
+  -- being fully disabling is enough, so a non-superuser with rate 0 never needs a SET.
+  IF v <> '-1' AND pg_catalog.current_setting('log_statement_sample_rate') <> '0' THEN
     BEGIN
       EXECUTE 'SET LOCAL log_min_duration_sample = -1';
     EXCEPTION WHEN insufficient_privilege THEN
@@ -137,6 +139,22 @@ BEGIN
       RAISE EXCEPTION 'pg_stat_statements.track=all cannot be disabled';
     END;
   END IF;
+  IF pg_catalog.current_setting('debug_print_parse') <> 'off' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL debug_print_parse = off';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'debug_print_parse=% cannot be disabled',
+        pg_catalog.current_setting('debug_print_parse');
+    END;
+  END IF;
+  IF pg_catalog.current_setting('debug_print_rewritten') <> 'off' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL debug_print_rewritten = off';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'debug_print_rewritten=% cannot be disabled',
+        pg_catalog.current_setting('debug_print_rewritten');
+    END;
+  END IF;
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
     AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
     BEGIN
@@ -161,7 +179,8 @@ BEGIN
     RAISE EXCEPTION 'duration logging is enabled (log_min_duration_statement=%)',
       pg_catalog.current_setting('log_min_duration_statement');
   END IF;
-  IF pg_catalog.current_setting('log_min_duration_sample') <> '-1' THEN
+  IF pg_catalog.current_setting('log_min_duration_sample') <> '-1'
+    AND pg_catalog.current_setting('log_statement_sample_rate') <> '0' THEN
     RAISE EXCEPTION 'sampled duration logging is enabled (log_min_duration_sample=%)',
       pg_catalog.current_setting('log_min_duration_sample');
   END IF;
@@ -174,6 +193,14 @@ BEGIN
   THEN
     RAISE EXCEPTION 'pg_stat_statements tracks nested utility statements (track=all, track_utility=on)';
   END IF;
+  IF pg_catalog.current_setting('debug_print_parse') <> 'off' THEN
+    RAISE EXCEPTION 'utility parse trees are logged (debug_print_parse=%)',
+      pg_catalog.current_setting('debug_print_parse');
+  END IF;
+  IF pg_catalog.current_setting('debug_print_rewritten') <> 'off' THEN
+    RAISE EXCEPTION 'rewritten parse trees are logged (debug_print_rewritten=%)',
+      pg_catalog.current_setting('debug_print_rewritten');
+  END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',
       pg_catalog.current_setting('pgaudit.log');
@@ -182,7 +209,7 @@ END
 $$;
 
 CREATE TEMP TABLE kilo_mig_lease_secret (password text NOT NULL) ON COMMIT DROP;
-\copy kilo_mig_lease_secret (password) FROM PROGRAM 'P="$KILO_LEASE_ISSUER_PASSWORD"; case "$P" in ""|*[!A-Za-z0-9._~+/=-]*) exit 22;; esac; [ "${#P}" -ge 32 ] || exit 22; printf "%s\n" "$P"'
+\copy kilo_mig_lease_secret (password) FROM PROGRAM 'P="$KILO_LEASE_ISSUER_PASSWORD"; case "$P" in ""|*[!A-Za-z0-9._~+/=-]*) exit 22;; esac; L=${#P}; [ "$L" -ge 32 ] || exit 22; printf "PGCOPY\n\377\r\n\0"; printf "\0\0\0\0\0\0\0\0"; printf "\0\1"; printf "\\$(printf "%03o" $(( (L>>24)&255 )))\\$(printf "%03o" $(( (L>>16)&255 )))\\$(printf "%03o" $(( (L>>8)&255 )))\\$(printf "%03o" $(( L&255 )))"; printf "%s" "$P"; printf "\377\377"' WITH (FORMAT binary)
 
 SELECT FROM pg_catalog.set_config('kilo_mig_lease.migration_role', :'migration_role', true);
 DO $$

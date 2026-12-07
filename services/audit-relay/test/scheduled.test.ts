@@ -2,7 +2,7 @@ import { createScheduledController, runInDurableObject, SELF } from 'cloudflare:
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
 import { getSignerDOStub } from '../src/dos/SignerDO';
-import { archiveObjectKey } from '../src/relay/archive';
+import { archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
 import { directBatchPrefix, writeDirectBatch } from '../src/relay/direct-archive';
 import { scanHoles, type HoleScanState } from '../src/relay/holes';
 import {
@@ -182,11 +182,19 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
 
   // The next check resumes above the eight scanned pages instead of restarting at the override.
   await env.AUDIT_ARCHIVE.put(archiveObjectKey(stream, 300), 'opaque archive fixture');
+  const legacyListCalls: Array<{ prefix?: string; startAfter?: string }> = [];
+  const recordingArchive = {
+    list: async (options: R2ListOptions) => {
+      legacyListCalls.push({ prefix: options.prefix, startAfter: options.startAfter });
+      return env.AUDIT_ARCHIVE.list(options);
+    },
+  } as unknown as typeof env.AUDIT_ARCHIVE;
   await runInDurableObject(stub, async instance => {
     Object.defineProperty(instance, 'env', {
       configurable: true,
       value: {
         ...env,
+        AUDIT_ARCHIVE: recordingArchive,
         AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
       },
     });
@@ -200,6 +208,8 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
   ]);
   expect(floor).toBe(300);
   expect(state?.legacyFloor).toBe(300);
+  const firstLegacyList = legacyListCalls.find(call => call.prefix === archiveStreamPrefix(stream));
+  expect(firstLegacyList?.startAfter).toBe(archiveObjectKey(stream, 208));
 });
 
 it('does not replay a page-capable check on a retryable object error', async () => {

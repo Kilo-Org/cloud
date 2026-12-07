@@ -69,9 +69,9 @@ describe('feed objects', () => {
     expect(FEED_ALARM_INTERVAL_MS * 2).toBeLessThan(FEED_BACKFILL_MAX_AGE_MS);
     // A read that hit its deadline must not block the run after it, so one hung read still leaves
     // the object vouching inside its 30-second window.
-    expect(
-      FEED_ALARM_INTERVAL_MS * 2 + FEED_BACKFILL_STALL_MS + 3_000
-    ).toBeLessThan(FEED_BACKFILL_MAX_AGE_MS);
+    expect(FEED_ALARM_INTERVAL_MS * 2 + FEED_BACKFILL_STALL_MS + 3_000).toBeLessThan(
+      FEED_BACKFILL_MAX_AGE_MS
+    );
   });
 
   it('tick hourly while the identity store is unbound, and on the bound interval once it is', async () => {

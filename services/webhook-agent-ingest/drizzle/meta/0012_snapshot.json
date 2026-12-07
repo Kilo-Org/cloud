@@ -147,30 +147,22 @@
       "indexes": {
         "idx_requests_timestamp": {
           "name": "idx_requests_timestamp",
-          "columns": [
-            "\"timestamp\" desc"
-          ],
+          "columns": ["\"timestamp\" desc"],
           "isUnique": false
         },
         "idx_requests_status": {
           "name": "idx_requests_status",
-          "columns": [
-            "process_status"
-          ],
+          "columns": ["process_status"],
           "isUnique": false
         },
         "idx_requests_session": {
           "name": "idx_requests_session",
-          "columns": [
-            "cloud_agent_session_id"
-          ],
+          "columns": ["cloud_agent_session_id"],
           "isUnique": false
         },
         "idx_requests_created_at": {
           "name": "idx_requests_created_at",
-          "columns": [
-            "created_at"
-          ],
+          "columns": ["created_at"],
           "isUnique": false
         }
       },

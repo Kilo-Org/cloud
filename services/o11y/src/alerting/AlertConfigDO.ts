@@ -33,7 +33,8 @@ export class AlertConfigDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
     // Pure reads: they select rows and write no state, so a replay returns the same config.
-    // `upsert` and `remove` stay unmarked: a replayed write can clobber a newer intervening one.
+    // Writes (upsert, remove, upsertTtfb, removeTtfb) stay unmarked: a replayed write can clobber
+    // a newer intervening one.
     retryable(this.prototype.list, this.prototype.get);
     retryable(this.prototype.listTtfb, this.prototype.getTtfb);
   }

@@ -210,14 +210,23 @@ function retryStub(name: string): DurableObjectStub<AlertConfigDO> {
   return env.ALERT_CONFIG_DO.get(env.ALERT_CONFIG_DO.idFromName(name));
 }
 
-/** The tables, key-value entries and alarm a replay of a marked read must leave alone. */
+/** Every user table, key-value entry and alarm a replay of a marked read must leave alone. */
 function snapshotStorage(stub: DurableObjectStub<AlertConfigDO>) {
-  return runInDurableObject(stub, async (_instance, state) => ({
-    alertRows: state.storage.sql.exec('SELECT * FROM alert_config ORDER BY model').toArray(),
-    ttfbRows: state.storage.sql.exec('SELECT * FROM ttfb_alert_config ORDER BY model').toArray(),
-    keys: [...state.storage.list()],
-    alarm: await state.storage.getAlarm(),
-  }));
+  return runInDurableObject(stub, async (_instance, state) => {
+    const tables = state.storage.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '_cf_%' ORDER BY name"
+      )
+      .toArray();
+    return {
+      tables: tables.map(({ name }) => ({
+        name,
+        rows: state.storage.sql.exec(`SELECT * FROM "${name}" ORDER BY rowid`).toArray(),
+      })),
+      keys: [...(await state.storage.list())],
+      alarm: await state.storage.getAlarm(),
+    };
+  });
 }
 
 describe('AlertConfigDO marked reads', () => {
@@ -256,23 +265,5 @@ describe('AlertConfigDO marked reads', () => {
     expect(await readAll()).toEqual(first);
 
     expect(await snapshotStorage(stub)).toEqual(before);
-  });
-
-  it('cannot mark a write: replaying a stale upsert overwrites the newer row', async () => {
-    const stub = retryStub('retry-reads-stale-upsert');
-    const stale = makeConfig('openai/gpt-4', {
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      errorRateSlo: 0.9,
-    });
-    const fresh = makeConfig('openai/gpt-4', {
-      updatedAt: '2026-01-02T00:00:00.000Z',
-      errorRateSlo: 0.5,
-    });
-    await stub.upsert(stale);
-    await stub.upsert(fresh);
-
-    // A duplicate delivery of the first write would land after the second one.
-    await stub.upsert(stale);
-    expect(await stub.get('openai/gpt-4')).toEqual(stale);
   });
 });

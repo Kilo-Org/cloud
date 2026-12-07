@@ -180,7 +180,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     serviceMocks.getRepositoryOnlyToken.mockClear();
     for (const requestUrl of [
       'https://api.github.com/graphql',
-      'https://api.github.com/repos/acme/repo/issues/1',
+      'https://api.github.com/repos/acme/repo/issues',
       'https://uploads.github.com/user-attachments/assets?repository_id=101',
     ]) {
       expect(

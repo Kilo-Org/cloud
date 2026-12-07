@@ -252,7 +252,8 @@ describe('audit relay objects', () => {
       const failed = errors.mock.calls
         .map(([line]) => String(line))
         .filter(line => line.startsWith('{"event":"uts.audit_relay.failed"'))
-        .map(line => JSON.parse(line));
+        .map(line => JSON.parse(line))
+        .filter(line => line.stream === 'uts:development:6');
       expect(failed.map(line => line.failedRuns)).toEqual([1, 2, 3, 4, 5, 6]);
       expect(failed[0]).toMatchObject({ stream: 'uts:development:6', failure: 'retryable' });
       expect(

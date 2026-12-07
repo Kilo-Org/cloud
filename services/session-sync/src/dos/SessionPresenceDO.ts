@@ -12,6 +12,7 @@ import {
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
 import type { Env } from '../env';
+import { closeSocketQuietly } from '../live/close';
 import {
   LIVE_LIMITS,
   liveMetric,
@@ -29,7 +30,10 @@ import {
   userIDSchema,
   type Tenant,
 } from '../protocol';
+import { migrationsCurrent } from './migrations';
 import { diagnostic, phase } from '../metrics';
+
+const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
 const WATCH_LEASE_MS = 5 * 60_000;
 const WATCH_LIMIT = 128;
@@ -179,7 +183,9 @@ export class SessionPresenceDO extends DurableObject<Env> {
     this.db = drizzle(ctx.storage, { logger: false });
     void ctx.blockConcurrencyWhile(() =>
       phase(env, 'presenceInitialize', 'initialize', async () => {
-        await migrate(this.db, migrations);
+        // A hibernation wake of an up-to-date object runs zero migrator work.
+        if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS))
+          await migrate(this.db, migrations);
         const active = new Set<string>();
         for (const ws of ctx.getWebSockets()) {
           let value: unknown;
@@ -226,15 +232,29 @@ export class SessionPresenceDO extends DurableObject<Env> {
         const saved = await ctx.storage.get<unknown>('watches');
         if (saved !== undefined) this.watches = z.array(watchSchema).max(WATCH_LIMIT).parse(saved);
         this.alarmAt = await ctx.storage.getAlarm();
-        this.expireCommands(Date.now());
-        for (const route of this.db.select().from(presenceCommandRoutes).all()) {
-          if (
-            !active.has(route.runner_connection_id) ||
-            route.controller_connection_id === null ||
-            !active.has(route.controller_connection_id)
-          )
-            this.finishUnknown(route);
+        // One bounded scan finishes both expired and orphaned command routes. An object with
+        // no route pays a single LIMIT 1 probe instead of walking the table on every wake.
+        const now = Date.now();
+        const hasRoutes = this.db
+          .select({ commandID: presenceCommandRoutes.command_id })
+          .from(presenceCommandRoutes)
+          .limit(1)
+          .get();
+        if (hasRoutes !== undefined) {
+          for (const route of this.db.select().from(presenceCommandRoutes).all()) {
+            if (
+              route.expires_at <= now ||
+              !active.has(route.runner_connection_id) ||
+              route.controller_connection_id === null ||
+              !active.has(route.controller_connection_id)
+            )
+              this.finishUnknown(route);
+          }
         }
+        this.db
+          .delete(presenceCommandRates)
+          .where(lt(presenceCommandRates.window, Math.floor(now / 60_000)))
+          .run();
       })
     );
   }
@@ -1043,12 +1063,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
       )
       .all())
       this.finishUnknown(route);
-    try {
-      const replyCode = code === 1005 || code === 1006 || code === 1015 ? 1000 : code;
-      ws.close(replyCode, reason);
-    } catch {
-      // The runtime may already have closed a failed transport.
-    }
+    closeSocketQuietly(ws, code, reason);
   }
 
   private closeAndBroadcast(

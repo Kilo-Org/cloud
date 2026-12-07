@@ -8,6 +8,7 @@ import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
 import { commandFrame } from '../live/command-frame';
+import { closeSocketQuietly } from '../live/close';
 import {
   LIVE_LIMITS,
   liveMetric,
@@ -20,7 +21,10 @@ import {
 import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
+import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
+
+const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
 const commandSchema = z.strictObject({
   channel: z.literal('commands'),
@@ -105,7 +109,9 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.db = drizzle(ctx.storage, { logger: false });
     void ctx.blockConcurrencyWhile(() =>
       phase(env, 'relayInitialize', 'initialize', async () => {
-        await migrate(this.db, migrations);
+        // A hibernation wake of an up-to-date object runs zero migrator work.
+        if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS))
+          await migrate(this.db, migrations);
         this.db.insert(relayState).values({ id: 1, seq: 0 }).onConflictDoNothing().run();
         const state = this.db.select().from(relayState).where(eq(relayState.id, 1)).get();
         this.seq = state?.seq ?? 0;
@@ -478,8 +484,9 @@ export class SessionRelayDO extends DurableObject<Env> {
   ): void {
     state.closed = true;
     this.saveAttachment(ws, state);
-    // A peer that sent no Close code is reported as 1005, which cannot go on the wire.
-    ws.close(code === 1005 || code === 1006 || code === 1015 ? 1000 : code, reason.slice(0, 100));
+    // A peer's 1004/1005/out-of-range code or an over-long reason would throw from close()
+    // and strand the mailbox and broadcast work below.
+    closeSocketQuietly(ws, code, reason);
     if (state.ticket.role === 'runner') {
       this.expireLiveOnly();
       if (!replaced)

@@ -1,4 +1,4 @@
-import { and, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, gte, lte, sql } from 'drizzle-orm';
 
 import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -441,15 +441,10 @@ export async function rebuildUsageHourlyHour(
         is_free: row.is_free,
       }));
 
-      // An hour's rows commit together with its `usage_hourly_hours` row, so an
-      // unrecorded hour has no rows and its first build skips the delete.
-      const [recorded] = await tx
-        .select({ hour: usage_hourly_hours.hour })
-        .from(usage_hourly_hours)
-        .where(eq(usage_hourly_hours.hour, hourStart));
-      if (recorded) {
-        await tx.execute(sql`DELETE FROM usage_hourly WHERE hour = ${hourStart}`);
-      }
+      // The delete always runs, even for an hour without a `usage_hourly_hours`
+      // row, so deleting that row is a safe way to force a rebuild. Both
+      // tables have a BRIN index on the hour, which makes an empty delete cheap.
+      await tx.execute(sql`DELETE FROM usage_hourly WHERE hour = ${hourStart}`);
       for (let index = 0; index < values.length; index += INSERT_BATCH_SIZE) {
         await tx.insert(usage_hourly).values(values.slice(index, index + INSERT_BATCH_SIZE));
       }

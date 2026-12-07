@@ -486,6 +486,22 @@ describe('usage daily rollup', () => {
     expect(await usageDailyDaysToBuild(db)).toEqual(['2026-11-10']);
   });
 
+  test('rebuilding a day whose usage_daily_days row was deleted does not duplicate its rows', async () => {
+    const day = '2026-11-10';
+    await recordDay(day);
+    await insertUsageHourly({ hour: hourOf(day, 3), userNumericId: 1, inputTokens: 5 });
+    await insertUsageHourly({ hour: hourOf(day, 4), userNumericId: 2, inputTokens: 7 });
+    await rebuildUsageDailyDay(day, { db });
+    const built = await dailyRows();
+    expect(built).toHaveLength(2);
+
+    await db.delete(usage_daily_days).where(eq(usage_daily_days.day, day));
+    await rebuildUsageDailyDay(day, { db });
+
+    expect(await dailyRows()).toEqual(built);
+    expect(await recordedDays()).toEqual([{ day, rows: 2, hoursBuiltAt: BUILT_AT }]);
+  });
+
   test('concurrent rebuilds of the same day leave one copy of its rows', async () => {
     const day = '2026-11-10';
     await recordDay(day);

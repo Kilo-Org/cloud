@@ -221,6 +221,7 @@ overrides:
 packageExtensionsChecksum: sha256-4VOdk6qTUHv8033DHUo0mVKYsDsR7hVjr+J4jX+smuo=
 
 patchedDependencies:
+  '@cloudflare/workers-types@5.20261201.1': 83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa
   '@expo/react-native-action-sheet@4.1.1': 6c5a51f63014cf72209ab55847db73304854dd6afe4d60241e0fc9d6853601db
   '@expo/router-server@58.0.22': c1be15e147a672b8b276b1e2f5d22c7a234bae8de20a18a1b437224ae9b6344b
   '@expo/ui@58.0.28': b35675a75ff6182ace064378cc454a3ffec42e92d2f3b85fae9ccfd59174967f
@@ -290,7 +291,7 @@ importers:
         version: 1.0.20
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       eslint-plugin-zod-utils:
         specifier: 1.0.11
         version: 1.0.11(eslint@9.39.4(jiti@2.7.0))(typescript@7.0.2)
@@ -353,7 +354,7 @@ importers:
         version: 1.9.1
       '@sentry/nextjs':
         specifier: 11.12.0
-        version: 11.12.0(@cloudflare/workers-types@5.20261201.1)(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
+        version: 11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
       next:
         specifier: 16.4.5
         version: 16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
@@ -677,7 +678,7 @@ importers:
         version: 2.1.1
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0))(kysely@0.29.2)(pg@8.23.1)
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -1267,7 +1268,7 @@ importers:
         version: 1.4.1(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       '@sentry/nextjs':
         specifier: 11.12.0
-        version: 11.12.0(@cloudflare/workers-types@5.20261201.1)(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
+        version: 11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
       '@simplewebauthn/browser':
         specifier: 14.0.0
         version: 14.0.0
@@ -1366,7 +1367,7 @@ importers:
         version: 14.25.1(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       emoji-mart:
         specifier: 5.6.0
         version: 5.6.0
@@ -1679,7 +1680,7 @@ importers:
         version: link:../worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       fflate:
         specifier: 0.8.3
         version: 0.8.3
@@ -1781,7 +1782,7 @@ importers:
         version: link:../usage-contracts
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -1856,7 +1857,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -1886,7 +1887,7 @@ importers:
         version: 1.32.2(@cfworker/json-schema@4.1.6)(zod@4.6.7)
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0))(kysely@0.29.2)(pg@8.23.1)
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -2080,7 +2081,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   packages/service-token-client:
     dependencies:
@@ -2105,7 +2106,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   packages/session-ingest-contracts:
     dependencies:
@@ -2164,7 +2165,7 @@ importers:
         version: 12.2.0
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       stripe:
         specifier: 'catalog:'
         version: 23.0.0(patch_hash=c2f45d030fab1925e64f5cdb3557a488000733204afea2f752f0f689530fa625)(@types/node@24.12.4)
@@ -2183,7 +2184,7 @@ importers:
         version: link:../encryption
       '@sentry/nextjs':
         specifier: 11.12.0
-        version: 11.12.0(@cloudflare/workers-types@5.20261201.1)(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
+        version: 11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -2264,7 +2265,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@25.5.2)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@25.5.2)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   packages/web-shared:
     dependencies:
@@ -2345,7 +2346,7 @@ importers:
         version: 2.6.1(@opentelemetry/api@1.9.1)
       '@sentry/nextjs':
         specifier: 11.12.0
-        version: 11.12.0(@cloudflare/workers-types@5.20261201.1)(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
+        version: 11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
       '@slack/types':
         specifier: 2.21.1
         version: 2.21.1
@@ -2381,7 +2382,7 @@ importers:
         version: 1.11.20
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       eventsource-parser:
         specifier: 3.0.8
         version: 3.0.8
@@ -2511,7 +2512,7 @@ importers:
         version: 1.0.20
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -2582,7 +2583,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -2616,7 +2617,7 @@ importers:
         version: 7.0.2
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/audit-relay:
     dependencies:
@@ -2644,7 +2645,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -2659,7 +2660,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/auto-routing:
     dependencies:
@@ -2695,7 +2696,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -2705,7 +2706,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -2720,7 +2721,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/auto-routing-benchmark:
     dependencies:
@@ -2750,7 +2751,7 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -2760,7 +2761,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -2784,7 +2785,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/cloud-agent-next:
     dependencies:
@@ -2838,7 +2839,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       '@sentry/cloudflare':
         specifier: 10.69.0
-        version: 10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1)(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))
+        version: 10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))
       '@sentry/core':
         specifier: 10.69.0
         version: 10.69.0
@@ -2847,7 +2848,7 @@ importers:
         version: 11.19.0(typescript@7.0.2)
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -2914,7 +2915,7 @@ importers:
         version: 4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@4.1.12)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1)
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
       ws:
         specifier: 8.21.0
         version: 8.21.0(bufferutil@4.2.0)(utf-8-validate@6.0.6)
@@ -2985,7 +2986,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -3000,7 +3001,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/container-usage-meter:
     dependencies:
@@ -3021,11 +3022,11 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -3043,7 +3044,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/event-service:
     dependencies:
@@ -3067,7 +3068,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -3095,7 +3096,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/git-token-service:
     dependencies:
@@ -3131,7 +3132,7 @@ importers:
         version: 22.0.1
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       graphql:
         specifier: 16.14.2
         version: 16.14.2
@@ -3153,7 +3154,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/github-app-relay:
     dependencies:
@@ -3240,7 +3241,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@25.5.2)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@25.5.2)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/kilo-chat:
     dependencies:
@@ -3282,7 +3283,7 @@ importers:
         version: 0.5.4
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -3325,7 +3326,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/kilo-mcp:
     dependencies:
@@ -3346,14 +3347,14 @@ importers:
         version: link:../../packages/verify
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -3374,7 +3375,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/kilo-ops:
     dependencies:
@@ -3393,7 +3394,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -3405,7 +3406,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/kiloclaw:
     dependencies:
@@ -3435,7 +3436,7 @@ importers:
         version: 0.9.5
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -3466,7 +3467,7 @@ importers:
         version: 4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@4.1.12)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1)
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
 
   services/kiloclaw-billing:
     dependencies:
@@ -3487,7 +3488,7 @@ importers:
         version: 4.1.0
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
         version: 1.0.0
@@ -3509,7 +3510,7 @@ importers:
         version: 4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@4.1.12)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1)
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
 
   services/kiloclaw-inbound-email:
     dependencies:
@@ -3521,7 +3522,7 @@ importers:
         version: link:../../packages/secrets-client
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       node-html-markdown:
         specifier: 2.0.0
         version: 2.0.0
@@ -3540,7 +3541,7 @@ importers:
         version: 4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@25.5.2)(@vitest/coverage-v8@4.1.12)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1)
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
 
   services/kiloclaw/controller:
     dependencies:
@@ -3642,7 +3643,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/model-eval-ingest:
     dependencies:
@@ -3657,14 +3658,14 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: '>=24 <25'
         version: 24.12.4
@@ -3679,7 +3680,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/models-health-check:
     dependencies:
@@ -3695,7 +3696,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: '>=24 <25'
         version: 24.12.4
@@ -3707,7 +3708,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/notifications:
     dependencies:
@@ -3746,7 +3747,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       expo-server-sdk:
         specifier: 6.1.0
         version: 6.1.0(patch_hash=7850520582b5b394397b35d1ea195192fe78589d8a6a748fe15177b818c4ed0b)
@@ -3780,7 +3781,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/o11y:
     dependencies:
@@ -3801,7 +3802,7 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -3829,7 +3830,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/pages:
     devDependencies:
@@ -3838,7 +3839,7 @@ importers:
         version: 3.3.1
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/pages-output:
     devDependencies:
@@ -3847,7 +3848,7 @@ importers:
         version: 3.3.1
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/sandbox-egress:
     dependencies:
@@ -3884,7 +3885,7 @@ importers:
         version: 12.2.0
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
         version: 1.0.0
@@ -3897,7 +3898,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -3915,7 +3916,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/security-auto-analysis:
     dependencies:
@@ -3939,7 +3940,7 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
         version: 1.0.0
@@ -3949,7 +3950,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -3967,7 +3968,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/security-sync:
     dependencies:
@@ -3988,14 +3989,14 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../../packages/service-token-client
@@ -4016,7 +4017,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/session-ingest:
     dependencies:
@@ -4058,7 +4059,7 @@ importers:
         version: 0.0.22
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -4074,7 +4075,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4092,7 +4093,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/session-sync:
     dependencies:
@@ -4116,7 +4117,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -4132,7 +4133,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4156,7 +4157,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       ws:
         specifier: 8.21.0
         version: 8.21.0(bufferutil@4.2.0)(utf-8-validate@6.0.6)
@@ -4171,7 +4172,7 @@ importers:
         version: link:../../packages/worker-utils
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       jose:
         specifier: 'catalog:'
         version: 6.2.17
@@ -4190,7 +4191,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4211,7 +4212,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/usage-ingest:
     dependencies:
@@ -4236,7 +4237,7 @@ importers:
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4248,7 +4249,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/user-data-export:
     dependencies:
@@ -4272,7 +4273,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4282,7 +4283,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4300,7 +4301,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/uts:
     dependencies:
@@ -4336,7 +4337,7 @@ importers:
         version: 2.3.0
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       jose:
         specifier: 'catalog:'
         version: 6.2.17
@@ -4352,7 +4353,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4379,7 +4380,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/uts-feed:
     dependencies:
@@ -4401,7 +4402,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4419,7 +4420,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   services/webhook-agent-ingest:
     dependencies:
@@ -4455,7 +4456,7 @@ importers:
         version: 10.0.1
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
+        version: 0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       hono:
         specifier: 4.13.16
         version: 4.13.16
@@ -4471,7 +4472,7 @@ importers:
         version: 1.10.2(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
       '@cloudflare/workers-types':
         specifier: 'catalog:'
-        version: 5.20261201.1
+        version: 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -4492,7 +4493,7 @@ importers:
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))
       wrangler:
         specifier: 'catalog:'
-        version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+        version: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
 packages:
 
@@ -24714,7 +24715,7 @@ snapshots:
 
   '@cloudflare/workers-oauth-provider@0.10.3': {}
 
-  '@cloudflare/workers-types@5.20261201.1': {}
+  '@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)': {}
 
   '@cloudflare/workers-utils@0.60.0(vitest@4.1.12)':
     dependencies:
@@ -30716,19 +30717,19 @@ snapshots:
       '@sentry/cli-win32-i686': 3.8.2
       '@sentry/cli-win32-x64': 3.8.2
 
-  '@sentry/cloudflare@10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1)(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))':
+  '@sentry/cloudflare@10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@sentry/core': 10.69.0
       '@sentry/server-utils': 10.69.0
       magic-string: 0.30.21
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
+      wrangler: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12)
     transitivePeerDependencies:
       - supports-color
 
-  '@sentry/cloudflare@11.12.0(@cloudflare/workers-types@5.20261201.1)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))':
+  '@sentry/cloudflare@11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@sentry/conventions': 0.32.0
@@ -30737,9 +30738,9 @@ snapshots:
       '@sentry/server-utils': 11.12.0
       magic-string: 0.30.21
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       vite: 8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1)
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
+      wrangler: 4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0)
 
   '@sentry/conventions@0.16.0': {}
 
@@ -30777,13 +30778,13 @@ snapshots:
     dependencies:
       '@sentry/core': 11.12.0
 
-  '@sentry/nextjs@11.12.0(@cloudflare/workers-types@5.20261201.1)(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))':
+  '@sentry/nextjs@11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@rollup/plugin-commonjs': 28.0.1(rollup@4.68.2)
       '@sentry/browser-utils': 11.12.0
       '@sentry/bundler-plugins': 11.12.0(rollup@4.68.2)(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))
-      '@sentry/cloudflare': 11.12.0(@cloudflare/workers-types@5.20261201.1)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
+      '@sentry/cloudflare': 11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
       '@sentry/conventions': 0.32.0
       '@sentry/core': 11.12.0
       '@sentry/node': 11.12.0(rollup@4.68.2)(webpack@5.105.4(@swc/core@1.15.18(@swc/helpers@0.5.23))(esbuild@0.28.2))
@@ -30803,13 +30804,13 @@ snapshots:
       - webpack
       - wrangler
 
-  '@sentry/nextjs@11.12.0(@cloudflare/workers-types@5.20261201.1)(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))':
+  '@sentry/nextjs@11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(next@16.4.5(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.65.0)(@types/node@24.12.4)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react@19.2.6)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(webpack@5.105.4(esbuild@0.28.2))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@rollup/plugin-commonjs': 28.0.1(rollup@4.68.2)
       '@sentry/browser-utils': 11.12.0
       '@sentry/bundler-plugins': 11.12.0(rollup@4.68.2)(webpack@5.105.4(esbuild@0.28.2))
-      '@sentry/cloudflare': 11.12.0(@cloudflare/workers-types@5.20261201.1)(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
+      '@sentry/cloudflare': 11.12.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.46.0)(tsx@4.23.15)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0))
       '@sentry/conventions': 0.32.0
       '@sentry/core': 11.12.0
       '@sentry/node': 11.12.0(rollup@4.68.2)(webpack@5.105.4(esbuild@0.28.2))
@@ -35562,9 +35563,9 @@ snapshots:
       esbuild: 0.28.2
       tsx: 4.23.15
 
-  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1):
+  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1):
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@opentelemetry/api': 1.9.1
       '@types/pg': 8.23.1
       '@upstash/redis': 1.38.0
@@ -35573,9 +35574,9 @@ snapshots:
       kysely: 0.29.2
       pg: 8.23.1
 
-  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1):
+  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1):
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@opentelemetry/api': 1.9.1
       '@types/pg': 8.23.1
       '@upstash/redis': 1.38.0
@@ -35584,9 +35585,9 @@ snapshots:
       kysely: 0.29.2
       pg: 8.23.1
 
-  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0))(kysely@0.29.2)(pg@8.23.1):
+  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.3.0)(utf-8-validate@6.0.6))(react@19.3.0))(kysely@0.29.2)(pg@8.23.1):
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       '@opentelemetry/api': 1.9.1
       '@types/pg': 8.23.1
       '@upstash/redis': 1.38.0
@@ -45639,7 +45640,7 @@ snapshots:
     optionalDependencies:
       hono: 4.13.16
 
-  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12):
+  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
@@ -45655,7 +45656,7 @@ snapshots:
       unenv: 2.0.0-rc.24
       workerd: 1.20261129.1
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       fsevents: 2.3.3
     transitivePeerDependencies:
       - '@types/node'
@@ -45665,7 +45666,7 @@ snapshots:
       - utf-8-validate
       - vitest
 
-  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0):
+  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
@@ -45681,7 +45682,7 @@ snapshots:
       unenv: 2.0.0-rc.24
       workerd: 1.20261129.1
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       fsevents: 2.3.3
     transitivePeerDependencies:
       - '@types/node'
@@ -45691,7 +45692,7 @@ snapshots:
       - utf-8-validate
       - vitest
 
-  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12):
+  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
@@ -45707,7 +45708,7 @@ snapshots:
       unenv: 2.0.0-rc.24
       workerd: 1.20261129.1
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       fsevents: 2.3.3
     transitivePeerDependencies:
       - '@types/node'
@@ -45717,7 +45718,7 @@ snapshots:
       - utf-8-validate
       - vitest
 
-  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0):
+  wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@25.5.2)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@5.1.0):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
@@ -45733,7 +45734,7 @@ snapshots:
       unenv: 2.0.0-rc.24
       workerd: 1.20261129.1
     optionalDependencies:
-      '@cloudflare/workers-types': 5.20261201.1
+      '@cloudflare/workers-types': 5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa)
       fsevents: 2.3.3
     transitivePeerDependencies:
       - '@types/node'

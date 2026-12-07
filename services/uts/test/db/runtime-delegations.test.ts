@@ -1386,15 +1386,11 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
     .sign(keyPair.privateKey);
   const stsKid = 'discord-stream-fixture';
-  const { serviceTokens } = deployedStsCallers(
-    config,
-    context,
-    () => async () => ({
-      body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
-      age: null,
-      oldestAge: null,
-    })
-  );
+  const { serviceTokens } = deployedStsCallers(config, context, () => async () => ({
+    body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
+    age: null,
+    oldestAge: null,
+  }));
   async function request(path: string, stsScope: string, workload: string, body: object) {
     const authorization = await new SignJWT({
       client_id: workload,

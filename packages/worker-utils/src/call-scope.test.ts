@@ -120,9 +120,9 @@ describe('withCallScope', () => {
       throw Object.assign(new Error('Durable Object is overloaded.'), { retryable: true });
     });
 
-    await expect(
-      withCallScope({ deadlineAt: Date.now() + 1000 }, operation)
-    ).rejects.toMatchObject({ retryable: true });
+    await expect(withCallScope({ deadlineAt: Date.now() + 1000 }, operation)).rejects.toMatchObject(
+      { retryable: true }
+    );
     expect(operation).toHaveBeenCalledOnce();
   });
 
@@ -166,10 +166,7 @@ describe('withCallScope', () => {
   it('does not collapse a deadline past the 32-bit timer limit into an immediate timeout', async () => {
     vi.useFakeTimers();
     const gate = Promise.withResolvers<string>();
-    const pending = withCallScope(
-      { deadlineAt: Date.now() + 3_000_000_000 },
-      () => gate.promise
-    );
+    const pending = withCallScope({ deadlineAt: Date.now() + 3_000_000_000 }, () => gate.promise);
 
     await vi.advanceTimersByTimeAsync(1);
     gate.resolve('done');

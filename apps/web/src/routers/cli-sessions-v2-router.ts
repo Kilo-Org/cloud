@@ -29,6 +29,10 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { captureException } from '@sentry/nextjs';
 import { TRPCClientError } from '@trpc/client';
 import {
+  isExpectedSessionIngestCredentialFailure,
+  type SessionIngestCredentialUnavailableError,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_session_runs,
@@ -923,6 +927,32 @@ function encodedBranchNeedle(needle: string): string {
   // case while the SQL compares against `lower(git_branch)`, so lowercasing
   // first would break the non-ASCII arm that the stored branch already matched.
   return encodePercentEncodedSegments(needle).toLowerCase();
+}
+
+/**
+ * What a rename's best-effort CLI notification reports when it fails.
+ *
+ * A rate-limited credential is the expected answer on the caller path, where the tRPC
+ * answer carries `Retry-After` and the Sentry filter drops it. Here the rename has already
+ * been committed and the notification is skipped without a retry, so the same error must
+ * not take that filter: it reports under its own type, with the credential's stage and
+ * reason as tags and the original error as its cause.
+ */
+function renameNotifyFailure(error: unknown): {
+  report: unknown;
+  tags: Record<string, string>;
+} {
+  if (!isExpectedSessionIngestCredentialFailure(error)) return { report: error, tags: {} };
+  const failure = error as SessionIngestCredentialUnavailableError;
+  const skipped = new Error(
+    'CLI rename notification was skipped: the Session Ingest credential was rate-limited',
+    { cause: error }
+  );
+  skipped.name = 'SessionIngestRenameNotifySkippedError';
+  return {
+    report: skipped,
+    tags: { credential_stage: failure.stage, credential_reason: failure.reason },
+  };
 }
 
 /**
@@ -3373,10 +3403,12 @@ export const cliSessionsV2Router = createTRPCRouter({
             ),
           });
         } catch (error) {
-          captureException(error, {
+          const failure = renameNotifyFailure(error);
+          captureException(failure.report, {
             tags: {
               source: 'cli-sessions-v2-router',
               endpoint: 'rename-notify',
+              ...failure.tags,
             },
             extra: { sessionId: session_id },
           });

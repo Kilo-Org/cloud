@@ -5,6 +5,7 @@ import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -259,6 +260,29 @@ describe('server Sentry beforeSend', () => {
       { code: 'SERVICE_UNAVAILABLE' }
     );
     expect(beforeSend(leakyServerEvent(), { originalException: sameMessage })).not.toBeNull();
+  });
+
+  test('drops only the confirmed rate-limited credential and keeps ambiguous answers', () => {
+    const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+
+    expect(beforeSend(leakyServerEvent(), { originalException: rateLimited })).toBeNull();
+
+    // The issuer answers 503 both for an outage and for a deployment whose `kilo-web`
+    // client is missing or invalid. The client cannot tell them apart, so this answer
+    // keeps its retry hint but must report.
+    const issuerUnavailable = new SessionIngestCredentialUnavailableError(
+      'mint',
+      'unavailable',
+      60
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: issuerUnavailable })).not.toBeNull();
+
+    // A misconfiguration, an unexpected issuer answer or a rejected assertion carries
+    // the same code and copy, but the plain error still reports.
+    const misconfigured = Object.assign(new Error('Session Ingest authorization is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(beforeSend(leakyServerEvent(), { originalException: misconfigured })).not.toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

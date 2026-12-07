@@ -12,6 +12,11 @@ import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service
 import { NEXTAUTH_URL, SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
+  SESSION_INGEST_CREDENTIAL_UNAVAILABLE_MESSAGE,
+  SessionIngestCredentialUnavailableError,
+  type SessionIngestCredentialFailureStage,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import {
   browserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -30,13 +35,6 @@ type Operation = keyof typeof OPERATIONS;
 
 export type SessionIngestUserCredential = string | { token: string };
 
-function unavailable() {
-  return new TRPCError({
-    code: 'SERVICE_UNAVAILABLE',
-    message: 'Session Ingest authorization is unavailable',
-  });
-}
-
 function staleSession() {
   return new TRPCError({
     code: 'UNAUTHORIZED',
@@ -50,6 +48,100 @@ function claimsOf(token: string) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * One line per failed interactive credential: the operation, the step that refused and
+ * that step's own reason. No user, session, cookie, claim or token value is read, so the
+ * line stays countable in Axiom without carrying a credential.
+ */
+function countCredentialFailure(
+  operation: Operation,
+  stage: SessionIngestCredentialFailureStage,
+  reason: string,
+  retryAfterSeconds: number | null = null
+): void {
+  try {
+    console.log(
+      JSON.stringify({
+        type: 'session_ingest_credential_unavailable',
+        operation,
+        stage,
+        reason,
+        ...(retryAfterSeconds === null ? {} : { retryAfterSeconds }),
+      })
+    );
+  } catch {
+    // Logging must never throw into the request path.
+  }
+}
+
+/**
+ * A credential failure a retry may resolve: the authority read failed at this moment, or
+ * the issuer did not mint the token. The answer is the typed retryable class, which keeps
+ * the issuer's `Retry-After`. Only the confirmed rate limit is then left out of the
+ * error tracker; every other reason keeps reporting (see the shared predicate).
+ */
+function retryableCredential(
+  operation: Operation,
+  stage: SessionIngestCredentialFailureStage,
+  reason: string,
+  retryAfterSeconds: number | null = null
+): SessionIngestCredentialUnavailableError {
+  countCredentialFailure(operation, stage, reason, retryAfterSeconds);
+  return new SessionIngestCredentialUnavailableError(stage, reason, retryAfterSeconds);
+}
+
+/**
+ * A credential failure a retry cannot fix: a misconfiguration, an unexpected issuer
+ * answer or a rejected assertion. It keeps the plain error, so the server Sentry
+ * `beforeSend` still reports a defect, and the line above keeps it countable.
+ */
+function failedCredential(
+  operation: Operation,
+  stage: SessionIngestCredentialFailureStage,
+  reason: string
+): TRPCError {
+  countCredentialFailure(operation, stage, reason);
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SESSION_INGEST_CREDENTIAL_UNAVAILABLE_MESSAGE,
+  });
+}
+
+/** A refused authorization: the issuer or the account will not issue this scope. */
+function refusedCredential(operation: Operation): TRPCError {
+  countCredentialFailure(operation, 'mint', 'refused');
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Session Ingest authorization was refused',
+  });
+}
+
+/** The first claim the minted token did not carry as expected, or `undefined` when it carries all. */
+function firstRejectedClaim(
+  claims: ReturnType<typeof claimsOf>,
+  expected: {
+    issuer: string;
+    environment: string;
+    scope: string;
+    sessionId: string;
+    userId: string;
+  }
+): string | undefined {
+  if (claims === undefined) return 'unreadable';
+  if (claims.iss !== expected.issuer) return 'iss';
+  if (claims.env !== expected.environment) return 'env';
+  if (claims.client_id !== KILO_WEB_CLIENT_ID) return 'client_id';
+  if (claims.aud !== SESSION_INGEST_AUDIENCE) return 'aud';
+  if (claims.scope !== expected.scope) return 'scope';
+  if (claims.sid !== expected.sessionId) return 'sid';
+  if (claims.sub !== expected.userId) return 'sub';
+  if (claims.org !== undefined) return 'org';
+  if (claims.act !== undefined) return 'act';
+  if (claims.req !== undefined) return 'req';
+  if (claims.bot_user !== undefined) return 'bot_user';
+  return undefined;
 }
 
 export async function sessionIngestUserCredential(
@@ -67,20 +159,25 @@ export async function sessionIngestUserCredential(
   }
 
   const cookieHeader = ctx.headersList?.get('cookie');
-  if (!cookieHeader || ctx.webSessionId === undefined || ctx.webSessionPepper === undefined) {
+  const webSessionId = ctx.webSessionId;
+  const webSessionPepper = ctx.webSessionPepper;
+  if (!cookieHeader || webSessionId === undefined || webSessionPepper === undefined) {
     throw staleSession();
   }
 
+  // `existing`: a live browser session keeps working while new issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (
-    setup === null ||
-    SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)
-  ) {
-    throw unavailable();
+  if (setup === null) {
+    throw failedCredential(operation, 'configuration', 'browser_sessions_off');
+  }
+  if (SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)) {
+    throw failedCredential(operation, 'configuration', 'worker_url_mismatch');
   }
 
   const authority = await readBrowserAuthority(cookieHeader, NEXTAUTH_URL.startsWith('https://'));
-  if (authority.kind === 'unavailable') throw unavailable();
+  if (authority.kind === 'unavailable') {
+    throw retryableCredential(operation, 'browser_authority', 'authority_unavailable');
+  }
   if (
     authority.kind !== 'current' ||
     authority.authority.family !== 'uts' ||
@@ -92,7 +189,7 @@ export async function sessionIngestUserCredential(
   const credential = decodeBrowserSessionCookie(authority.credential);
   if (
     credential === null ||
-    !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)
+    !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)
   ) {
     throw staleSession();
   }
@@ -101,30 +198,24 @@ export async function sessionIngestUserCredential(
   if (mint.kind === 'invalid_session') throw staleSession();
   if (mint.kind !== 'ok') {
     if (mint.kind === 'failed' && mint.httpStatus === 403) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Session Ingest authorization was refused',
-      });
+      throw refusedCredential(operation);
     }
-    throw unavailable();
+    if (mint.kind === 'retryable') {
+      throw retryableCredential(operation, 'mint', mint.reason, mint.retryAfterSeconds);
+    }
+    throw failedCredential(operation, 'mint', mint.reason);
   }
 
   // UTS returned the bearer over the pinned transport. The worker verifies its signature and liveness.
-  const claims = claimsOf(mint.value);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== SESSION_INGEST_AUDIENCE ||
-    claims.scope !== scope ||
-    claims.sid !== ctx.webSessionId ||
-    claims.sub !== ctx.user.id ||
-    claims.org !== undefined ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined
-  ) {
-    throw unavailable();
+  const rejectedClaim = firstRejectedClaim(claimsOf(mint.value), {
+    issuer: setup.issuer,
+    environment: setup.environment,
+    scope,
+    sessionId: webSessionId,
+    userId: ctx.user.id,
+  });
+  if (rejectedClaim !== undefined) {
+    throw failedCredential(operation, 'claims', rejectedClaim);
   }
   return { token: mint.value };
 }

@@ -121,9 +121,10 @@ jest.mock('@/lib/session-ingest-client', () => ({
   ...jest.requireActual('@/lib/session-ingest-client'),
   fetchSessionMessagesPage: (...args: unknown[]) => mockPage(...args),
 }));
+const mockSessionIngestCredential = jest.fn();
 jest.mock('@/lib/auth/interactive-session-ingest', () => ({
   ...jest.requireActual('@/lib/auth/interactive-session-ingest'),
-  sessionIngestUserCredential: async () => 'session-ingest-fixture-user',
+  sessionIngestUserCredential: (...args: unknown[]) => mockSessionIngestCredential(...args),
 }));
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
@@ -193,6 +194,7 @@ import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import { UTS_SCOPE_SAMPLES } from '@/lib/trpc/first-party-uts-procedures.fixture';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
 let fixture: UtsFixture;
@@ -236,6 +238,8 @@ beforeEach(() => {
   });
   mockGetServerSession.mockReset();
   mockGetServerSession.mockResolvedValue(null);
+  mockSessionIngestCredential.mockReset();
+  mockSessionIngestCredential.mockResolvedValue('session-ingest-fixture-user');
   mockBrowserSessionSetup.mockReset();
   mockReadBrowserSession.mockReset();
   mockSsoDecision.mockReset();
@@ -917,6 +921,51 @@ describe('/api/trpc with a UTS token', () => {
     // A refusal never becomes an AuthContextError, so no client signs out on it. The body's
     // concrete serialization belongs to the adapter, not to this route's metadata.
     expect(await response.text()).not.toContain('"authRequired":true');
+  });
+});
+
+describe('cliSessionsV2.delete with a rate-limited browser credential', () => {
+  const sessionId = 'ses_credential_rate_limit_01';
+
+  test('answers the retryable 503 with Retry-After and sends no delete', async () => {
+    const user = await insertTestUser();
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: user.id,
+      created_on_platform: 'cli',
+    });
+    // The credential helper is replaced at this seam to simulate its rate-limited
+    // answer; the helper's own suite covers the mapping from the issuer's 429.
+    mockSessionIngestCredential.mockRejectedValueOnce(
+      new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34)
+    );
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    try {
+      const token = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        sid: crypto.randomUUID(),
+      });
+
+      const response = await trpcPostBatch(
+        ['cliSessionsV2.delete'],
+        [{ session_id: sessionId }],
+        token
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('34');
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.code).toBe('SERVICE_UNAVAILABLE');
+      expect(item?.error?.message).toBe('Session Ingest authorization is unavailable');
+      expect(fetchSpy.mock.calls.map(([input]) => String(input))).not.toContainEqual(
+        expect.stringContaining(`/api/session/${sessionId}`)
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+    }
   });
 });
 

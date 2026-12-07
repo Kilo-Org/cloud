@@ -263,11 +263,7 @@ test('a wrangler deployment inside an STS deploy job of its environment is expec
     NOW
   );
   assert.deepEqual(
-    unexpectedDeployments(
-      [deployment('production', '2026-11-27T11:51:00Z')],
-      spans,
-      SINCE
-    ),
+    unexpectedDeployments([deployment('production', '2026-11-27T11:51:00Z')], spans, SINCE),
     []
   );
 });

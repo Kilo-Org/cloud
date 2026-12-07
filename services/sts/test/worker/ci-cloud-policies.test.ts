@@ -425,8 +425,6 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     });
   });
 
-  ;
-
   it.each(cases)('refuses %s for %s on another ref', async (workload, file, event, policy) => {
     const { verify } = await fixture(policy.stsEnvironment);
     for (const ref of [

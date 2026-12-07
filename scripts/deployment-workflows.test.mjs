@@ -777,12 +777,7 @@ test('production EU preparation, rollback and historical source use the selected
         );
         const deployed = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean);
         if (
-          [
-            'eu-missing',
-            'eu-invalid',
-            'renamed-invalid',
-            'legacy-retired-relay',
-          ].includes(scenario)
+          ['eu-missing', 'eu-invalid', 'renamed-invalid', 'legacy-retired-relay'].includes(scenario)
         ) {
           assert.notEqual(result.status, 0, `${job} ${scenario}: must fail before upload`);
           assert.deepEqual(deployed, []);
@@ -1700,11 +1695,7 @@ test('one direct database gate: production holds the credential only', () => {
       /needs\.check-changes\.outputs\.should_deploy == 'true'/,
       `${job} names the deploy guard`
     );
-    assert.match(
-      condition,
-      /needs\.db-gate\.result == 'success'/,
-      `${job} names the gate result`
-    );
+    assert.match(condition, /needs\.db-gate\.result == 'success'/, `${job} names the gate result`);
   }
   assert.match(production.jobs['deploy-workers'].if, /needs\.detect-workers\.result == 'success'/);
 });
@@ -3579,9 +3570,7 @@ test('the STS Worker deploys name the right STS for each target environment', ()
     assert.equal(mint.env.STS_ENVIRONMENT, '${{ inputs.target_environment }}', id);
   }
   // The dispatch choice and the production caller name no other target.
-  assert.deepEqual(workers.on.workflow_dispatch.inputs.target_environment.options, [
-    'production',
-  ]);
+  assert.deepEqual(workers.on.workflow_dispatch.inputs.target_environment.options, ['production']);
   assert.equal(production.jobs['deploy-workers'].with.target_environment, undefined);
 });
 

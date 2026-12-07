@@ -395,9 +395,7 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
     // The deploy job calls the reusable decision workflow; this ref pins the caller with the
     // environment that bounds its branch.
-    callerWorkflowRefs: [
-      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
-    ],
+    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     environments: ['production'],
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],

@@ -17,8 +17,11 @@
   ],
   "vars": {
     "GITHUB_APP_SLUG": "kiloconnect",
+    "GITHUB_APP_ID": "2193792",
+    "GITHUB_APP_CLIENT_ID": "Iv23liqBUYl6hSadD9Us",
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
+    "GITHUB_LITE_APP_ID": "2745442",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
     // Public Ed25519 keys only. The matching private key is the Web workload secret
     // GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY, delivered to Web by STS.

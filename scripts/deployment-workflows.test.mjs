@@ -1735,7 +1735,7 @@ test('one direct database gate per deployment: production and staging hold the c
   assert.equal(productionGate.environment, 'production');
   assert.equal(productionGate['timeout-minutes'], 45);
   assert.deepEqual(productionGate.permissions, { contents: 'read', 'id-token': 'write' });
-  assert.equal(productionGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(productionGate.env.DATABASE_CA, '${{ vars.DATABASE_CA }}');
   assert.equal(
     productionGate.env.POSTGRES_URL,
     undefined,
@@ -1798,7 +1798,7 @@ test('one direct database gate per deployment: production and staging hold the c
   assert.equal(stagingGate.environment, 'staging');
   assert.equal(stagingGate['timeout-minutes'], 15);
   assert.deepEqual(stagingGate.permissions, { contents: 'read', 'id-token': 'write' });
-  assert.equal(stagingGate.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
+  assert.equal(stagingGate.env.DATABASE_CA, '${{ vars.DATABASE_CA }}');
   assert.equal(stagingGate.env.POSTGRES_URL, undefined, 'POSTGRES_URL is scoped to DB steps only');
   assert.equal(staging.jobs['db-gate-selector'], undefined, 'staging has no selector');
   assert.equal(staging.jobs['db-gate-proxy'], undefined, 'staging has no proxy path');

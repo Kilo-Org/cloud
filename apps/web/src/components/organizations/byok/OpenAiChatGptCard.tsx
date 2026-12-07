@@ -468,11 +468,17 @@ function OpenAiChatGptCardConnected({
 
   const setEnabledMutation = useMutation(
     trpc.openAiChatGpt.setEnabled.mutationOptions({
-      onSuccess: status => {
-        queryClient.setQueryData(trpc.openAiChatGpt.status.queryKey(ownerInput), status);
+      // A status read already in flight may predate the change, so it must not
+      // land after it and put the old state back on the card.
+      onMutate: async () => {
+        await queryClient.cancelQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
       },
       onError: () => {
         toast.error(SET_ENABLED_ERROR_MESSAGE);
+      },
+      onSettled: () => {
         void queryClient.invalidateQueries({
           queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
         });

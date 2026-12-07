@@ -28,13 +28,6 @@ import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 // The route runs the real check on the shared `STS_SCOPE_REGISTRY`; the wrapper only records calls,
 // so a test can prove the legacy paths never reach it.
 vi.mock('../util/callback-sts', async importOriginal => {

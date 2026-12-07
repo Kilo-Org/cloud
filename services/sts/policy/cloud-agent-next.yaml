@@ -27,6 +27,7 @@ identity:
 secrets:
   - NEXTAUTH_SECRET
   - AGENT_ENV_VARS_PRIVATE_KEY
+  - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
   - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY
   # AWS BYOC onboarding and every EC2 launch or resume: the bootstrap principal, its role, the
   # pinned release manifest and the approved host images.

@@ -20,7 +20,10 @@ import { policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
-import { GATEWAY_PRODUCTION_SECRET_NAMES } from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
+import {
+  GATEWAY_OPTIONAL_SECRET_NAMES,
+  GATEWAY_PRODUCTION_SECRET_NAMES,
+} from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -283,6 +286,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:ci-bot-account.provision',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
+  'uts:workflow-token.mint',
   'uts:browser-sessions.end',
   'uts:authority.sync',
   'uts:subjects.revoke',
@@ -355,18 +359,6 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'STRIPE_SECRET_KEY',
   'UPSTASH_REDIS_REST_TOKEN',
-];
-
-/**
- * R2 key ids the Web and Gateway policies grant ahead of the reader enrollment that follows in
- * its own change: the grant is live in production before either Vercel app reads it, because
- * `promote-app`, `promote-ai-gateway` and `deploy-workers` run beside each other
- * (`.github/workflows/deploy-production.yml`). The enrollment change deletes this list.
- */
-const STAGED_R2_KEY_ID_GRANTS: readonly string[] = [
-  'R2_ACCESS_KEY_ID',
-  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
-  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
 ];
 
 function withGrants(grants: string): string {
@@ -1787,15 +1779,13 @@ describe('dual-accept grants of the shipped policies', () => {
 
   it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect(granted.filter(name => !STAGED_R2_KEY_ID_GRANTS.includes(name)).sort()).toEqual(
-      [...WEB_PRODUCTION_SECRET_NAMES].sort()
-    );
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'ai-gateway')?.secrets ?? [];
-    expect(granted.filter(name => !STAGED_R2_KEY_ID_GRANTS.includes(name)).sort()).toEqual(
-      [...GATEWAY_PRODUCTION_SECRET_NAMES].sort()
+    expect([...granted].sort()).toEqual(
+      [...GATEWAY_PRODUCTION_SECRET_NAMES, ...GATEWAY_OPTIONAL_SECRET_NAMES].sort()
     );
   });
 
@@ -2032,6 +2022,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
+    'uts:workflow-token.mint': 'UTS',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2057,7 +2048,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'retired Web bot-mint bridge; no shipped grant',
-    'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
     'github-egress-git:cloud-agent-next':
@@ -2305,6 +2295,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       CI_BOT_PROVISION_SCOPE,
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
+      'uts:workflow-token.mint',
       'uts:browser-sessions.end',
       'uts:authority.sync',
       'uts:subjects.revoke',
@@ -2722,5 +2713,26 @@ describe('the UTS grant liveness grant of the shipped policies', () => {
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       STS_UTS_GRANTS_LIVE_READ.scope,
     ]);
+  });
+});
+
+describe('the workflow-token mint grant of the shipped policies', () => {
+  const SCOPE = 'uts:workflow-token.mint';
+
+  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(SCOPE))
+      .map(policy => policy.workload)
+      .sort();
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it('pairs it with the uts audience the Web mint presents', () => {
+    expect(policyIndex.get('production', 'web')).toMatchObject({
+      audiences: expect.arrayContaining(['uts']),
+      scopes: expect.arrayContaining([SCOPE]),
+    });
   });
 });

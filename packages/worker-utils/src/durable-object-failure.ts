@@ -65,13 +65,13 @@ export function isNetworkConnectionLost(error: unknown): boolean {
 }
 
 /**
- * True when `error` is the retry scope's own deadline (`createRetryScope`
+ * True when `error` is the call scope's own deadline (`withCallScope`
  * aborts with a `TimeoutError`), i.e. the hop did not answer in time. Absent
  * an answer the operation is unknown, not failed, so callers answer it the
  * same way they answer a transient platform failure.
  */
 export function isDurableObjectRetryDeadline(error: unknown): boolean {
-  // Matched by name rather than `instanceof Error`: the retry scope aborts with
+  // Matched by name rather than `instanceof Error`: the call scope aborts with
   // a `DOMException`, whose prototype chain a runtime is not required to root
   // in `Error`. Only the scope raises this exact name for a hop deadline.
   return (

@@ -85,7 +85,11 @@ scopes: ['uts:workflow-token.mint']
     scope: entry.scope,
     sub: 'service:workflow-fixture',
   });
-  expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
+  expect(await mintAsShipped('production', 'web', entry)).toEqual({
+    status: 'unavailable',
+    retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+  });
+  expect(await mintAsShipped('staging', 'web', entry)).toMatchObject({
     status: 'ok',
     tokens: [{ ...entry, status: 'denied', reason: 'scope_not_allowed' }],
   });

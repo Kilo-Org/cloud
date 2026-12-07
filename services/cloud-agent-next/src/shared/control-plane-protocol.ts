@@ -90,6 +90,57 @@ export const gitLabReviewRecoveryWarningSchema = z.enum([
 export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
 
 /**
+ * Event name the wrapper uses inside `session.events` to report one GitHub
+ * code-review publication decision. The Sandbox DO logs it as a countable event
+ * and does not forward it, so telemetry never becomes session content.
+ */
+export const CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT = 'review_publication_result';
+
+/**
+ * Countable publish signal of a GitHub code review. `verified` means the publish
+ * tool confirmed the summary, `error` means it returned one of its terminal
+ * codes, and `absent` means neither was observed.
+ */
+export const CODE_REVIEW_PUBLICATION_SIGNALS = ['verified', 'error', 'absent'] as const;
+
+/**
+ * The publish tool's terminal codes. A tool error with any other text is
+ * reported as `unverified`, so the event never carries raw provider text.
+ */
+export const CODE_REVIEW_PUBLICATION_ERROR_CODES = [
+  'locked',
+  'rate_limited',
+  'scan_limit',
+  'forbidden',
+  'misconfigured',
+  'rejected_body',
+  'unverified',
+] as const;
+export type CodeReviewPublicationErrorCode = (typeof CODE_REVIEW_PUBLICATION_ERROR_CODES)[number];
+
+/**
+ * One publication decision for a GitHub code review: the signal the wrapper read
+ * from the publish tool and the recovery it chose. It carries no comment body,
+ * token, repository name or raw provider error text.
+ */
+export const codeReviewPublicationResultSchema = z
+  .object({
+    signal: z.enum(CODE_REVIEW_PUBLICATION_SIGNALS),
+    errorCode: z.enum(CODE_REVIEW_PUBLICATION_ERROR_CODES).optional(),
+    recovery: z.enum(['prompted', 'sealed']),
+  })
+  .strict()
+  .superRefine((result, context) => {
+    if ((result.signal === 'error') !== (result.errorCode !== undefined)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'errorCode is required only for an error signal',
+      });
+    }
+  });
+export type CodeReviewPublicationResult = z.infer<typeof codeReviewPublicationResultSchema>;
+
+/**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
  * The Session DO renders them as per-command preparation steps. `command` is
  * the 1-based command number within that event's `kind` (not a global index),
@@ -1401,11 +1452,44 @@ const controlPlaneSessionProgressFrameSchema = z
   })
   .strict();
 
+/**
+ * Fresh synthetic review checkout diagnostics: how much the review tree holds
+ * and where its checkout time went. Never paths, refs, URLs or object IDs.
+ */
+export const CONTROL_PLANE_CHECKOUT_PHASES = [
+  'receiving_objects',
+  'resolving_deltas',
+  'updating_files',
+  'checking_out_files',
+  'compressing_objects',
+] as const;
+export type ControlPlaneCheckoutPhase = (typeof CONTROL_PLANE_CHECKOUT_PHASES)[number];
+
+export const controlPlaneReviewCheckoutDiagnosticsSchema = z
+  .object({
+    /** Tree entries counted by `ls-tree`; absent when the probe timed out. */
+    treeEntryCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Root `.gitattributes` only; nested attribute files are not inspected. */
+    rootLfsRule: z.enum(['declared', 'not_declared', 'unknown']),
+    reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
+  })
+  .strict();
+export type ControlPlaneReviewCheckoutDiagnostics = z.infer<
+  typeof controlPlaneReviewCheckoutDiagnosticsSchema
+>;
+
 const controlPlaneSessionReadyFrameSchema = z
   .object({
     type: z.literal('session.ready'),
     sessionId: z.string().min(1),
     workspace: z.enum(CONTROL_PLANE_WORKSPACE_OUTCOMES).optional().catch(undefined),
+    /**
+     * Fresh synthetic review checkout diagnostics. Present only when the route
+     * checked out a synthetic review ref after a blobless clone.
+     */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**
      * Non-fatal session setup/start failures. Present only on a start that ran
      * commands; a workspace snapshot restore runs none and reports none.
@@ -1463,6 +1547,8 @@ const controlPlaneSessionFailedFrameSchema = z
     reason: controlPlaneFailureReasonSchema,
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
+    /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
   })
   .strict();
 

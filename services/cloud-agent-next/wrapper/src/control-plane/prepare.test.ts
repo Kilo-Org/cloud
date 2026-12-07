@@ -1722,6 +1722,192 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('adds review checkout diagnostics to a ready review preparation', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          treeEntryCount: 0,
+          rootLfsRule: 'not_declared',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+    });
+
+    it('adds review checkout diagnostics when the checkout times out', async () => {
+      const harness = createHarness();
+      harness.setGit(async args => {
+        if (args[0] === 'checkout') {
+          // Let the probe settle first so this test covers the settled fields.
+          await new Promise(resolve => setTimeout(resolve, 10));
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          treeEntryCount: 0,
+          rootLfsRule: 'not_declared',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+    });
+
+    it('emits session.ready without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args =>
+        args[0] === '--no-lazy-fetch' ? new Promise<ExecResult>(() => undefined) : result(0)
+      );
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('emits a checkout timeout without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === '--no-lazy-fetch') return new Promise<ExecResult>(() => undefined);
+        if (args[0] === 'checkout') {
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('does not add review checkout diagnostics to an ordinary preparation', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'feature/one',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when a snapshot restores a review ref', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({ allocationId: 'alloc-builder', commit: 'old-commit' });
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') return result(1);
+        if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({ git: { url: 'https://github.com/acme/repo.git' }, branch: 'refs/pull/12/head' })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        workspace: 'adopted',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when an ordinary session requests a synthetic ref', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(
+        harness.gitCalls.some(args => args[0] === 'fetch' && args[3] === 'refs/pull/12/head')
+      ).toBe(true);
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not attach checkout diagnostics to a later preparation failure', async () => {
+      const harness = createHarness();
+      harness.setEnsureRejects(true);
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'kilo_runtime',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
     it.each([
       ['code-review', 'bitbucket', 'plain-token', false],
       ['code-review', 'bitbucket', undefined, false],

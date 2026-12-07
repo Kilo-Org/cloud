@@ -55,6 +55,12 @@ scopes:
 # Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
+# Production also grants uts:workflow-token.mint (POST /internal/workflow-tokens): the shared
+# `git-forge` cutover mints, from the durable grant the user gave in the browser, the live forge
+# reads the integrations need (the GitLab project credential, the GitHub user credential, the
+# Bitbucket workspace token and the three Bitbucket Code Reviewer operations). The mint Worker's
+# own WORKFLOW_TOKEN_POLICIES names exactly those six scopes for the Web workload; other git-forge
+# scopes stay closed until named there.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
@@ -195,6 +201,7 @@ environmentGrants:
       - uts:ci-bot-account.provision
       - uts:work-grant.revoke
       - uts:grants.live.read
+      - uts:workflow-token.mint
       - uts:browser-sessions.end
       # The D206 Web authority lifecycle writer and its readiness check: one
       # authority sync token for the outbox and holds, plus the subject-operation

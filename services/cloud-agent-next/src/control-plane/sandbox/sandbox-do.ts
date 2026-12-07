@@ -112,6 +112,8 @@ import {
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  codeReviewPublicationResultSchema,
   gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
@@ -5486,10 +5488,47 @@ export class SandboxControlV2 extends DurableObject<Env> {
           .warn('GitLab review publication recovery warning');
       }
     }
+    const events = frame.events.filter(event => {
+      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
+      this.logReviewPublicationResult(frame.sessionId, event.properties);
+      return false;
+    });
+    if (events.length === 0) return;
     this.notifications.enqueue(frame.sessionId, {
       kind: 'events',
-      payload: { events: frame.events },
+      payload: { events },
     });
+  }
+
+  /**
+   * Logs one GitHub code-review publication decision. The wrapper's event is
+   * telemetry only: it is dropped before forwarding, so a review session never
+   * shows it, and its strict schema keeps free text and identifiers out. A
+   * rejected payload logs its own stable event, never the payload or reason.
+   */
+  private logReviewPublicationResult(sessionId: string, properties: Record<string, unknown>): void {
+    const result = codeReviewPublicationResultSchema.safeParse(properties);
+    if (!result.success) {
+      logger
+        .withFields({
+          event: 'code_review_github_publication_result_invalid',
+          sessionId,
+        })
+        .warn('GitHub review publication result rejected');
+      return;
+    }
+    const fields = {
+      event: 'code_review_github_publication_result',
+      sessionId,
+      signal: result.data.signal,
+      recovery: result.data.recovery,
+      ...(result.data.errorCode === undefined ? {} : { errorCode: result.data.errorCode }),
+    };
+    if (result.data.signal === 'verified') {
+      logger.withFields(fields).info('GitHub review publication verified');
+    } else {
+      logger.withFields(fields).warn('GitHub review publication not verified');
+    }
   }
 
   private fenceWorkspaceSnapshot(reason = 'mutation', sessionId?: string): void {
@@ -8713,9 +8752,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         );
         return;
       case 'session.ready':
-        if (frame.workspace !== undefined) {
+        if (frame.workspace !== undefined || frame.reviewCheckout !== undefined) {
           logger
-            .withFields({ sessionId: frame.sessionId, workspace: frame.workspace })
+            .withFields({
+              sessionId: frame.sessionId,
+              ...(frame.workspace === undefined ? {} : { workspace: frame.workspace }),
+              ...(frame.reviewCheckout ?? {}),
+            })
             .info('Control-plane workspace ready');
         }
         // Reconcile credentials for an adopted route that missed a fanout before
@@ -8730,7 +8773,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             await readRoute(this.db, frame.sessionId)
           );
         }
-        await onRouteReady(ctx, frame.sessionId, current);
+        await onRouteReady(ctx, frame.sessionId, current, frame.reviewCheckout);
         return;
       case 'workspace.capture':
         // Legacy template capture cannot create private session checkpoints.
@@ -8749,6 +8792,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             step: frame.step ?? 'unknown',
             reason: frame.reason,
             ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
+            ...(frame.reviewCheckout ?? {}),
           })
           .warn('Control-plane prepare failed');
         if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
@@ -8797,12 +8841,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
               frame.subtype === 'commit_read_timeout'
                 ? 'commit_read_timeout'
                 : 'workspace_snapshot_start_failed',
-              current
+              current,
+              frame.reviewCheckout
             );
             return;
           }
         }
-        await onRouteFailed(ctx, frame.sessionId, frame.reason, frame.subtype, current);
+        await onRouteFailed(
+          ctx,
+          frame.sessionId,
+          frame.reason,
+          frame.subtype,
+          current,
+          frame.reviewCheckout
+        );
         return;
       case 'session.events':
         this.forwardEvents(frame, current);

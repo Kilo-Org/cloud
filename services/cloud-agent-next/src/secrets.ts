@@ -38,6 +38,7 @@ const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
+  R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
   AWS_BYOC_CREDENTIALS: 'AWS_BYOC_CREDENTIALS',
   AWS_BYOC_KILO_ROLE_ARN: 'AWS_BYOC_KILO_ROLE_ARN',
@@ -171,4 +172,61 @@ export async function readCloudAgentNextStoreSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+const ATTACHMENTS_ACCESS_KEY_ID = 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID';
+const ATTACHMENTS_SECRET_ACCESS_KEY = 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY';
+const ATTACHMENTS_R2_NAMES = [ATTACHMENTS_ACCESS_KEY_ID, ATTACHMENTS_SECRET_ACCESS_KEY];
+
+/** The two attachment key halves, read from one bundle version. */
+export type AttachmentsR2Credentials = {
+  accessKeyId: string;
+  secretAccessKey: string;
+};
+
+/**
+ * The attachment read-only key id the deployment holds before the bundle projects its grant: the
+ * same non-secret key id the deployment carried as the `R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID`
+ * `vars` entry. `services/sts/policy/cloud-agent-next.yaml` grants the name in this change, and
+ * the bundle marks it `missing` until the refresher pushes the policy's bundle (one cycle after
+ * the ordered `sts` deploy), so attachment signing keeps working through that window.
+ *
+ * The value lives here rather than in the manifest because the copier table
+ * (`services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts`) refuses a `vars` entry for
+ * any name a reader serves from the bundle. Delete it, and the whole phase-one arm, once
+ * `sts_bundle_delivered` reports the workload's `missing: []`.
+ */
+const PHASE_ONE_ATTACHMENTS_ACCESS_KEY_ID = '0ebd35a0ab4771f6d230dd09364e0cc0';
+
+/**
+ * Both attachment key halves from one bundle snapshot, so a revalidation cannot pair the old id
+ * with a rotated secret. The phase-one id serves only while that same snapshot marks the id
+ * `missing`; an ungranted id, a missing secret, or any bundle failure leaves the pair incomplete,
+ * and the caller's configuration check fails closed.
+ */
+export async function readCloudAgentNextAttachmentsR2Credentials(
+  env: CloudAgentNextSecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<AttachmentsR2Credentials | undefined> {
+  try {
+    if (secretsSource(env) === 'sts') {
+      const read = await bundleSecrets(env).getMany(ATTACHMENTS_R2_NAMES, ctx);
+      const accessKeyId =
+        read.values[ATTACHMENTS_ACCESS_KEY_ID] ??
+        (read.missing.has(ATTACHMENTS_ACCESS_KEY_ID)
+          ? PHASE_ONE_ATTACHMENTS_ACCESS_KEY_ID
+          : undefined);
+      const secretAccessKey = read.values[ATTACHMENTS_SECRET_ACCESS_KEY];
+      return accessKeyId === undefined || secretAccessKey === undefined
+        ? undefined
+        : { accessKeyId, secretAccessKey };
+    }
+    const [accessKeyId, secretAccessKey] = await Promise.all([
+      readCloudAgentNextSecret(env, ATTACHMENTS_ACCESS_KEY_ID, ctx),
+      readCloudAgentNextSecret(env, ATTACHMENTS_SECRET_ACCESS_KEY, ctx),
+    ]);
+    return { accessKeyId, secretAccessKey };
+  } catch {
+    return undefined;
+  }
 }

@@ -2,9 +2,9 @@ import 'server-only';
 
 import * as z from 'zod';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
+import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
 
 type OpenPullRequestCounts = {
   totalOpenPullRequests: number;
@@ -352,34 +352,25 @@ function isBotGithubUser(user: GithubUserLite): boolean {
   return user.type === 'Bot';
 }
 
-async function getGithubTokenOrThrow(): Promise<string> {
-  const token = await readServerSecret('GITHUB_ADMIN_STATS_TOKEN');
-  if (!token) {
-    throw new Error(
-      'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for admin GitHub PR counts.'
-    );
-  }
-  return token;
-}
-
 async function githubRequest(url: string, init?: RequestInit): Promise<Response> {
-  const token = await getGithubTokenOrThrow();
-  return fetchWithBackoff(
-    url,
-    {
-      ...init,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: providerApiKeyHeaderValue(token, 'bearer'),
-        'X-GitHub-Api-Version': '2022-11-28',
-        ...(init?.headers ?? {}),
+  return await withGitHubAdminStatsToken(token =>
+    fetchWithBackoff(
+      url,
+      {
+        ...init,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: providerApiKeyHeaderValue(token, 'bearer'),
+          'X-GitHub-Api-Version': '2022-11-28',
+          ...(init?.headers ?? {}),
+        },
       },
-    },
-    {
-      retryResponse: r => r.status === 429 || r.status >= 500,
-      maxDelayMs: 10_000,
-      requestErrorMessage: 'GitHub admin PR counts request failed',
-    }
+      {
+        retryResponse: r => r.status === 429 || r.status >= 500,
+        maxDelayMs: 10_000,
+        requestErrorMessage: 'GitHub admin PR counts request failed',
+      }
+    )
   );
 }
 

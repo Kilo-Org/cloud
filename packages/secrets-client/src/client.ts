@@ -465,6 +465,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
         fetchedAt: bundle.fetchedAt,
         stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
         values,
+        missing: new Set([...wanted].filter(name => bundle.missing.has(name))),
       };
     },
     async snapshot(ctx): Promise<SecretsSnapshot> {

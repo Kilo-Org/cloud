@@ -728,6 +728,7 @@ export class TriggerDO extends DurableObject<Env> {
     | { success: true; requestId: string }
     | { success: false; error: string; issues?: WebhookBodyIssue[] }
   > {
+    const generation = this.generation;
     const config = await this.getConfig();
     // Scheduled triggers only run from alarms or authenticated invokes; they have no
     // webhook auth, so public capture would let anyone run them as their principal.
@@ -749,6 +750,10 @@ export class TriggerDO extends DurableObject<Env> {
       }
 
       const isMatch = await compareWebhookSecret(storedWebhookAuth.secretHash, candidateSecret);
+      // A delete during the comparison dropped the tables this capture would insert into.
+      if (this.wasDeletedSince(generation)) {
+        return { success: false, error: 'Trigger not configured or inactive' };
+      }
       if (!isMatch) {
         logger.warn('Webhook auth secret mismatch', {
           triggerId: config.triggerId,
@@ -841,6 +846,10 @@ export class TriggerDO extends DurableObject<Env> {
     try {
       await enqueueWebhookDelivery(this.env.WEBHOOK_DELIVERY_QUEUE, message);
     } catch (enqueueError) {
+      // A delete during the send wiped the row this branch would mark failed.
+      if (this.wasDeletedSince(generation)) {
+        return { success: false, error: 'Trigger not configured or inactive' };
+      }
       logger.error('Failed to enqueue webhook delivery, marking request as failed', {
         requestId,
         error: enqueueError instanceof Error ? enqueueError.message : String(enqueueError),
@@ -857,6 +866,11 @@ export class TriggerDO extends DurableObject<Env> {
         .run();
 
       return { success: false, error: 'Failed to queue request for processing' };
+    }
+
+    // The trigger can go away while the delivery is queued; it must not be reported as captured.
+    if (this.wasDeletedSince(generation)) {
+      return { success: false, error: 'Trigger not configured or inactive' };
     }
 
     logger.info('Request captured', {

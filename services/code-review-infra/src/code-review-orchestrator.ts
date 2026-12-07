@@ -631,16 +631,19 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
 
   private async runFreshCloudAgentNextFallback(previousSessionId: string): Promise<void> {
     // Persist the cleared continuation before the cache sees it: the fresh run must not resurrect
-    // the replaced session from memory if the write fails.
+    // the replaced session from memory if the write fails. The write stays inside the try, so a
+    // failed put is handled here instead of escaping the caller with the review left running.
     const nextState: CodeReview = { ...this.state, previousCloudAgentSessionId: undefined };
-    await this.ctx.storage.put('state', nextState);
-    this.reviewState = nextState;
 
     try {
+      await this.ctx.storage.put('state', nextState);
+      this.reviewState = nextState;
+
       await this.runWithCloudAgentNext();
     } catch (freshError) {
-      // runWithCloudAgentNext handles its own error/status updates, so this catch
-      // is only for unexpected throws that bypass its internal error handling.
+      // runWithCloudAgentNext handles its own status updates, so reaching here means a write or an
+      // unexpected throw escaped it. Leave the review on its recorded state: a later callback,
+      // retry or cancel can settle it, and the caller must not fail on the fallback's own write.
       const freshErrorMessage = freshError instanceof Error ? freshError.message : 'Unknown error';
       console.error('[CodeReviewOrchestrator] Fresh session fallback also failed', {
         reviewId: nextState.reviewId,

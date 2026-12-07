@@ -1604,9 +1604,16 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     // object can host the next build generation. `deleteAll()` also clears the
     // alarm at this compatibility date; the explicit call keeps it true if
     // that behaviour is ever gated.
-    await this.ctx.storage.deleteAll();
-    await this.ctx.storage.deleteAlarm();
-    await migrate(this.db, migrations);
+    try {
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+      await migrate(this.db, migrations);
+    } catch (error) {
+      // A half-rebuilt database must not serve the next request. Abort the
+      // isolate so the next one constructs this object and migrates again.
+      this.ctx.abort(error instanceof Error ? error.message : 'snapshot_schema_rebuild_failed');
+      throw error;
+    }
     return true;
   }
 }

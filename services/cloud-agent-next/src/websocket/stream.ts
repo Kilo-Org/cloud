@@ -106,6 +106,12 @@ export type StreamHandlerOptions = {
   getPreparationSnapshots?: () => Promise<StoredEvent[]>;
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
+  /**
+   * Highest mutation cursor any prune deleted. A client reconnect whose
+   * `afterCursor` is older resumes at this watermark instead of replaying a
+   * fragment of a dropped range.
+   */
+  getPrunedThroughCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
 };
 
@@ -200,7 +206,12 @@ export function createStreamHandler(
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          const replayed = await this.replayEvents(server, filters, undefined, updateCursor);
+          const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
+          const replayFilters: StreamFilters =
+            filters.afterCursor !== undefined && filters.afterCursor < prunedThrough
+              ? { ...filters, afterCursor: prunedThrough }
+              : filters;
+          const replayed = await this.replayEvents(server, replayFilters, undefined, updateCursor);
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
             return new Response(null, { status: 101, webSocket: client });

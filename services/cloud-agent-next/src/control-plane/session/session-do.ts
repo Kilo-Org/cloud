@@ -482,6 +482,9 @@ const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
  */
 const EVENT_PRUNE_KEY = 'control_plane_event_prune_at';
 const EVENT_PRUNE_INTERVAL_MS = 24 * 60 * 60_000;
+/** Retry a prune that still has a backlog after ten batches. */
+const EVENT_PRUNE_CONTINUE_KEY = 'control_plane_event_prune_continue_at';
+const EVENT_PRUNE_CONTINUATION_MS = 60_000;
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -1398,48 +1401,59 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (prepared.state === 'failed') return { ok: false, message: prepared.reason };
     }
     const deadline = Date.now() + WORKTREE_GIT_PREPARE_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (this.route.state === 'ready') return { ok: true };
-      const failed = this.branchOperationRouteFailure();
-      if (failed !== undefined) return { ok: false, message: failed };
-      const peer = this.sandboxPeer();
-      if (peer !== null) {
-        try {
-          const status = await peer.status({ sessionId: this.sessionId });
-          if (status.view.state !== 'preparing') {
-            await this.applyView(status.view, this.transportPass());
-          }
-        } catch {
-          // A transient Sandbox RPC failure is retried within the bound.
-        }
-        if (this.routeIsReady()) return { ok: true };
-        const afterPoll = this.branchOperationRouteFailure();
-        if (afterPoll !== undefined) return { ok: false, message: afterPoll };
-      }
+    for (;;) {
+      const settled = await this.probeBranchOperationRoute();
+      if (settled !== null) return settled;
+      if (Date.now() >= deadline) break;
       await this.waitForBranchOperationRoute(deadline);
     }
-    return {
-      ok: false,
-      message: 'Sandbox preparation did not finish within 90 seconds',
-    };
+    // A transition at the deadline whose notification was lost is caught by
+    // this last read instead of being reported as a timeout.
+    return (
+      (await this.probeBranchOperationRoute()) ?? {
+        ok: false,
+        message: 'Sandbox preparation did not finish within 90 seconds',
+      }
+    );
+  }
+
+  /** One route read; `null` while the route is still preparing. */
+  private async probeBranchOperationRoute(): Promise<
+    { ok: true } | { ok: false; message: string } | null
+  > {
+    if (this.routeIsReady()) return { ok: true };
+    const failed = this.branchOperationRouteFailure();
+    if (failed !== undefined) return { ok: false, message: failed };
+    const peer = this.sandboxPeer();
+    if (peer === null) return null;
+    try {
+      const status = await peer.status({ sessionId: this.sessionId });
+      if (status.view.state !== 'preparing') {
+        await this.applyView(status.view, this.transportPass());
+      }
+    } catch {
+      // A transient Sandbox RPC failure is retried within the bound.
+    }
+    if (this.routeIsReady()) return { ok: true };
+    const afterPoll = this.branchOperationRouteFailure();
+    return afterPoll === undefined ? null : { ok: false, message: afterPoll };
   }
 
   /**
    * Waits for the next route notification or the bounded poll tick, whichever
-   * comes first. `applyView` wakes every waiter when the route leaves
-   * `preparing`, so a healthy preparation returns without polling at all.
+   * comes first. `applyView` wakes every waiter when the route becomes ready
+   * or fails, so a healthy preparation returns without polling at all.
    */
   private waitForBranchOperationRoute(deadline: number): Promise<void> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return Promise.resolve();
     const { promise, resolve } = Promise.withResolvers<void>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       this.branchOperationWaiters.delete(finish);
       clearTimeout(timer);
       resolve();
     };
-    timer = setTimeout(finish, Math.min(WORKTREE_GIT_PREPARE_POLL_MS, remaining));
+    const timer = setTimeout(finish, Math.min(WORKTREE_GIT_PREPARE_POLL_MS, remaining));
     this.branchOperationWaiters.add(finish);
     return promise;
   }
@@ -4112,24 +4126,39 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Bounds the append-only event log. It runs only on an alarm the session
-   * already needed, at most once a day, and only after the cost backfill has
-   * settled. An idle session is not growing, so it never earns a wake-up here.
+   * Bounds the append-only event log. It runs from an alarm the session already
+   * needed: once a day when caught up, or every minute while a backlog still
+   * exceeds the bound. An idle session is not growing, so it never earns a
+   * wake-up here.
    */
   private async pruneEvents(): Promise<void> {
     const now = Date.now();
-    const last = this.ctx.storage.kv.get<number>(EVENT_PRUNE_KEY);
-    if (last !== undefined && now - last < EVENT_PRUNE_INTERVAL_MS) return;
-    if (!this.eventQueries.costBackfillComplete()) return;
+    const continueAt = this.ctx.storage.kv.get<number>(EVENT_PRUNE_CONTINUE_KEY);
+    if (continueAt !== undefined) {
+      if (now < continueAt) return;
+    } else {
+      const last = this.ctx.storage.kv.get<number>(EVENT_PRUNE_KEY);
+      if (last !== undefined && now - last < EVENT_PRUNE_INTERVAL_MS) return;
+    }
     let removed = 0;
-    // One daily pass may catch up on several batches; a full batch means more
-    // rows are still past the bound.
+    let caughtUp = false;
+    // Draining up to ten batches per pass keeps a runaway log shrinking; a
+    // short continuation alarm finishes a backlog that is still larger.
     for (let pass = 0; pass < 10; pass += 1) {
       const batch = this.eventQueries.pruneBeyondRetention();
       removed += batch;
-      if (batch < SESSION_EVENT_PRUNE_BATCH) break;
+      if (batch < SESSION_EVENT_PRUNE_BATCH) {
+        caughtUp = true;
+        break;
+      }
     }
-    await this.ctx.storage.put(EVENT_PRUNE_KEY, now);
+    if (caughtUp) {
+      // Only a completed sweep earns the daily cooldown.
+      await this.ctx.storage.delete(EVENT_PRUNE_CONTINUE_KEY);
+      await this.ctx.storage.put(EVENT_PRUNE_KEY, now);
+    } else {
+      await this.ctx.storage.put(EVENT_PRUNE_CONTINUE_KEY, now + EVENT_PRUNE_CONTINUATION_MS);
+    }
     if (removed > 0) {
       logControlDiagnostic('session_events_pruned', { sessionId: this.sessionId, removed });
     }
@@ -4251,6 +4280,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.cloudWakeups],
         at: this.wakeups.nextAt(),
+      },
+      {
+        // Only a prune that left a backlog writes this key.
+        obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
+        at: this.ctx.storage.kv.get<number>(EVENT_PRUNE_CONTINUE_KEY) ?? null,
       },
     ];
     // A write replaces the pending alarm, and the runtime cancels a delivery
@@ -5495,6 +5529,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAvailableCommands: async () => this.availableCommands,
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
+      getPrunedThroughCursor: () => this.eventQueries.prunedThroughCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
     });
   }
@@ -5540,7 +5575,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const route = persistedRouteView(view, previous);
     await this.persistRoute(route);
     // A `sync`/`restack` waits on the route instead of polling the sandbox.
-    if (route.state !== 'preparing') this.wakeBranchOperationWaiters();
+    // Only a terminal outcome wakes them: an intermediate `reconnecting` or
+    // `unknown` state must not bounce concurrent callers into a probe loop.
+    if (route.state === 'ready' || route.state === 'failed') this.wakeBranchOperationWaiters();
     if (
       (route.state === 'ready' || route.state === 'failed') &&
       previousAttemptId !== route.attemptId &&

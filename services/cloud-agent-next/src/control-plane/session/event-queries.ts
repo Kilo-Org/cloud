@@ -36,15 +36,44 @@ export const isKilocodeRow = sql`+${events.stream_event_type} = 'kilocode'`;
  * INSERT fails until the session is wiped.
  *
  * The newest rows are what live replay, history paging and the tail read. Older
- * rows past this bound are dropped, except the rows that also carry durable
- * state: `message/*` (cost settlement and the history skeleton), `status/*` and
- * `session/*` (state an evicted instance restores from) and `commit/*`
- * (autocommit settlement evidence).
+ * rows past this bound are dropped, unless they also carry durable state:
+ * `message/*` (cost settlement and the history skeleton), `status/*`,
+ * `session/*`, `conversation-source/*` and `cloud-status` (state an evicted
+ * instance restores from), `commit/*` (autocommit settlement evidence) and
+ * `message.part.removed` tombstones (they stop a buffer from resurrecting a
+ * removed part).
  */
 export const SESSION_EVENT_RETENTION_ROWS = 100_000;
 
 /** Rows one prune pass deletes, so a large backlog does not hold one transaction. */
 export const SESSION_EVENT_PRUNE_BATCH = 5_000;
+
+/**
+ * Highest mutation cursor any prune has deleted. Kept so a reconnect whose
+ * `afterCursor` is older than the retained log resumes at the watermark instead
+ * of replaying a fragment of a dropped range.
+ */
+export const PRUNED_THROUGH_CURSOR_KEY = 'control_plane_pruned_through_cursor';
+
+/**
+ * The rows a prune may delete. Every durable-state shape is excluded here, so
+ * the select and the delete cannot drift apart.
+ */
+const PRUNABLE_ROW_SQL = `(
+  entity_id IS NULL
+  OR (
+    entity_id NOT LIKE 'message/%'
+    AND entity_id NOT LIKE 'status/%'
+    AND entity_id NOT LIKE 'session/%'
+    AND entity_id NOT LIKE 'commit/%'
+    AND entity_id NOT LIKE 'conversation-source/%'
+    AND entity_id <> 'cloud-status'
+    AND (
+      json_valid(payload) = 0
+      OR json_extract(payload, '$.event') <> 'message.part.removed'
+    )
+  )
+)`;
 
 const columns = {
   id: events.id,
@@ -278,47 +307,74 @@ export function createSessionEventQueries(
       return { events: result.reverse(), omittedItemCount: total - result.length };
     },
     /**
-     * Drops up to `batch` of the oldest event rows past the `keep` newest ids.
-     * Only runs once the cost backfill has settled, because that backfill reads
-     * `message/*` rows by id; `message/*`, `status/*`, `session/*` and
-     * `commit/*` rows are never dropped at all.
+     * Drops up to `batch` of the oldest event rows past the `keep` newest ids
+     * and the `keep` newest mutation cursors.
      *
-     * A client replaying from an id older than the bound loses that gap. The
-     * bound is far past any live transcript, so only a runaway long-lived
-     * session reaches it.
+     * Both bounds are needed. Insertion id bounds ordinary appends; the
+     * mutation cursor keeps a row that was upserted long after it was inserted
+     * (a v1 tool part receiving its terminal update) alive while its revision
+     * is inside the newest window.
+     *
+     * The rows that carry durable state are never dropped: `message/*`,
+     * `status/*`, `session/*`, `conversation-source/*`, `commit/*`,
+     * `cloud-status`, and `message.part.removed` tombstones.
+     *
+     * A client replaying from a cursor older than the deleted range resumes at
+     * the persisted watermark instead (`PRUNED_THROUGH_CURSOR_KEY`).
      */
     pruneBeyondRetention(
       keep = SESSION_EVENT_RETENTION_ROWS,
       batch = SESSION_EVENT_PRUNE_BATCH
     ): number {
-      const boundary = storage.sql
+      const cutoffId = storage.sql
         .exec<{ id: number }>('SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?', keep)
-        .toArray()[0];
-      if (boundary === undefined) return 0;
-      return storage.sql.exec(
+        .toArray()[0]?.id;
+      const cutoffCursor = storage.sql
+        .exec<{ mutation_cursor: number }>(
+          'SELECT mutation_cursor FROM events ORDER BY mutation_cursor DESC LIMIT 1 OFFSET ?',
+          keep
+        )
+        .toArray()[0]?.mutation_cursor;
+      if (cutoffId === undefined || cutoffCursor === undefined) return 0;
+      const candidates = storage.sql
+        .exec<{ id: number; mutation_cursor: number }>(
+          `SELECT id, mutation_cursor FROM events
+            WHERE id <= ?
+              AND mutation_cursor <= ?
+              AND ${PRUNABLE_ROW_SQL}
+            ORDER BY id
+            LIMIT ?`,
+          cutoffId,
+          cutoffCursor,
+          batch
+        )
+        .toArray();
+      if (candidates.length === 0) return 0;
+      const lastId = candidates[candidates.length - 1].id;
+      // A statement can carry few bound parameters. The candidates are the
+      // smallest ids that satisfy the predicate, so the same predicate bounded
+      // by the last candidate id deletes exactly that set.
+      storage.sql.exec(
         `DELETE FROM events
-           WHERE id IN (
-             SELECT id FROM events
-              WHERE id <= ?
-                AND (
-                  entity_id IS NULL
-                  OR (
-                    entity_id NOT LIKE 'message/%'
-                    AND entity_id NOT LIKE 'status/%'
-                    AND entity_id NOT LIKE 'session/%'
-                    AND entity_id NOT LIKE 'commit/%'
-                  )
-                )
-              ORDER BY id
-              LIMIT ?
-           )`,
-        boundary.id,
-        batch
-      ).rowsWritten;
+           WHERE id <= ?
+             AND mutation_cursor <= ?
+             AND ${PRUNABLE_ROW_SQL}`,
+        lastId,
+        cutoffCursor
+      );
+      const highestCursor = candidates.reduce(
+        (highest, row) => (row.mutation_cursor > highest ? row.mutation_cursor : highest),
+        0
+      );
+      const prunedThrough = Number(storage.kv.get(PRUNED_THROUGH_CURSOR_KEY) ?? 0);
+      if (highestCursor > prunedThrough) {
+        storage.kv.put(PRUNED_THROUGH_CURSOR_KEY, highestCursor);
+      }
+      return candidates.length;
     },
-    /** Whether the cost backfill has consumed every existing message row. */
-    costBackfillComplete(): boolean {
-      return costTotals.backfillComplete();
+    /** Highest mutation cursor a prune deleted; 0 until the log is pruned. */
+    prunedThroughCursor(): number {
+      return Number(storage.kv.get(PRUNED_THROUGH_CURSOR_KEY) ?? 0);
     },
   };
 }

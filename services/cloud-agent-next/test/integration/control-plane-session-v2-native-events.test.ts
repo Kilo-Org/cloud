@@ -532,51 +532,91 @@ describe('native event delivery', () => {
 });
 
 describe('event retention', () => {
-  it('keeps the newest rows and the durable-state rows, dropping the rest', async () => {
+  it('keeps every durable-state row and a recently mutated old row, dropping only the rest', async () => {
     const { stub, sessionId } = await fixture();
     const observed = await runInDurableObject(stub, async (_instance, state) => {
       const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
       // The fixture may have written events; start the log at id 1.
       state.storage.sql.exec('DELETE FROM events');
       state.storage.sql.exec("DELETE FROM sqlite_sequence WHERE name = 'events'");
-      const anonymous = (timestamp: number) =>
+      state.storage.sql.exec('DELETE FROM event_mutation_cursor');
+      let timestamp = 0;
+      const anonymous = () =>
         queries.insert({
           executionId: '',
           sessionId,
           streamEventType: 'kilocode',
           payload: '{}',
-          timestamp,
+          timestamp: (timestamp += 1),
         });
-      const entity = (entityId: string, timestamp: number) =>
+      const entity = (entityId: string, payload = '{}') =>
         queries.upsert({
           executionId: '',
           sessionId,
           streamEventType: 'kilocode',
-          payload: '{}',
-          timestamp,
+          payload,
+          timestamp: (timestamp += 1),
           entityId,
         });
-      anonymous(1);
-      anonymous(2);
-      entity('part/msg_1/prt_1', 3);
-      entity('part/msg_1/prt_2', 4);
-      entity('message/msg_1', 5);
-      entity('status/ses_1', 6);
-      entity('part/msg_1/prt_3', 7);
 
-      const removed = queries.pruneBeyondRetention(2, 100);
+      // Old rows: two ordinary ones, then every durable-state shape.
+      anonymous();
+      anonymous();
+      entity('message/msg_1');
+      entity('status/ses_1');
+      entity('session/ses_1');
+      entity('commit/abc123');
+      entity('conversation-source/ses_1');
+      entity('cloud-status', JSON.stringify({ type: 'cloud.status', event: 'cloud.status' }));
+      entity(
+        'part/msg_1/prt_removed',
+        JSON.stringify({ type: 'message.part.removed', event: 'message.part.removed' })
+      );
+      entity('part/msg_1/prt_mutable');
+
+      // The newest `keep` window is three ordinary appends.
+      anonymous();
+      anonymous();
+      anonymous();
+
+      // Re-update the old mutable part: its insertion id stays old, its
+      // mutation cursor is now the newest revision and must keep it alive.
+      entity('part/msg_1/prt_mutable');
+
+      const removed = queries.pruneBeyondRetention(3, 100);
+      const remaining = state.storage.sql
+        .exec<{ id: number; entity_id: string | null }>(
+          'SELECT id, entity_id FROM events ORDER BY id'
+        )
+        .toArray();
       return {
         removed,
-        remaining: state.storage.sql
-          .exec<{ id: number }>('SELECT id FROM events ORDER BY id')
-          .toArray()
-          .map(row => row.id),
+        prunedThrough: queries.prunedThroughCursor(),
+        ids: remaining.map(row => row.id),
+        entities: remaining.map(row => row.entity_id),
       };
     });
 
-    // ids 1-4 are past the 2 newest ids and carry no durable state; the
-    // message and status rows are kept even though they are that old.
-    expect(observed).toEqual({ removed: 4, remaining: [5, 6, 7] });
+    // Only the two ordinary old appends are past both bounds. Removing any one
+    // exemption, or the mutation-cursor guard, keeps one more row.
+    expect(observed).toEqual({
+      removed: 2,
+      prunedThrough: 2,
+      ids: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      entities: [
+        'message/msg_1',
+        'status/ses_1',
+        'session/ses_1',
+        'commit/abc123',
+        'conversation-source/ses_1',
+        'cloud-status',
+        'part/msg_1/prt_removed',
+        'part/msg_1/prt_mutable',
+        null,
+        null,
+        null,
+      ],
+    });
   });
 
   it('does nothing while the log is within its bound', async () => {

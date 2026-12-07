@@ -95,7 +95,7 @@ const HEARTBEAT_INTERVAL_MS = 10_000;
  * 10 s so a dead connection is noticed quickly, but the root list is a
  * `SESSION_INGEST` RPC per subscriber; it does not need that cadence.
  */
-const GLOBAL_NATIVE_REFRESH_INTERVAL_MS = 30_000;
+export const GLOBAL_NATIVE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_PUBLIC_GLOBAL_EVENT_QUEUE_SIZE = 64;
 const SLOW_SUBSCRIBER_ERROR = 'Global event subscriber fell behind';
 const SUPPORTED_SESSION_LIST_QUERY_PARAMS = new Set(['limit', 'start']);

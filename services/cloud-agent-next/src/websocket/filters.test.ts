@@ -5,11 +5,7 @@ import {
   parseStreamFilters,
   streamFilterQueryError,
 } from './filters.js';
-import {
-  MAX_STREAM_FILTER_VALUES,
-  type StoredEvent,
-  type StreamFilters,
-} from './types.js';
+import { MAX_STREAM_FILTER_VALUES, type StoredEvent, type StreamFilters } from './types.js';
 import type { SessionId, ExecutionId, EventId } from '../types/ids.js';
 
 describe('WebSocket Filters', () => {
@@ -87,7 +83,9 @@ describe('WebSocket Filters', () => {
     });
 
     it.each(['exec_1', 'exc_', 'exc_1\n'])('rejects invalid execution ID %j', executionId => {
-      const url = new URL(`https://example.com/stream?executionIds=${encodeURIComponent(executionId)}`);
+      const url = new URL(
+        `https://example.com/stream?executionIds=${encodeURIComponent(executionId)}`
+      );
 
       expect(() => parseStreamFilters(url, sessionId)).toThrow(InvalidStreamFiltersError);
     });
@@ -113,9 +111,9 @@ describe('WebSocket Filters', () => {
     });
 
     it('reports filter errors without throwing through the validation helper', () => {
-      expect(
-        streamFilterQueryError(new URL('https://example.com/stream?eventTypes=nope'))
-      ).toBe('Invalid eventTypes filter');
+      expect(streamFilterQueryError(new URL('https://example.com/stream?eventTypes=nope'))).toBe(
+        'Invalid eventTypes filter'
+      );
       expect(
         streamFilterQueryError(new URL('https://example.com/stream?eventTypes=output'))
       ).toBeNull();

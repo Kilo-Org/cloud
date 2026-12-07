@@ -61,7 +61,7 @@ describe('balanceMiddleware', () => {
             token: await getToken(authority),
           }),
         }),
-      getByName(name: string) {
+        getByName(name: string) {
           return this.get(this.idFromName(name));
         },
       },
@@ -676,7 +676,13 @@ describe('balanceMiddleware', () => {
     const legacyLookup = vi.fn();
     const sandboxLookup = vi.fn(() => ({ getSandboxStatus }));
     const statusEnv = {
-      SANDBOX_SESSION: { idFromName: (name: string) => name, get: sandboxLookup , getByName(name: string) { return this.get(this.idFromName(name)); }},
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: sandboxLookup,
+        getByName(name: string) {
+          return this.get(this.idFromName(name));
+        },
+      },
       CLOUD_AGENT_SESSION: { idFromName: legacyLookup, get: legacyLookup },
     } as unknown as Env;
     const app = new Hono<HonoContext>();

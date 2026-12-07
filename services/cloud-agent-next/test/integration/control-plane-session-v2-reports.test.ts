@@ -166,9 +166,7 @@ describe('session alarm fault isolation', () => {
       };
     });
 
-    await expect(
-      runInDurableObject(stub, instance => instance.alarm())
-    ).resolves.toBeUndefined();
+    await expect(runInDurableObject(stub, instance => instance.alarm())).resolves.toBeUndefined();
     expect(armed).toBe(1);
   });
 });

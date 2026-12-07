@@ -141,7 +141,7 @@ function createEnv(): MockEnv {
     SANDBOX_SESSION: {
       idFromName: vi.fn(),
       get: vi.fn(),
-    getByName(name: string) {
+      getByName(name: string) {
         return this.get(this.idFromName(name));
       },
     },

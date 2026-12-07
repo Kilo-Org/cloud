@@ -109,7 +109,13 @@ function fixture(items = [workspace()]) {
     env: {
       SESSION_INGEST: { listCloudAgentWorkspaces, getCloudAgentWorkspace },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
-      SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess , getByName(name: string) { return this.get(this.idFromName(name)); }},
+      SANDBOX_SESSION: {
+        idFromName: durableObjectAccess,
+        get: durableObjectAccess,
+        getByName(name: string) {
+          return this.get(this.idFromName(name));
+        },
+      },
     } as unknown as Env,
     userId,
     authToken: 'authenticated-user-token',

@@ -68,8 +68,20 @@ function setup(userId = 'user_owner') {
     getWorktreeFile: vi.fn().mockResolvedValue(savedFile),
     refreshWorktreeChanges: vi.fn().mockResolvedValue({ status: 'offline', snapshot }),
   };
-  const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) , getByName(name: string) { return this.get(this.idFromName(name)); }};
-  const legacy = { idFromName: vi.fn(), get: vi.fn() , getByName(name: string) { return this.get(this.idFromName(name)); }};
+  const session = {
+    idFromName: vi.fn(name => name),
+    get: vi.fn(() => stub),
+    getByName(name: string) {
+      return this.get(this.idFromName(name));
+    },
+  };
+  const legacy = {
+    idFromName: vi.fn(),
+    get: vi.fn(),
+    getByName(name: string) {
+      return this.get(this.idFromName(name));
+    },
+  };
   const control = { getByName: vi.fn() };
   const context = {
     userId,

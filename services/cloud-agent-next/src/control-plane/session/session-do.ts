@@ -3994,10 +3994,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 unansweredMs: Math.max(0, Date.now() - recovery.since),
               });
             }
-          } else if (
-            reconciled &&
-            this.messages.some(message => message.state === 'queued')
-          ) {
+          } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
             await this.recoverQueued(this.transportPass(false));
           }
         });

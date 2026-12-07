@@ -59,8 +59,20 @@ function setup() {
     getMetadata: vi.fn<() => Promise<SessionMetadata | null>>().mockResolvedValue(metadata),
   };
   const sandboxStub = { getEgressAudit: vi.fn().mockResolvedValue(audit) };
-  const session = { idFromName: vi.fn(name => name), get: vi.fn(() => sessionStub) , getByName(name: string) { return this.get(this.idFromName(name)); }};
-  const legacy = { idFromName: vi.fn(), get: vi.fn() , getByName(name: string) { return this.get(this.idFromName(name)); }};
+  const session = {
+    idFromName: vi.fn(name => name),
+    get: vi.fn(() => sessionStub),
+    getByName(name: string) {
+      return this.get(this.idFromName(name));
+    },
+  };
+  const legacy = {
+    idFromName: vi.fn(),
+    get: vi.fn(),
+    getByName(name: string) {
+      return this.get(this.idFromName(name));
+    },
+  };
   const containers = { getByName: vi.fn(() => sandboxStub) };
   const control = { getByName: vi.fn() };
   const context = {

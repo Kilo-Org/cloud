@@ -174,7 +174,7 @@ function createEnv() {
     SANDBOX_SESSION: {
       idFromName: vi.fn().mockReturnValue('registered-session'),
       get: vi.fn().mockReturnValue({ fetch: doFetch }),
-    getByName(name: string) {
+      getByName(name: string) {
         return this.get(this.idFromName(name));
       },
     },

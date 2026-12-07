@@ -155,9 +155,7 @@ describe('AWS stack proxy DO', () => {
     expect(await proxy.revoke(sandbox.address, sandbox.allocationId)).toBe('pending');
     const stored = await runInDurableObject(proxy, async (_instance, state) => ({
       grant: await state.storage.get(`grant:${sandbox.address}`),
-      revocation: await state.storage.get(
-        `revocation:${sandbox.address}/${sandbox.allocationId}`
-      ),
+      revocation: await state.storage.get(`revocation:${sandbox.address}/${sandbox.allocationId}`),
     }));
 
     expect(stored.grant).toBeUndefined();

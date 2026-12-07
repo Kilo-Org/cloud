@@ -237,7 +237,7 @@ function createEnv(): MockEnv {
       get: vi.fn(() => ({
         isRuntimeAuthorizationRecoveryInProgress: vi.fn().mockResolvedValue(false),
       })),
-    getByName(name: string) {
+      getByName(name: string) {
         return this.get(this.idFromName(name));
       },
     },

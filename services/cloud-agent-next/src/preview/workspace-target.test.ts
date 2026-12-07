@@ -127,7 +127,13 @@ function fixture(
   const getByName = vi.fn((_sandboxId: string) => ({ previewTarget }));
   const env = {
     SESSION_INGEST: { getCloudAgentWorkspace },
-    SANDBOX_SESSION: { idFromName, get: sessionGet , getByName(name: string) { return this.get(this.idFromName(name)); }},
+    SANDBOX_SESSION: {
+      idFromName,
+      get: sessionGet,
+      getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
+    },
     SANDBOX_CONTROL: { getByName },
   } as unknown as Env;
   const request = {

@@ -75,7 +75,7 @@ const stubEnv = {
   SANDBOX_SESSION: {
     idFromName: (name: string) => name,
     get: () => ({}),
-  getByName(name: string) {
+    getByName(name: string) {
       return this.get(this.idFromName(name));
     },
   },

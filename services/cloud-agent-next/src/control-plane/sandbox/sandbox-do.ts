@@ -3503,11 +3503,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
               Date.now() >= admissionDeadline &&
               state.allocationId !== null
             ) {
-              await this.failCreationRoutesNow(
-                state.allocationId,
-                false,
-                'billing_unavailable'
-              );
+              await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
               state = await this.readAllocation();
             }
           });

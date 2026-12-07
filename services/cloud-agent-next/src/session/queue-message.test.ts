@@ -59,7 +59,7 @@ function makeEnv(stub: unknown): Env {
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => ({ toString: () => name })),
       get: vi.fn(() => stub),
-    getByName(name: string) {
+      getByName(name: string) {
         return this.get(this.idFromName(name));
       },
     },

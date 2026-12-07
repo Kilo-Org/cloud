@@ -111,7 +111,13 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     getPreparationAttempts: vi.fn().mockResolvedValue([{ id: 'attempt-test', steps: [] }]),
     getMessageResult: vi.fn(),
   };
-  const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) , getByName(name: string) { return this.get(this.idFromName(name)); }};
+  const session = {
+    idFromName: vi.fn(name => name),
+    get: vi.fn(() => stub),
+    getByName(name: string) {
+      return this.get(this.idFromName(name));
+    },
+  };
   const ingest = {
     fetch: vi.fn(),
     prepareManagedPersonalSessionDelete: vi.fn(async (input: { generation: string | null }) => ({

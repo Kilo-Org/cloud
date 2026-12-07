@@ -156,7 +156,7 @@ function openFeed(
           return reply(channel);
         },
       }),
-    getByName(name: string) {
+      getByName(name: string) {
         return this.get(this.idFromName(name));
       },
     },

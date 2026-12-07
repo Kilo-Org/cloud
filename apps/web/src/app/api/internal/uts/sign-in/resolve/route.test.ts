@@ -26,7 +26,6 @@ import {
   deleteTransactionalEmailLogForUsers,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -55,6 +54,17 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     ...actual,
     resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) =>
       mockSsoAuthority(domain, executor),
+  };
+});
+// The route treats an unevaluable deletion fence as retryable; one test queues that answer.
+const mockDeletionFenceVerdict = jest.fn<Promise<unknown>, [unknown]>();
+jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/user/deletion-queue/deletion-identity-fence'
+  );
+  return {
+    ...actual,
+    deletionFenceVerdict: (params: unknown) => mockDeletionFenceVerdict(params),
   };
 });
 // The route reads the copy snapshot through this one call; the outage cases need it to answer
@@ -109,6 +119,12 @@ beforeEach(() => {
     .mockImplementation((domain, executor) =>
       policy.resolveSsoAuthorityForDomain(domain, executor)
     );
+  const fence = jest.requireActual<{
+    deletionFenceVerdict: (params: unknown) => Promise<unknown>;
+  }>('@/lib/user/deletion-queue/deletion-identity-fence');
+  mockDeletionFenceVerdict
+    .mockReset()
+    .mockImplementation(params => fence.deletionFenceVerdict(params));
   mockEmailReserved.mockReset().mockResolvedValue(false);
   jest.mocked(lookupSso).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
@@ -119,7 +135,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  globalThis.__kilocodeServerSecretRead = undefined;
   if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
   else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
   if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
@@ -678,14 +693,7 @@ it('refuses an account with an active deletion request before any write', async 
 it('retries when the deletion fence itself is unavailable', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
-  installServerSecretRead(
-    Object.assign(
-      async () => {
-        throw Object.assign(new Error('synthetic read error'), { reason: 'unavailable' });
-      },
-      { fromSts: () => true }
-    )
-  );
+  mockDeletionFenceVerdict.mockResolvedValueOnce('unavailable');
   expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
   await expectUntouched(input, id);
 });

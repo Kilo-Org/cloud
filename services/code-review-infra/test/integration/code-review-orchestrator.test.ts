@@ -95,6 +95,10 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
 
 let signer: TestSigner;
 
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
 async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): Promise<Headers> {
   const token = await signToken(
     signer,
@@ -382,10 +386,6 @@ async function expectPrepareFailureSchedulesFreshRetry(
 
 describe('CodeReviewOrchestrator recovery', () => {
   const originalFetch = globalThis.fetch;
-
-  beforeAll(async () => {
-    signer = await testSigner();
-  });
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -3567,10 +3567,6 @@ describe('CodeReviewOrchestrator recovery', () => {
 });
 
 describe('native Durable Object retry policy', () => {
-  beforeAll(async () => {
-    signer = await testSigner();
-  });
-
   beforeEach(() => {
     vi.restoreAllMocks();
   });

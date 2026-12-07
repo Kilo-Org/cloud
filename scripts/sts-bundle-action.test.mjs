@@ -202,6 +202,7 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
   for (const [inputs, message] of [
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],
     [{ INPUT_SECRETS: 'KILOCODE_MAINTAINER_APP_KEY' }, /not an output of action.yml/],
+    [{ INPUT_SECRETS: 'VERCEL_TOKEN_COMMUNITY_DASHBOARD' }, /not an output of action.yml/],
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
     [
       { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
@@ -220,7 +221,6 @@ test('serves the external community dashboard keys declared in action.yml', () =
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_APP_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
-    ['ci-deploy-community-dashboard', 'VERCEL_TOKEN_COMMUNITY_DASHBOARD'],
   ]) {
     const result = run({
       sts: [

@@ -315,6 +315,15 @@ export async function POST(request: Request): Promise<Response> {
       bySubject &&
       !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
     ) {
+      // The account-wide sign-out did not reach UTS. The pepper may already be
+      // rotated, so this attempt is recorded: a retry must not be the only trace.
+      await recordAuthEvent(audit, {
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        method: authority.family === 'uts' ? 'uts' : 'web',
+        failureReason: 'uts_sign_out_unavailable',
+        userId: authority.user_id,
+      }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
       return settledAfterLoss(retry);
     }
     const setCookies = await retireBrowserAuthority(

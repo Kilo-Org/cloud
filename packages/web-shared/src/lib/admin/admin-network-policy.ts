@@ -268,7 +268,9 @@ const ADMIN_TRPC_PROCEDURE_NAMES = ADMIN_ONLY_TRPC_PROCEDURES.map(procedure =>
 export function isAdminTrpcPath(pathname: string): boolean {
   const lower = pathname.toLowerCase();
   if (!lower.startsWith(ADMIN_TRPC_PATH_PREFIX)) return false;
-  const segment = lower.slice(ADMIN_TRPC_PATH_PREFIX.length).split('?', 1)[0] ?? '';
+  // A `?` reaching this function is path data (the wire query is stripped
+  // before decoding), so the whole remainder names batch members.
+  const segment = lower.slice(ADMIN_TRPC_PATH_PREFIX.length);
   return (
     segment
       .replace(/\/+$/, '')
@@ -347,13 +349,27 @@ export type AdminEdgePathReachability =
   | { kind: 'other' }
   | { kind: 'malformed' };
 
-/** Whether a path reaches an admin surface, however it is spelled. */
+/** The wire pathname without its query string. */
+function withoutQuery(pathname: string): string {
+  const index = pathname.indexOf('?');
+  return index === -1 ? pathname : pathname.slice(0, index);
+}
+
+/**
+ * Whether a path reaches an admin surface, however it is spelled. Only the
+ * wire's own `?` starts a query string; a `?` produced by decoding a `%3F` is
+ * procedure-name data, so decoding happens after the query is removed.
+ */
 export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachability {
-  const canonical = canonicalAdminPath(rawPathname);
+  const wirePathname = withoutQuery(rawPathname);
+  const canonical = canonicalAdminPath(wirePathname);
   if (canonical.kind === 'malformed') return { kind: 'malformed' };
-  if (isAdminPagePath(rawPathname) || isAdminTrpcPath(rawPathname)) return { kind: 'plain-admin' };
+  if (isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname))
+    return { kind: 'plain-admin' };
   if (isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname))
-    return canonical.pathname === rawPathname ? { kind: 'plain-admin' } : { kind: 'encoded-admin' };
+    return canonical.pathname === wirePathname
+      ? { kind: 'plain-admin' }
+      : { kind: 'encoded-admin' };
   return { kind: 'other' };
 }
 
@@ -363,7 +379,8 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
  * malformed path itself.
  */
 export function isAdminEdgePrefix(rawPathname: string): boolean {
-  const lower = rawPathname.toLowerCase();
+  const wirePathname = withoutQuery(rawPathname);
+  const lower = wirePathname.toLowerCase();
   if (
     lower === '/admin' ||
     lower.startsWith('/admin/') ||
@@ -371,8 +388,8 @@ export function isAdminEdgePrefix(rawPathname: string): boolean {
     lower.startsWith('/api/trpc')
   )
     return true;
-  const canonical = canonicalAdminPath(rawPathname);
-  if (canonical.kind === 'malformed' || canonical.pathname === rawPathname) return false;
+  const canonical = canonicalAdminPath(wirePathname);
+  if (canonical.kind === 'malformed' || canonical.pathname === wirePathname) return false;
   return (
     isAdminPagePath(canonical.pathname) || canonical.pathname.toLowerCase().startsWith('/api/trpc')
   );

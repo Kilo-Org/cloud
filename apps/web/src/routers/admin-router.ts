@@ -21,9 +21,8 @@ import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin, platformAdminDomains } from '@/lib/admin/platform-admin';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
 import {
@@ -600,56 +599,50 @@ const sessionViewReasonSchema = z
   .optional();
 
 // A session page refetches its content, so one admin reading one stored
-// session can otherwise write hundreds of rows a minute. The first reasonless
-// view of (admin, action, session) claims a short Redis window; a repeat inside
-// it is the same access event and is not recorded again. The key names the
-// stored session, so opening a second session always records. A view that
-// carries a `reason` is never coalesced: the admin stated a new justification.
+// session can otherwise write hundreds of rows a minute. A reasonless view
+// checks a short Redis window; a repeat inside it is the same access event and
+// is not recorded again. The key names the stored session, so opening a second
+// session always records, and a view that carries a `reason` is never
+// coalesced: the admin stated a new justification.
 //
-// Redis NX works across serverless instances, and a Redis failure records the
-// view rather than losing the audit (fail open). If the audit insert then
-// fails, the claim is released compare-and-delete style, so the refetch the
-// admin makes next is recorded rather than suppressed.
+// The window opens only after the row is durable. Two requests that overlap
+// therefore both audit, and a failed insert never leaves a window that would
+// suppress its own retry; a concurrent duplicate is far safer than a skipped
+// durable row. A Redis failure reads as "not coalesced", so the audit is
+// attempted.
 const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
 
-const SESSION_VIEW_AUDIT_RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
-
-type SessionViewAuditClaim =
-  | { kind: 'claimed'; redis: RedisClient; key: string; value: string }
-  | { kind: 'coalesced' }
-  | { kind: 'unavailable' }
-  | { kind: 'not-needed' };
-
-async function claimSessionViewAudit(
+async function sessionViewAuditWindowOpen(
   ctx: AdminActionContext,
   action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
   sessionId: string
-): Promise<SessionViewAuditClaim> {
+): Promise<boolean> {
   try {
     const redis = await getRedisClient();
-    const key = adminSessionViewAuditRedisKey({
-      adminUserId: ctx.user.id,
-      action,
-      sessionId,
-    });
-    const value = crypto.randomUUID();
-    const claimed = await redis.set(key, value, {
-      nx: true,
-      px: SESSION_VIEW_AUDIT_WINDOW_MS,
-    });
-    return claimed === null ? { kind: 'coalesced' } : { kind: 'claimed', redis, key, value };
+    return (
+      (await redis.get(
+        adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId })
+      )) !== null
+    );
   } catch {
-    return { kind: 'unavailable' };
+    return false;
   }
 }
 
-async function releaseSessionViewAuditClaim(
-  claim: Extract<SessionViewAuditClaim, { kind: 'claimed' }>
+async function openSessionViewAuditWindow(
+  ctx: AdminActionContext,
+  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
+  sessionId: string
 ): Promise<void> {
   try {
-    await claim.redis.eval(SESSION_VIEW_AUDIT_RELEASE, [claim.key], [claim.value]);
+    const redis = await getRedisClient();
+    await redis.set(
+      adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
+      '1',
+      { px: SESSION_VIEW_AUDIT_WINDOW_MS }
+    );
   } catch {
-    warnExceptInTest('Could not release a session view audit claim');
+    // The row is durable already; a lost window only records the next view again.
   }
 }
 
@@ -669,11 +662,7 @@ async function recordSessionContentView(
   }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
   const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
-  const claim =
-    reason === undefined
-      ? await claimSessionViewAudit(ctx, action, sessionId)
-      : ({ kind: 'not-needed' } as const);
-  if (claim.kind === 'coalesced') return;
+  if (reason === undefined && (await sessionViewAuditWindowOpen(ctx, action, sessionId))) return;
   const persisted = await recordAdminAction(ctx, {
     action,
     target: userActionTarget(ownerKiloUserId),
@@ -683,7 +672,7 @@ async function recordSessionContentView(
         : 'Viewed session API conversation history',
     metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
   });
-  if (!persisted && claim.kind === 'claimed') await releaseSessionViewAuditClaim(claim);
+  if (persisted && reason === undefined) await openSessionViewAuditWindow(ctx, action, sessionId);
 }
 
 export const adminRouter = createTRPCRouter({
@@ -3151,7 +3140,7 @@ export const adminRouter = createTRPCRouter({
           }
 
           await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-            sessionId: input.session_id,
+            sessionId: session.sessionId,
             ownerKiloUserId: session.userId,
             reason: input.reason,
           });
@@ -3180,6 +3169,9 @@ export const adminRouter = createTRPCRouter({
         // V1 session — original logic
         const [session] = await db
           .select({
+            // The uuid column returns its canonical spelling, so an uppercase
+            // request never splits the coalescing key or the audit metadata.
+            sessionId: cliSessions.session_id,
             ui_messages_blob_url: cliSessions.ui_messages_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3195,7 +3187,7 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
           reason: input.reason,
         });
@@ -3223,6 +3215,7 @@ export const adminRouter = createTRPCRouter({
         // V1 session — original logic
         const [session] = await db
           .select({
+            sessionId: cliSessions.session_id,
             api_conversation_history_blob_url: cliSessions.api_conversation_history_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3242,7 +3235,7 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.api_history.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
           reason: input.reason,
         });

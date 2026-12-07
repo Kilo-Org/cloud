@@ -1,8 +1,13 @@
 /**
- * The paths the proxy runs on. Every API path is included unconditionally: a
- * tRPC batch can end in an image extension (`/api/trpc/foo,admin.users.list`),
- * and the asset exclusion must never let an admin spelling through it. Static
- * assets keep the exclusion so the proxy does not run for them.
+ * The paths the proxy runs on, as a runtime value for tests. Next's static
+ * config extractor rejects both a spread and an imported identifier in
+ * `proxy.ts`, so `config.matcher` repeats these entries as a literal array
+ * there; `proxy-matcher.test.ts` pins the two together.
+ *
+ * Every API path is included unconditionally: a tRPC batch can end in an image
+ * extension (`/api/trpc/foo,admin.users.list`), and the asset exclusion must
+ * never let an admin spelling through it. Static assets keep the exclusion so
+ * the proxy does not run for them.
  */
 export const PROXY_MATCHER = [
   '/api/:path*',

@@ -1,15 +1,15 @@
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
+const mockRedisGet = jest.fn();
 const mockRedisSet = jest.fn();
-const mockRedisEval = jest.fn();
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
   getBlobContent: (...args: unknown[]) => mockGetBlobContent(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  getRedisClient: async () => ({ set: mockRedisSet, eval: mockRedisEval }),
-  getDeferredRedisClient: async () => ({ set: mockRedisSet, eval: mockRedisEval }),
+  getRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
+  getDeferredRedisClient: async () => ({ get: mockRedisGet, set: mockRedisSet }),
 }));
 
 jest.mock('@/lib/session-ingest-client', () => ({
@@ -38,27 +38,19 @@ async function insertAdmin(overrides: Parameters<typeof insertTestUser>[0] = {})
 }
 
 describe('admin.sessionTraces authorization', () => {
-  // The coalescing claim is an NX set whose value the release script compares
-  // before deleting; this store reproduces both halves in memory.
-  let claims: Map<string, string>;
+  // The window is a plain get/set pair on a key; this store reproduces it.
+  let windows: Map<string, string>;
 
   beforeEach(() => {
     mockGetBlobContent.mockReset();
     mockFetchSessionSnapshot.mockReset();
+    mockRedisGet.mockReset();
     mockRedisSet.mockReset();
-    mockRedisEval.mockReset();
-    claims = new Map();
+    windows = new Map();
+    mockRedisGet.mockImplementation(async (key: string) => windows.get(key) ?? null);
     mockRedisSet.mockImplementation(async (key: string, value: string) => {
-      if (claims.has(key)) return null;
-      claims.set(key, value);
+      windows.set(key, value);
       return 'OK';
-    });
-    mockRedisEval.mockImplementation(async (_script: string, keys: string[], args: string[]) => {
-      const key = keys[0];
-      const value = args[0];
-      if (key === undefined || value === undefined || claims.get(key) !== value) return 0;
-      claims.delete(key);
-      return 1;
     });
   });
 
@@ -230,11 +222,15 @@ describe('admin.sessionTraces authorization', () => {
     await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
 
     expect(await auditsFor(viewer.id)).toHaveLength(1);
-    expect(mockRedisSet).toHaveBeenCalledTimes(2);
+    expect(mockRedisGet).toHaveBeenCalledTimes(2);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockRedisGet).toHaveBeenCalledWith(
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`
+    );
     expect(mockRedisSet).toHaveBeenCalledWith(
       `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`,
-      expect.any(String),
-      { nx: true, px: 60_000 }
+      '1',
+      { px: 60_000 }
     );
   });
 
@@ -272,7 +268,8 @@ describe('admin.sessionTraces authorization', () => {
 
     const audits = await auditsFor(viewer.id);
     expect(audits).toHaveLength(2);
-    // A justified access claims no window, so the reasonless claim stays the only one.
+    // A justified access consults no window, so only the reasonless view opened one.
+    expect(mockRedisGet).toHaveBeenCalledTimes(1);
     expect(mockRedisSet).toHaveBeenCalledTimes(1);
     expect(audits[1]?.metadata).toEqual({
       sessionId: session.session_id,
@@ -314,7 +311,7 @@ describe('admin.sessionTraces authorization', () => {
     expect(await auditsFor(viewer.id)).toEqual([]);
   });
 
-  test('a failed insert releases the claim so the refetch is audited', async () => {
+  test('a failed insert opens no window, so the refetch is audited', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });
     const session = await insertV1Session(owner.id, 'Retried support trace');
@@ -327,16 +324,48 @@ describe('admin.sessionTraces authorization', () => {
       const caller = await createSessionCallerForUser(viewer.id);
       await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
       expect(await auditsFor(viewer.id)).toEqual([]);
-      expect(mockRedisEval).toHaveBeenCalledWith(
-        expect.stringContaining('redis.call("del", KEYS[1])'),
-        [
-          `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`,
-        ],
-        [expect.any(String)]
-      );
+      expect(mockRedisSet).not.toHaveBeenCalled();
 
       await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
       expect(await auditsFor(viewer.id)).toHaveLength(1);
+      expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    } finally {
+      insert.mockRestore();
+    }
+  });
+
+  test('an overlapping request audits while the first insert is still in flight', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Overlapping support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+    const released = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce((() => ({
+      values: () => ({
+        returning: async () => {
+          started.resolve();
+          await released.promise;
+          throw new Error('audit table unavailable');
+        },
+      }),
+    })) as never);
+
+    try {
+      const caller = await createSessionCallerForUser(viewer.id);
+      const held = caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      await started.promise;
+
+      // The first request has not opened a window yet, so the second records.
+      await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      expect(await auditsFor(viewer.id)).toHaveLength(1);
+
+      released.resolve();
+      await held;
+      // The failed first request wrote no second row and opened the window only
+      // on success, so the single durable row stands.
+      expect(await auditsFor(viewer.id)).toHaveLength(1);
+      expect(mockRedisSet).toHaveBeenCalledTimes(1);
     } finally {
       insert.mockRestore();
     }
@@ -347,6 +376,7 @@ describe('admin.sessionTraces authorization', () => {
     const viewer = await insertAdmin({ can_view_sessions: true });
     const session = await insertV1Session(owner.id, 'Outage support trace');
     mockGetBlobContent.mockResolvedValue([{ type: 'user', text: 'hello' }]);
+    mockRedisGet.mockRejectedValueOnce(new Error('redis unavailable'));
     mockRedisSet.mockRejectedValueOnce(new Error('redis unavailable'));
 
     const caller = await createSessionCallerForUser(viewer.id);
@@ -354,6 +384,24 @@ describe('admin.sessionTraces authorization', () => {
       caller.admin.sessionTraces.getMessages({ session_id: session.session_id })
     ).resolves.toEqual({ messages: [{ type: 'user', text: 'hello' }], format: 'v1' });
     expect(await auditsFor(viewer.id)).toHaveLength(1);
+  });
+
+  test('an uppercase session id addresses the canonical stored session', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Canonical support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({
+      session_id: session.session_id.toUpperCase(),
+    });
+
+    expect(mockRedisGet).toHaveBeenCalledWith(
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`
+    );
+    const [audit] = await auditsFor(viewer.id);
+    expect(audit?.metadata).toEqual({ sessionId: session.session_id });
   });
 
   test('a session viewer can resolve and read v2 metadata and messages', async () => {

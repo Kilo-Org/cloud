@@ -1111,6 +1111,63 @@ describe('UTS browser session routes', () => {
     ]);
   });
 
+  test('a blocked account refusal through the real callback writes a durable failure row', async () => {
+    const user = await insertTestUser({ blocked_reason: 'fixture-block' });
+    const { request } = await pendingBrowserFlow(user.id);
+    const events: AuthActionEvent[] = [];
+    setAuthActionSinkForTest(event => events.push(event));
+    try {
+      expect((await request()).status).toBe(403);
+      const rows = (
+        await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+      ).filter(row => row.action === 'auth.sign_in');
+      expect(rows).toEqual([
+        expect.objectContaining({
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'uts',
+          failure_reason: 'account_blocked',
+          user_id: user.id,
+        }),
+      ]);
+      expect(events).toEqual([
+        expect.objectContaining({
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          userId: user.id,
+          stored: true,
+          persisted: true,
+        }),
+      ]);
+    } finally {
+      setAuthActionSinkForTest(null);
+    }
+  });
+
+  test('a refused exchange through the real callback logs without a durable row', async () => {
+    const user = await insertTestUser();
+    const { request } = await pendingBrowserFlow(user.id);
+    uts.failNext('/token', 400, { error: 'invalid_grant' });
+    const events: AuthActionEvent[] = [];
+    setAuthActionSinkForTest(event => events.push(event));
+    const before = await db.select().from(auth_audit_logs);
+    try {
+      expect((await request()).status).toBe(400);
+      expect(await db.select().from(auth_audit_logs)).toHaveLength(before.length);
+      expect(events).toEqual([
+        expect.objectContaining({
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          userId: null,
+          stored: false,
+          persisted: false,
+        }),
+      ]);
+    } finally {
+      setAuthActionSinkForTest(null);
+    }
+  });
+
   test('end refuses another scheme or origin with no end, cookie or audit event', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);
@@ -1235,11 +1292,35 @@ describe('UTS browser session routes', () => {
 
     const receipt = await prepareEnd(cookie, true);
     uts.failNext(END_ALL_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
-    const unfinished = await commitEnd(cookie, receipt);
+    const failureEvents: AuthActionEvent[] = [];
+    setAuthActionSinkForTest(event => failureEvents.push(event));
+    const unfinished = await commitEnd(cookie, receipt).finally(() =>
+      setAuthActionSinkForTest(null)
+    );
     expect(unfinished.status).toBe(503);
     expect(unfinished.headers.get('Retry-After')).toBe('7');
     expect(unfinished.headers.getSetCookie()).toEqual([]);
     expect(uts.calls.some(call => call.path === '/account/browser-sessions/end')).toBe(false);
+    // The unconfirmed account-wide sign-out is attributed and durable before the retry.
+    expect(failureEvents).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        method: 'uts',
+        userId: user.id,
+        persisted: true,
+      }),
+    ]);
+    const signOutFailures = (
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).filter(row => row.action === 'auth.sign_out' && row.outcome === 'failure');
+    expect(signOutFailures).toEqual([
+      expect.objectContaining({
+        method: 'uts',
+        user_id: user.id,
+        failure_reason: expect.any(String),
+      }),
+    ]);
 
     // The end-all commit rotated the pepper before UTS failed, so the status read is ended and
     // the UTS handle stays for the explicit retry. No issuer session ended yet.

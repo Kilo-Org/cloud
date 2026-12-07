@@ -313,19 +313,33 @@ describe('classifyAdminEdgePath', () => {
     '/%2Fadmin',
     '/api/trpc/%61dmin.users.list',
     '/api/trpc/%61dmin.users.list%2F',
-    '/api/trpc/organizations.updatePlan%3Fbatch=1',
+    // An encoded `?` is batch-member data: the later comma member is still an
+    // admin procedure the guard must see.
+    '/api/trpc/foo%3Fbar,%61dmin.users.list',
   ])('matches %s only after decoding', raw => {
     expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'encoded-admin' });
     expect(isAdminEdgePath(raw)).toBe(true);
   });
 
-  test.each(['/administrator', '/admin%2E', '/users/profile', '/api/scim/v2/Users/%25FF'])(
-    'leaves %s alone',
-    raw => {
-      expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'other' });
-      expect(isAdminEdgePath(raw)).toBe(false);
-    }
-  );
+  test.each([
+    '/administrator',
+    '/admin%2E',
+    '/users/profile',
+    '/api/scim/v2/Users/%25FF',
+    '/api/trpc/organizations.updatePlan%3Fbatch=1',
+  ])('leaves %s alone', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'other' });
+    expect(isAdminEdgePath(raw)).toBe(false);
+  });
+
+  test('strips a wire query before decoding and keeps later batch members', () => {
+    expect(classifyAdminEdgePath('/api/trpc/organizations.updatePlan?batch=1')).toEqual({
+      kind: 'plain-admin',
+    });
+    expect(classifyAdminEdgePath('/api/trpc/foo%3Fbar,admin.users.list')).toEqual({
+      kind: 'plain-admin',
+    });
+  });
 
   test.each(['/api/trpc/admin.users.list/', '/api/trpc/organizations.updatePlan/'])(
     'matches the trailing-slash form %s as sent',

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { IdentityTokenSource } from '@kilocode/service-token-client';
 import type { Clock } from '@kilocode/service-token-client/vercel';
+import type {
+  ClaimAdmission,
+  SharedPointer,
+  TokenPointer,
+} from '@/lib/github/sts-admin-stats-token';
 
 const mockIsProduction = jest.fn<boolean, []>();
 const mockInvalidate = jest.fn<Promise<boolean>, [string]>(async () => true);
@@ -10,10 +15,37 @@ const mockConfig: { STS_URL: string } = { STS_URL: 'https://sts.kiloapps.io' };
 const mockGetCache = jest.fn();
 const mockGetRedisClient = jest.fn();
 
-const MAIN_KEY = 'kilo-maintainer-installation';
-const CLAIM_KEY = `${MAIN_KEY}:claim`;
+const POINTER_KEY = 'kilo:github-admin-stats-token:current';
+const REDIS_CLAIM_KEY = 'kilo:github-admin-stats-token:claim';
+const TOKEN_PREFIX = 'token:';
 
 type CacheEntry = { value: unknown; untilMs: number };
+
+/** The source's injected Runtime Cache, as the shared-token tests build it. */
+type CacheState = {
+  store: Map<string, CacheEntry>;
+  cache: { get: jest.Mock; set: jest.Mock; delete: jest.Mock };
+  put: (key: string, value: unknown, ttlSeconds?: number) => void;
+  peek: (key: string) => unknown;
+};
+
+/** The source's injected pointer, as the shared-token tests build it. */
+type PointerState = {
+  pointer: SharedPointer;
+  read: jest.Mock;
+  advance: jest.Mock;
+  peek: () => TokenPointer | null;
+  publish: (id: string, publishedAt: number) => void;
+  silence: () => void;
+};
+
+/** The stand-in for the deployment's Upstash client. */
+type FakeRedis = {
+  store: Map<string, string>;
+  get: jest.Mock;
+  set: jest.Mock;
+  eval: jest.Mock;
+};
 
 /** The deployment's Runtime Cache: one stateful store per test, as Vercel shares one per region. */
 let cacheStore: Map<string, CacheEntry>;
@@ -67,18 +99,31 @@ function expiresIn(ms: number): string {
   return new Date(Date.now() + ms).toISOString();
 }
 
-/** A faithful stand-in for Upstash: `SET NX` admission and the release script's compare-delete. */
-function fakeRedis() {
+/**
+ * A faithful stand-in for Upstash: `SET NX` admission, the release script's compare-delete, plain
+ * reads, and the pointer script's publish-time compare.
+ */
+function fakeRedis(): FakeRedis {
   const store = new Map<string, string>();
   return {
     store,
-    set: jest.fn(async (key: string, value: string, options?: { nx?: boolean }) => {
+    get: jest.fn(async (key: string) => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string, options?: { nx?: boolean; ex?: number }) => {
       if (options?.nx === true && store.has(key)) return null;
       store.set(key, value);
       return 'OK';
     }),
     eval: jest.fn(async (script: string, keys: string[], args: string[]) => {
       const key = keys[0] ?? '';
+      // The pointer script advances only to a not-older publish time.
+      if (script.includes("redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[3])")) {
+        const current = store.get(key);
+        const nextAt = Number(args[1]);
+        const currentAt = current === undefined ? Number.NaN : Number(current.split(':')[0]);
+        if (Number.isFinite(currentAt) && currentAt > nextAt) return 0;
+        store.set(key, args[0] ?? '');
+        return 1;
+      }
       // Redis runs the release script: the compare guards the delete, a plain script does not.
       const comparesOwner = script.includes("redis.call('get', KEYS[1]) == ARGV[1]");
       if (comparesOwner && store.get(key) !== args[0]) return 0;
@@ -86,6 +131,14 @@ function fakeRedis() {
       return 1;
     }),
   };
+}
+
+/** The pointer a fake Redis holds, as the source encodes it. */
+function storedPointer(redis: FakeRedis): TokenPointer | null {
+  const value = redis.store.get(POINTER_KEY);
+  if (value === undefined) return null;
+  const [publishedAt, id] = value.split(':');
+  return { publishedAt: Number(publishedAt), id: id ?? '' };
 }
 
 /** A token's tombstone key, as the source derives it. */
@@ -191,8 +244,10 @@ describe('the module token source', () => {
     expect(mockGetCache).not.toHaveBeenCalled();
   });
 
-  it('mints the installation token from STS and publishes it for the deployment', async () => {
+  it('mints the installation token from STS and publishes it behind a pointer', async () => {
     mockIsProduction.mockReturnValue(true);
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
     const fetchSpy = mockFetch(() =>
       stsAnswer({ status: 'ok', token: 'ghs_installation', expiresAt: expiresIn(3600_000) })
     );
@@ -207,8 +262,12 @@ describe('the module token source', () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(mockReadServerSecret).not.toHaveBeenCalled();
 
-    // The mint is published with the lifetime it has left, so a cold instance reuses it.
-    const published = cacheStore.get(MAIN_KEY);
+    // The token is published at its own immutable key, named by a pointer that holds no token.
+    const pointer = storedPointer(redis);
+    expect(pointer?.id).toEqual(expect.any(String));
+    expect(pointer?.publishedAt).toEqual(expect.any(Number));
+    expect(redis.store.get(POINTER_KEY)).not.toContain('ghs_installation');
+    const published = cacheStore.get(`token:${pointer?.id}`);
     expect(published?.value).toEqual({
       token: 'ghs_installation',
       renewAtMs: expect.any(Number),
@@ -291,7 +350,7 @@ describe('the module token source', () => {
       expect((await first).message).toBe(
         'STS refused the GitHub App token (limited: rate_limited)'
       );
-      // The claim was released at the deadline, so the next read mints and learns the limit again.
+      // The read stopped minting at the limit: the next read mints once and learns it again.
       const second = rejectionOf(getGitHubAdminStatsToken());
       await jest.advanceTimersByTimeAsync(41_000);
       expect((await second).message).toBe(
@@ -316,7 +375,7 @@ describe('the module token source', () => {
   it('keeps a refused identity cleanup inside the mint deadline', async () => {
     mockIsProduction.mockReturnValue(true);
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    // The mint deadline reads Date.now, which the fake timers do not move by themselves.
+    // The owner deadline reads Date.now, which the fake timers move from the real start time.
     const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => 1_000_000 + jest.now());
     try {
       const answer = Promise.withResolvers<Response>();
@@ -328,7 +387,7 @@ describe('the module token source', () => {
       });
       const { getGitHubAdminStatsToken } = await importHelper();
       const read = getGitHubAdminStatsToken();
-      // The STS answer arrives with 3 s of the 35 s mint budget left.
+      // The STS answer arrives with 3 s of the 35 s owner budget left.
       await jest.advanceTimersByTimeAsync(32_000);
       answer.resolve({
         status: 401,
@@ -430,8 +489,10 @@ describe('the module token source', () => {
     }
   });
 
-  it('serves a token another instance published through the Runtime Cache', async () => {
+  it('serves a token another instance published behind the pointer', async () => {
     mockIsProduction.mockReturnValue(true);
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
     let mints = 0;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       mints += 1;
@@ -440,8 +501,8 @@ describe('the module token source', () => {
     const first = await importHelper();
     await expect(first.getGitHubAdminStatsToken()).resolves.toBe('ghs_installation');
     expect(mints).toBe(1);
-    expect(cacheStore.has(MAIN_KEY)).toBe(true);
-    // A cold instance: a fresh module load while the deployment's cache still holds the token.
+    expect(storedPointer(redis)).not.toBeNull();
+    // A cold instance: a fresh module load while the deployment's pointer and cache still hold it.
     jest.resetModules();
     const cold = await importHelper();
     await expect(cold.getGitHubAdminStatsToken()).resolves.toBe('ghs_installation');
@@ -453,7 +514,11 @@ describe('the module token source', () => {
     ['an unreadable entry', 'not-a-token'],
   ] as const)('mints instead of serving %s', async (_case, entry) => {
     mockIsProduction.mockReturnValue(true);
-    mockRuntimeCache.get.mockResolvedValueOnce(entry);
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
+    const id = crypto.randomUUID();
+    redis.store.set(POINTER_KEY, `1:${id}`);
+    cacheStore.set(`token:${id}`, { value: entry, untilMs: Date.now() + 3600_000 });
     const fetchSpy = mockFetch(() =>
       stsAnswer({ status: 'ok', token: 'ghs_installation', expiresAt: expiresIn(3600_000) })
     );
@@ -478,6 +543,9 @@ describe('the module token source', () => {
     mockIsProduction.mockReturnValue(true);
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     try {
+      const redis = fakeRedis();
+      mockGetRedisClient.mockResolvedValue(redis);
+      redis.store.set(POINTER_KEY, `1:${crypto.randomUUID()}`);
       mockRuntimeCache.get.mockReturnValueOnce(new Promise<never>(() => {}));
       const fetchSpy = mockFetch(() =>
         stsAnswer({ status: 'ok', token: 'ghs_installation', expiresAt: expiresIn(3600_000) })
@@ -510,12 +578,12 @@ describe('the module token source', () => {
     expect(response.status).toBe(200);
     expect(seen).toEqual(['ghs_1', 'ghs_2']);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
-    // The refused token is tombstoned, and the shared entry is overwritten, never deleted.
+    // The refused token is tombstoned, and the replacement has its own immutable entry.
     expect(cacheStore.has(await tombstoneKey('ghs_1'))).toBe(true);
-    expect(cacheStore.get(MAIN_KEY)?.value).toEqual({
-      token: 'ghs_2',
-      renewAtMs: expect.any(Number),
-    });
+    expect(cacheStore.has(await tombstoneKey('ghs_2'))).toBe(false);
+    const entries = [...cacheStore.values()].map(item => item.value);
+    expect(entries).toContainEqual({ token: 'ghs_2', renewAtMs: expect.any(Number) });
+    expect(mockRuntimeCache.delete).not.toHaveBeenCalled();
   });
 
   it('retries with a token a concurrent mint already replaced it with', async () => {
@@ -694,11 +762,12 @@ describe('the module token source', () => {
 describe('the shared installation token', () => {
   const FAST_SETTINGS = {
     jitterMs: 0,
-    settleMs: 0,
     pollIntervalMs: 2,
     pollMaxMs: 8,
     waitDeadlineMs: 200,
     cacheTimeoutMs: 50,
+    publishTimeoutMs: 50,
+    ownerBudgetMs: 35_000,
     claimTtlSeconds: 45,
     refusedTtlSeconds: 3600,
   } as const;
@@ -723,8 +792,8 @@ describe('the shared installation token', () => {
 
   function sharedCache(
     clock: Clock,
-    hooks: { beforeMainSet?: () => Promise<void>; afterMainSet?: () => void } = {}
-  ) {
+    hooks: { beforeEntrySet?: () => Promise<void> } = {}
+  ): CacheState {
     const store = new Map<string, CacheEntry>();
     const cache = {
       get: jest.fn(async (key: string) => {
@@ -733,9 +802,8 @@ describe('the shared installation token', () => {
         return entry.value;
       }),
       set: jest.fn(async (key: string, value: unknown, options?: { ttl?: number }) => {
-        if (key === MAIN_KEY && hooks.beforeMainSet !== undefined) await hooks.beforeMainSet();
+        if (key.startsWith(TOKEN_PREFIX)) await hooks.beforeEntrySet?.();
         store.set(key, { value, untilMs: clock.now() + (options?.ttl ?? 0) * 1000 });
-        if (key === MAIN_KEY) hooks.afterMainSet?.();
       }),
       delete: jest.fn(async (key: string) => {
         store.delete(key);
@@ -747,27 +815,85 @@ describe('the shared installation token', () => {
     return { store, cache, put, peek: (key: string): unknown => store.get(key)?.value };
   }
 
+  function pointerState(): PointerState {
+    let current: TokenPointer | null = null;
+    let answering = true;
+    const read = jest.fn(async () => (answering ? current : undefined));
+    const advance = jest.fn(async (id: string, publishedAt: number) => {
+      if (!answering) return false;
+      if (current !== null && current.publishedAt > publishedAt) return false;
+      current = { id, publishedAt };
+      return true;
+    });
+    const pointer: SharedPointer = { read, advance };
+    return {
+      pointer,
+      read,
+      advance,
+      peek: (): TokenPointer | null => current,
+      publish: (id: string, publishedAt: number) => {
+        current = { id, publishedAt };
+      },
+      silence: () => {
+        answering = false;
+      },
+    };
+  }
+
+  function claimLock(outcomes: ClaimAdmission[] = []) {
+    const queue = [...outcomes];
+    const owners: Array<string | null | undefined> = [];
+    const acquire = jest.fn(async () => queue.shift() ?? 'held');
+    const release = jest.fn(async () => {});
+    const owner = jest.fn(async () => (owners.length > 0 ? owners.shift() : null));
+    return { lock: { acquire, release, owner }, acquire, release, owner, owners };
+  }
+
+  function peerPublishes(
+    cache: CacheState,
+    pointer: PointerState,
+    clock: Clock,
+    token: string,
+    id = crypto.randomUUID()
+  ): string {
+    cache.put(`token:${id}`, entry(token, clock));
+    pointer.publish(id, clock.now());
+    return id;
+  }
+
   function entry(token: string, clock: Clock) {
     return { token, renewAtMs: clock.now() + 2_700_000 };
   }
 
-  it('publishes the minted token before serving it, and a peer instance reuses it', async () => {
+  it('publishes an immutable entry and its pointer, and a peer instance reuses it', async () => {
     const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const claims = claimLock(['acquired']);
     const mint = jest.fn(async () => entry('ghs_1', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_1');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_1', renewAtMs: expect.any(Number) });
-    expect(mint).toHaveBeenCalledTimes(1);
+    const published = pointer.peek();
+    expect(published).toEqual({ id: expect.any(String), publishedAt: clock.now() });
+    // The token lives at its own immutable key; the pointer holds only the id and publish time.
+    expect(cacheState.peek(`token:${published?.id}`)).toEqual({
+      token: 'ghs_1',
+      renewAtMs: expect.any(Number),
+    });
+    expect(JSON.stringify(published)).not.toContain('ghs_1');
 
     const peerMint = jest.fn();
-    const peer = new SharedInstallationToken(() => cache, {
+    const peer = new SharedInstallationToken(() => cacheState.cache, {
       mint: peerMint,
+      lock: claimLock().lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
@@ -775,28 +901,33 @@ describe('the shared installation token', () => {
     expect(peerMint).not.toHaveBeenCalled();
   });
 
-  it('awaits the shared write before serving the token', async () => {
+  it('awaits the immutable entry write before serving the token', async () => {
     const clock = testClock();
     const gate = Promise.withResolvers<void>();
-    const { cache } = sharedCache(clock, { beforeMainSet: () => gate.promise });
+    const cacheState = sharedCache(clock, { beforeEntrySet: () => gate.promise });
+    const pointer = pointerState();
+    const claims = claimLock(['acquired']);
     const mint = jest.fn(async () => entry('ghs_1', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
-    const wroteMain = () => cache.set.mock.calls.some(([key]) => key === MAIN_KEY);
+    const wroteEntry = () =>
+      cacheState.cache.set.mock.calls.some(([key]) => key.startsWith(TOKEN_PREFIX));
     const read = source.get();
     let served = false;
     void read.then(() => {
       served = true;
     });
-    // Run until the shared write is in flight, then check nothing was served before it settles.
-    for (let turn = 0; turn < 200 && !wroteMain(); turn += 1) {
+    // Run until the entry write is in flight, then check nothing was served before it settles.
+    for (let turn = 0; turn < 200 && !wroteEntry(); turn += 1) {
       await flushMacrotask();
     }
-    expect(wroteMain()).toBe(true);
+    expect(wroteEntry()).toBe(true);
     expect(served).toBe(false);
     expect(mint).toHaveBeenCalledTimes(1);
     gate.resolve();
@@ -804,19 +935,43 @@ describe('the shared installation token', () => {
     expect(served).toBe(true);
   });
 
+  it('points at nothing when the immutable entry write fails', async () => {
+    const clock = testClock();
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    cacheState.cache.set.mockRejectedValueOnce(new Error('cache down'));
+    const claims = claimLock(['acquired']);
+    const mint = jest.fn(async () => entry('ghs_1', clock));
+    const { SharedInstallationToken } = await importHelper();
+    const source = new SharedInstallationToken(() => cacheState.cache, {
+      mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    await expect(source.get()).resolves.toBe('ghs_1');
+    // No reader can be pointed at an entry that never landed.
+    expect(pointer.advance).not.toHaveBeenCalled();
+    expect(pointer.peek()).toBeNull();
+  });
+
   it('reuses a token a peer published during the jitter', async () => {
     const clock = testClock();
-    const { cache } = sharedCache(clock);
-    let mainReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key !== MAIN_KEY) return null;
-      mainReads += 1;
-      return mainReads >= 2 ? entry('ghs_peer', clock) : null;
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const peerId = peerPublishes(cacheState, pointer, clock, 'ghs_peer');
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
+      return reads >= 2 ? { id: peerId, publishedAt: clock.now() } : null;
     });
     const mint = jest.fn();
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claimLock().lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
@@ -826,440 +981,505 @@ describe('the shared installation token', () => {
 
   it('waits for the claim holder to publish instead of minting a second token', async () => {
     const clock = testClock();
-    const { cache } = sharedCache(clock);
-    let mainReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key === MAIN_KEY) {
-        mainReads += 1;
-        return mainReads >= 3 ? entry('ghs_peer', clock) : null;
-      }
-      if (key === CLAIM_KEY) return { owner: 'peer' };
-      return null;
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const peerId = peerPublishes(cacheState, pointer, clock, 'ghs_peer');
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
+      return reads >= 4 ? { id: peerId, publishedAt: clock.now() } : null;
     });
+    const claims = claimLock(['held']);
+    claims.owners.push('peer');
     const mint = jest.fn();
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_peer');
     expect(mint).not.toHaveBeenCalled();
+    expect(claims.owner).toHaveBeenCalledWith(REDIS_CLAIM_KEY);
   });
 
   it('takes the claim over when its holder left no token', async () => {
     const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
-    let claimReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key === MAIN_KEY) return null;
-      if (key === CLAIM_KEY) {
-        claimReads += 1;
-        if (claimReads === 1) return { owner: 'peer' };
-        if (claimReads === 2) return null;
-        return peek(CLAIM_KEY) ?? null;
-      }
-      return null;
-    });
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const claims = claimLock(['held', 'acquired']);
     const mint = jest.fn(async () => entry('ghs_1', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_1');
     expect(mint).toHaveBeenCalledTimes(1);
+    expect(claims.release).toHaveBeenCalledTimes(1);
+    expect(pointer.peek()?.id).toEqual(expect.any(String));
+    expect(cacheState.peek(`token:${pointer.peek()?.id}`)).toEqual({
+      token: 'ghs_1',
+      renewAtMs: expect.any(Number),
+    });
   });
 
   it('polls when STS rate-limits the claim owner and serves the peer token', async () => {
     const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
-    let mainReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key === CLAIM_KEY) return peek(CLAIM_KEY) ?? null;
-      if (key !== MAIN_KEY) return null;
-      mainReads += 1;
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const peerId = peerPublishes(cacheState, pointer, clock, 'ghs_peer');
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
       // The peer publishes only after this instance's own mint is refused.
-      return mainReads >= 4 ? entry('ghs_peer', clock) : null;
+      return reads >= 4 ? { id: peerId, publishedAt: clock.now() } : null;
     });
+    const claims = claimLock(['acquired']);
     const { MintRateLimitedError, SharedInstallationToken } = await importHelper();
     const mint = jest.fn(async () => {
       throw new MintRateLimitedError('limited');
     });
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_peer');
     expect(mint).toHaveBeenCalledTimes(1);
+    expect(claims.release).toHaveBeenCalledTimes(1);
   });
 
-  it('mints directly when the cache keeps no claim marker', async () => {
+  it('mints alone when Redis cannot answer, with no second distributed lock', async () => {
     const clock = testClock();
-    const { cache } = sharedCache(clock);
-    cache.get.mockImplementation(async () => null);
-    cache.set.mockImplementation(async () => {});
-    const mint = jest.fn(async () => entry('ghs_1', clock));
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    pointer.silence();
+    const claims = claimLock(['unavailable', 'unavailable']);
+    const tokens = ['ghs_a', 'ghs_b'];
+    const mint = jest.fn(async () => entry(tokens.shift() ?? 'ghs_missing', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const sources = [0, 1].map(
+      () =>
+        new SharedInstallationToken(() => cacheState.cache, {
+          mint,
+          lock: claims.lock,
+          pointer: pointer.pointer,
+          settings: FAST_SETTINGS,
+          clock,
+        })
+    );
+    const [a, b] = await Promise.all(sources.map(source => source.get()));
+    // With no Redis there is no shared coordination, so each instance mints behind its own flight.
+    expect([a, b]).toEqual(['ghs_a', 'ghs_b']);
+    expect(mint).toHaveBeenCalledTimes(2);
+    // No fallback lock exists: the only keys written are this instance's immutable entries.
+    expect(cacheState.cache.set.mock.calls.every(([key]) => key.startsWith(TOKEN_PREFIX))).toBe(
+      true
+    );
+    expect(cacheState.cache.delete).not.toHaveBeenCalled();
+  });
+
+  it('never lets a timed-out entry write replace the newer token', async () => {
+    const clock = testClock();
+    const gate = Promise.withResolvers<void>();
+    let writes = 0;
+    const cacheState = sharedCache(clock, {
+      beforeEntrySet: async () => {
+        writes += 1;
+        if (writes === 1) await gate.promise;
+      },
+    });
+    const pointer = pointerState();
+    const tokens = ['ghs_a', 'ghs_b'];
+    const mint = jest.fn(async () => entry(tokens.shift() ?? 'ghs_missing', clock));
+    const { SharedInstallationToken } = await importHelper();
+    const first = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claimLock(['acquired']).lock,
+      pointer: pointer.pointer,
+      settings: { ...FAST_SETTINGS, ownerBudgetMs: 20 },
+      clock,
+    });
+    // The entry write outlives the owner budget: the token serves without a pointer.
+    await expect(first.get()).resolves.toBe('ghs_a');
+    expect(pointer.peek()).toBeNull();
+
+    // Another instance publishes while the first write is still in flight.
+    const second = new SharedInstallationToken(() => cacheState.cache, {
+      mint,
+      lock: claimLock(['acquired']).lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
-    await expect(source.get()).resolves.toBe('ghs_1');
-    expect(mint).toHaveBeenCalledTimes(1);
+    await expect(second.get()).resolves.toBe('ghs_b');
+    const newer = pointer.peek();
+    expect(newer?.id).toEqual(expect.any(String));
+
+    // The timed-out write lands last: it creates only its own unreferenced entry.
+    gate.resolve();
+    for (let turn = 0; turn < 200; turn += 1) await flushMacrotask();
+    expect(pointer.peek()).toEqual(newer);
+    expect(cacheState.peek(`token:${newer?.id}`)).toEqual({
+      token: 'ghs_b',
+      renewAtMs: expect.any(Number),
+    });
+    // A third reader still gets the newer token, and no publish reconciled anything.
+    const thirdMint = jest.fn();
+    const third = new SharedInstallationToken(() => cacheState.cache, {
+      mint: thirdMint,
+      lock: claimLock().lock,
+      pointer: pointer.pointer,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    await expect(third.get()).resolves.toBe('ghs_b');
+    expect(thirdMint).not.toHaveBeenCalled();
+    expect(mint).toHaveBeenCalledTimes(2);
   });
 
   it('treats a tombstoned entry as a miss and mints a replacement', async () => {
     const clock = testClock();
-    const { cache, put, peek } = sharedCache(clock);
-    put(MAIN_KEY, entry('ghs_old', clock));
-    put(await tombstoneKey('ghs_old'), { refused: true });
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const oldId = peerPublishes(cacheState, pointer, clock, 'ghs_old');
+    cacheState.put(await tombstoneKey('ghs_old'), { refused: true });
     const mint = jest.fn(async () => entry('ghs_new', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claimLock(['acquired']).lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_new');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_new', renewAtMs: expect.any(Number) });
-    expect(cache.delete.mock.calls.every(([key]) => key !== MAIN_KEY)).toBe(true);
+    expect(pointer.peek()?.id).not.toBe(oldId);
+    expect(cacheState.peek(`token:${oldId}`)).toEqual({
+      token: 'ghs_old',
+      renewAtMs: expect.any(Number),
+    });
+    expect(cacheState.cache.delete).not.toHaveBeenCalled();
   });
 
   it('lets a late 401 for an older token keep a newer replacement', async () => {
     const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
     const tokens = ['ghs_a', 'ghs_b'];
     const mint = jest.fn(async () => entry(tokens.shift() ?? 'ghs_missing', clock));
     const { SharedInstallationToken } = await importHelper();
-    const sourceA = new SharedInstallationToken(() => cache, {
+    const sourceA = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claimLock(['acquired']).lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(sourceA.get()).resolves.toBe('ghs_a');
     await sourceA.evict('ghs_a');
     // A peer mints the replacement while the refused token's tombstone is in place.
-    const peer = new SharedInstallationToken(() => cache, {
-      mint,
-      settings: FAST_SETTINGS,
-      clock,
-    });
-    await expect(peer.get()).resolves.toBe('ghs_b');
+    const idB = peerPublishes(cacheState, pointer, clock, 'ghs_b');
     // The delayed 401 for the older token arrives after the replacement is published.
     await sourceA.evict('ghs_a');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_b', renewAtMs: expect.any(Number) });
-    const later = new SharedInstallationToken(() => cache, {
+    expect(pointer.peek()?.id).toBe(idB);
+    const later = new SharedInstallationToken(() => cacheState.cache, {
       mint: jest.fn(),
+      lock: claimLock().lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(later.get()).resolves.toBe('ghs_b');
-    expect(cache.delete.mock.calls.every(([key]) => key !== MAIN_KEY)).toBe(true);
+    expect(cacheState.cache.delete).not.toHaveBeenCalled();
   });
 
-  it('never serves a token a peer refused while its shared write was pending', async () => {
+  it('never serves a token a peer refused while its entry write was pending', async () => {
     const clock = testClock();
     const refused = await tombstoneKey('ghs_a');
-    const { cache, put, peek } = sharedCache(clock, {
-      afterMainSet: () => put(refused, { refused: true }),
-    });
+    const hooks: { beforeEntrySet?: () => Promise<void> } = {};
+    const cacheState = sharedCache(clock, hooks);
+    hooks.beforeEntrySet = async () => {
+      cacheState.put(refused, { refused: true });
+    };
+    const pointer = pointerState();
+    const claims = claimLock(['acquired', 'acquired']);
     const mint = jest.fn(async () => entry('ghs_a', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).rejects.toThrow('already refused');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_a', renewAtMs: expect.any(Number) });
+    const refusedId = pointer.peek()?.id;
+    expect(cacheState.peek(`token:${refusedId}`)).toEqual({
+      token: 'ghs_a',
+      renewAtMs: expect.any(Number),
+    });
 
     // The tombstone makes that entry a miss: the next read publishes a token nobody refused.
     mint.mockImplementation(async () => entry('ghs_b', clock));
     await expect(source.get()).resolves.toBe('ghs_b');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_b', renewAtMs: expect.any(Number) });
+    expect(pointer.peek()?.id).not.toBe(refusedId);
   });
 
   it('serves memory and keeps a newer token when an older one is evicted', async () => {
     const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
     const tokens = ['ghs_old', 'ghs_new'];
     const mint = jest.fn(async () => entry(tokens.shift() ?? 'ghs_missing', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
+      lock: claimLock(['acquired', 'acquired']).lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_old');
-    const reads = cache.get.mock.calls.length;
+    const reads = pointer.read.mock.calls.length;
     await expect(source.get()).resolves.toBe('ghs_old');
-    expect(cache.get).toHaveBeenCalledTimes(reads);
+    expect(pointer.read).toHaveBeenCalledTimes(reads);
 
     // The instance mints the replacement, then a delayed 401 for the older token arrives.
     clock.advance(46 * 60 * 1000);
     await expect(source.get()).resolves.toBe('ghs_new');
-    const afterRefresh = cache.get.mock.calls.length;
+    const afterRefresh = pointer.read.mock.calls.length;
     await source.evict('ghs_old');
     await expect(source.get()).resolves.toBe('ghs_new');
-    expect(cache.get).toHaveBeenCalledTimes(afterRefresh);
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_new', renewAtMs: expect.any(Number) });
+    expect(pointer.read).toHaveBeenCalledTimes(afterRefresh);
+    expect(cacheState.peek(`token:${pointer.peek()?.id}`)).toEqual({
+      token: 'ghs_new',
+      renewAtMs: expect.any(Number),
+    });
   });
 
-  it('re-reads the shared token after winning the claim and skips the mint', async () => {
+  it('re-reads the pointer after winning the claim and skips the mint', async () => {
     const clock = testClock();
-    const { cache } = sharedCache(clock);
-    let mainReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key !== MAIN_KEY) return null;
-      mainReads += 1;
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const peerId = peerPublishes(cacheState, pointer, clock, 'ghs_peer');
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
       // A peer publishes between this read's first miss and its claim's recheck.
-      return mainReads >= 3 ? entry('ghs_peer', clock) : null;
+      return reads >= 3 ? { id: peerId, publishedAt: clock.now() } : null;
     });
-    const release = jest.fn(async () => {});
-    const lock = { acquire: jest.fn(async () => 'acquired' as const), release };
+    const claims = claimLock(['acquired']);
     const mint = jest.fn();
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
-      lock,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     await expect(source.get()).resolves.toBe('ghs_peer');
     expect(mint).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledTimes(1);
+    expect(claims.release).toHaveBeenCalledTimes(1);
   });
 
-  it('yields to an active fallback claim when Redis recovers', async () => {
+  it('does not claim after the wait deadline crossed while reading the holder', async () => {
     const clock = testClock();
-    const { cache } = sharedCache(clock);
-    let mainReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key === CLAIM_KEY) return { owner: 'fallback-owner' };
-      if (key !== MAIN_KEY) return null;
-      mainReads += 1;
-      // The fallback owner publishes after this read has already won its Redis claim.
-      return mainReads >= 5 ? entry('ghs_peer', clock) : null;
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const acquire = jest
+      .fn<Promise<ClaimAdmission>, [string, string, number]>()
+      .mockResolvedValueOnce('held')
+      .mockResolvedValue('acquired');
+    const release = jest.fn(async () => {});
+    const owner = jest.fn(async () => {
+      clock.advance(1_000);
+      return null;
+    });
+    const mint = jest.fn(async () => entry('ghs_late', clock));
+    const { SharedInstallationToken } = await importHelper();
+    const source = new SharedInstallationToken(() => cacheState.cache, {
+      mint,
+      lock: { acquire, release, owner },
+      pointer: pointer.pointer,
+      settings: { ...FAST_SETTINGS, waitDeadlineMs: 100 },
+      clock,
+    });
+    await expect(source.get()).rejects.toThrow(
+      'No shared GitHub App installation token before the coordination deadline'
+    );
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(mint).not.toHaveBeenCalled();
+  });
+
+  it('abandons a claim that returns after the wait deadline', async () => {
+    const clock = testClock();
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    let acquisitions = 0;
+    const acquire = jest.fn(async () => {
+      acquisitions += 1;
+      if (acquisitions === 1) return 'held' as const;
+      clock.advance(1_000);
+      return 'acquired' as const;
     });
     const release = jest.fn(async () => {});
-    const lock = { acquire: jest.fn(async () => 'acquired' as const), release };
-    const mint = jest.fn(async () => entry('ghs_own', clock));
+    const owner = jest.fn(async () => null);
+    const mint = jest.fn(async () => entry('ghs_late', clock));
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
-      lock,
+      lock: { acquire, release, owner },
+      pointer: pointer.pointer,
+      settings: { ...FAST_SETTINGS, waitDeadlineMs: 100 },
+      clock,
+    });
+    await expect(source.get()).rejects.toThrow(
+      'No shared GitHub App installation token before the coordination deadline'
+    );
+    // The claim that crossed the deadline is released at once, and no mint starts.
+    expect(mint).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledWith(REDIS_CLAIM_KEY, expect.any(String));
+  });
+
+  it('keeps a polled token out of memory until its claim release completes', async () => {
+    const clock = testClock();
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const peerId = peerPublishes(cacheState, pointer, clock, 'ghs_peer');
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
+      return reads >= 4 ? { id: peerId, publishedAt: clock.now() } : null;
+    });
+    const claims = claimLock(['acquired']);
+    const releaseGate = Promise.withResolvers<void>();
+    claims.release.mockImplementation(async () => {
+      await releaseGate.promise;
+    });
+    const { MintRateLimitedError, SharedInstallationToken } = await importHelper();
+    const mint = jest.fn(async () => {
+      throw new MintRateLimitedError('limited');
+    });
+    const source = new SharedInstallationToken(() => cacheState.cache, {
+      mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
-    await expect(source.get()).resolves.toBe('ghs_peer');
-    // The fallback owner's mint is the one in flight, so its Redis-won peer yields and waits.
-    expect(mint).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledTimes(1);
+    const read = source.get();
+    for (let turn = 0; turn < 200 && claims.release.mock.calls.length === 0; turn += 1) {
+      await flushMacrotask();
+    }
+    expect(claims.release).toHaveBeenCalledTimes(1);
+    // The peer token is found, but the read stays pending until the claim release finishes.
+    await expect(
+      Promise.race([read.then(() => 'served'), flushMacrotask().then(() => 'pending')])
+    ).resolves.toBe('pending');
+    // An eviction that lands during the release still wins: no token reached memory first.
+    await source.evict('ghs_peer');
+    releaseGate.resolve();
+    await expect(read).rejects.toThrow('already refused');
   });
 
-  it('restores the newest token when a slower older publish settles last', async () => {
+  it('keeps one owner budget across the pre-read, the mint and the publish', async () => {
     const clock = testClock();
-    const firstWrite = Promise.withResolvers<void>();
-    let mainWrites = 0;
-    const { cache, peek } = sharedCache(clock, {
-      beforeMainSet: async () => {
-        mainWrites += 1;
-        if (mainWrites === 1) await firstWrite.promise;
-      },
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
+      // The claim's own pre-read is slow and eats part of the owner budget.
+      if (reads === 3) clock.advance(30);
+      return null;
     });
-    const tokens = ['ghs_a', 'ghs_b'];
-    const mint = jest.fn(async () => entry(tokens.shift() ?? 'ghs_missing', clock));
+    const claims = claimLock(['acquired']);
+    const mint = jest.fn(async (budgetMs: number) => {
+      clock.advance(budgetMs + 1);
+      return entry('ghs_1', clock);
+    });
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
-      settings: { ...FAST_SETTINGS, publishTimeoutMs: 20 },
+      lock: claims.lock,
+      pointer: pointer.pointer,
+      settings: { ...FAST_SETTINGS, ownerBudgetMs: 100 },
       clock,
     });
-    // The first publish times out while its shared write is still in flight, then serves ghs_a.
-    await expect(source.get()).resolves.toBe('ghs_a');
-    // Its renewal passes and a newer token is published over the shared entry.
-    clock.advance(46 * 60 * 1000);
-    await expect(source.get()).resolves.toBe('ghs_b');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_b', renewAtMs: expect.any(Number) });
-    // The timed-out older write lands now: it must not leave ghs_a over its replacement.
-    firstWrite.resolve();
-    for (let turn = 0; turn < 200; turn += 1) await flushMacrotask();
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_b', renewAtMs: expect.any(Number) });
+    await expect(source.get()).resolves.toBe('ghs_1');
+    // The pre-read consumed 30 ms of the 100 ms owner budget.
+    expect(mint).toHaveBeenCalledWith(70);
+    // The mint consumed the rest: nothing is published and the token serves alone.
+    expect(cacheState.cache.set).not.toHaveBeenCalled();
+    expect(pointer.advance).not.toHaveBeenCalled();
+    expect(pointer.peek()).toBeNull();
   });
 
   it('never serves a token evicted while its claim was being released', async () => {
     const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const claims = claimLock(['acquired', 'acquired']);
     const releaseGate = Promise.withResolvers<void>();
-    const release = jest.fn(async () => {
+    claims.release.mockImplementation(async () => {
       await releaseGate.promise;
     });
-    const acquire = jest.fn(async () => 'acquired' as const);
     let mints = 0;
     const mint = jest.fn(async () => {
       mints += 1;
       return entry(`ghs_${mints}`, clock);
     });
     const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
+    const source = new SharedInstallationToken(() => cacheState.cache, {
       mint,
-      lock: { acquire, release },
+      lock: claims.lock,
+      pointer: pointer.pointer,
       settings: FAST_SETTINGS,
       clock,
     });
     const read = source.get();
-    for (let turn = 0; turn < 200 && release.mock.calls.length === 0; turn += 1) {
+    for (let turn = 0; turn < 200 && claims.release.mock.calls.length === 0; turn += 1) {
       await flushMacrotask();
     }
-    expect(release).toHaveBeenCalled();
+    expect(claims.release).toHaveBeenCalled();
     // The mint published ghs_1 and its claim release is in flight when the 401 evicts the token.
     await source.evict('ghs_1');
     releaseGate.resolve();
     await expect(read).rejects.toThrow('already refused');
     // The refused token never reached memory: the next read mints a replacement.
     await expect(source.get()).resolves.toBe('ghs_2');
-    expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_2', renewAtMs: expect.any(Number) });
-  });
-
-  it('ends the wait at the deadline instead of taking a claim past it', async () => {
-    const clock = testClock();
-    const { cache } = sharedCache(clock);
-    const outcomes: Array<'acquired' | 'held' | 'unavailable'> = ['held', 'held', 'acquired'];
-    const acquire = jest.fn(async () => outcomes.shift() ?? 'held');
-    const release = jest.fn(async () => {});
-    const mint = jest.fn(async () => entry('ghs_late', clock));
-    const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
-      mint,
-      lock: { acquire, release },
-      settings: {
-        jitterMs: 0,
-        settleMs: 0,
-        pollIntervalMs: 4,
-        pollMaxMs: 4,
-        waitDeadlineMs: 5,
-        cacheTimeoutMs: 50,
-        claimTtlSeconds: 45,
-        refusedTtlSeconds: 3600,
-      },
-      clock,
+    expect(cacheState.peek(`token:${pointer.peek()?.id}`)).toEqual({
+      token: 'ghs_2',
+      renewAtMs: expect.any(Number),
     });
-    // The second poll wakes at the deadline: the takeover claim that follows it never runs.
-    await expect(source.get()).rejects.toThrow(
-      'No shared GitHub App installation token before the coordination deadline'
-    );
-    expect(mint).not.toHaveBeenCalled();
-    expect(acquire).toHaveBeenCalledTimes(2);
-  });
-
-  it('releases an owned claim before serving a peer token after a rate limit', async () => {
-    const clock = testClock();
-    const { cache, peek } = sharedCache(clock);
-    let mainReads = 0;
-    cache.get.mockImplementation(async (key: string) => {
-      if (key === CLAIM_KEY) return peek(CLAIM_KEY) ?? null;
-      if (key !== MAIN_KEY) return null;
-      mainReads += 1;
-      // The peer publishes only after this instance's own mint is refused.
-      return mainReads >= 4 ? entry('ghs_peer', clock) : null;
-    });
-    const release = jest.fn(async () => {});
-    const lock = { acquire: jest.fn(async () => 'acquired' as const), release };
-    const { MintRateLimitedError, SharedInstallationToken } = await importHelper();
-    const mint = jest.fn(async () => {
-      throw new MintRateLimitedError('limited');
-    });
-    const source = new SharedInstallationToken(() => cache, {
-      mint,
-      lock,
-      settings: FAST_SETTINGS,
-      clock,
-    });
-    await expect(source.get()).resolves.toBe('ghs_peer');
-    expect(mint).toHaveBeenCalledTimes(1);
-    // The peer's token ends the wait, and the owned claim is released before it is served.
-    expect(release).toHaveBeenCalled();
-    expect(peek(CLAIM_KEY)).toBeUndefined();
-  });
-
-  it('admits one owner through Redis and shares its single mint', async () => {
-    const clock = testClock();
-    const { cache } = sharedCache(clock);
-    mockGetRedisClient.mockResolvedValue(fakeRedis());
-    let mints = 0;
-    const mint = jest.fn(async () => {
-      mints += 1;
-      return entry(`ghs_${mints}`, clock);
-    });
-    const { redisClaimLock, SharedInstallationToken } = await importHelper();
-    const first = new SharedInstallationToken(() => cache, {
-      mint,
-      lock: redisClaimLock,
-      settings: FAST_SETTINGS,
-      clock,
-    });
-    const second = new SharedInstallationToken(() => cache, {
-      mint,
-      lock: redisClaimLock,
-      settings: FAST_SETTINGS,
-      clock,
-    });
-    const [a, b] = await Promise.all([first.get(), second.get()]);
-    expect(a).toBe(b);
-    expect(mint).toHaveBeenCalledTimes(1);
-  });
-
-  it('never waits out a live owner: a waiter covers a 34 s mint', async () => {
-    const clock = testClock();
-    const start = clock.now();
-    const { cache } = sharedCache(clock);
-    cache.get.mockImplementation(async (key: string) => {
-      if (key !== MAIN_KEY) return null;
-      // The owner publishes at 34 s: inside the 35 s mint budget and the 40 s wait.
-      return clock.now() - start >= 34_000 ? entry('ghs_peer', clock) : null;
-    });
-    // The wait deadline stays at its default, which must outlive a full mint.
-    const lock = { acquire: async () => 'held' as const, release: async () => {} };
-    const mint = jest.fn();
-    const { SharedInstallationToken } = await importHelper();
-    const source = new SharedInstallationToken(() => cache, {
-      mint,
-      lock,
-      settings: {
-        jitterMs: 0,
-        settleMs: 0,
-        pollIntervalMs: 2,
-        pollMaxMs: 400,
-        cacheTimeoutMs: 50,
-        claimTtlSeconds: 45,
-        refusedTtlSeconds: 3600,
-      },
-      clock,
-    });
-    await expect(source.get()).resolves.toBe('ghs_peer');
-    expect(mint).not.toHaveBeenCalled();
-    expect(clock.now() - start).toBeGreaterThanOrEqual(34_000);
-    expect(clock.now() - start).toBeLessThan(40_000);
   });
 });
 
 describe('the Redis claim lock', () => {
-  it('admits one owner atomically and releases only its own claim', async () => {
+  it('admits one owner atomically, reports its owner and releases only its own claim', async () => {
     const redis = fakeRedis();
     mockGetRedisClient.mockResolvedValue(redis);
     const { redisClaimLock } = await importHelper();
     await expect(redisClaimLock.acquire('claim-key', 'owner-a', 45)).resolves.toBe('acquired');
     expect(redis.set).toHaveBeenCalledWith('claim-key', 'owner-a', { nx: true, ex: 45 });
+    await expect(redisClaimLock.owner('claim-key')).resolves.toBe('owner-a');
     await expect(redisClaimLock.acquire('claim-key', 'owner-b', 45)).resolves.toBe('held');
     // The compare-and-delete leaves another owner's claim in place.
     await redisClaimLock.release('claim-key', 'owner-b');
     expect(redis.store.has('claim-key')).toBe(true);
     await redisClaimLock.release('claim-key', 'owner-a');
     expect(redis.store.has('claim-key')).toBe(false);
+    await expect(redisClaimLock.owner('claim-key')).resolves.toBeNull();
   });
 
   it('never submits a claim through a Redis client that arrives after the deadline', async () => {
@@ -1274,8 +1494,7 @@ describe('the Redis claim lock', () => {
       await expect(acquire).resolves.toBe('unavailable');
       // The deadline passed while the client was being acquired: its SET NX EX never runs.
       client.resolve(redis);
-      await flushMacrotask();
-      await flushMacrotask();
+      for (let turn = 0; turn < 20; turn += 1) await flushMacrotask();
       expect(redis.set).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
@@ -1289,7 +1508,7 @@ describe('the Redis claim lock', () => {
       await settled.promise;
       return redis.set(key, value, options);
     });
-    mockGetRedisClient.mockResolvedValue({ set, eval: redis.eval });
+    mockGetRedisClient.mockResolvedValue({ ...redis, set });
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     try {
       const { redisClaimLock } = await importHelper();
@@ -1310,8 +1529,33 @@ describe('the Redis claim lock', () => {
     }
   });
 
+  it('frees its own claim when the SET response is lost', async () => {
+    const redis = fakeRedis();
+    const set = jest.fn(() => new Promise<never>(() => {}));
+    mockGetRedisClient.mockResolvedValue({ ...redis, set });
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const { redisClaimLock } = await importHelper();
+      const acquire = redisClaimLock.acquire('claim-key', 'lost-owner', 45);
+      await jest.advanceTimersByTimeAsync(1_001);
+      await expect(acquire).resolves.toBe('unavailable');
+      // The command may have committed: the owner-checked release runs even without its response.
+      for (let turn = 0; turn < 100 && redis.eval.mock.calls.length === 0; turn += 1) {
+        await flushMacrotask();
+      }
+      expect(redis.eval).toHaveBeenCalledWith(
+        expect.stringContaining("redis.call('get', KEYS[1]) == ARGV[1]"),
+        ['claim-key'],
+        ['lost-owner']
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('fails open when Redis does not answer', async () => {
     mockGetRedisClient.mockResolvedValue({
+      get: () => new Promise<never>(() => {}),
       set: () => new Promise<never>(() => {}),
       eval: async () => 0,
     });
@@ -1321,8 +1565,54 @@ describe('the Redis claim lock', () => {
       const acquire = redisClaimLock.acquire('claim-key', 'owner', 45);
       await jest.advanceTimersByTimeAsync(1_001);
       await expect(acquire).resolves.toBe('unavailable');
+      const owner = redisClaimLock.owner('claim-key');
+      await jest.advanceTimersByTimeAsync(1_001);
+      await expect(owner).resolves.toBeUndefined();
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('the Redis pointer', () => {
+  it('advances only to a not-older publish and reads it back', async () => {
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
+    const { redisPointer } = await importHelper();
+    await expect(redisPointer.read()).resolves.toBeNull();
+    await expect(
+      redisPointer.advance('11111111-1111-4111-8111-111111111111', 200, 100)
+    ).resolves.toBe(true);
+    await expect(redisPointer.read()).resolves.toEqual({
+      id: '11111111-1111-4111-8111-111111111111',
+      publishedAt: 200,
+    });
+    // A late writer with an older publish time cannot move the pointer.
+    await expect(
+      redisPointer.advance('22222222-2222-4222-8222-222222222222', 100, 100)
+    ).resolves.toBe(false);
+    await expect(redisPointer.read()).resolves.toEqual({
+      id: '11111111-1111-4111-8111-111111111111',
+      publishedAt: 200,
+    });
+    // Redis holds no token, only the entry id and its publish time.
+    expect([...redis.store.values()].join(' ')).not.toContain('ghs_');
+  });
+
+  it('reads an unreadable pointer as no pointer at all', async () => {
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
+    redis.store.set(POINTER_KEY, 'not-a-pointer');
+    const { redisPointer } = await importHelper();
+    await expect(redisPointer.read()).resolves.toBeNull();
+  });
+
+  it('answers undefined when Redis cannot be read', async () => {
+    mockGetRedisClient.mockRejectedValue(new Error('redis not configured'));
+    const { redisPointer } = await importHelper();
+    await expect(redisPointer.read()).resolves.toBeUndefined();
+    await expect(
+      redisPointer.advance('33333333-3333-4333-8333-333333333333', 1, 100)
+    ).resolves.toBe(false);
   });
 });

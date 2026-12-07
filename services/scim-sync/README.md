@@ -770,7 +770,7 @@ curl http://127.0.0.1:8819/status
 
 The loop's behaviour is this service's own rather than the SDK's, so it is
 covered here: `test/integration/` drives the Durable Object through its RPC
-under `@cloudflare/vitest-pool-workers`, with the Events API and the app origin
+under `@cloudflare/vitest-plugin`, with the Events API and the app origin
 stubbed at the `fetch` boundary, and asserts the cursor, the call order per
 event type, and what each response class does. `test/unit/` holds the interval
 clamp. The directory *rules* stay covered where they are implemented, in

@@ -45,6 +45,7 @@ import {
   type Verifier,
 } from '@kilocode/verify';
 import { z } from 'zod';
+import type { WaitUntil } from './db/client';
 import type { UtsConfig } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
@@ -227,7 +228,7 @@ export function resetStsCallerVerifier(): void {
 
 async function verifyBearer(
   config: UtsConfig,
-  ctx: ExecutionContext,
+  ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource,
   authorization: string,
   scope: string
@@ -263,7 +264,7 @@ function retryAfterOf(failure: VerifyFailure): number {
  */
 export function deployedStsCallers(
   config: UtsConfig,
-  ctx: ExecutionContext,
+  ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource = httpJwksSource
 ): {
   serviceTokens: ServiceTokenVerifier;

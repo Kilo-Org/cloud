@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -74,6 +75,13 @@ type ReadyOrRefused = Extract<Phase, { status: 'ready' | 'refused' }>;
  * every public method, so the only public members are `jwks` and `signLoginJwt`.
  */
 export class UtsManagerAuthDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure read: it never creates the key, so a replay answers the same set.
+    retryable(this.prototype.jwks);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   readonly #config: UtsConfig;
   readonly #login: ManagerLoginClaims;
   readonly #keyCreation = new KeyLock();

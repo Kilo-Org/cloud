@@ -1,4 +1,5 @@
 import type { FeedPublicKeys, FeedReadsHead, FeedReadsList } from '@kilocode/uts-contracts';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { withIdentityStore } from '../db/client';
 import { dataCenter } from '../dos/data-center';
@@ -94,6 +95,17 @@ type Settled = Exclude<Phase, { status: 'loading' }>;
  * `publicKeys`, `head`, `list` and `publish` and the platform's `alarm`.
  */
 export class UtsFeedDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads: they answer from memory and write no storage. `head` claims the list for its
+    // date and memoizes its signed head in memory. A repeat keeps the same claim and reuses the
+    // held head, so it answers exactly as a second caller would.
+    retryable(this.prototype.publicKeys);
+    retryable(this.prototype.head);
+    retryable(this.prototype.list);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   readonly #config: UtsConfig;
   #phase: Phase = { status: 'loading' };
   readonly #ledger = new FeedLedger();

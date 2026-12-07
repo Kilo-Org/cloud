@@ -4,7 +4,6 @@ import { db, pool, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   DEFAULT_ANALYZE_LIMITS,
   analyzePartitionedTables,
-  isMonthlyRun,
   listPartitionedTables,
 } from './analyze-partitioned-tables';
 
@@ -12,9 +11,6 @@ import {
 const TEST_TABLE = 'Analyze Test Parent';
 const QUALIFIED_TEST_TABLE = `public."${TEST_TABLE}"`;
 const OTHER_SCHEMA = 'analyze_test_other';
-
-const MONTHLY_RUN = new Date('2026-12-06T03:17:00Z');
-const WEEKLY_RUN = new Date('2026-12-13T03:17:00Z');
 
 async function createTestTables() {
   await db.execute(
@@ -113,7 +109,6 @@ describe('analyze-partitioned-tables', () => {
     const summary = await analyzePartitionedTables({
       db,
       deadline: farDeadline(),
-      runDate: MONTHLY_RUN,
     });
 
     expect(summary.tables.length).toBeGreaterThanOrEqual(6);
@@ -130,23 +125,6 @@ describe('analyze-partitioned-tables', () => {
     expect(await inheritedStatsCount(OTHER_SCHEMA, 'events')).toBe(0);
   });
 
-  it('analyzes webhook_events_v2 on the first weekly run of a month only', async () => {
-    expect(isMonthlyRun(MONTHLY_RUN)).toBe(true);
-    expect(isMonthlyRun(WEEKLY_RUN)).toBe(false);
-
-    const summary = await analyzePartitionedTables({
-      db,
-      deadline: farDeadline(),
-      runDate: WEEKLY_RUN,
-    });
-
-    expect(summary.tables.find(table => table.table === 'webhook_events_v2')).toMatchObject({
-      outcome: 'skipped',
-      reason: 'not_monthly_run',
-    });
-    expect(summary.tables.find(table => table.table === TEST_TABLE)?.outcome).toBe('analyzed');
-  });
-
   it('reports a failed table and still analyzes the others', async () => {
     const release = await lockTestTable();
     let summary;
@@ -154,7 +132,6 @@ describe('analyze-partitioned-tables', () => {
       summary = await analyzePartitionedTables({
         db,
         deadline: farDeadline(),
-        runDate: MONTHLY_RUN,
         // Longer than `deadlock_timeout`, so an autovacuum on another table yields first.
         limits: { ...DEFAULT_ANALYZE_LIMITS, lockTimeoutMs: 2_000 },
       });
@@ -181,7 +158,6 @@ describe('analyze-partitioned-tables', () => {
       summary = await analyzePartitionedTables({
         db,
         deadline: farDeadline(),
-        runDate: MONTHLY_RUN,
         limits: { ...DEFAULT_ANALYZE_LIMITS, lockTimeoutMs: 20_000, statementTimeoutMs: 300 },
       });
     } finally {
@@ -203,7 +179,6 @@ describe('analyze-partitioned-tables', () => {
     const summary = await analyzePartitionedTables({
       db,
       deadline: 45_000,
-      runDate: MONTHLY_RUN,
       clock,
     });
 
@@ -239,7 +214,6 @@ describe('analyze-partitioned-tables', () => {
       const summary = await analyzePartitionedTables({
         db: asRole.db,
         deadline: farDeadline(),
-        runDate: MONTHLY_RUN,
       });
 
       expect(summary.tables.filter(table => table.outcome !== 'skipped')).toEqual([

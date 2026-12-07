@@ -69,6 +69,7 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
   });
 
   test('analyzes every partitioned table within the budget, under a lock that outlives the function', async () => {
+    const startedAt = Date.now();
     const response = await GET(request(authorized));
 
     expect(response.status).toBe(200);
@@ -77,7 +78,7 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
     expect(body.tables).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ table: 'enkrypt_usage_v2', outcome: 'analyzed' }),
-        expect.objectContaining({ table: 'webhook_events_v2' }),
+        expect.objectContaining({ table: 'webhook_events_v2', outcome: 'analyzed' }),
       ])
     );
 
@@ -85,9 +86,7 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
     expect(name).toBe('analyze-partitioned-tables');
     expect(ttlMs).toBeGreaterThan(maxDuration * 1000);
     const [options] = mockAnalyze.mock.calls[0] ?? [];
-    const startedAt = options?.runDate.getTime() ?? 0;
     expect(options?.db).toBe(db);
-    expect(startedAt).toBeLessThanOrEqual(Date.now());
     // Statements must end before Vercel stops the function.
     expect(options?.deadline).toBeLessThan(startedAt + maxDuration * 1000);
 
@@ -96,7 +95,6 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
       analyzed_count: expect.any(Number),
       failed_count: 0,
       over_budget_count: 0,
-      not_monthly_run_count: expect.any(Number),
       not_owner_count: 0,
     });
   });
@@ -153,7 +151,6 @@ describe('GET /api/cron/analyze-partitioned-tables', () => {
       analyzed_count: 1,
       failed_count: 1,
       over_budget_count: 1,
-      not_monthly_run_count: 0,
       not_owner_count: 1,
     });
   });

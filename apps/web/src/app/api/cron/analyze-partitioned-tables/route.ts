@@ -58,7 +58,6 @@ export async function GET(request: Request) {
       analyzePartitionedTables({
         db,
         deadline: run.startedAt + ANALYZE_BUDGET_MS,
-        runDate: new Date(run.startedAt),
       })
     );
     if (locked.locked) {
@@ -68,13 +67,12 @@ export async function GET(request: Request) {
     }
 
     const summary = locked.value;
-    const skipped = (reason: 'not_monthly_run' | 'over_budget' | 'not_owner') =>
+    const skipped = (reason: 'over_budget' | 'not_owner') =>
       summary.tables.filter(table => table.outcome === 'skipped' && table.reason === reason).length;
     const counts = {
       analyzed_count: summary.tables.filter(table => table.outcome === 'analyzed').length,
       failed_count: summary.tables.filter(table => table.outcome === 'failed').length,
       over_budget_count: skipped('over_budget'),
-      not_monthly_run_count: skipped('not_monthly_run'),
       not_owner_count: skipped('not_owner'),
     };
     // A table left for lack of budget or ownership is a failure too: it stays without statistics.

@@ -11,28 +11,14 @@ import { getPostgresErrorCode } from '@/lib/db-errors';
  * pages of each relation, so a partition smaller than that is read whole.
  */
 
-/**
- * `webhook_events_v2` is analyzed on the first weekly run of each month only. Each of its daily
- * partitions (60 days of retention) is currently smaller than the sample, so ANALYZE reads every
- * heap page of the table. Its TOAST is mostly not read: scalar values over 1 kB, such as large
- * payloads, are skipped without detoasting.
- * At full retention that is more pages than `usage_hourly`, while its readers look rows up by key,
- * which partition statistics already estimate. While it runs, the cleanup cron's partition DDL on
- * it waits or times out, and that cron retries every five minutes.
- */
-const MONTHLY_TABLES: ReadonlySet<string> = new Set(['webhook_events_v2']);
-
-/** The weekly schedule has exactly one run in the first seven days of each UTC month. */
-export function isMonthlyRun(runDate: Date): boolean {
-  return runDate.getUTCDate() <= 7;
-}
-
 export const DEFAULT_ANALYZE_LIMITS = {
   /**
-   * Longest one ANALYZE may run. `usage_hourly`, the heaviest weekly table, samples ~530k pages,
-   * about a minute at the throttle below if none is cached. Each table's statement holds back
-   * dead-row cleanup across the database while it runs (see `analyzeTable`), so this stays a few
-   * times that rather than the whole budget.
+   * Longest one ANALYZE may run. The heaviest table at full retention is `webhook_events_v2`:
+   * each of its daily partitions is smaller than the sample, so its whole heap is read, ~865k
+   * pages over 60 days, about 90 s at the throttle below if none is cached. Its TOAST is mostly
+   * not read, because scalar values over 1 kB are skipped without detoasting. Each table's
+   * statement holds back dead-row cleanup across the database while it runs (see `analyzeTable`),
+   * so this stays a few times that rather than the whole budget.
    */
   statementTimeoutMs: 300_000,
   /** A table is not started with less than this left before the deadline. */
@@ -147,7 +133,7 @@ export type PartitionedTableResult = TableFields &
         code: string | null;
         error: string;
       }
-    | { outcome: 'skipped'; reason: 'not_monthly_run' | 'over_budget' | 'not_owner' }
+    | { outcome: 'skipped'; reason: 'over_budget' | 'not_owner' }
   );
 
 export type AnalyzePartitionedTablesSummary = {
@@ -204,19 +190,15 @@ async function analyzeTable(
 export async function analyzePartitionedTables({
   db,
   deadline,
-  runDate,
   limits = DEFAULT_ANALYZE_LIMITS,
   clock = Date.now,
 }: {
   db: DrizzleDatabase;
   deadline: number;
-  /** Decides whether the monthly tables are due. */
-  runDate: Date;
   limits?: AnalyzeLimits;
   clock?: () => number;
 }): Promise<AnalyzePartitionedTablesSummary> {
   const runStartedAt = clock();
-  const monthlyRun = isMonthlyRun(runDate);
   const results: PartitionedTableResult[] = [];
   let overBudget = false;
 
@@ -226,10 +208,6 @@ export async function analyzePartitionedTables({
       partitionCount: table.partitionCount,
       estimatedPages: table.estimatedPages,
     };
-    if (MONTHLY_TABLES.has(table.name) && !monthlyRun) {
-      results.push({ ...fields, outcome: 'skipped', reason: 'not_monthly_run' });
-      continue;
-    }
     if (!table.owned) {
       results.push({ ...fields, outcome: 'skipped', reason: 'not_owner' });
       continue;

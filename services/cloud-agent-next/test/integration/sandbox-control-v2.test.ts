@@ -55,6 +55,7 @@ import {
   readWorkspaceSnapshotAllocation,
   writeWorkspaceSnapshotAllocation,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
+import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';
@@ -2694,13 +2695,16 @@ describe('SandboxControlV2 allocation lifecycle', () => {
 });
 
 describe('SandboxControlV2 cold-start alarm', () => {
-  it('keeps the alarm that woke the object instead of re-arming it', async () => {
+  it('keeps an earlier pending alarm instead of re-arming it', async () => {
     const provider = createFakeProvider();
-    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    const stub = await startAllocation(provider, {
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+    });
     await awaitStarting(provider, stub);
-    // The allocation owns its own deadlines, so an unconditional constructor
-    // re-arm would replace this pending alarm and cancel its delivery.
-    const pending = Date.now() + 5 * MINUTE;
+    // The allocation owns its own deadlines, all later than this alarm, so a
+    // constructor re-arm would move the alarm later and cancel its delivery.
+    const pending = Date.now() + 10_000;
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(pending));
 
     await evictDurableObject(stub);
@@ -2721,6 +2725,87 @@ describe('SandboxControlV2 cold-start alarm', () => {
     await readState(stub);
 
     expect(await readAlarm(stub)).toBe(armed);
+  });
+
+  it('keeps a stopped allocation retry across a cold start and starts it on the alarm', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, {
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+    });
+    await awaitStarting(provider, stub);
+    // A stopped allocation with attempt time on its route retries every
+    // providerCreateRetryMs. The incident re-armed this instant on each cold
+    // start, so the retry never ran.
+    const retryAt = await runInDurableObject(stub, async (instance, state) => {
+      const stopped = initialAllocationState();
+      await instance['writeAllocation'](stopped);
+      await instance['armAlarm'](stopped);
+      return state.storage.getAlarm();
+    });
+    expect(retryAt).not.toBeNull();
+    expect(retryAt!).toBeGreaterThan(Date.now());
+    expect(retryAt!).toBeLessThanOrEqual(Date.now() + TIMERS.providerCreateRetryMs);
+
+    await evictDurableObject(stub);
+    await readState(stub);
+    expect(await readAlarm(stub)).toBe(retryAt);
+
+    // The eviction drops the injected adapter; restore it to observe the create.
+    await runInDurableObject(stub, async instance => {
+      await instance.getAllocationState();
+      Object.assign(instance, {
+        createProviderAdapter: () => provider.adapter,
+        provider: provider.adapter,
+      });
+    });
+    const creates = provider.createCalls;
+    await runAlarm(stub);
+    await waitFor(() => expect(provider.createCalls).toBe(creates + 1));
+    expect(['creating', 'starting']).toContain((await readState(stub)).kind);
+  });
+
+  it('advances a later alarm to the stop that retires legacy credential grants', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const later = Date.now() + 5 * MINUTE;
+    const armed = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(routesTable)
+        .set({ grant: '{"legacy":true}' })
+        .where(eq(routesTable.session_id, 'waiting'));
+      await state.storage.setAlarm(later);
+      await instance['initializeStorage']();
+      return state.storage.getAlarm();
+    });
+
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThan(later);
+    expect(armed!).toBeLessThanOrEqual(Date.now());
+    expect((await readState(stub)).kind).toBe('stopping');
+  });
+
+  it('keeps an alarm that is already due when it retires legacy credential grants', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const armed = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(routesTable)
+        .set({ grant: '{"legacy":true}' })
+        .where(eq(routesTable.session_id, 'waiting'));
+      // The runtime clamps a past instant to now, so this is the due alarm.
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      await instance['initializeStorage']();
+      return { due, after: await state.storage.getAlarm() };
+    });
+
+    expect(armed.due).not.toBeNull();
+    expect(armed.after).toBe(armed.due);
   });
 });
 

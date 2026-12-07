@@ -3657,16 +3657,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /**
    * A cold start runs in the constructor, before the alarm handler of a wake.
-   * `armAlarm` would replace that pending alarm with a freshly computed instant
-   * (for example the 10 s create retry of a stopped allocation), and the
-   * platform cancels a delivery whose alarm was replaced. Every wake for that
-   * alarm then cancels again, so the handler never runs. Arm only a missing
-   * alarm, which is the documented constructor rule and still recovers an
-   * object whose alarm was lost.
+   * Replacing the pending alarm there cancels that delivery, and the next wake
+   * repeats it, so the handler never runs. Keep the pending alarm and advance
+   * it only when this start owns an earlier instant: the immediate stop that
+   * retires legacy credential grants must not wait for a later alarm.
    */
   private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) !== null) return;
-    await this.armAlarm(state);
+    const at = await this.alarmInstant(state);
+    if (at === null) return;
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
   }
 
   private currentProvider(): AgentSandboxProvider {
@@ -9325,7 +9325,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.scheduleWorkspaceArtifactOrphanSweepIfNeeded();
   }
 
-  private async armAlarm(state: AllocationState): Promise<void> {
+  /**
+   * The earliest instant the allocation owns, or null when it owns none. One
+   * owner computes it, so every writer arms from the same candidates.
+   */
+  private async alarmInstant(state: AllocationState): Promise<number | null> {
     // The one alarm is the earliest of the allocation timers and the route
     // preparation deadlines, so a hung wrapper's route cannot outlive its
     // preparation attempt.
@@ -9419,15 +9423,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.earliestPendingWorkspaceStopAt(),
       this.nextWorkspaceArtifactOrphanSweepAt(),
     ].filter((at): at is number => at !== null);
+    return candidates.length === 0 ? null : Math.min(...candidates);
+  }
+
+  private async armAlarm(state: AllocationState): Promise<void> {
+    const at = await this.alarmInstant(state);
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Write only when the instant
     // changes; `getAlarm` is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
-    if (candidates.length === 0) {
+    if (at === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    const at = Math.min(...candidates);
     if (existing !== at) await this.ctx.storage.setAlarm(at);
   }
 

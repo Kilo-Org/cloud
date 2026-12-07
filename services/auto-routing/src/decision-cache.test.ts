@@ -173,6 +173,38 @@ describe('AutoRoutingDecisionCacheDO', () => {
     expect(storage.delete).not.toHaveBeenCalled();
   });
 
+  it('returns the same state for repeated reads of empty storage', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const expected = { classification: null, sticky: null };
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    expect(storage.get).toHaveBeenCalledTimes(2);
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+    await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('returns the same state for repeated reads of populated storage', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const sticky = {
+      model: 'mid/chat',
+      variant: 'thinking',
+      routeKey: 'implementation/code_generation',
+    };
+    await cacheDO.putEntry('model:hash', classification);
+    await cacheDO.putEntry('sticky', sticky);
+    storage.put.mockClear();
+
+    const expected = {
+      classification: { value: classification, storedAt: Date.now() },
+      sticky,
+    };
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
   it('expires cached decisions after the cache TTL', async () => {
     const { cacheDO, storage } = createCacheDO();
     await cacheDO.putEntry('model:hash', classification);

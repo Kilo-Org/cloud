@@ -69,6 +69,22 @@ describe('AutoRoutingModeConfigDO', () => {
     }
   );
 
+  it('returns the same unconfigured mode for repeated reads without writing', async () => {
+    const { modeDO, storage } = createModeDO({});
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('returns the same configured mode for repeated reads without writing', async () => {
+    const { modeDO, storage } = createModeDO({ mode: 'cost_per_accuracy' });
+    await expect(modeDO.getMode()).resolves.toBe('cost_per_accuracy');
+    await expect(modeDO.getMode()).resolves.toBe('cost_per_accuracy');
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
   it('treats invalid saved modes as unconfigured', async () => {
     const { modeDO } = createModeDO({ mode: 'fastest' });
     await expect(modeDO.getMode()).resolves.toBeNull();

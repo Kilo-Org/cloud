@@ -7,8 +7,11 @@ import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
 } from './sandbox-control/sandbox-transfer-grant.js';
-import { CONTROL_LOG_STORE_FAILED } from './sandbox-control/log-routes.js';
 import { mintSandboxLaunchCredential } from './sandbox-control/credential.js';
+import {
+  CONTROL_LOG_STORE_FAILED,
+  WORKSPACE_ARTIFACT_STORE_FAILED,
+} from './sandbox-control/storage-failure.js';
 import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from './shared/workspace-artifacts.js';
 import { previewLabel } from './preview/host.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './preview/container-port-fetch.js';
@@ -4323,6 +4326,53 @@ describe('server workspace artifact transfer routes', () => {
     expect(response.status).toBe(413);
     expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('counts a storage write failure with the R2 reason and releases the reservation', async () => {
+    const env = artifactEnv();
+    env.WORKSPACE_ARTIFACTS_BUCKET.put.mockRejectedValue(
+      new Error('put: We encountered an internal error. Please try again. (10001)')
+    );
+    const commit = vi.fn();
+    const release = vi.fn().mockResolvedValue(undefined);
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: commit,
+      releaseWorkspaceArtifactReservation: release,
+    });
+
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'Artifact storage unavailable' });
+    expect(commit).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledWith(identity, 'sandbox_test/object');
+    expect(loggerWithTagsMock).toHaveBeenCalledWith({ path: 'workspace-artifact-upload' });
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      kind: 'artifact',
+      bytes: 4,
+      elapsedMs: expect.any(Number),
+      putMs: expect.any(Number),
+      clientAborted: false,
+      reason: 'r2_10001',
+      errorCode: 10001,
+    });
+    expect(
+      loggerErrorMock.mock.calls.filter(([event]) => event === WORKSPACE_ARTIFACT_STORE_FAILED)
+    ).toHaveLength(1);
   });
 
   it('rejects encoded uploads before reserving storage', async () => {

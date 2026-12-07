@@ -15,6 +15,10 @@
 # requests at the web app, and sends its callbacks: bot session, security analysis and code review
 # agent status to the web app, execution to Webhook Agent Ingest, and analysis and remediation to
 # Security Auto Analysis, one scope each.
+#
+# It also mints the GitHub egress REST service token for the hosted-workspace pull-request read,
+# only for an enrolled workspace organization. Sandbox traffic keeps its provider route; nothing in
+# this Worker forwards a sandbox-selected GitHub request through the shared egress.
 workload: cloud-agent-next
 environments:
   - production
@@ -29,6 +33,7 @@ audiences:
   - webhook-agent-ingest
   - security-auto-analysis
   - uts
+  - github-egress-rest
 scopes:
   - web:byoc-credentials.read
   - web:byoc-credentials.write
@@ -42,6 +47,7 @@ scopes:
   - webhook-agent-ingest:execution.callback
   - security-auto-analysis:analysis.callback
   - security-auto-analysis:remediation.callback
+  - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
   - uts:preview-session.issue

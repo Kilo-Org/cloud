@@ -5,6 +5,7 @@ import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-b
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
 import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
+import type * as GitHubEgressModule from './github-egress.js';
 
 const serviceMocks = vi.hoisted(() => ({
   findInstallationId: vi.fn(),
@@ -36,7 +37,8 @@ const egressMocks = vi.hoisted(() => ({
   forInstallation: vi.fn(),
 }));
 
-vi.mock('./github-egress.js', () => ({
+vi.mock('./github-egress.js', async importOriginal => ({
+  ...(await importOriginal<typeof GitHubEgressModule>()),
   createGitHubEgressRoutes: () => ({ forInstallation: egressMocks.forInstallation }),
 }));
 
@@ -1537,6 +1539,7 @@ describe.each([
       githubAppType: 'standard',
       repoName: 'repo',
       permissions: { contents: 'write', pull_requests: 'write' },
+      ownedByOrganizationId: null,
     };
     serviceMocks.findInstallationId.mockReset().mockResolvedValue(installation);
     serviceMocks.findManagedInstallationForRepo.mockReset().mockResolvedValue(installation);
@@ -1760,6 +1763,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       githubAppType: 'standard',
       repoName: 'repo',
       permissions: { contents: 'write', pull_requests: 'write' },
+      ownedByOrganizationId: null,
     });
     serviceMocks.getTokenForRepo.mockResolvedValue('installation-token');
     serviceMocks.getRepositoryOnlyToken.mockResolvedValue('installation-token');

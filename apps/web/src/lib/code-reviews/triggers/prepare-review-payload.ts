@@ -48,6 +48,7 @@ import {
 import { buildGitLabMergeRequestUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 import type {
   ExistingReviewState,
   InlineComment,
@@ -596,10 +597,7 @@ export async function prepareReviewPayload(
           });
         } catch (pratError) {
           if (isGitLabReconnectRequiredError(pratError)) {
-            throw new Error(
-              `GitLab rejected the connected credential while preparing this review of ` +
-                `${review.repo_full_name}. Reconnect the GitLab integration, then retry.`
-            );
+            throw new GitLabReviewCredentialRejectedError(integration.id, review.repo_full_name);
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
             throw new Error(
@@ -1043,6 +1041,22 @@ export async function prepareReviewPayload(
 
     return payload;
   } catch (error) {
+    if (error instanceof GitLabReviewCredentialRejectedError) {
+      // The connection's GitLab credential no longer works. The owner fixes this by
+      // reconnecting, so it is an expected customer-side outcome: log it once with
+      // its reason and keep it out of Sentry. Every other prepare failure stays
+      // reported below.
+      logExceptInTest('[prepareReviewPayload] GitLab credential rejected', {
+        reviewId,
+        platform,
+        ownerType: owner.type,
+        ownerId: owner.id,
+        integrationId: error.integrationId,
+        repoFullName: error.repoFullName,
+        reason: error.reason,
+      });
+      throw error;
+    }
     errorExceptInTest('[prepareReviewPayload] Error preparing payload:', error);
     captureException(error, {
       tags: {

@@ -21,6 +21,7 @@ import {
 import { eq, and, count, sql, inArray } from 'drizzle-orm';
 import type { Owner } from '../core';
 import { prepareReviewPayload } from '../triggers/prepare-review-payload';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import {
   bindThreadResolutionToAttempt,
@@ -561,14 +562,19 @@ export async function tryDispatchPendingReviews(
           continue;
         }
 
-        errorExceptInTest('[tryDispatchPendingReviews] Failed to dispatch review', {
-          reviewId: reservation.review.id,
-          error,
-        });
-        captureException(error, {
-          tags: { operation: 'dispatch-pending-review' },
-          extra: { reviewId: reservation.review.id, owner },
-        });
+        // A rejected GitLab credential is an expected customer-side state: prepare has
+        // already logged it with its reason, and the failure stored below is the
+        // user-visible outcome. It is not an unexpected error, so it stays out of Sentry.
+        if (!(error instanceof GitLabReviewCredentialRejectedError)) {
+          errorExceptInTest('[tryDispatchPendingReviews] Failed to dispatch review', {
+            reviewId: reservation.review.id,
+            error,
+          });
+          captureException(error, {
+            tags: { operation: 'dispatch-pending-review' },
+            extra: { reviewId: reservation.review.id, owner },
+          });
+        }
 
         try {
           await failReservedQueuedReview(

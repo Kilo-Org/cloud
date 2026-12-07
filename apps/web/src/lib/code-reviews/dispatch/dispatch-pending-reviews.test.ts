@@ -86,6 +86,7 @@ import { eq } from 'drizzle-orm';
 import { or } from 'drizzle-orm';
 import { sql } from 'drizzle-orm';
 import { tryDispatchPendingReviews } from './dispatch-pending-reviews';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 import { cronPendingCodeReviewCreatedAtWindowSql } from './dispatch-constants';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 import {
@@ -717,6 +718,50 @@ describe('tryDispatchPendingReviews', () => {
     );
     expect(storedConfig?.is_enabled).toBe(false);
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails a review without an unexpected error when GitLab rejects the connected credential', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockPrepareReviewPayload.mockRejectedValue(
+      new GitLabReviewCredentialRejectedError(userIntegrationId, REPO)
+    );
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          platform: 'gitlab',
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    const storedReview = await getStoredReview(review.id);
+
+    expect(result.dispatched).toBe(0);
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    // The owner still sees the failure and what to do about it.
+    expect(storedReview).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        dispatchReservationId: null,
+        errorMessage: expect.stringContaining('Reconnect the GitLab integration, then retry.'),
+      })
+    );
+    // A revoked or expired customer credential is an expected state, not a
+    // production error, so dispatch does not report it to Sentry.
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   it('disables Code Reviewer for selected-model worker status failures', async () => {

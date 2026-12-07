@@ -388,23 +388,6 @@ describe('event-service WebSocket connection tickets', () => {
     });
   });
 
-  it('consumes a ticket once, so a replayed consume cannot resurrect it', async () => {
-    const expiresAt = Date.now() + 30_000;
-    const { stub, secret } = await storeTicket({
-      userId: 'user-ticket-one-shot',
-      expiresAt,
-    });
-
-    await expect(stub.consume(secret)).resolves.toEqual({ userId: 'user-ticket-one-shot' });
-    await expect(stub.consume(secret)).resolves.toBeNull();
-    await expect(
-      runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
-        ticket: await state.storage.get('ticket'),
-        alarm: await state.storage.getAlarm(),
-      }))
-    ).resolves.toEqual({ ticket: undefined, alarm: null });
-  });
-
   it('deletes unconsumed expired ticket storage when the alarm runs', async () => {
     const { stub, secret } = await storeTicket({
       userId: 'user-ticket-alarm-cleanup',

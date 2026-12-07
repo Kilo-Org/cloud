@@ -37,7 +37,14 @@ function lookupFailure(
   logger
     .withFields({ provider: 'aws-ec2', stage, ...detail })
     .warn('AWS BYOC connection lookup failed');
-  return new ByocAwsProviderError('byoc_aws_not_ready');
+  // A failed token mint, a network error or a 5xx/429 from the backend leaves the connection
+  // unknown, so the same create can succeed later. A missing base URL, a rejected request or an
+  // off-contract body cannot be fixed by retrying and stays a permanent not-ready.
+  const retryable =
+    stage === 'internal_auth' ||
+    stage === 'request' ||
+    (stage === 'response' && ((detail.httpStatus ?? 0) >= 500 || detail.httpStatus === 429));
+  return new ByocAwsProviderError('byoc_aws_not_ready', { retryable });
 }
 
 export async function fetchAwsByocConnection(

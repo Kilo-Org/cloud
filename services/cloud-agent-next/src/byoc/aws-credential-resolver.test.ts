@@ -143,6 +143,34 @@ describe('AWS BYOC connection authority', () => {
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ redirect: 'manual' }));
   });
+  it('marks a transient backend lookup retryable and a rejected one final', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('network down');
+      })
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: true,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 503 }))
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: true,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 401 }))
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: false,
+    });
+  });
   describe('under BYOC_LOOKUP_SENDER_AUTH=sts', () => {
     const MINTED = 'minted.byoc.token';
     function mintBinding() {

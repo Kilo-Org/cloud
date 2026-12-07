@@ -11,6 +11,15 @@ describe('providerFailureReason', () => {
     );
   });
 
+  it('leaves a transient BYOC connection lookup retryable', () => {
+    expect(
+      providerFailureReason(new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true }))
+    ).toBeUndefined();
+    expect(
+      providerFailureReason(new ByocAwsProviderError('byoc_aws_not_ready', { retryable: false }))
+    ).toBe('byoc_aws_not_ready');
+  });
+
   it('leaves a transient secret broker outage retryable', () => {
     expect(providerFailureReason(new SecretUnavailableError('unavailable'))).toBeUndefined();
   });

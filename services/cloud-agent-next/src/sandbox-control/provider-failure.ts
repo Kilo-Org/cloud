@@ -15,9 +15,14 @@ export function providerFailureReason(error: unknown): ControlPlaneFailureReason
   if (error instanceof ProviderCreationError) return error.permanentReason ?? undefined;
   if (error instanceof ProviderStoppedError) return 'sandbox_lost';
   // A missing or invalid BYOC configuration cannot be fixed by retrying the same create, so the
-  // sandbox fails with the provider's own reason instead of a generic create failure. A broker
-  // outage (`SecretUnavailableError`) stays unrecognised here and the create retries.
-  if (error instanceof ByocAwsProviderError && error.reason === 'byoc_aws_not_ready')
+  // sandbox fails with the provider's own reason instead of a generic create failure. A transient
+  // lookup failure is marked retryable and stays unrecognised here, as does a broker outage
+  // (`SecretUnavailableError`), so the create retries.
+  if (
+    error instanceof ByocAwsProviderError &&
+    error.reason === 'byoc_aws_not_ready' &&
+    !error.retryable
+  )
     return 'byoc_aws_not_ready';
   return undefined;
 }

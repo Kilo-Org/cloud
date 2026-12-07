@@ -3,11 +3,13 @@ import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import type { Env } from '../types.js';
 import {
+  awsEc2ApprovedImages,
   awsEc2ControllerRoleArn,
   awsEc2SetupEnrollment,
   awsEc2SetupValidation,
+  awsEc2StackVerificationFailure,
 } from './aws-ec2-setup.js';
-import { AwsSetupError } from './aws-errors.js';
+import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
 function poll(input: { assume?: () => Promise<string>; status?: string; read?: () => never }) {
@@ -73,6 +75,58 @@ it('derives the controller role ARN that the template creates', () => {
       installation: '00000000-0000-4000-8000-000000000000',
     })
   ).toBe('arn:aws:iam::123456789012:role/kilo-controller-00000000-0000-4000-8000-000000000000');
+});
+
+describe('AWS setup outage reporting', () => {
+  it('reports a rejected host image as a setup outage, not a stack failure', () => {
+    expect(
+      awsEc2StackVerificationFailure(new ByocAwsProviderError('byoc_aws_not_ready')).code
+    ).toBe('byoc_aws_setup_unavailable');
+  });
+
+  it('keeps AWS-side stack, role and connection failures on the stack', () => {
+    expect(
+      awsEc2StackVerificationFailure(new ByocAwsProviderError('byoc_aws_stack_unavailable')).code
+    ).toBe('byoc_aws_stack_unavailable');
+    expect(
+      awsEc2StackVerificationFailure(new ByocAwsProviderError('byoc_aws_forbidden')).code
+    ).toBe('byoc_aws_stack_unavailable');
+    expect(
+      awsEc2StackVerificationFailure(new ByocAwsProviderError('byoc_aws_connection_changed')).code
+    ).toBe('byoc_aws_stack_mismatch');
+    expect(awsEc2StackVerificationFailure(new Error('socket hang up')).code).toBe(
+      'byoc_aws_stack_unavailable'
+    );
+  });
+
+  it('fails closed when the image allowlist cannot be read or is empty', async () => {
+    const bundle = (secret?: string) =>
+      ({
+        ENVIRONMENT: 'production',
+        STS: {
+          getBundle: async () => ({
+            status: 'ok',
+            workload: 'cloud-agent-next',
+            environment: 'production',
+            etag: '"0123456789abcdef"',
+            stale: false,
+            fetchedAt: '2026-12-04T00:00:00.000Z',
+            secrets:
+              secret === undefined ? {} : { AWS_EC2_HOST_AMI_IDS: { value: secret, version: 1 } },
+            missing: [],
+          }),
+        },
+      }) as unknown as Env;
+    await expect(awsEc2ApprovedImages(bundle())).rejects.toMatchObject({
+      code: 'byoc_aws_setup_unavailable',
+    });
+    await expect(awsEc2ApprovedImages(bundle('  '))).rejects.toMatchObject({
+      code: 'byoc_aws_setup_unavailable',
+    });
+    await expect(awsEc2ApprovedImages(bundle('ami-0123456789abcdef0'))).resolves.toBe(
+      'ami-0123456789abcdef0'
+    );
+  });
 });
 
 describe('awsEc2SetupEnrollment over the STS bundle', () => {

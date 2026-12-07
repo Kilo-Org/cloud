@@ -238,7 +238,7 @@ environmentGrants:
     });
   });
 
-  it('drops a cached shared row for a name the policy resolves only from its own folder', async () => {
+  it('re-projects an unchanged policy sealed at bundle version 1 and drops its cached shared row', async () => {
     const index = loadPolicies({
       'o11y.yaml': `
 workload: o11y
@@ -253,10 +253,20 @@ environmentGrants:
     class AliasFallbackBundleDO extends BundleDO {
       static override readonly policies = index;
     }
+    // The same YAML this index loads, hashed as `load.ts` did at BUNDLE_POLICY_VERSION 1.
+    const v1PolicyHash = await sha256Base64Url(
+      JSON.stringify({
+        bundlePolicyVersion: 1,
+        workload: 'o11y',
+        secrets: ['EXACT', 'PLAIN', 'SHARED'],
+        aliases: ['EXACT:CANONICAL', 'PLAIN:CANONICAL', 'SHARED:CANONICAL'],
+      })
+    );
+    expect(v1PolicyHash).not.toBe(await index.workloadHash('staging', 'o11y'));
     const stub = getBundleStub(env, config, 'o11y');
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new AliasFallbackBundleDO(state, env);
-      const bundle = await workloadBundle({});
+      const bundle = await workloadBundle({}, { policyHash: v1PolicyHash });
       const fixture = { value: 'fixture', version: 1, id: 'fixture' };
       bundle.secrets = {
         PLAIN: { ...fixture, source: 'own' },
@@ -264,9 +274,12 @@ environmentGrants:
         EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
       };
       expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
-      // Without localOnlySecrets a plain own row still serves; a cached /shared row for an
-      // aliased name never does, even though the policy approves the same-name canonical target.
-      const served = await object.getBundle('o11y', 'staging', {});
+      const storedEtag = state.storage.sql
+        .exec<{ etag: string }>('SELECT etag FROM bundle')
+        .one().etag;
+      // The policy file never changed, yet the version bump forces projection: an old etag is
+      // never a 304, and the cached /shared row for an aliased name never serves.
+      const served = await object.getBundle('o11y', 'staging', { ifNoneMatch: storedEtag });
       expect(served).toMatchObject({
         status: 'ok',
         secrets: {
@@ -276,6 +289,7 @@ environmentGrants:
         missing: ['SHARED'],
       });
       if (served.status !== 'ok') throw new Error('expected a served bundle');
+      expect(served.etag).not.toBe(storedEtag);
       expect(served.secrets).not.toHaveProperty('SHARED');
     });
   });

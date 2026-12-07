@@ -93,8 +93,10 @@ export type PolicyIndex = {
   registered(): readonly string[];
 };
 
-// Bundles sealed before strict interpolation handling must go through projection, not the fast path.
-const BUNDLE_POLICY_VERSION = 1;
+// Bundles sealed before strict interpolation handling, or before an approved alias blocked the
+// same-name `/shared` fallback, must go through projection rather than the fast path. A bump
+// re-projects every stored bundle on its next read even when its policy file did not change.
+const BUNDLE_POLICY_VERSION = 2;
 
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');

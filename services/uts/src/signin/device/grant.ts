@@ -40,7 +40,8 @@ const PENDING_ERRORS = {
  */
 export function deviceCodeGrant(
   tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion'>,
-  signIn: SignInAccess
+  signIn: SignInAccess,
+  thirdPartyClients?: ThirdPartyClients
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
     const identity = requestClient(params);

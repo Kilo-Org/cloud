@@ -15,7 +15,6 @@ import {
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
 } from '../db/schema';
-import { orgRequirementMet } from '../subjects/selected-sso';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -46,7 +45,9 @@ export async function grantAuthority(
   return {
     active:
       account?.status === 'active' &&
-      orgRequirementMet(orgId, member?.status ?? null, member?.enforcement ?? null, amr),
+      (orgId === null ||
+        ((member?.status ?? null) === 'active' &&
+          (member?.enforcement !== 'required' || amr.includes('sso')))),
     role: member?.role ?? null,
   };
 }

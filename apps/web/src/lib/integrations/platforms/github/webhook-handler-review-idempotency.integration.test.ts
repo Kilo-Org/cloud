@@ -12,6 +12,7 @@ import { handleGitHubWebhook } from '@/lib/integrations/platforms/github/webhook
 import type * as GitHubAdapter from '@/lib/integrations/platforms/github/adapter';
 
 const mockCreateCheckRun = jest.fn();
+const mockGetPRHeadCommit = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => {
   const actual = jest.requireActual<typeof GitHubAdapter>(
@@ -21,6 +22,8 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => {
     ...actual,
     createCheckRun: (...args: Parameters<typeof actual.createCheckRun>) =>
       mockCreateCheckRun(...args),
+    getPRHeadCommit: (...args: Parameters<typeof actual.getPRHeadCommit>) =>
+      mockGetPRHeadCommit(...args),
   };
 });
 
@@ -105,6 +108,7 @@ describe('handleGitHubWebhook — pull_request review creation idempotency', () 
   beforeAll(async () => {
     const user = await insertTestUser();
     userId = user.id;
+    mockGetPRHeadCommit.mockResolvedValue(HEAD_SHA);
 
     const [integration] = await db
       .insert(platform_integrations)

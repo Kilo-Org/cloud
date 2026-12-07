@@ -15,6 +15,7 @@ const mockResolveMergeHeadContent = jest.fn();
 const mockFindReviewCoveringHeads = jest.fn();
 const mockGetCheckRunConclusion = jest.fn();
 const mockFindLatestCheckRunId = jest.fn();
+const mockGetPRHeadCommit = jest.fn();
 const mockIsCouncilEntitledForOwner = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
 
@@ -36,16 +37,23 @@ jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
   isCouncilEntitledForOwner: (...args: unknown[]) => mockIsCouncilEntitledForOwner(...args),
 }));
 
-jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
-  createCodeReviewIfAbsent: (...args: unknown[]) => mockCreateCodeReviewIfAbsent(...args),
-  cancelSupersededReviewsForPR: (...args: unknown[]) => mockCancelSupersededReviewsForPR(...args),
-  findExistingReview: (...args: unknown[]) => mockFindExistingReview(...args),
-  findActiveReviewsForPR: (...args: unknown[]) => mockFindActiveReviewsForPR(...args),
-  findReviewCoveringHeads: (...args: unknown[]) => mockFindReviewCoveringHeads(...args),
-  updateReviewHeadShaAndCheckRun: (...args: unknown[]) =>
-    mockUpdateReviewHeadShaAndCheckRun(...args),
-  updateCheckRunId: (...args: unknown[]) => mockUpdateCheckRunId(...args),
-}));
+jest.mock('@/lib/code-reviews/db/code-reviews', () => {
+  class CodeReviewActivePublisherConflictError extends Error {}
+  return {
+    CodeReviewActivePublisherConflictError,
+    createCodeReviewIfAbsent: (...args: unknown[]) => mockCreateCodeReviewIfAbsent(...args),
+    cancelSupersededReviewsForPR: (...args: unknown[]) => mockCancelSupersededReviewsForPR(...args),
+    findExistingReview: (...args: unknown[]) => mockFindExistingReview(...args),
+    findActiveReviewsForPR: (...args: unknown[]) => mockFindActiveReviewsForPR(...args),
+    findReviewCoveringHeads: (...args: unknown[]) => mockFindReviewCoveringHeads(...args),
+    findSameHeadReviewForWebhook: jest.fn(),
+    settleCancelledReviews: jest.fn(),
+    supersedeActivePublisherAndCreateReview: jest.fn(),
+    updateReviewHeadShaAndCheckRun: (...args: unknown[]) =>
+      mockUpdateReviewHeadShaAndCheckRun(...args),
+    updateCheckRunId: (...args: unknown[]) => mockUpdateCheckRunId(...args),
+  };
+});
 
 jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
   tryDispatchPendingReviews: (...args: unknown[]) => mockTryDispatchPendingReviews(...args),
@@ -62,6 +70,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   createCheckRun: (...args: unknown[]) => mockCreateCheckRun(...args),
   findLatestCheckRunId: (...args: unknown[]) => mockFindLatestCheckRunId(...args),
   getCheckRunConclusion: (...args: unknown[]) => mockGetCheckRunConclusion(...args),
+  getPRHeadCommit: (...args: unknown[]) => mockGetPRHeadCommit(...args),
   resolveMergeHeadContent: (...args: unknown[]) => mockResolveMergeHeadContent(...args),
   updateCheckRun: (...args: unknown[]) => mockUpdateCheckRun(...args),
 }));
@@ -133,6 +142,7 @@ beforeEach(() => {
   mockFindReviewCoveringHeads.mockResolvedValue(null);
   mockGetCheckRunConclusion.mockResolvedValue(undefined);
   mockFindLatestCheckRunId.mockResolvedValue(undefined);
+  mockGetPRHeadCommit.mockResolvedValue('abc123');
   mockIsCouncilEntitledForOwner.mockResolvedValue(false);
 });
 
@@ -448,6 +458,7 @@ describe('handlePullRequest', () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
       // A prior in-flight review (from before the skip was enabled) superseded by this bot push.
+      mockFindActiveReviewsForPR.mockResolvedValue(['old-review']);
       mockCancelSupersededReviewsForPR.mockResolvedValue([
         {
           id: 'queued-review',
@@ -527,6 +538,7 @@ describe('handlePullRequest', () => {
       is_enabled: true,
       config: {},
     });
+    mockFindActiveReviewsForPR.mockResolvedValue(['old-review']);
     mockCancelSupersededReviewsForPR.mockResolvedValue([
       {
         id: 'pending-review',
@@ -978,6 +990,7 @@ describe('handlePullRequest', () => {
 
     it('cancels a superseded review on an excluded push and skips the merge-head read', async () => {
       enabledConfig({ excluded_base_branches: ['feature/widgets'] });
+      mockFindActiveReviewsForPR.mockResolvedValue(['old-review']);
       mockCancelSupersededReviewsForPR.mockResolvedValue([
         {
           id: 'running-review',

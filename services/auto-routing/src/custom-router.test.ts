@@ -47,6 +47,7 @@ import {
   customRouting,
 } from './custom-router-decision';
 import { clearClassificationHotCache } from './decision-cache';
+import { clearAutoRoutingModeCacheForTest } from './routing-mode';
 import type { DecisionTimings } from './decide';
 import { clearOrganizationPolicyCache } from './organization-policy';
 import { readAutoRoutingSecret } from './secrets';
@@ -462,6 +463,7 @@ function requestUrl(input: RequestInfo | URL): string {
 beforeEach(() => {
   clearCustomRouterTableCache();
   clearClassificationHotCache();
+  clearAutoRoutingModeCacheForTest();
   clearOrganizationPolicyCache();
   clearEmailDomainBlacklistCache();
   backgroundTasks.length = 0;

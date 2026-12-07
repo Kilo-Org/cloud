@@ -109,11 +109,12 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     await this.attemptUsage(key, entry);
   }
 
-  private async attemptUsage(key: string, entry: UsageRetryEntry): Promise<void> {
+  /** Returns the next retry time it stored, or null once the entry is gone. */
+  private async attemptUsage(key: string, entry: UsageRetryEntry): Promise<number | null> {
     const outcome = await writeClassifierUsage(this.env, entry.usage, this.ctx);
     if (outcome.kind !== 'unavailable') {
       await this.ctx.storage.delete(key);
-      return;
+      return null;
     }
     const now = Date.now();
     const attempts = entry.attempts + 1;
@@ -127,7 +128,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
         })
       );
       await this.ctx.storage.delete(key);
-      return;
+      return null;
     }
     const nextAttemptAt = Math.min(
       now + Math.min(USAGE_RETRY_BASE_MS * 2 ** Math.min(attempts - 1, 20), USAGE_RETRY_MAX_MS),
@@ -135,11 +136,12 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     );
     await this.ctx.storage.put(key, storedRetryEntry({ ...entry, attempts, nextAttemptAt }));
     await this.scheduleAlarm(nextAttemptAt);
+    return nextAttemptAt;
   }
 
   private async scheduleAlarm(time: number): Promise<void> {
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm <= Date.now() || time < alarm) {
+    if (alarm === null || time < alarm) {
       await this.ctx.storage.setAlarm(time);
     }
   }
@@ -161,42 +163,39 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    // One list pass feeds both the expired sweep and the next alarm; a usage retry that lands
+    // during the run reports its own next attempt instead of forcing a second scan.
     const entries = await this.ctx.storage.list<StoredEntry | UsageRetryEntry>();
     const now = Date.now();
     const expiredKeys: string[] = [];
+    const dueUsage: Array<[string, UsageRetryEntry]> = [];
+    let nextAlarm = Infinity;
     for (const [key, entry] of entries) {
-      if (
-        !key.startsWith(USAGE_PREFIX) &&
-        'storedAt' in entry &&
-        now - entry.storedAt >= ENTRY_TTL_MS
-      ) {
-        expiredKeys.push(key);
+      if (key.startsWith(USAGE_PREFIX)) {
+        const retry = UsageRetryEntrySchema.parse(entry);
+        if (retry.nextAttemptAt <= now) dueUsage.push([key, retry]);
+        else nextAlarm = Math.min(nextAlarm, retry.nextAttemptAt);
+        continue;
       }
+      if (!('storedAt' in entry)) continue;
+      if (now - entry.storedAt >= ENTRY_TTL_MS) expiredKeys.push(key);
+      else nextAlarm = Math.min(nextAlarm, entry.storedAt + ENTRY_TTL_MS);
     }
     for (let start = 0; start < expiredKeys.length; start += DELETE_BATCH_SIZE) {
       await this.ctx.storage.delete(expiredKeys.slice(start, start + DELETE_BATCH_SIZE));
     }
-    for (const [key, entry] of entries) {
-      if (!key.startsWith(USAGE_PREFIX)) continue;
-      const retry = UsageRetryEntrySchema.parse(entry);
-      if (retry.nextAttemptAt <= now) {
-        await this.ctx.storage.put(
-          key,
-          storedRetryEntry({ ...retry, nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS })
-        );
-        await this.attemptUsage(key, retry);
-      }
+    for (const [key, retry] of dueUsage) {
+      await this.ctx.storage.put(
+        key,
+        storedRetryEntry({ ...retry, nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS })
+      );
+      const nextAttemptAt = await this.attemptUsage(key, retry);
+      if (nextAttemptAt !== null) nextAlarm = Math.min(nextAlarm, nextAttemptAt);
     }
-    const remaining = await this.ctx.storage.list<StoredEntry | UsageRetryEntry>();
-    let nextAlarm = Infinity;
-    for (const [key, entry] of remaining) {
-      if (key.startsWith(USAGE_PREFIX)) {
-        nextAlarm = Math.min(nextAlarm, UsageRetryEntrySchema.parse(entry).nextAttemptAt);
-      } else if ('storedAt' in entry) {
-        nextAlarm = Math.min(nextAlarm, entry.storedAt + ENTRY_TTL_MS);
-      }
-    }
-    if (Number.isFinite(nextAlarm)) await this.ctx.storage.setAlarm(nextAlarm);
+    if (!Number.isFinite(nextAlarm)) return;
+    // attemptUsage() awaits external I/O, so a concurrent write may have armed an earlier run
+    // (including one that already became due while awaiting); never overwrite it.
+    await this.scheduleAlarm(nextAlarm);
   }
 }
 

@@ -40,10 +40,11 @@ import type {
 /** Fixed instance name for the single global registry. */
 const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
 
-/** Interval between expired-row purges (DO alarm). */
-const PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
-
-/** Interval for the early housekeeping run that `alarm` schedules. */
+/**
+ * Early interval for a housekeeping run that still has work or hit an error.
+ * When a run finds no row left, it clears the alarm; the next write arms it for
+ * that row's expiry, so an idle store never wakes on a timer.
+ */
 const PURGE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 
 /**
@@ -220,7 +221,8 @@ export class KiloMcpOAuthStore
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
       if ((await ctx.storage.getAlarm()) === null) {
-        await ctx.storage.setAlarm(Date.now() + PURGE_INTERVAL_MS);
+        const next = this.earliestExpiryMs();
+        if (next !== null) await ctx.storage.setAlarm(next);
       }
     });
   }
@@ -268,6 +270,7 @@ export class KiloMcpOAuthStore
         expires_at: input.expiresAt,
       })
       .run();
+    await this.armForExpiry(input.expiresAt);
   }
 
   async getPendingAuthorization(id: string): Promise<PendingAuthorization | null> {
@@ -525,6 +528,7 @@ export class KiloMcpOAuthStore
         expires_at: expiresAt,
       })
       .run();
+    await this.armForExpiry(expiresAt);
     return { id, expiresAt };
   }
 
@@ -851,6 +855,7 @@ export class KiloMcpOAuthStore
         )
         .run();
     });
+    await this.armForExpiry(expiresAt);
   }
 
   /**
@@ -872,10 +877,10 @@ export class KiloMcpOAuthStore
   }
 
   /**
-   * One alarm per DO: purge rows past their own expiry, then reschedule. The
-   * next run is scheduled on every path: the periodic interval once no expired
-   * row is left, the early interval while more remain or the purge did not
-   * finish.
+   * One alarm per DO: purge rows past their own expiry, then arm for the next
+   * one that will expire. A run that still has work (the batch cap was hit) or
+   * failed arms the early interval; a store with no rows left clears the alarm
+   * entirely, and the next write arms it again for that row's expiry.
    */
   async alarm(): Promise<void> {
     let moreRemaining: boolean;
@@ -893,9 +898,58 @@ export class KiloMcpOAuthStore
       );
       moreRemaining = true;
     }
-    await this.ctx.storage.setAlarm(
-      Date.now() + (moreRemaining ? PURGE_RETRY_INTERVAL_MS : PURGE_INTERVAL_MS)
-    );
+    if (moreRemaining) {
+      await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_INTERVAL_MS);
+      return;
+    }
+    const next = this.earliestExpiryMs();
+    if (next === null) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const now = Date.now();
+    // An expiry already behind us means the purge missed it only for this run;
+    // the early interval retries instead of firing the alarm in a tight loop.
+    await this.ctx.storage.setAlarm(next > now ? next : now + PURGE_RETRY_INTERVAL_MS);
+  }
+
+  /** The earliest `expires_at` any purgeable table holds, or null when all are empty. */
+  private earliestExpiryMs(): number | null {
+    const candidates = [
+      this.db
+        .select({ at: oauthPendingAuthorizations.expires_at })
+        .from(oauthPendingAuthorizations)
+        .orderBy(oauthPendingAuthorizations.expires_at)
+        .limit(1)
+        .get()?.at,
+      this.db
+        .select({ at: oauthRefreshTokenHistory.expires_at })
+        .from(oauthRefreshTokenHistory)
+        .orderBy(oauthRefreshTokenHistory.expires_at)
+        .limit(1)
+        .get()?.at,
+      this.db
+        .select({ at: mcpProtectedRequests.expires_at })
+        .from(mcpProtectedRequests)
+        .orderBy(mcpProtectedRequests.expires_at)
+        .limit(1)
+        .get()?.at,
+    ];
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const at of candidates) {
+      if (at === null || at === undefined) continue;
+      const ms = Date.parse(at);
+      if (Number.isFinite(ms)) earliest = Math.min(earliest, ms);
+    }
+    return Number.isFinite(earliest) ? earliest : null;
+  }
+
+  /** Arm housekeeping no later than this row's expiry, unless an earlier run is already set. */
+  private async armForExpiry(expiresAtIso: string): Promise<void> {
+    const at = Date.parse(expiresAtIso);
+    if (!Number.isFinite(at)) return;
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || at < scheduled) await this.ctx.storage.setAlarm(at);
   }
 }
 

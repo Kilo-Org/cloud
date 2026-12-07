@@ -93,7 +93,7 @@ function createFakeStorage() {
         entries.delete(key);
       }
     }),
-    list: async () => new Map(entries),
+    list: vi.fn(async () => new Map(entries)),
   };
 }
 
@@ -104,6 +104,12 @@ function createCacheDO() {
     // The fixture supplies only the writer bindings this Durable Object uses.
     writerEnv as unknown as Env
   );
+  const runAlarm = cacheDO.alarm.bind(cacheDO);
+  // Match the Workers runtime, which clears the firing alarm before invoking alarm().
+  cacheDO.alarm = async () => {
+    storage.clearAlarmForTest();
+    await runAlarm();
+  };
   return { cacheDO, storage };
 }
 
@@ -253,6 +259,7 @@ describe('AutoRoutingDecisionCacheDO', () => {
     storage.clearAlarmForTest();
     await cacheDO.alarm();
 
+    expect(storage.list).toHaveBeenCalledTimes(1);
     expect([...storage.entries.keys()]).toEqual(['model:fresh']);
     await expect(storage.getAlarm()).resolves.not.toBeNull();
   });
@@ -376,6 +383,31 @@ describe('classifier usage retries', () => {
     expect(storage.entries.get(key)).toMatchObject({ attempts: 2, usage });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await expect(storage.getAlarm()).resolves.toBe(retryAt + 2000);
+  });
+
+  it('preserves an earlier alarm armed while a usage retry is in flight', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    await cacheDO.putEntry('model:fresh', classification);
+    const usage = await classifierUsage();
+    const key = `usage:${usage.core.id}`;
+    const earlier = Date.now() + 500;
+    storage.entries.set(key, {
+      usage,
+      attempts: 1,
+      firstAttemptAt: Date.now(),
+      nextAttemptAt: Date.now() - 1,
+    });
+    storage.clearAlarmForTest();
+    fetchMock.mockImplementation(async () => {
+      // A concurrent write arms an earlier wake while the retry waits on the writer.
+      storage.clearAlarmForTest();
+      await storage.setAlarm(earlier);
+      return Response.json({ status: 'not_recorded', result: null });
+    });
+
+    await cacheDO.alarm();
+
+    await expect(storage.getAlarm()).resolves.toBe(earlier);
   });
 
   it('reschedules consecutive fired alarms and preserves the later TTL sweep', async () => {

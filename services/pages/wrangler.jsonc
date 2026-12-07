@@ -89,6 +89,10 @@
     "PAGES_DEFAULT_PAGE_QUOTA": "250",
     "PAGES_KILO_APP_URL": "https://app.kilo.ai",
     "PAGES_KILO_AUDIENCE": "pages-dev",
+    // Browser sign-in mints a `web:pages-auth.exchange` token at STS and sends
+    // the browser challenge, instead of presenting the shared deployment
+    // secret. The web app still accepts that secret (`legacy-and-sts`).
+    "PAGES_KILO_SCOPED_EXCHANGE": "true",
     "NOTEBOOK_CLOUD_OIDC_FLOW": "server",
     "PAGES_OAUTH_METADATA_EGRESS": "public-https",
     // The link-preview card, a PNG in PAGES_ASSETS. The 12 hex digits in its

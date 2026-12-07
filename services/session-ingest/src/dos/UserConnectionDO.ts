@@ -850,6 +850,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.ensureState();
 
     const now = Date.now();
+    let schedulingError: unknown;
     try {
       await this.runAlarmPhase('expire_pending_commands', () => this.expirePendingCommands(now));
       await this.runAlarmPhase('close_expired_relay_grants', () => this.closeExpiredRelayGrants());
@@ -860,25 +861,24 @@ export class UserConnectionDO extends DurableObject<Env> {
       await this.runAlarmPhase('stale_heartbeats', () => this.closeStaleHeartbeats(now));
     } finally {
       // The alarm is the only wake-up these queues have: re-arm it even when a
-      // phase failed, so the remaining work is retried on the next tick. If either scheduler
-      // fails, rethrow so Cloudflare retries the alarm instead of treating it as delivered.
-      let scheduleError: unknown;
+      // phase failed, so the remaining work is retried on the next tick. Await the real storage
+      // writes, so a rejected `setAlarm` escapes this handler and Cloudflare retries the alarm.
       try {
-        this.scheduleNextAlarm(now);
+        await this.scheduleNextAlarmNow(now);
       } catch (error) {
-        scheduleError = error;
+        schedulingError = error;
         console.error('Failed to schedule the next alarm', { errorClass: errorClass(error) });
       }
       try {
-        this.scheduleDurablePendingAlarm();
+        await this.scheduleDurablePendingAlarmNow();
       } catch (error) {
-        if (scheduleError === undefined) scheduleError = error;
+        if (schedulingError === undefined) schedulingError = error;
         console.error('Failed to schedule the durable pending alarm', {
           errorClass: errorClass(error),
         });
       }
-      if (scheduleError !== undefined) throw scheduleError;
     }
+    if (schedulingError !== undefined) throw schedulingError;
   }
 
   private async runAlarmPhase(name: string, phase: () => void | Promise<void>): Promise<void> {
@@ -3729,16 +3729,24 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const [index, result] of results.entries()) {
       if (result.status !== 'rejected') continue;
       console.error('Web grant recheck failed', { errorClass: errorClass(result.reason) });
-      this.deferWebGrantRetry(due[index]?.ws);
+      const entry = due[index];
+      if (entry === undefined) continue;
+      try {
+        this.deferWebGrantRetry(entry.ws, now);
+      } catch (error) {
+        // Without a persisted retry the socket would re-arm an immediate alarm forever, so end
+        // it; the next viewer in this loop still records its own backoff.
+        console.error('Failed to defer web grant retry', { errorClass: errorClass(error) });
+        closeWebSocketQuietly(entry.ws, 1011, 'Grant state unavailable');
+      }
     }
   }
 
   /** Holds a viewer whose check threw for the retry window, capped by its freshness deadline. */
-  private deferWebGrantRetry(ws: WebSocket | undefined): void {
-    if (ws === undefined || ws.readyState !== WebSocket.OPEN) return;
+  private deferWebGrantRetry(ws: WebSocket, now: number): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
     const attachment = ws.deserializeAttachment() as WSAttachment | null;
     if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) return;
-    const now = Date.now();
     const deadline = attachment.grantCheckBy;
     if (deadline === undefined || deadline <= now) return;
     const retryAt = Math.min(deadline, now + UserConnectionDO.WEB_GRANT_RETRY_MS);
@@ -4203,26 +4211,27 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private scheduleDurablePendingAlarm(): void {
-    this.ctx.waitUntil(
-      (async () => {
-        const entries = await this.ctx.storage.list<PendingCommandEntry>({
-          prefix: PENDING_COMMAND_KEY_PREFIX,
-        });
-        const now = Date.now();
-        let expiresAt: number | undefined;
-        for (const entry of entries.values()) {
-          if (entry.expiresAt <= now) continue;
-          if (expiresAt === undefined || entry.expiresAt < expiresAt) {
-            expiresAt = entry.expiresAt;
-          }
-        }
-        if (expiresAt === undefined) return;
-        const currentAlarm = await this.ctx.storage.getAlarm();
-        if (currentAlarm === null || expiresAt < currentAlarm) {
-          await this.ctx.storage.setAlarm(expiresAt);
-        }
-      })()
-    );
+    this.ctx.waitUntil(this.scheduleDurablePendingAlarmNow());
+  }
+
+  /** The awaited form of `scheduleDurablePendingAlarm`, so the alarm handler sees a failed write. */
+  private async scheduleDurablePendingAlarmNow(): Promise<void> {
+    const entries = await this.ctx.storage.list<PendingCommandEntry>({
+      prefix: PENDING_COMMAND_KEY_PREFIX,
+    });
+    const now = Date.now();
+    let expiresAt: number | undefined;
+    for (const entry of entries.values()) {
+      if (entry.expiresAt <= now) continue;
+      if (expiresAt === undefined || entry.expiresAt < expiresAt) {
+        expiresAt = entry.expiresAt;
+      }
+    }
+    if (expiresAt === undefined) return;
+    const currentAlarm = await this.ctx.storage.getAlarm();
+    if (currentAlarm === null || expiresAt < currentAlarm) {
+      await this.ctx.storage.setAlarm(expiresAt);
+    }
   }
 
   private expirePendingCommands(now: number): void {
@@ -4327,6 +4336,11 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private scheduleNextAlarm(now: number): void {
+    void this.scheduleNextAlarmNow(now);
+  }
+
+  /** The awaited form of `scheduleNextAlarm`, so the alarm handler sees a failed write. */
+  private async scheduleNextAlarmNow(now: number): Promise<void> {
     // Post-eviction one-shot: rebuild readyPushFireAt from KV when the mirror
     // is empty and we have not yet successfully refreshed this wake.
     if (this.readyPushFireAt.size === 0 && !this.readyPushRebuilt) {
@@ -4431,7 +4445,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     if (nextAlarmAt !== undefined) {
-      void this.ctx.storage.setAlarm(nextAlarmAt);
+      await this.ctx.storage.setAlarm(nextAlarmAt);
     }
   }
 

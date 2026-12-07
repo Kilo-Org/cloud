@@ -124,7 +124,7 @@ describe('TenantConnectionDO WebSocket close', () => {
   });
 
   it('closes only after the roster release settles', async () => {
-    const release = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<undefined>();
     rosterMocks.releaseLiveRoster.mockReturnValueOnce(release.promise);
     const socket = makeSocket();
 
@@ -136,9 +136,29 @@ describe('TenantConnectionDO WebSocket close', () => {
     expect(rosterMocks.releaseLiveRoster).toHaveBeenCalledTimes(1);
     expect(socket.close).not.toHaveBeenCalled();
 
-    release.resolve();
+    release.resolve(undefined);
     await closing;
     expect(socket.close).toHaveBeenCalledWith(1000, 'done');
+  });
+
+  it('answers a transport error only after the roster release settles', async () => {
+    const release = Promise.withResolvers<undefined>();
+    rosterMocks.releaseLiveRoster.mockReturnValueOnce(release.promise);
+    const socket = makeSocket();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const closing = makeDO().webSocketError(socket as never, new Error('socket error'));
+    const releaseCalls = rosterMocks.releaseLiveRoster.mock;
+    for (let turn = 0; turn < 20 && releaseCalls.calls.length === 0; turn += 1) {
+      await Promise.resolve();
+    }
+    expect(rosterMocks.releaseLiveRoster).toHaveBeenCalledTimes(1);
+    expect(socket.close).not.toHaveBeenCalled();
+
+    release.resolve(undefined);
+    await closing;
+    expect(socket.close).toHaveBeenCalledWith(1011, 'Connection error');
+    error.mockRestore();
   });
 
   it('still completes the handshake when the release fails', async () => {

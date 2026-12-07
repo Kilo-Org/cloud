@@ -518,7 +518,12 @@ function database(rootCount = 1, descendantCount = 0) {
       events.push(`clear:${session}`);
     },
   }));
-  mocks.cache.mockReturnValue({ deleteSession: async () => undefined });
+  const cacheDeletes: string[] = [];
+  mocks.cache.mockReturnValue({
+    deleteSession: async (sessionId: string) => {
+      cacheDeletes.push(sessionId);
+    },
+  });
   const notifications: { kiloUserId: string; event: SessionEventPayload }[] = [];
   const pendingNotifications: Promise<unknown>[] = [];
   const executionContext: ExecutionContext = {
@@ -551,6 +556,7 @@ function database(rootCount = 1, descendantCount = 0) {
     ownershipUpdates,
     ledgerReads,
     cleared,
+    cacheDeletes,
     readSnapshot,
     notifications,
     pendingNotifications,
@@ -629,6 +635,26 @@ describe('durable worktree deletion journal', () => {
       }
     }
   );
+
+  it('re-arms the access-cache tombstones only after the delete transaction commits', async () => {
+    const f = database();
+    await beginWorktreeDeletion(env, params);
+    await recordWorktreeCleanup(env, params);
+    await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [kiloId(0)],
+    });
+    // Once from the pre-transaction cleanup pass, once for the fence that starts after the rows.
+    expect(f.cacheDeletes).toEqual([kiloId(0), kiloId(0)]);
+
+    const failed = database();
+    await beginWorktreeDeletion(env, params);
+    await recordWorktreeCleanup(env, params);
+    failed.failCommit(new Error('commit unavailable'));
+    await expect(completeWorktreeDeletion(env, params)).rejects.toThrow('commit unavailable');
+    // A delete that never committed leaves the fence to the pre-transaction pass only.
+    expect(failed.cacheDeletes).toEqual([kiloId(0)]);
+  });
 
   it.each([null, organizationId])(
     'publishes only committed root and descendant deletions in scope %s, once per deleted row',

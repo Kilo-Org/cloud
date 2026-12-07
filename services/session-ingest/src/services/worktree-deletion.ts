@@ -896,6 +896,13 @@ async function deleteWorktreeContentCore(
   if (state.completed) {
     return { result: { success: true, deletedSessionIds: sessionIds }, deletedSessions: [] };
   }
+  async function clearAccessCache(sessionId: string): Promise<void> {
+    await withDORetry(
+      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
+      stub => stub.deleteSession(sessionId),
+      'SessionAccessCacheDO.deleteSession'
+    );
+  }
   for (const sessionId of sessionIds) {
     timing.setStage('ingestCleanup');
     await withDORetry(
@@ -904,11 +911,7 @@ async function deleteWorktreeContentCore(
       'SessionIngestDO.clearForWorktree'
     );
     timing.setStage('accessCacheCleanup');
-    await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      stub => stub.deleteSession(sessionId),
-      'SessionAccessCacheDO.deleteSession'
-    );
+    await clearAccessCache(sessionId);
     timing.setStage('connectionCleanup');
     await withDORetry(
       () => getUserConnectionDO(env, { kiloUserId: params.kiloUserId }),
@@ -958,6 +961,15 @@ async function deleteWorktreeContentCore(
       .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId));
     return { deletedSessionIds: sessionIds, deletedSessions };
   });
+  // The first cache pass ran before this transaction, so its tombstones can lapse while a slow
+  // delete is still uncommitted. Re-arm them for the rows just deleted, so the fence always
+  // starts after the row is gone.
+  if (deletedSessions.length > 0) {
+    timing.setStage('accessCacheRearm');
+    for (const session of deletedSessions) {
+      await clearAccessCache(session.sessionId);
+    }
+  }
   return { result: { success: true, deletedSessionIds }, deletedSessions };
 }
 

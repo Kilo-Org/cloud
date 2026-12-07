@@ -6208,7 +6208,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         42,
         'abc123',
         'success',
-        expect.anything(),
+        expect.objectContaining({ ref: 'feature' }),
         'https://gitlab.com'
       );
       expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();

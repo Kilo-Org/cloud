@@ -372,7 +372,7 @@ async function finalizeRetryGateCheck(
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       cancelled ? 'canceled' : 'failed',
-      { targetUrl: detailsUrl, description: summary },
+      { targetUrl: detailsUrl, description: summary, ref: review.head_ref },
       instanceUrl
     );
   }
@@ -453,7 +453,7 @@ async function recreatePRGateCheck(review: CloudAgentCodeReview, actor: GitLabCr
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'pending',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review queued' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review queued', ref: review.head_ref },
       instanceUrl
     );
     logExceptInTest(

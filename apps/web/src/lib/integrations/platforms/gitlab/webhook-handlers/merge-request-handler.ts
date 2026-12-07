@@ -373,6 +373,8 @@ export async function handleMergeRequestCodeReview(
       }
     );
 
+    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
+
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
     // a merge commit introduces no new feature work and should not supersede the existing review.
@@ -409,6 +411,7 @@ export async function handleMergeRequestCodeReview(
         integrationId: integration.id,
         projectId: project.id,
         newHeadSha: headSha,
+        ref: checkoutRef,
         reviewScope,
         gitLabLegacyReview,
         credentialActor,
@@ -506,8 +509,6 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
-    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
-
     // The review record's session_id is updated async.
     const reviewParams = {
       owner,
@@ -573,6 +574,7 @@ export async function handleMergeRequestCodeReview(
             {
               targetUrl: detailsUrl,
               description: 'Kilo Code Review queued',
+              ref: checkoutRef,
             },
             instanceUrl
           );
@@ -732,7 +734,13 @@ async function setCancelledGitLabStatuses(args: {
       review.platformProjectId != null &&
       review.headSha.length > 0
     ) {
-      return [{ headSha: review.headSha, platformProjectId: review.platformProjectId }];
+      return [
+        {
+          headSha: review.headSha,
+          platformProjectId: review.platformProjectId,
+          ref: review.headRef,
+        },
+      ];
     }
 
     return [];
@@ -760,7 +768,7 @@ async function setCancelledGitLabStatuses(args: {
           review.platformProjectId,
           review.headSha,
           'canceled',
-          { description: args.description },
+          { description: args.description, ref: review.ref },
           args.instanceUrl
         );
       } catch (error) {
@@ -785,6 +793,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   integrationId: string;
   projectId: number;
   newHeadSha: string;
+  ref: string;
   reviewScope: ReviewScope;
   gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
@@ -874,6 +883,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         {
           targetUrl: detailsUrl,
           description: 'Kilo Code Review continuing from previous commit',
+          ref: args.ref,
         },
         instanceUrl
       );

@@ -3239,6 +3239,13 @@ function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFail
  *
  * The status appears in the MR pipeline widget and can be configured as
  * a required external approval in merge request approval rules.
+ *
+ * `ref` names the ref whose pipeline carries the status. Without it GitLab
+ * resolves the ref from an existing pipeline for the commit or from the first
+ * branch that contains it, so a commit that is also reachable from a protected
+ * default branch can route the status to that protected pipeline, where the
+ * Developer-role project token is refused (403). Naming the merge request's
+ * own branch keeps the status on the review's pipeline.
  */
 export async function setCommitStatus(
   accessToken: string,
@@ -3248,12 +3255,14 @@ export async function setCommitStatus(
   options: {
     targetUrl?: string;
     description?: string;
+    ref?: string;
   } = {},
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<void> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
   const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
+  const ref = options.ref?.trim();
 
   const response = await fetchGitLab(buildGitLabUrl(instanceUrl, requestPath), {
     method: 'POST',
@@ -3264,6 +3273,7 @@ export async function setCommitStatus(
     body: JSON.stringify({
       state,
       name: 'kilo/code-review',
+      ...(ref ? { ref } : {}),
       ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
       ...(options.description ? { description: options.description } : {}),
     }),

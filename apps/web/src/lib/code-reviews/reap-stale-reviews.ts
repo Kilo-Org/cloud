@@ -230,7 +230,7 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     review.platform_project_id ?? review.repo_full_name,
     review.head_sha,
     'canceled',
-    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY },
+    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY, ref: review.head_ref },
     instanceUrl
   );
   return true;

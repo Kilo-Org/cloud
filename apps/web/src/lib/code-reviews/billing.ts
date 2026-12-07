@@ -194,7 +194,7 @@ async function closeProviderGate(
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'failed',
-      { targetUrl: detailsUrl, description: gate.title },
+      { targetUrl: detailsUrl, description: gate.title, ref: review.head_ref },
       getGitLabInstanceUrl(integration)
     );
   }

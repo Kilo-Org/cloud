@@ -1276,6 +1276,7 @@ async function updatePRGateCheck(
           terminalReason,
           gateResult
         ),
+        ref: review.head_ref,
       },
       instanceUrl
     );

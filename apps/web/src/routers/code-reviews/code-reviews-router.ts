@@ -148,7 +148,7 @@ async function cancelPRGateCheck(review: CloudAgentCodeReview, actor: GitLabCred
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'canceled',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled', ref: review.head_ref },
       instanceUrl
     );
     logExceptInTest(

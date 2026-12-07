@@ -599,6 +599,7 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'pending-attempt',
         checkRunId: null,
         headSha: 'old-pending-sha',
+        headRef: 'feature/widgets',
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -610,6 +611,7 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'queued-attempt',
         checkRunId: null,
         headSha: 'old-queued-sha',
+        headRef: 'feature/widgets',
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -621,6 +623,7 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'running-attempt',
         checkRunId: null,
         headSha: 'old-running-sha',
+        headRef: 'feature/widgets',
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -672,7 +675,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-pending-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
@@ -680,7 +683,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-queued-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
@@ -688,7 +691,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-running-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
@@ -733,6 +736,7 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'attempt-review-2',
         checkRunId: null,
         headSha: 'old-duplicate-sha',
+        headRef: 'feature/widgets',
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
@@ -769,7 +773,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-duplicate-sha',
       'canceled',
-      { description: 'Superseded by duplicate merge-commit continuation' },
+      { description: 'Superseded by duplicate merge-commit continuation', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenNthCalledWith(
@@ -781,6 +785,7 @@ describe('handleMergeRequestCodeReview', () => {
       {
         targetUrl: 'http://localhost:3000/code-reviews/review-1',
         description: 'Kilo Code Review continuing from previous commit',
+        ref: 'feature/widgets',
       },
       'https://gitlab.example.com'
     );
@@ -850,6 +855,7 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'running-attempt',
         checkRunId: null,
         headSha: 'old-sha',
+        headRef: 'feature/widgets',
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: integrationId,
@@ -878,7 +884,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).not.toHaveBeenCalledWith(

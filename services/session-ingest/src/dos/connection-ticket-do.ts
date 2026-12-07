@@ -42,22 +42,24 @@ export type ConnectionTicketConsumeResponse = {
 export class ConnectionTicketDO extends DurableObject<Env> {
   async mintInterrupt(ticket: InterruptTicket): Promise<void> {
     await this.ctx.storage.put('interrupt', ticket);
-    await this.ctx.storage.setAlarm(ticket.expiresAt);
+    await this.syncExpiryAlarm();
   }
 
   async consumeInterrupt(secret: string): Promise<InterruptTicket | null> {
-    return this.ctx.storage.transaction(async txn => {
-      const ticket = interruptTicketSchema.safeParse(await txn.get('interrupt'));
+    const ticket = await this.ctx.storage.transaction(async txn => {
+      const stored = interruptTicketSchema.safeParse(await txn.get('interrupt'));
       await txn.delete('interrupt');
       if (
-        !ticket.success ||
-        ticket.data.expiresAt <= Date.now() ||
-        !timingSafeEqual(ticket.data.secret, secret)
+        !stored.success ||
+        stored.data.expiresAt <= Date.now() ||
+        !timingSafeEqual(stored.data.secret, secret)
       ) {
         return null;
       }
-      return ticket.data;
+      return stored.data;
     });
+    await this.syncExpiryAlarm();
+    return ticket;
   }
 
   async mint(input: TicketMintRequest, correlation?: TicketMintCorrelation): Promise<void> {
@@ -82,7 +84,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     logPhase('entered');
     await this.ctx.storage.put<TicketState>('ticket', input);
     logPhase('put_complete');
-    await this.ctx.storage.setAlarm(input.expiresAt);
+    await this.syncExpiryAlarm();
     logPhase('alarm_complete');
     if (correlation) {
       const observeConfirmation = async () => {
@@ -115,11 +117,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       return parsed.data;
     });
 
+    await this.syncExpiryAlarm();
     if (!stored) {
       return null;
     }
 
-    await this.ctx.storage.deleteAlarm();
     return {
       userId: stored.userId,
       tenant: stored.tenant,
@@ -129,14 +131,35 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    const stored = await this.ctx.storage.get<TicketState>('ticket');
-    const parsed = ticketStateSchema.safeParse(stored);
-    if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
-      await this.ctx.storage.delete('ticket');
-    }
+    await this.syncExpiryAlarm();
+  }
+
+  /**
+   * Arms the alarm for the earliest unexpired ticket, or drops every key and the alarm once no
+   * ticket can still be redeemed. The object outlives both hands-off paths: a burned ticket in
+   * `consume` and an expired one the alarm swept.
+   */
+  private async syncExpiryAlarm(): Promise<void> {
+    const now = Date.now();
+    const ticket = ticketStateSchema.safeParse(await this.ctx.storage.get('ticket'));
     const interrupt = interruptTicketSchema.safeParse(await this.ctx.storage.get('interrupt'));
-    if (interrupt.success && interrupt.data.expiresAt <= Date.now()) {
+    const expiries: number[] = [];
+    if (ticket.success && ticket.data.expiresAt > now) expiries.push(ticket.data.expiresAt);
+    if (interrupt.success && interrupt.data.expiresAt > now) {
+      expiries.push(interrupt.data.expiresAt);
+    }
+
+    if (expiries.length === 0) {
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+
+    // A spent or malformed sibling would otherwise sit in storage until the object is evicted.
+    if (!ticket.success || ticket.data.expiresAt <= now) await this.ctx.storage.delete('ticket');
+    if (!interrupt.success || interrupt.data.expiresAt <= now) {
       await this.ctx.storage.delete('interrupt');
     }
+    await this.ctx.storage.setAlarm(Math.min(...expiries));
   }
 }

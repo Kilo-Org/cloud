@@ -438,9 +438,7 @@ async function confirmDeletedSessionState(
     // refuses to start after the deadline and abandons a late answer.
     tasks.push([
       'access_cache',
-      withCallScope(scope, () =>
-        getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)
-      ),
+      withCallScope(scope, () => getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)),
     ]);
     tasks.push([
       'ingest_marker',
@@ -1446,12 +1444,14 @@ api.get('/session/:sessionId/messages', async c => {
   const sessionInfoDeadlineAt = Date.now() + SESSION_METADATA_READ_DEADLINE_MS;
   const sessionInfoPromise =
     inputParse.data.before === undefined
-      ? withCallScope({ deadlineAt: sessionInfoDeadlineAt }, () =>
-          getSessionIngestDO(
-            c.env,
-            { kiloUserId, sessionId: inputParse.data.kiloSessionId },
-            { retry: stubRetryForDeadline(sessionInfoDeadlineAt) }
-          ).readKiloSdkSessionSnapshot()
+      ? withCallScope(
+          { deadlineAt: sessionInfoDeadlineAt },
+          async () =>
+            await getSessionIngestDO(
+              c.env,
+              { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+              { retry: stubRetryForDeadline(sessionInfoDeadlineAt) }
+            ).readKiloSdkSessionSnapshot()
         ).catch((error: unknown) => {
           console.warn(
             `Failed to fetch session snapshot for session ${inputParse.data.kiloSessionId}:`,
@@ -1468,15 +1468,17 @@ api.get('/session/:sessionId/messages', async c => {
 
   const readOnce = async (): Promise<SessionHistoryRead | 'transient'> => {
     try {
-      const rawHistory: unknown = await withCallScope({ deadlineAt: readDeadlineAt }, () =>
-        getSessionIngestDO(
-          c.env,
-          { kiloUserId, sessionId: inputParse.data.kiloSessionId },
-          { retry: stubRetryForDeadline(readDeadlineAt) }
-        ).readKiloSdkMessages({
-          limit: inputParse.data.limit,
-          before: inputParse.data.before,
-        })
+      const rawHistory: unknown = await withCallScope(
+        { deadlineAt: readDeadlineAt },
+        async () =>
+          await getSessionIngestDO(
+            c.env,
+            { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+            { retry: stubRetryForDeadline(readDeadlineAt) }
+          ).readKiloSdkMessages({
+            limit: inputParse.data.limit,
+            before: inputParse.data.before,
+          })
       );
       return classifyHistoryRead(rawHistory);
     } catch (error) {
@@ -2216,38 +2218,33 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     // `mint` writes a one-use ticket, so no native retry can redeliver it: one
     // attempt inside the budget. The attempt record says when it was dispatched
     // and settled.
-    await withCallScope(
-      { deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS },
-      async () => {
-        attempt.dispatchedAtMs = Date.now();
-        try {
-          await getStub().mint(
-            {
-              tenant: 'account',
-              userId: kiloUserId,
-              ...(c.get('device_session_id')
-                ? { deviceSessionId: c.get('device_session_id') }
-                : {}),
-              expiresAt,
-              secret,
-              ...(utsSession
-                ? {
-                    session: {
-                      sub: kiloUserId,
-                      sid: utsSession.sid,
-                      issuedAt: utsSession.issuedAt,
-                      expiresAt: utsSession.expiresAt,
-                    },
-                  }
-                : {}),
-            },
-            { mintId, attempt: attempt.attempt }
-          );
-        } finally {
-          attempt.settledAtMs = Date.now();
-        }
+    await withCallScope({ deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS }, async () => {
+      attempt.dispatchedAtMs = Date.now();
+      try {
+        await getStub().mint(
+          {
+            tenant: 'account',
+            userId: kiloUserId,
+            ...(c.get('device_session_id') ? { deviceSessionId: c.get('device_session_id') } : {}),
+            expiresAt,
+            secret,
+            ...(utsSession
+              ? {
+                  session: {
+                    sub: kiloUserId,
+                    sid: utsSession.sid,
+                    issuedAt: utsSession.issuedAt,
+                    expiresAt: utsSession.expiresAt,
+                  },
+                }
+              : {}),
+          },
+          { mintId, attempt: attempt.attempt }
+        );
+      } finally {
+        attempt.settledAtMs = Date.now();
       }
-    );
+    });
   } catch (error) {
     const deadlineExceeded = isDurableObjectRetryDeadline(error);
     const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);

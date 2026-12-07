@@ -370,8 +370,8 @@ export async function retireUtsOrgSessions(
     const records = await listOrgSessions(target.environment, accountId);
     await Promise.all(
       records.map(async ({ key, record }) => {
-        // An unreadable-key record is presented as revoking, but while it still sits at its
-        // primary key it occupies the live slot and must move out of it like an active grant.
+        // An unreadable-key record is presented as revoking but still occupies its live slot.
+        // Treat it like an active grant and move it out of that key.
         if (record.kind !== 'active' && key !== orgRecordKey(accountId, record.organizationId)) {
           return;
         }

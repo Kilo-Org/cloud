@@ -394,9 +394,11 @@ export async function listOrgSessions(
           ? stored
           : (() => {
               const pair = keysSchema.safeParse(stored.keys);
-              if (pair.success) return { ...stored, keys: pair.data };
-              // The keys are gone, but the credential still has to be revoked: present the record
-              // as revoking so sign-out revokes and deletes it instead of skipping it.
+              if (pair.success) {
+                return { ...stored, keys: pair.data };
+              }
+              // The keys are gone, but the credential still has to be revoked.
+              // Present the record as revoking so sign-out revokes and deletes it, not skips it.
               return {
                 accountId: stored.account.subject,
                 grantId: stored.account.grantId,

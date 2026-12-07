@@ -557,6 +557,9 @@ async function resolve(
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
+  // An undelivered session end defers the copy; the drain publishes once that effect settles.
+  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
+    return retry;
   if (source.outcome !== 'snapshot') return refuse(source.reason);
   // The authority version can mark the account deleted before its row carries the reason.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);

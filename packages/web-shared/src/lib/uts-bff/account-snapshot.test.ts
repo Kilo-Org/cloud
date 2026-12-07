@@ -8,6 +8,7 @@ import {
   user_auth_provider,
   uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
@@ -436,6 +437,60 @@ it('composes live OpenAI registration and production origin with the durable mai
       if (value === undefined) Reflect.deleteProperty(process.env, name);
       else Reflect.set(process.env, name, value);
     }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('defers a mirror snapshot until a pending session end settles', async () => {
+  const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
+  const operationId = randomUUID();
+  const body = { actor: 'system:workos-relink', reason: 'workos_relink' };
+  try {
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: operationId,
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      kind: 'end-browser-sessions',
+      body,
+    });
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'authority_effect_pending',
+    });
+    expect(await loadWebAccountMirrors([user.id])).toEqual([
+      { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+    ]);
+    // A method removal must not hold the copy: the replacement snapshot has to publish first, or
+    // UTS could remove the last mirrored method before its successor arrives.
+    await db
+      .update(uts_web_authority_outbox)
+      .set({
+        kind: 'credential-removal',
+        body: {
+          actor: 'system:workos-relink',
+          credential: { kind: 'identity', provider: 'google', provider_subject: `google-${user.id}` },
+          assurance: { kind: 'not_attested' },
+        },
+      })
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    // A dead effect can never be delivered, so it must not hold the copy either.
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ kind: 'end-browser-sessions', body, dead_reason: 'invalid_event' })
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+    await db
+      .delete(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.operation_id, operationId));
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
+  } finally {
+    await db
+      .delete(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, user.id));
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }

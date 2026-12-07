@@ -198,7 +198,8 @@ function decideSnapshot(source: AccountSnapshotRefusal, backoff: number): Decisi
   const { reason } = source;
   return reason === 'sso_policy_misconfigured' ||
     reason === 'mailbox_proof_pending' ||
-    reason === 'mailbox_proof_correction_pending'
+    reason === 'mailbox_proof_correction_pending' ||
+    reason === 'authority_effect_pending'
     ? { settlement: { status: 'pending', reason, retryMs: backoff }, refusal: reason }
     : { settlement: { status: 'refused', reason }, refusal: reason };
 }

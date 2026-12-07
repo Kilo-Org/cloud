@@ -698,6 +698,17 @@ it('retries when the deletion fence itself is unavailable', async () => {
   await expectUntouched(input, id);
 });
 
+it('retries while a session-end effect still defers the copy', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'unsupported_snapshot',
+    reason: 'authority_effect_pending',
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('refuses when the domain stops requiring SSO before the settlement writes', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);

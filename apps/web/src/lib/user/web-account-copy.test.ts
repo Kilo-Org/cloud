@@ -9,7 +9,7 @@ import {
   uts_account_import_drain_state as drainState,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUser as seedTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser as seedTestUser, insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -20,6 +20,8 @@ import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { UTS_ENDPOINTS, SubjectOperationRequestSchema } from '@kilocode/uts-contracts';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
+import { loadWebAccountMirrors } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import {
   acquireUtsImportDrain,
@@ -322,4 +324,40 @@ it('captures a real membership role change and an org-wide SSO update atomically
   expect(
     await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, owner.id) })
   ).toBeUndefined();
+});
+
+it('holds a copy publication until a pending session end settles', async () => {
+  const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
+  fixtures.add(user.id);
+  const id = user.id;
+  await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
+  await withWebAuthorityWriter(tx =>
+    enqueueUserAuthority(tx, id, {
+      kind: 'end-browser-sessions',
+      body: { actor: `user:${id}`, reason: 'sign_out' },
+    })
+  );
+  const effect = await db.query.uts_web_authority_outbox.findFirst({
+    where: and(eq(authorityOutbox.subject, id), eq(authorityOutbox.kind, 'end-browser-sessions')),
+  });
+  if (!effect) throw new Error('Expected the queued session end');
+  const send = jest.fn(async (snapshot: { source_version: number }) => ({
+    status: 200,
+    retryAfterMs: 0,
+    result: { outcome: 'imported' as const, source_version: snapshot.source_version },
+  }));
+  // A claim taken before the relink cannot publish while its session end is still queued.
+  await expect(loadWebAccountMirrors([id])).resolves.toEqual([
+    { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+  ]);
+  await expect(
+    drainUtsAccounts({ mode: 'canary', userId: id }, send, AbortSignal.timeout(5000))
+  ).resolves.toMatchObject({ refusals: { authority_effect_pending: 1 } });
+  expect(send).not.toHaveBeenCalled();
+  await db.delete(authorityOutbox).where(eq(authorityOutbox.operation_id, effect.operation_id));
+  await db.update(copyOutbox).set({ due_at: sql`now()` }).where(eq(copyOutbox.user_id, id));
+  await expect(
+    drainUtsAccounts({ mode: 'canary', userId: id }, send, AbortSignal.timeout(5000))
+  ).resolves.toMatchObject({ completed_count: 1 });
+  expect(send).toHaveBeenCalledTimes(1);
 });

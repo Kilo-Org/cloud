@@ -59,7 +59,6 @@ import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
-import { withDORetry } from './utils/do-retry.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
 import type { DiscordStreamTarget } from '@kilocode/uts-contracts';
 import { parseBearerCredential } from './sandbox-control/credential.js';
@@ -486,11 +485,7 @@ app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoCon
   }
 
   try {
-    await withDORetry(
-      () => getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)),
-      stub => stub.start(input.data),
-      'startVercelSnapshotBuild'
-    );
+    await getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)).start(input.data);
   } catch {
     return c.text('Snapshot build could not be started', 502);
   }
@@ -505,11 +500,7 @@ app.post('/internal/byoc/vercel-snapshot-build/cleanup', async (c: Context<HonoC
   if (!input.success) return c.text('Invalid request', 400);
 
   try {
-    await withDORetry(
-      () => getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)),
-      stub => stub.cleanup(input.data),
-      'cleanupVercelSnapshotBuild'
-    );
+    await getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)).cleanup(input.data);
   } catch {
     return c.text('Snapshot build resources could not be cleaned up', 502);
   }
@@ -751,16 +742,15 @@ async function forwardRuntimeCredentialProxy(
   }
   let credential: RuntimeProxyGrantResolution;
   try {
-    credential = await withDORetry(
-      () => getSandboxSessionStub(c.env, claims.userId, claims.sessionId),
-      async session =>
-        session.resolveRuntimeCredentialProxyGrant(
-          handle,
-          parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-          rootExport ? 'ingest-binding' : destination,
-          ...(inferencePath === null ? [] : ([true] as const))
-        ),
-      'resolveRuntimeCredentialProxyGrant'
+    credential = await getSandboxSessionStub(
+      c.env,
+      claims.userId,
+      claims.sessionId
+    ).resolveRuntimeCredentialProxyGrant(
+      handle,
+      parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
+      rootExport ? 'ingest-binding' : destination,
+      ...(inferencePath === null ? [] : ([true] as const))
     );
   } catch {
     return c.text('Credential unavailable', 503);

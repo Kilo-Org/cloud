@@ -1,4 +1,3 @@
-import { withDORetry } from './do-retry';
 import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
 import type { Env } from './env';
 import { ARCHIVE_PREFIX } from './relay/archive';
@@ -11,8 +10,7 @@ const CONCURRENT_STREAMS = 8;
 /** Only the hourly cron scans. Queue deliveries do not register streams or inspect their order. */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   if (controller.cron !== '0 * * * *') return;
-  const coordinator = () => getVerifierCoordinatorStub(env);
-  let cursor = await withDORetry(coordinator, stub => stub.readSweepCursor(), 'readSweepCursor');
+  let cursor = await getVerifierCoordinatorStub(env).readSweepCursor();
   let checked = 0;
   let failures = 0;
   for (let chunk = 0; chunk < MAX_PAGES; chunk += 1) {
@@ -48,6 +46,6 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     cursor = page.truncated ? page.cursor : undefined;
     if (cursor === undefined) break;
   }
-  await withDORetry(coordinator, stub => stub.writeSweepCursor(cursor), 'writeSweepCursor');
+  await getVerifierCoordinatorStub(env).writeSweepCursor(cursor);
   console.log(JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures }));
 }

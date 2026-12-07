@@ -4,6 +4,7 @@
  * Dispatches Cloud Agent Next sessions and tracks callback-based completion.
  */
 
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
   CloudAgentNextBillingError,
@@ -471,6 +472,13 @@ function classifyCloudAgentNextFreshSessionRetry(
  * Persists review state in storage and maintains connection to cloud agent.
  */
 export class CodeReviewOrchestrator extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Both are storage reads: no state, alarm, credential, or counter write.
+    retryable(this.prototype.getStatus, this.prototype.status);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   /** In-memory cache of the review loaded from storage; undefined when none is stored. */
   private reviewState: CodeReview | undefined;
 

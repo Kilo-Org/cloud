@@ -42,7 +42,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   bindingCallerAcceptance,
   serviceBindingProps,
@@ -252,21 +251,17 @@ app.get('/session/:shareToken', async c => {
     });
   }
 
-  const stream = await withDORetry(
-    () =>
-      getSessionIngestDO(c.env, {
-        kiloUserId: sharedSession.kiloUserId,
-        sessionId: sharedSession.sessionId,
-      }),
-    s =>
-      sharedSession.contentCutoffMs === null
-        ? s.getLiveSharedSessionStream()
-        : s.getSharedSessionStream({
-            publicId: sharedSession.publicId,
-            ingestedBeforeMs: sharedSession.contentCutoffMs,
-          }),
-    'SessionIngestDO.getSharedSessionStream'
-  );
+  const session = getSessionIngestDO(c.env, {
+    kiloUserId: sharedSession.kiloUserId,
+    sessionId: sharedSession.sessionId,
+  });
+  const stream =
+    sharedSession.contentCutoffMs === null
+      ? await session.getLiveSharedSessionStream()
+      : await session.getSharedSessionStream({
+          publicId: sharedSession.publicId,
+          ingestedBeforeMs: sharedSession.contentCutoffMs,
+        });
 
   return c.body(stream, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -381,11 +376,9 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    await withDORetry(
-      () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-      sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-      'SessionAccessCacheDO.invalidateOrganization'
-    );
+    await getSessionAccessCacheDO(c.env, {
+      kiloUserId: parsed.data.kiloUserId,
+    }).invalidateOrganization(parsed.data.organizationId);
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 

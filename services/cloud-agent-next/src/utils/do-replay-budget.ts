@@ -1,15 +1,20 @@
-import { withDORetry } from './do-retry.js';
+import { withCallScope } from '@kilocode/worker-utils';
 
 const ADDED_WAIT_BUDGET_MS = 500;
 const TIMER_DISPATCH_RESERVE_MS = 25;
 
-export type DOReplayBudget = ReturnType<typeof createDOReplayBudget>;
+export interface DOReplayBudget {
+  replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>>;
+}
 type ReplayResult<T> = { addedWaitMs: number } & (
   | { outcome: 'recovered'; value: T }
   | { outcome: 'cancelled' | 'timed_out' | 'failed'; cause?: unknown }
 );
 
-export function createDOReplayBudget(signal?: AbortSignal, callerDeadlineAt = Infinity) {
+export function createDOReplayBudget(
+  signal?: AbortSignal,
+  callerDeadlineAt = Infinity
+): DOReplayBudget {
   let remainingMs = ADDED_WAIT_BUDGET_MS - TIMER_DISPATCH_RESERVE_MS;
   return {
     async replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>> {
@@ -23,21 +28,19 @@ export function createDOReplayBudget(signal?: AbortSignal, callerDeadlineAt = In
       }
 
       try {
-        const value = await withDORetry(
-          () => operation,
-          async run => {
-            await new Promise(resolve => setTimeout(resolve, jitterMs));
-            signal?.throwIfAborted();
-            if (Date.now() >= deadlineAt)
-              throw new Error('Durable Object replay deadline exceeded');
+        const value = await withCallScope(
+          { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+          async scopeSignal => {
+            const waited = Promise.withResolvers<void>();
+            setTimeout(waited.resolve, jitterMs);
+            await waited.promise;
+            scopeSignal.throwIfAborted();
             try {
-              return await run();
+              return await operation();
             } catch (cause) {
               throw new Error('Durable Object replay RPC failed', { cause });
             }
-          },
-          'bounded DO replay',
-          { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0, scope: { deadlineAt, signal } }
+          }
         );
         return { outcome: 'recovered', addedWaitMs: Date.now() - rejectedAt, value };
       } catch (cause) {

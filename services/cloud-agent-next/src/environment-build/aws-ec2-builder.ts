@@ -1,4 +1,5 @@
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -40,6 +41,9 @@ function awsBuilderStartFailure(error: unknown): unknown {
     (error.status === 0 || error.status === 429 || error.status >= 500)
   )
     return new BuilderRetryableError('AWS builder request is temporarily unavailable');
+  // A broker outage is not a build failure: the next tick retries once STS answers again.
+  if (error instanceof SecretUnavailableError && error.retryable)
+    return new BuilderRetryableError('AWS BYOC secret bundle is temporarily unavailable');
   if (error instanceof ProviderLifecycleError && RETRYABLE_START_REASONS.has(error.reason))
     return new BuilderRetryableError('AWS builder setup is temporarily unavailable');
   return error;
@@ -50,7 +54,7 @@ export function createAwsEc2BuilderLifecycle(
   now = Date.now,
   ctx?: SecretsExecutionContext
 ) {
-  const runtime = createAwsEc2RuntimeAccess(env);
+  const runtime = createAwsEc2RuntimeAccess(env, ctx);
   const mutations = new Map<string, Promise<void>>();
 
   function serialize<T>(buildId: string, run: () => Promise<T>): Promise<T> {

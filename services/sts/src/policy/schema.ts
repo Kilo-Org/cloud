@@ -5,6 +5,8 @@ import {
   DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
   DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseTargetSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
@@ -14,6 +16,7 @@ import {
   SecretNameSchema,
   StsEnvironmentSchema,
   WorkloadNameSchema,
+  isDbOperatorLeaseTarget,
   type StsEnvironment,
   isRegisteredStsScope,
   scopeAudience,
@@ -690,8 +693,9 @@ export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
 } as const;
 
 /**
- * One CI database migration lease grant: the target database (`app` or `uts`), the maximum lease
- * lifetime (default 15 minutes), and per-run / per-hour issuance limits.
+ * One CI database migration lease grant: the target database (`app`, `uts`, `app-readonly`, or
+ * `app-dml`), the maximum lease lifetime (default 15 minutes), and per-run / per-hour issuance
+ * limits. An operator target also bounds the login's `statement_timeout`.
  */
 export const DbMigrationLeaseGrantSchema = z.strictObject({
   grant: z.literal(DB_MIGRATION_LEASE_GRANT),
@@ -704,6 +708,20 @@ export const DbMigrationLeaseGrantSchema = z.strictObject({
     .default(DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS),
   maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
   maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(60),
+  /** Operator targets only: the default `statement_timeout`, in milliseconds. */
+  defaultStatementTimeoutMs: z
+    .number()
+    .int()
+    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    .optional(),
+  /** Operator targets only: the largest `statement_timeout` a caller may request. */
+  maxStatementTimeoutMs: z
+    .number()
+    .int()
+    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    .optional(),
 });
 
 export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
@@ -998,6 +1016,40 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
   }
   if (entry.maxPerRun > entry.maxPerHour) {
     problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT}: maxPerRun is above maxPerHour`);
+  }
+  const operator = isDbOperatorLeaseTarget(entry.target);
+  if (!operator) {
+    if (
+      entry.defaultStatementTimeoutMs !== undefined ||
+      entry.maxStatementTimeoutMs !== undefined
+    ) {
+      problems.push(
+        `dynamic ${DB_MIGRATION_LEASE_GRANT}: statement timeouts are only for an operator target`
+      );
+    }
+  } else {
+    if (
+      entry.defaultStatementTimeoutMs !== undefined &&
+      entry.defaultStatementTimeoutMs >
+        (entry.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    ) {
+      problems.push(
+        `dynamic ${DB_MIGRATION_LEASE_GRANT}: defaultStatementTimeoutMs is above maxStatementTimeoutMs`
+      );
+    }
+    if (
+      identity.kind === 'github-oidc' &&
+      (identity.events.length !== 1 || identity.events[0] !== 'workflow_dispatch')
+    ) {
+      problems.push(
+        `a github-oidc policy with an operator ${DB_MIGRATION_LEASE_GRANT} target accepts only workflow_dispatch`
+      );
+    }
+    if (identity.kind === 'github-oidc' && identity.jobWorkflowEvents !== undefined) {
+      problems.push(
+        `a github-oidc policy with an operator ${DB_MIGRATION_LEASE_GRANT} target cannot narrow jobWorkflowEvents`
+      );
+    }
   }
   return problems;
 }

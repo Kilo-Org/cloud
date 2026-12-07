@@ -9,6 +9,7 @@ import {
 import { getOAuthApi, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
 import backfillPreviousRefreshTokenSql from '../../drizzle/0013_backfill_previous_refresh_token.sql';
 import { TOKEN_REQUEST_MAX_BYTES, hashRefreshToken } from '../oauth/refresh-reuse';
+import { totpCode } from '../otp/totp';
 
 // `cloudflare:workers` does not exist under plain node vitest; the DO under
 // test only extends its DurableObject base, so a stub base class is enough.
@@ -1514,5 +1515,97 @@ describe('production token routing (real provider + DO SQLite)', () => {
         h.db.close();
       }
     });
+  });
+});
+
+describe('native retry safety (marked RPCs under a lost acknowledgement)', () => {
+  const WRITE_STATEMENT =
+    /\b(insert|update|delete|create|drop|alter|pragma|begin|commit|rollback)\b/i;
+
+  let db: DatabaseSync;
+  let recorder: FakeDoStateRecorder;
+  let store: InstanceType<typeof KiloMcpOAuthStore>;
+
+  /** Every table the migrations created, discovered so a new one is covered too. */
+  const snapshot = () => {
+    const names = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      )
+      .all() as Array<{ name: string }>;
+    return names.map(({ name }) => ({
+      table: name,
+      rows: db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all(),
+    }));
+  };
+
+  const authRequest = {
+    responseType: 'code',
+    clientId: 'c-retry',
+    redirectUri: 'https://a.test/cb',
+    scope: ['mcp'],
+    state: 'st-retry',
+    codeChallenge: 'challenge-value-000000000000000000000000000000',
+    codeChallengeMethod: 'S256',
+    resource: 'https://mcp.test/mcp',
+  };
+
+  beforeEach(async () => {
+    db = new DatabaseSync(':memory:');
+    recorder = { statements: [], alarms: [] };
+    const state = createFakeDoState(db, recorder);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('answers repeated marked reads identically and writes nothing', async () => {
+    await store.createPendingAuthorization({
+      id: 'pa-retry',
+      authRequest,
+      deviceAuthCode: 'PAIR-RETRY',
+      userCode: 'SHOW-RETRY',
+      flowToken: 'flow-retry',
+      createdAt: NOW,
+      expiresAt: LATER,
+    });
+    const hash = await hashRefreshToken('u:g:retry');
+    await store.rememberRefreshToken(hash, { userId: 'u', grantId: 'g' }, LATER, null);
+    const { secret } = await store.ensureAuthenticator('admin-retry', NOW);
+    expect(
+      await store.confirmAuthenticator('admin-retry', await totpCode(secret, Date.parse(NOW)), NOW)
+    ).toBe(true);
+    const request = await store.createProtectedRequest({
+      sessionId: 'session-retry',
+      kiloUserId: 'admin-retry',
+      clientId: 'client-retry',
+      path: 'organizations.admin.list',
+      kind: 'admin',
+      inputJson: '{"limit":10}',
+      nowIso: NOW,
+    });
+
+    const before = snapshot();
+    recorder.statements.length = 0;
+    recorder.alarms.length = 0;
+
+    const readAll = async () => ({
+      pending: await store.getPendingAuthorization('pa-retry'),
+      refresh: await store.getRefreshToken(hash, NOW),
+      peek: await store.peekProtectedRequest(request.id, 'session-retry', NOW),
+    });
+    const first = await readAll();
+    expect(first.pending).toMatchObject({ id: 'pa-retry', status: 'pending' });
+    expect(first.refresh).toEqual({ userId: 'u', grantId: 'g', current: true, previous: false });
+    expect(first.peek).toEqual({ status: 'pending' });
+
+    // A duplicate delivery issues the same SELECTs and returns the same rows.
+    expect(await readAll()).toEqual(first);
+    expect(snapshot()).toEqual(before);
+    expect(recorder.alarms).toEqual([]);
+    expect(recorder.statements.some(s => WRITE_STATEMENT.test(s.query))).toBe(false);
   });
 });

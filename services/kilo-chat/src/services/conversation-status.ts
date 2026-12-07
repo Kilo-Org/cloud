@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import type { AuthContext } from '../auth';
 import type { OkResponse } from '@kilocode/kilo-chat';
 import { conversationStatusRequestSchema, sandboxIdSchema, ulidSchema } from '@kilocode/kilo-chat';
-import { formatError, withDORetry } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { logger } from '../util/logger';
 import { extractSandboxId, pushConversationStatus } from './event-push';
 
@@ -35,11 +35,9 @@ export async function handleConversationStatus(c: HonoCtx): Promise<Response> {
 
   // Verify the conversation actually belongs to this sandbox (mirrors the
   // prior bot-status check before the route was split).
-  const info = await withDORetry(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conversationId)),
-    stub => stub.getInfo(),
-    'ConversationDO.getInfo'
-  );
+  const info = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(conversationId)
+  ).getInfo();
   if (!info) {
     return c.json({ error: 'Unknown conversation' }, 404);
   }

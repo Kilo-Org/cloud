@@ -29,26 +29,31 @@ describe('the cron starting the relays', () => {
     }
   });
 
-  it('retries a failed arm on a fresh stub without restarting successful shards', async () => {
+  it('calls each shard once and leaves retries to the runtime', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const transient = Object.assign(new Error('lost response'), { retryable: true });
-    const initial = vi.fn(async () => {
+    const failed = vi.fn(async () => {
       throw transient;
     });
     const armed = vi.fn(async () => true);
     const getByName = vi.fn((name: string) => ({
-      ensureStarted: name.endsWith(':0') && initial.mock.calls.length === 0 ? initial : armed,
+      ensureStarted: name === 'development:audit-relay:0' ? failed : armed,
     }));
     const target = {
       ...env,
       UTS_AUDIT_RELAY_DO: { getByName } as unknown as Env['UTS_AUDIT_RELAY_DO'],
     };
-    await startRelays(target, config);
-    expect(getByName).toHaveBeenCalledTimes(9);
-    expect(getByName).toHaveBeenLastCalledWith('development:audit-relay:0', {
+    try {
+      await startRelays(target, config);
+    } finally {
+      errors.mockRestore();
+    }
+    expect(getByName).toHaveBeenCalledTimes(8);
+    expect(getByName).toHaveBeenLastCalledWith('development:audit-relay:7', {
       locationHint: 'weur',
     });
-    expect(initial).toHaveBeenCalledTimes(1);
-    expect(armed).toHaveBeenCalledTimes(8);
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(armed).toHaveBeenCalledTimes(7);
   });
 
   it('logs nothing when every relay object starts', async () => {

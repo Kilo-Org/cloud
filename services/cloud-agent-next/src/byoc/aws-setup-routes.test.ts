@@ -128,7 +128,19 @@ describe('internal AWS setup STS admission', () => {
         etag: '"0123456789abcdef"',
         stale: false,
         fetchedAt: '2026-12-04T00:00:00.000Z',
-        secrets: { INTERNAL_API_SECRET: { value: internalKey, version: 1 } },
+        secrets: {
+          INTERNAL_API_SECRET: { value: internalKey, version: 1 },
+          AWS_BYOC_CREDENTIALS: {
+            value: JSON.stringify({
+              accessKeyId: 'AKIABOOT0000000000',
+              secretAccessKey: 'bootstrap',
+            }),
+            version: 1,
+          },
+          AWS_BYOC_KILO_ROLE_ARN: { value: env.AWS_BYOC_KILO_ROLE_ARN, version: 1 },
+          AWS_EC2_BYOC_RELEASE: { value: env.AWS_EC2_BYOC_RELEASE, version: 1 },
+          AWS_EC2_HOST_AMI_IDS: { value: env.AWS_EC2_HOST_AMI_IDS, version: 1 },
+        },
         missing: [],
       }),
       mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),

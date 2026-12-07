@@ -5,7 +5,7 @@ import {
   sessionLiveSummarySchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, normalizeGitUrl, withDORetry } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
 
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -647,11 +647,7 @@ export async function applyMetadataChanges(
 
   if (organizationIdWriteApplied) {
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(env, { kiloUserId }),
-        sessionCache => sessionCache.remove(sessionId),
-        'SessionAccessCacheDO.remove'
-      );
+      await getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId);
     } catch (error) {
       console.error('Failed to invalidate session access after organization scope change', {
         kiloUserId,

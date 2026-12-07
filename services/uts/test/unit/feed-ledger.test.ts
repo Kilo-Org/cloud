@@ -193,10 +193,15 @@ describe('heads', () => {
     expect(sidsOf(ledger, head, T0 + 100)).toEqual(['g-1']);
   });
 
-  it('keeps the held head while its list and backfill stand', async () => {
-    const ledger = backfilled();
+  it('answers a repeated head after its good backfill with the held signature and no new backfill', async () => {
+    const ledger = new FeedLedger();
+    expect(ledger.startBackfill(T0)).toEqual({ kind: 'all' });
+    ledger.endBackfill(T0, [grant('g-1')], T0);
     const first = await signed(ledger, T0);
-    expect(await signed(ledger, T0 + 10_000)).toBe(first);
+    expect(ledger.backfillWantedAt(T0)).toBeNull();
+    const second = await signed(ledger, T0 + 10_000);
+    expect(second).toBe(first);
+    expect(ledger.backfillWantedAt(T0 + 10_000)).toBeNull();
   });
 
   it('signs no second list under one date, even when the list changes while a head is signed', async () => {

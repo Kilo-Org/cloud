@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -77,6 +78,12 @@ const StoredSigningKeySchema = z.strictObject({
  * are public; no caller reaches the signing key.
  */
 export class SignerDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getJwks);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   readonly #logins: Record<ManagerPrincipal, ManagerLoginClaims>;
   readonly #db: SignerDatabase;
   #signing: SigningState | null = null;

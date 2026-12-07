@@ -79,7 +79,10 @@ export type BitbucketAuthorizationResult =
 
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-type BitbucketAuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
+type BitbucketAuthorizationEnv = Pick<
+  CloudflareEnv,
+  'HYPERDRIVE' | 'STS' | 'BITBUCKET_CLIENT_ID'
+> & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
 };
@@ -399,8 +402,8 @@ export class BitbucketAuthorizationService {
       return current;
     }
 
-    const [clientId, clientSecret, refreshToken] = await Promise.all([
-      readGitTokenServiceSecret(this.env, 'BITBUCKET_CLIENT_ID', this.ctx),
+    const clientId = this.env.BITBUCKET_CLIENT_ID;
+    const [clientSecret, refreshToken] = await Promise.all([
       readGitTokenServiceSecret(this.env, 'BITBUCKET_CLIENT_SECRET', this.ctx),
       this.decryptCredential(current.authorization, 'refresh'),
     ]);

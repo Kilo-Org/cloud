@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -50,6 +51,13 @@ export function getTenantConnection(env: Env, userId: string, organizationId: st
 export const ROSTER_GRANT_HEADER = 'X-Kilo-Roster-Grant';
 
 export class TenantConnectionDO extends DurableObject<Env> {
+  static {
+    // Reads the live socket attachments only: no storage, no database, no frame, no close.
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.instanceForSelection);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private readonly pending = new Map<
     string,
     { socket: WebSocket; finish: (ok: boolean) => void }

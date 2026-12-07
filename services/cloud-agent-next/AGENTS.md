@@ -151,7 +151,7 @@ This pattern blocks API endpoints from running for external contributors who don
 
 ### Runtime Guidelines
 
-- Durable Object calls should be retried using `withDORetry` (this service's logger-bound wrapper is `src/utils/do-retry.ts`). See the `durable-objects` skill (`references/repo-conventions.md`) for the shared `withDORetry` pattern used across services.
+- Durable Object methods that are provably pure reads are marked with `retryable()` from `cloudflare:durable-objects`; a caller bounds a stub call with `withCallScope` and `stubRetryForDeadline` from `@kilocode/worker-utils`, and every other call runs once. Do not retry a write in an outer loop.
 - Execute commands inside a session context (use `session.exec(...)`, not `sandbox.exec(...)`)
 
 ### Testing Standards

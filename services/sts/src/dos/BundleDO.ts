@@ -1,4 +1,4 @@
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
   BundleRequestSchema,
   type BundleRequest,
@@ -294,13 +294,11 @@ export class BundleDO extends DurableObject<Env> {
     if (now - this.#refresherCheckedAt < REFRESHER_CHECK_INTERVAL_MS) return;
     this.#refresherCheckedAt = now;
     this.ctx.waitUntil(
-      withDORetry(
-        () => getRefresherStub(this.env, this.#config),
-        stub => stub.ensureStarted(),
-        'sts.ensureStarted'
-      ).catch((error: unknown) => {
-        console.warn('sts: refresher check failed', { reason: errorName(error) });
-      })
+      getRefresherStub(this.env, this.#config)
+        .ensureStarted()
+        .catch((error: unknown) => {
+          console.warn('sts: refresher check failed', { reason: errorName(error) });
+        })
     );
   }
 
@@ -321,32 +319,22 @@ export class BundleDO extends DurableObject<Env> {
       const fillId = Math.max(now, (kv.get<number>(FILL_ID_KEY) ?? 0) + 1);
       kv.put(FILL_ID_KEY, fillId);
       const request = { workload, fillId };
-      let attempted = false;
-      const fill = await withDORetry(
-        () => getRefresherStub(this.env, this.#config),
-        async stub => {
-          const replay = attempted;
-          attempted = true;
-          const result = plainCopy(await stub.buildBundleV2(request));
-          if (result.status === 'built') return result.bundle;
-          // Older receivers return bare unavailable when a replay finds only the claim.
-          return result.status === 'retry_soon' || (replay && result.status === 'unavailable')
-            ? 'retry_soon'
-            : null;
-        },
-        'sts.bundle.fill',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          maxAttempts: 2,
-          scope: { deadlineAt: now + BUNDLE_OBJECT_DEADLINE_MS },
-        }
-      );
-      if (fill === null || fill === 'retry_soon') return this.#readBundle() ?? fill;
+      const deadlineAt = now + BUNDLE_OBJECT_DEADLINE_MS;
+      const fill = await withCallScope({ deadlineAt }, async () => {
+        const result = plainCopy(
+          await getRefresherStub(this.env, this.#config, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).buildBundleV2(request)
+        );
+        return result.status === 'built' ? result.bundle : null;
+      });
+      if (fill === null) return this.#readBundle();
       const bundle = VersionedWorkloadBundleSchema.parse(fill);
       return (await this.#writeBundle(bundle)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
-      return this.#readBundle();
+      // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
+      return this.#readBundle() ?? 'retry_soon';
     }
   }
 

@@ -24,7 +24,6 @@ import {
   type WorktreeDeleteResult,
 } from '../../shared/sandbox-control-protocol';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics';
-import { withDORetry } from '../../utils/do-retry';
 import type { TRPCContext } from '../../types';
 import { cloudAgentSoleWorktreeDeleteProcedure } from '../auth';
 
@@ -170,11 +169,7 @@ export async function deleteWorktreeResources(
     const workspaceSessionId = workspaceSessionIdForScope(params.worktreeId, params.worktreeId);
     if (workspaceSessionId !== undefined) {
       setStage('end_workspace_authority');
-      await withDORetry(
-        () => getWorkspaceStub(ctx.env, ctx.userId, workspaceSessionId),
-        stub => stub.markDeleted(),
-        'markDeleted'
-      );
+      await getWorkspaceStub(ctx.env, ctx.userId, workspaceSessionId).markDeleted();
     }
     if (state.completed) {
       outcome = 'replayed';
@@ -193,17 +188,16 @@ export async function deleteWorktreeResources(
       const cloudAgentSessionId = session.cloudAgentSessionId;
       let rawBegin: { location: unknown; children: unknown };
       try {
-        rawBegin = await withDORetry(
-          () => getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId),
-          stub =>
-            stub.beginWorktreeDeletion({
-              worktreeId: params.worktreeId,
-              ownerId: ctx.userId,
-              kiloSessionId: session.sessionId,
-              ...(params.organizationId ? { organizationId: params.organizationId } : {}),
-            }),
-          'beginWorktreeDeletion'
-        );
+        rawBegin = await getSandboxSessionStub(
+          ctx.env,
+          ctx.userId,
+          cloudAgentSessionId
+        ).beginWorktreeDeletion({
+          worktreeId: params.worktreeId,
+          ownerId: ctx.userId,
+          kiloSessionId: session.sessionId,
+          ...(params.organizationId ? { organizationId: params.organizationId } : {}),
+        });
       } catch (error) {
         if (isHardDeletionError(error)) throw error;
         refusedRoots.add(cloudAgentSessionId);
@@ -265,16 +259,11 @@ export async function deleteWorktreeResources(
       let cleanup: WorktreeDeleteResult | undefined;
       try {
         cleanup = worktreeDeleteResultSchema.parse(
-          await withDORetry(
-            () => getSandboxControlStub(ctx.env, location.sandboxId),
-            stub =>
-              stub.deleteWorktreeResources({
-                ...params,
-                location,
-                sessionIds: state.manifest.sessions.map(session => session.sessionId),
-              }),
-            'deleteWorktreeResources'
-          )
+          await getSandboxControlStub(ctx.env, location.sandboxId).deleteWorktreeResources({
+            ...params,
+            location,
+            sessionIds: state.manifest.sessions.map(session => session.sessionId),
+          })
         );
       } catch (error) {
         if (isHardDeletionError(error)) throw error;
@@ -342,11 +331,11 @@ export async function deleteWorktreeResources(
         const cloudAgentSessionId = session.cloudAgentSessionId;
         if (refusedRoots.has(cloudAgentSessionId)) return false;
         try {
-          await withDORetry(
-            () => getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId),
-            stub => stub.finishWorktreeDeletion(params.worktreeId),
-            'finishWorktreeDeletion'
-          );
+          await getSandboxSessionStub(
+            ctx.env,
+            ctx.userId,
+            cloudAgentSessionId
+          ).finishWorktreeDeletion(params.worktreeId);
           return true;
         } catch (error) {
           if (isHardDeletionError(error)) throw error;

@@ -1,7 +1,7 @@
 import {
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import {
@@ -314,17 +314,14 @@ export class TokenSignerDO extends DurableObject<Env> {
    * build.
    */
   async #notifyKeySet(): Promise<void> {
+    const deadlineAt = Date.now() + TOKEN_KEY_SET_NOTIFY_DEADLINE_MS;
     try {
       // Repeated invalidation only marks documents stale; it cannot publish or extend a key.
-      await withDORetry(
-        () => getTokenKeySetStub(this.env, this.#config),
-        stub => stub.invalidate(this.#shard),
-        'sts.invalidateTokenKeySet',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          scope: { deadlineAt: Date.now() + TOKEN_KEY_SET_NOTIFY_DEADLINE_MS },
-        }
-      );
+      await withCallScope({ deadlineAt }, async () => {
+        await getTokenKeySetStub(this.env, this.#config, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).invalidate(this.#shard);
+      });
     } catch (error) {
       const deadline = isDurableObjectRetryDeadline(error);
       console.warn(

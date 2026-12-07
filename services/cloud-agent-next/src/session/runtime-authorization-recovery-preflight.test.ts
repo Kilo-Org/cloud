@@ -48,13 +48,6 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   sealRuntimeAuthorization: vi.fn(async () => 'runtime-seal'),
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ) => operation(getStub()),
-}));
-
 import { preflightRuntimeAuthorizationRecovery } from './queue-message.js';
 
 // A decodable token so the preflight treats the request as a delegated grant.

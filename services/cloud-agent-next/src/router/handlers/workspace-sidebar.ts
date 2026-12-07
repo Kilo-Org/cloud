@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../../cloud-agent-authority.js';
 import { assertCloudAgentChildTarget } from '../../cloud-agent-child-management.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { t } from '../auth.js';
 
 export const authorizeWorkspaceSidebar = t.procedure
@@ -28,11 +27,11 @@ export const authorizeWorkspaceSidebar = t.procedure
       });
     }
     try {
-      return await withDORetry(
-        () => getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId),
-        async stub => await stub.authorizeSidebar({ authority, ...input }),
-        'authorizeSidebar'
-      );
+      return await getWorkspaceStub(
+        ctx.env,
+        authority.ownerId,
+        authority.parentSessionId
+      ).authorizeSidebar({ authority, ...input });
     } catch (error) {
       if (
         error instanceof Error &&

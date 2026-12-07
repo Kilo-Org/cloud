@@ -4770,6 +4770,33 @@ describe('getGmailOidcEmail', () => {
   });
 });
 
+describe('retryable read methods', () => {
+  it('repeats getProviderMetadata, getGmailOidcEmail and getConfig without writes', async () => {
+    const { instance, storage } = createInstance();
+    await seedRunning(storage, {
+      gmailPushOidcEmail: 'gmail-push@my-project.iam.gserviceaccount.com',
+    });
+    const putSpy = vi.spyOn(storage, 'put');
+
+    const readAll = () =>
+      Promise.all([
+        instance.getProviderMetadata(),
+        instance.getGmailOidcEmail(),
+        instance.getConfig(),
+      ]);
+
+    const first = await readAll();
+    const second = await readAll();
+
+    expect(second).toEqual(first);
+    expect(first[0]).toEqual({ provider: 'fly', capabilities: expect.any(Object) });
+    expect(first[1]).toEqual({
+      gmailPushOidcEmail: 'gmail-push@my-project.iam.gserviceaccount.com',
+    });
+    expect(putSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('parseRegions', () => {
   it('splits comma-separated regions', () => {
     expect(parseRegions('dfw,yyz,cdg')).toEqual(['dfw', 'yyz', 'cdg']);

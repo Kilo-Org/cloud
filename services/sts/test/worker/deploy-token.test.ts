@@ -911,7 +911,7 @@ describe('mint', () => {
     );
   });
 
-  it('recovers a lost manager assertion response on a fresh stub in the original deploy mint', async () => {
+  it('does not replay a lost manager assertion response in the original deploy mint', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { namespace, attempts, signedAssertions } = failManagerSigning(
@@ -927,21 +927,18 @@ describe('mint', () => {
       })
     );
 
-    expect(result).toMatchObject({ status: 'minted' });
-    expect(attempts).toHaveLength(2);
-    expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
-    expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
-    expect(signedAssertions).toHaveLength(2);
-    expect(cloudflare.creates()).toHaveLength(1);
-    expect((await tokenEvents()).map(event => event.type)).toEqual([
-      'ai.kilo.sts.deploy_token.minted',
-    ]);
+    // One application attempt: the runtime owns retrying, so the lost reply fails the mint closed.
+    expect(result).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    expect(attempts).toHaveLength(1);
+    expect(signedAssertions).toHaveLength(1);
+    expect(cloudflare.creates()).toHaveLength(0);
+    expect(await tokenEvents()).toEqual([]);
   });
 
-  it.each([
-    { failure: 'signer retries are exhausted', overloaded: false, tries: 3 },
-    { failure: 'the signer is overloaded', overloaded: true, tries: 1 },
-  ])('gives back a run slot when $failure before create', async ({ overloaded, tries }) => {
+  it('gives back a run slot when the signer fails before create', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -952,8 +949,8 @@ describe('mint', () => {
     const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
     const { namespace, attempts, signedAssertions } = failManagerSigning(
-      Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
-      { failures: tries, timing: 'before-dispatch' }
+      Object.assign(new Error('signer failed'), { retryable: true, overloaded: true }),
+      { failures: 1, timing: 'before-dispatch' }
     );
     // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
     const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
@@ -968,15 +965,12 @@ describe('mint', () => {
         requestedAt: Date.now(),
       })
     );
+    // One application attempt, failed closed: an overloaded object is never retried.
     expect(failed).toEqual({
       status: 'unavailable',
       retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
     });
-    expect(attempts).toHaveLength(tries);
-    expect(new Set(attempts.map(({ stub }) => stub)).size).toBe(tries);
-    for (const { identity } of attempts.slice(1)) {
-      expect(identity).toEqual(attempts[0]?.identity);
-    }
+    expect(attempts).toHaveLength(1);
     expect(signedAssertions).toHaveLength(0);
     expect(cloudflare.creates()).toHaveLength(2);
     // The reservation was given back: the failed attempt left no row for the run.
@@ -1450,8 +1444,9 @@ describe('revoke', () => {
     );
   });
 
-  it('recovers a lost revoke reply with a fresh stub without deleting or auditing twice', async () => {
+  it('does not replay a lost revoke reply and leaves the one deletion in place', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const cloudflare = installFakes(github);
     const token = issued((await mint()).result);
     let loseFirstReply = true;
@@ -1476,16 +1471,29 @@ describe('revoke', () => {
         return property === 'getByName' ? getByName : Reflect.get(target, property);
       },
     });
-    const response = await post(
-      '/v1/ci/cloudflare-deploy-token/revoke',
-      JSON.stringify({ tokenId: token.tokenId }),
-      await signToken(github, JOB_CLAIMS),
-      { ...env, STS_DEPLOY_TOKEN_DO: namespace }
-    );
+    const sendRevoke = async () => {
+      const response = await post(
+        '/v1/ci/cloudflare-deploy-token/revoke',
+        JSON.stringify({ tokenId: token.tokenId }),
+        await signToken(github, JOB_CLAIMS),
+        { ...env, STS_DEPLOY_TOKEN_DO: namespace }
+      );
+      return { status: response.status, body: await response.json() };
+    };
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'revoked', tokenId: token.tokenId });
-    expect(getByName.mock.calls).toEqual([[config.environment], [config.environment]]);
+    // One application attempt: the ambiguous failure is reported, never replayed.
+    expect(await sendRevoke()).toEqual({
+      status: 503,
+      body: { status: 'unavailable', retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS },
+    });
+    expect(getByName.mock.calls.map(([name]) => name)).toEqual([config.environment]);
+    expect(cloudflare.deletes()).toHaveLength(1);
+
+    // The caller's own next revoke finds the token already gone: no second deletion or event.
+    expect(await sendRevoke()).toEqual({
+      status: 200,
+      body: { status: 'revoked', tokenId: token.tokenId },
+    });
     expect(cloudflare.deletes()).toHaveLength(1);
     expect(
       (await tokenEvents()).filter(event => event.type === 'ai.kilo.sts.deploy_token.revoked')

@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { WorkOS } from '@workos-inc/node';
 import { getCachedSecret } from '@kilocode/worker-utils';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -41,6 +42,12 @@ type ParkDecision = {
 };
 
 export class ScimSyncDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getStatus);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private db: state.Db;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -160,7 +167,13 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursorSource = resolved.source;
 
       const apiKey = await this.secret('WORKOS_API_KEY');
-      const clientId = await this.secret('WORKOS_CLIENT_ID');
+      // A public identifier, not a credential: production pins it in `vars`, and the staging
+      // deployment binds its own value from the Secrets Store, read once per isolate.
+      const clientIdBinding = this.env.WORKOS_CLIENT_ID;
+      const clientId =
+        typeof clientIdBinding === 'string'
+          ? clientIdBinding
+          : await getCachedSecret({ get: () => clientIdBinding.get() }, 'WORKOS_CLIENT_ID');
       const workos = new WorkOS(apiKey, {
         clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving

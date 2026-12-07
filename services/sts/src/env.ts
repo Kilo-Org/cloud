@@ -98,6 +98,8 @@ const DbMigrationTargetConfigSchema = z
 const DbMigrationTargetsMapSchema = z.strictObject({
   app: DbMigrationTargetConfigSchema.optional(),
   uts: DbMigrationTargetConfigSchema.optional(),
+  'app-readonly': DbMigrationTargetConfigSchema.optional(),
+  'app-dml': DbMigrationTargetConfigSchema.optional(),
 });
 
 /**

@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { STS_SESSION_SYNC_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -38,10 +37,8 @@ internal.post('/users/:userID/erase', async c => {
   if (refusal !== null) return refusal;
   const userID = userIDSchema.safeParse(c.req.param('userID'));
   if (!userID.success) return c.json({ error: 'Invalid user ID' }, 400);
-  const result = await withDORetry(
-    () => getTenantStub(c.env, { type: 'user', id: userID.data }),
-    async stub => await stub.eraseUser({ userID: userID.data }),
-    'SessionSyncTenantDO.eraseUser'
-  );
+  const result = await getTenantStub(c.env, { type: 'user', id: userID.data }).eraseUser({
+    userID: userID.data,
+  });
   return result.ok ? c.json({ accepted: true }, 202) : c.json({ error: result.error.code }, 503);
 });

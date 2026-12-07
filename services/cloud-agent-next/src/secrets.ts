@@ -1,6 +1,7 @@
 import {
   workerSecretsFor,
   type BundleBinding,
+  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -91,6 +92,15 @@ export function secretsSource(
   return source;
 }
 
+/** The isolate's bundle client; a deployment without the binding cannot read the bundle. */
+function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'>): Secrets {
+  const binding = env.STS;
+  if (binding === undefined) {
+    throw new Error('the STS source is selected but the STS service binding is missing');
+  }
+  return workerSecretsFor(binding);
+}
+
 /**
  * Reads one canonical name from the bundle. `ctx` belongs to the invocation doing the read (the
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
@@ -101,11 +111,30 @@ async function readBundleSecret(
   name: CloudAgentNextSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS source is selected but the STS service binding is missing');
+  return bundleSecrets(env).get(name, ctx);
+}
+
+/**
+ * Reads several canonical names from one bundle version, so a background revalidation landing
+ * between two single reads cannot hand a caller values from two different bundles. A name the
+ * bundle holds no value for is absent.
+ */
+export async function readCloudAgentNextSecrets(
+  env: CloudAgentNextSecretsEnv,
+  names: readonly CloudAgentNextSecretName[],
+  ctx?: SecretsExecutionContext
+): Promise<Partial<Record<CloudAgentNextSecretName, string>>> {
+  const values: Partial<Record<CloudAgentNextSecretName, string>> = {};
+  if (secretsSource(env) === 'sts') {
+    const { values: held } = await bundleSecrets(env).getMany(names, ctx);
+    for (const name of names) {
+      const value = held[name];
+      if (value !== undefined) values[name] = value;
+    }
+    return values;
   }
-  return workerSecretsFor(binding).get(name, ctx);
+  for (const name of names) values[name] = await readCloudAgentNextSecret(env, name, ctx);
+  return values;
 }
 
 /**
@@ -181,11 +210,7 @@ export async function readCloudAgentNextAttachmentsR2Credentials(
 ): Promise<AttachmentsR2Credentials | undefined> {
   try {
     if (secretsSource(env) === 'sts') {
-      const binding = env.STS;
-      if (binding === undefined) {
-        throw new Error('the STS source is selected but the STS service binding is missing');
-      }
-      const read = await workerSecretsFor(binding).getMany(ATTACHMENTS_R2_NAMES, ctx);
+      const read = await bundleSecrets(env).getMany(ATTACHMENTS_R2_NAMES, ctx);
       const accessKeyId =
         read.values[ATTACHMENTS_ACCESS_KEY_ID] ??
         (read.missing.has(ATTACHMENTS_ACCESS_KEY_ID)

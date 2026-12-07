@@ -1,4 +1,8 @@
-import { DbMigrationRoleNameSchema } from '@kilocode/sts-contracts';
+import {
+  DbMigrationRoleNameSchema,
+  dbLeaseRolePrefixForTarget,
+  type DbMigrationLeaseTarget,
+} from '@kilocode/sts-contracts';
 
 /**
  * PostgreSQL SCRAM-SHA-256 verifier (RFC 5802 / RFC 7677) and ephemeral login generators for CI
@@ -71,10 +75,11 @@ export function newMigrationPassword(): string {
 }
 
 /**
- * Generates `kilo_mig_<runid>_<rand>` using unbiased rejection sampling over `[a-z0-9]` (62 bits
- * of entropy). Rejects non-numeric `runId` values before constructing the identifier.
+ * Generates `<prefix><runid>_<rand>` for the target (`kilo_mig_`, `kilo_ro_`, or `kilo_op_`) using
+ * unbiased rejection sampling over `[a-z0-9]` (62 bits of entropy). Rejects non-numeric `runId`
+ * values before constructing the identifier.
  */
-export function newMigrationRoleName(runId: string): string {
+export function newMigrationRoleName(runId: string, target: DbMigrationLeaseTarget): string {
   if (!/^[0-9]{1,20}$/.test(runId)) {
     throw new Error('GitHub runId must be 1..20 ASCII digits');
   }
@@ -88,5 +93,5 @@ export function newMigrationRoleName(runId: string): string {
       if (suffix.length === ROLE_RANDOM_LENGTH) break;
     }
   }
-  return DbMigrationRoleNameSchema.parse(`kilo_mig_${runId}_${suffix}`);
+  return DbMigrationRoleNameSchema.parse(`${dbLeaseRolePrefixForTarget(target)}${runId}_${suffix}`);
 }

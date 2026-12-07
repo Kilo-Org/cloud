@@ -28,7 +28,6 @@ import {
   type PreviewHeader,
 } from '../shared/preview-headers.js';
 import { logger } from '../logger.js';
-import { withDORetry } from '../utils/do-retry.js';
 import type { Env } from '../types.js';
 import {
   isPreviewEnabled,
@@ -242,11 +241,9 @@ async function resolveStoredTarget(
     });
   }
   if (claims.cloudAgentSessionId !== undefined) {
-    return withDORetry(
-      () => deps.getSessionStub(env, claims.userId, claims.cloudAgentSessionId),
-      stub => stub.resolvePreviewTarget(),
-      'resolvePreviewTarget'
-    );
+    return deps
+      .getSessionStub(env, claims.userId, claims.cloudAgentSessionId)
+      .resolvePreviewTarget();
   }
   throw new Error('Preview claims have no target');
 }

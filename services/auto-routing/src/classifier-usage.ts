@@ -5,7 +5,6 @@ import {
   toUsageRecordWireBody,
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
 import {
@@ -187,13 +186,9 @@ export async function recordClassifierUsage(
     }
     return;
   }
-  await withDORetry(
-    () =>
-      env.AUTO_ROUTING_DECISION_CACHE.get(
-        env.AUTO_ROUTING_DECISION_CACHE.idFromName(`${identity.scope}:${identity.conversationKey}`)
-      ),
-    // A new Worker can reach a Durable Object still running the previous version.
-    stub => stub.recordClassifierUsage(toUsageRecordWireBody(usage)),
-    'recordClassifierUsage'
-  );
+  // One application attempt: the DO persists the event before delivery and its alarm owns
+  // retries, so a retryable or overloaded RPC failure propagates instead of replaying this call.
+  await env.AUTO_ROUTING_DECISION_CACHE.get(
+    env.AUTO_ROUTING_DECISION_CACHE.idFromName(`${identity.scope}:${identity.conversationKey}`)
+  ).recordClassifierUsage(toUsageRecordWireBody(usage));
 }

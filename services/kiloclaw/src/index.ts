@@ -34,7 +34,6 @@ import {
   instanceIdFromSandboxId,
   isValidInstanceId,
 } from '@kilocode/worker-utils/instance-id';
-import { withDORetry } from '@kilocode/worker-utils';
 import { registerVersionIfNeeded } from './lib/image-version';
 import { resolveDoKeyForUser } from './lib/instance-routing';
 import { startingUpPage } from './pages/starting-up';
@@ -458,13 +457,8 @@ app.all('/i/:instanceId/*', async c => {
     );
   }
 
-  const getInstanceStub = () =>
-    c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(instanceId));
-  const status = await withDORetry(
-    getInstanceStub,
-    stub => stub.getStatus(),
-    'KiloClawInstance.getStatus'
-  );
+  const instanceStub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(instanceId));
+  const status = await instanceStub.getStatus();
 
   // Non-existent instance (no userId stored) — return 404 to avoid
   // leaking existence info via 403 vs 404 distinction.
@@ -516,11 +510,7 @@ app.all('/i/:instanceId/*', async c => {
   const url = new URL(c.req.raw.url);
   const prefix = `/i/${instanceId}`;
   const strippedPath = url.pathname.slice(prefix.length) || '/';
-  const routingTarget = await withDORetry(
-    getInstanceStub,
-    stub => stub.getRoutingTarget(),
-    'KiloClawInstance.getRoutingTarget'
-  );
+  const routingTarget = await instanceStub.getRoutingTarget();
   if (!routingTarget) {
     return c.json({ error: 'Instance not routable' }, 503);
   }
@@ -565,11 +555,10 @@ async function resolveRegistryEntry(c: Context<AppEnv>) {
 
   try {
     const registryKey = `user:${userId}`;
-    const entries = await withDORetry(
-      () => c.env.KILOCLAW_REGISTRY.get(c.env.KILOCLAW_REGISTRY.idFromName(registryKey)),
-      stub => stub.listInstances(registryKey),
-      'KiloClawRegistry.listInstances'
+    const registryStub = c.env.KILOCLAW_REGISTRY.get(
+      c.env.KILOCLAW_REGISTRY.idFromName(registryKey)
     );
+    const entries = await registryStub.listInstances(registryKey);
     if (entries.length === 0) return null;
 
     const entry = entries[0];
@@ -619,9 +608,8 @@ async function resolveInstance(c: Context<AppEnv>): Promise<{
   if (!resolved) return { doKey: null, runtimeId: null, sandboxId: null, status: null };
 
   const { entry } = resolved;
-  const getStub = () =>
-    c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(entry.doKey));
-  const s = await withDORetry(getStub, stub => stub.getStatus(), 'KiloClawInstance.getStatus');
+  const instanceStub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(entry.doKey));
+  const s = await instanceStub.getStatus();
 
   if (s.status === 'destroying')
     return { doKey: entry.doKey, runtimeId: null, sandboxId: null, status: 'destroying' };
@@ -727,13 +715,8 @@ async function handleHostBasedRoute(c: Context<AppEnv>): Promise<Response | null
     );
   }
 
-  const getHostStub = () =>
-    c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(resolved.doKey));
-  const status = await withDORetry(
-    getHostStub,
-    stub => stub.getStatus(),
-    'KiloClawInstance.getStatus'
-  );
+  const hostStub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(resolved.doKey));
+  const status = await hostStub.getStatus();
 
   // Non-existent instance (DO was never populated) — 404 to avoid leaking
   // existence via 403/404 distinction.
@@ -796,11 +779,7 @@ async function handleHostBasedRoute(c: Context<AppEnv>): Promise<Response | null
     return c.json({ error: 'Instance has no sandboxId' }, 500);
   }
 
-  const routingTarget = await withDORetry(
-    getHostStub,
-    stub => stub.getRoutingTarget(),
-    'KiloClawInstance.getRoutingTarget'
-  );
+  const routingTarget = await hostStub.getRoutingTarget();
   if (!routingTarget) {
     return c.json(
       { error: 'Instance not routable' },
@@ -859,13 +838,10 @@ app.all('*', async c => {
   if (activeInstanceId && isValidInstanceId(activeInstanceId)) {
     const userId = c.get('userId');
     if (userId) {
-      const getCookieStub = () =>
-        c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(activeInstanceId));
-      const instanceStatus = await withDORetry(
-        getCookieStub,
-        stub => stub.getStatus(),
-        'KiloClawInstance.getStatus'
+      const cookieStub = c.env.KILOCLAW_INSTANCE.get(
+        c.env.KILOCLAW_INSTANCE.idFromName(activeInstanceId)
       );
+      const instanceStatus = await cookieStub.getStatus();
 
       // Ownership mismatch — cookie is stale (e.g. from another user session).
       // Fall through to default personal resolution.
@@ -926,11 +902,7 @@ app.all('*', async c => {
           );
         }
 
-        const routingTarget = await withDORetry(
-          getCookieStub,
-          stub => stub.getRoutingTarget(),
-          'KiloClawInstance.getRoutingTarget'
-        );
+        const routingTarget = await cookieStub.getRoutingTarget();
         if (!routingTarget) {
           return c.json(
             { error: 'Instance not routable' },
@@ -1045,13 +1017,10 @@ app.all('*', async c => {
 
   const request = c.req.raw;
   const url = new URL(request.url);
-  const getResolvedStub = () =>
-    c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(resolvedDoKey));
-  const routingTarget = await withDORetry(
-    getResolvedStub,
-    stub => stub.getRoutingTarget(),
-    'KiloClawInstance.getRoutingTarget'
+  const resolvedStub = c.env.KILOCLAW_INSTANCE.get(
+    c.env.KILOCLAW_INSTANCE.idFromName(resolvedDoKey)
   );
+  const routingTarget = await resolvedStub.getRoutingTarget();
   if (!routingTarget) {
     return c.json({ error: 'Instance not routable' }, 503);
   }
@@ -1176,14 +1145,11 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
     }
 
     const { doKey, label } = await this.resolveChatWebhookDoKey(sandboxId);
-    const getWebhookStub = () =>
-      this.env.KILOCLAW_INSTANCE.get(this.env.KILOCLAW_INSTANCE.idFromName(doKey));
-
-    const status = await withDORetry(
-      getWebhookStub,
-      stub => stub.getStatus(),
-      'KiloClawInstance.getStatus'
+    const webhookStub = this.env.KILOCLAW_INSTANCE.get(
+      this.env.KILOCLAW_INSTANCE.idFromName(doKey)
     );
+
+    const status = await webhookStub.getStatus();
     if (!status.sandboxId) {
       throw new Error(`Instance for ${label} has no sandboxId`);
     }
@@ -1198,11 +1164,7 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
       );
     }
 
-    const routingTarget = await withDORetry(
-      getWebhookStub,
-      stub => stub.getRoutingTarget(),
-      'KiloClawInstance.getRoutingTarget'
-    );
+    const routingTarget = await webhookStub.getRoutingTarget();
     if (!routingTarget) {
       throw new Error(`No routing target for ${label}`);
     }
@@ -1264,11 +1226,10 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
     const label = `user ${userId}`;
     try {
       const registryKey = `user:${userId}`;
-      const entries = await withDORetry(
-        () => this.env.KILOCLAW_REGISTRY.get(this.env.KILOCLAW_REGISTRY.idFromName(registryKey)),
-        stub => stub.listInstances(registryKey),
-        'KiloClawRegistry.listInstances'
+      const registryStub = this.env.KILOCLAW_REGISTRY.get(
+        this.env.KILOCLAW_REGISTRY.idFromName(registryKey)
       );
+      const entries = await registryStub.listInstances(registryKey);
       if (entries.length > 0) return { doKey: entries[0].doKey, label };
       // Fall through to Postgres fallback.
     } catch (err) {

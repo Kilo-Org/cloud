@@ -325,6 +325,31 @@ describe('classifier usage delivery', () => {
     );
   });
 
+  it.each([
+    ['retryable', Object.assign(new Error('DO reset'), { retryable: true })],
+    [
+      'overloaded',
+      Object.assign(new Error('DO overloaded'), { retryable: true, overloaded: true }),
+    ],
+  ])('attempts the usage RPC once when it fails as %s', async (_, error) => {
+    const record = vi.fn(async () => {
+      throw error;
+    });
+    const get = vi.fn(() => ({ recordClassifierUsage: record }));
+    const env = {
+      AUTO_ROUTING_DECISION_CACHE: {
+        idFromName: (name: string) => name,
+        get,
+      },
+    } as unknown as Env;
+
+    await expect(recordClassifierUsage(env, payload, identity, costUsd, createdAt)).rejects.toBe(
+      error
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
   it('posts the usage contract with the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     fetchMock.mockResolvedValueOnce(

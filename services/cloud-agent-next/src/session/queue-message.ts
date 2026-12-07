@@ -18,12 +18,8 @@ import type {
 import type { SessionId } from '../types/ids.js';
 import type { Env } from '../types.js';
 import type { QueueAckResponse } from '../router/schemas.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import {
   buildControlPlaneMessagePayload,
@@ -176,11 +172,11 @@ async function preflightChatRuntimeAuthorization(
   }
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
   const sessionId = cloudAgentSessionId as SessionId;
-  const state = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    target => target.getRuntimeAuthorizationStatus(),
-    'getRuntimeAuthorizationStatus'
-  );
+  const state = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    sessionId
+  ).getRuntimeAuthorizationStatus();
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') return state.workspaceSessionId;
@@ -232,18 +228,17 @@ async function preflightChatRuntimeAuthorization(
     throw error;
   });
   const runtimeAuthorizationSeal = await sealRuntimeAuthorization(created.authorization, secret);
-  const result = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    target =>
-      target.recoverExpiredRuntimeAuthorization({
-        ownerId: ctx.userId,
-        expectedOldId,
-        runtimeAuthorizationSeal,
-        runtimeToken: created.tokens['kilo-api'],
-        runtimeTokens: created.tokens,
-      }),
-    'recoverExpiredRuntimeAuthorization'
-  );
+  const result = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    sessionId
+  ).recoverExpiredRuntimeAuthorization({
+    ownerId: ctx.userId,
+    expectedOldId,
+    runtimeAuthorizationSeal,
+    runtimeToken: created.tokens['kilo-api'],
+    runtimeTokens: created.tokens,
+  });
   if (result.status === 'denied') {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'recovery_denied');
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
@@ -347,11 +342,7 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneSendResult>(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.send(payload),
-    'send'
-  );
+  const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send(payload);
   if (result.type === 'session-not-found') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

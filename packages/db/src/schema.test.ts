@@ -323,7 +323,7 @@ it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usa
   );
 });
 
-it('migration 0432 freezes usage rows early and throttles their vacuum', async () => {
+it('migration 0436 freezes usage rows early and throttles their vacuum', async () => {
   const result = await schemaTestDb.db.execute<{
     relname: string;
     reloptions: string[] | null;

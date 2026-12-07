@@ -2900,7 +2900,7 @@ export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
 // `autovacuum_vacuum_insert_scale_factor = 0` and
 // `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
 // keeps the newest pages all-visible for index-only scans such as the
-// spend-alert hourly rollup. Migration 0432 adds `autovacuum_freeze_min_age = 0`
+// spend-alert hourly rollup. Migration 0436 adds `autovacuum_freeze_min_age = 0`
 // and `autovacuum_vacuum_cost_delay = 20` so those vacuums also freeze, in
 // throttled steps. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
@@ -3172,7 +3172,7 @@ export const usage_daily_days = pgTable('usage_daily_days', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
-// Storage parameters that Drizzle cannot declare: migration 0432 sets an
+// Storage parameters that Drizzle cannot declare: migration 0436 sets an
 // insert-triggered vacuum every 500000 rows, `autovacuum_freeze_min_age = 0`,
 // and `autovacuum_vacuum_cost_delay = 20`, so rows are frozen in small,
 // throttled steps instead of one aggressive vacuum that outruns the read

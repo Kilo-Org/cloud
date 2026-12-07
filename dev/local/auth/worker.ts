@@ -403,6 +403,20 @@ async function main() {
       writeFileSync(varsPath, `${without}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
     }
   }
+  if (service === 'notifications') {
+    const devVarsFile = join(dir, '.dev.vars');
+    let pushSinkMode = process.env.PUSH_SINK_MODE;
+    if (!pushSinkMode && existsSync(devVarsFile)) {
+      const match = /^PUSH_SINK_MODE=(.*)$/m.exec(readFileSync(devVarsFile, 'utf8'));
+      pushSinkMode = match?.[1]?.trim().replace(/^["']|["']$/g, '');
+    }
+    const existing = readFileSync(varsPath, 'utf8');
+    const without = existing.replace(/^PUSH_SINK_MODE=.*\n?/gm, '');
+    writeFileSync(
+      varsPath,
+      pushSinkMode ? `${without}PUSH_SINK_MODE=${JSON.stringify(pushSinkMode)}\n` : without
+    );
+  }
   if (service === 'sts') {
     const identities = Object.fromEntries(
       Object.entries(localIdentityFiles()).map(([caller, file]) => [

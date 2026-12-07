@@ -1572,6 +1572,68 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it.each([
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'byok',
+        terminalReason: 'assistant_rate_limited_byok',
+      },
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'managed',
+        terminalReason: 'assistant_rate_limited_managed',
+      },
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'unknown',
+        terminalReason: 'assistant_rate_limited',
+      },
+      {
+        assistantReason: 'provider_authentication',
+        providerOwnership: 'byok',
+        terminalReason: 'byok_invalid_key',
+      },
+      {
+        assistantReason: 'provider_authentication',
+        providerOwnership: 'managed',
+        terminalReason: 'assistant_unauthorized',
+      },
+    ] as const)(
+      'records $terminalReason on the status-update event for $assistantReason/$providerOwnership',
+      async ({ assistantReason, providerOwnership, terminalReason }) => {
+        mockGetCodeReviewById.mockResolvedValue(makeReview());
+        const errorMessage =
+          assistantReason === 'provider_authentication'
+            ? 'Assistant request was not authorized'
+            : 'Assistant request was rate limited';
+
+        await POST(
+          makeRequest({
+            cloudAgentSessionId: 'agent_1',
+            status: 'failed',
+            errorMessage,
+            failure: {
+              code: 'assistant_error',
+              assistantReason,
+              providerOwnership,
+              message: errorMessage,
+            },
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        const logExceptInTest = (
+          jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+            logExceptInTest: jest.Mock;
+          }
+        ).logExceptInTest;
+        expect(logExceptInTest).toHaveBeenCalledWith(
+          '[code-review-status] Received status update',
+          expect.objectContaining({ status: 'failed', terminalReason })
+        );
+      }
+    );
+
     it.each(['byok', 'managed', 'unknown', undefined] as const)(
       'handles invalid-request callback ownership %s without disabling reviews',
       async providerOwnership => {

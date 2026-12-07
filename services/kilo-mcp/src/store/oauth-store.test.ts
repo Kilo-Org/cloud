@@ -910,9 +910,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
     expect(indexNames('oauth_refresh_token_history')).toContain(
       'idx_oauth_refresh_token_history_expires_at'
     );
-    expect(indexNames('mcp_protected_requests')).toContain(
-      'idx_mcp_protected_requests_expires_at'
-    );
+    expect(indexNames('mcp_protected_requests')).toContain('idx_mcp_protected_requests_expires_at');
   });
 });
 

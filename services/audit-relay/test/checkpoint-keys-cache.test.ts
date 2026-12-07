@@ -1,9 +1,6 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, it } from 'vitest';
-import worker, {
-  ageCheckpointKeysCacheForTest,
-  resetCheckpointKeysCacheForTest,
-} from '../src';
+import worker, { ageCheckpointKeysCacheForTest, resetCheckpointKeysCacheForTest } from '../src';
 import { getSignerDOStub } from '../src/dos/SignerDO';
 import { env } from './helpers';
 

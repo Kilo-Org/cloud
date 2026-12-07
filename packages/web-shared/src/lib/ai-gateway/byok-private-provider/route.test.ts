@@ -478,29 +478,23 @@ describe('getByokPrivateProviderBaseUrls', () => {
     ).toEqual(['https://llm.acme.example/v1']);
   });
 
-  it('lists the hosts of every endpoint a Bedrock provider uses, once each', () => {
+  it('lists every Bedrock endpoint of the region, whichever the models use', () => {
     expect(
       getByokPrivateProviderBaseUrls(
-        bedrock([
-          { id: 'a', internal_id: 'zai.glm-5', endpoint: 'mantle-chat', ...SIZE },
-          { id: 'b', internal_id: 'zai.glm-4', endpoint: 'mantle-chat', ...SIZE },
-          { id: 'c', internal_id: 'x', endpoint: 'runtime-anthropic', ...SIZE },
-        ])
+        bedrock([{ id: 'c', internal_id: 'x', endpoint: 'runtime-anthropic', ...SIZE }])
       )
     ).toEqual([
       'https://bedrock-mantle.eu-west-1.api.aws/v1',
+      'https://bedrock-mantle.eu-west-1.api.aws/openai/v1',
       'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1',
     ]);
   });
 
-  it('lists the URLs of the families a Vertex AI provider uses', () => {
+  it('lists the Vertex AI location root and its OpenAI-compatible endpoint', () => {
     expect(
       getByokPrivateProviderBaseUrls(
-        vertex([
-          { id: 'a', internal_id: 'claude-x', family: 'claude', ...SIZE },
-          { id: 'b', internal_id: 'gemini-3', family: 'gemini', ...SIZE },
-          { id: 'c', internal_id: 'other', family: 'other', ...SIZE },
-        ])
+        vertex([{ id: 'a', internal_id: 'claude-x', family: 'claude', ...SIZE }])
       )
     ).toEqual([
       'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1',

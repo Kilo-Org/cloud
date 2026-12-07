@@ -200,13 +200,29 @@ export function getByokPrivateModelRoute(
   };
 }
 
-/** Every API root of `definition`, which its saved credentials are sent to. */
+/**
+ * Every API root of `connection`, which its saved credentials may be sent to: the base URL, or
+ * every Bedrock endpoint of the region, or the Vertex AI location. It depends on the connection
+ * only, so adding a model on another Bedrock endpoint or Vertex AI family keeps the credentials.
+ */
 export function getByokPrivateProviderBaseUrls(
-  definition: ByokPrivateProviderDefinition
+  connection: ByokPrivateProviderConnection
 ): string[] {
-  return [
-    ...new Set(definition.models.map(model => getRouteConnection(definition, model).baseUrl)),
-  ];
+  switch (connection.type) {
+    case 'bedrock':
+      return [
+        ...new Set(
+          Object.values(AWS_BEDROCK_ENDPOINTS).map(endpoint => endpoint.url(connection.region))
+        ),
+      ];
+    case 'vertex':
+      return [
+        getVertexLocationBaseUrl(connection.project, connection.location),
+        getVertexOpenApiBaseUrl(connection.project, connection.location),
+      ];
+    default:
+      return [connection.base_url];
+  }
 }
 
 /**

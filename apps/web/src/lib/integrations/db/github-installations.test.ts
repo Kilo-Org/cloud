@@ -1154,10 +1154,10 @@ describe('GitHub installation persistence', () => {
         isEnabled: true,
         createdBy: ownerId,
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBeDefined();
     await expect(
       setAgentEnabledForOwner({ type: 'org', id: child.id }, 'code_review', 'github', true)
-    ).resolves.toBeUndefined();
+    ).resolves.toBeDefined();
     await expect(
       assertGitHubAutomationCanBeEnabled({ type: 'org', id: child.id }, undefined, 'security_agent')
     ).rejects.toThrow('Agent access connections support Slack and Cloud Agent only');

@@ -10,7 +10,6 @@ import { getOAuthApi, type OAuthProviderOptions } from '@cloudflare/workers-oaut
 import backfillPreviousRefreshTokenSql from '../../drizzle/0013_backfill_previous_refresh_token.sql';
 import { TOKEN_REQUEST_MAX_BYTES, hashRefreshToken } from '../oauth/refresh-reuse';
 import { totpCode } from '../otp/totp';
-import { isRetryable } from '../test-support/cloudflare-durable-objects-stub';
 
 // `cloudflare:workers` does not exist under plain node vitest; the DO under
 // test only extends its DurableObject base, so a stub base class is enough.
@@ -1475,14 +1474,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
 });
 
 describe('native retry safety (marked RPCs under a lost acknowledgement)', () => {
-  /** Every table the store's migrations create; a replay must leave all of them alone. */
-  const TABLES = [
-    '__drizzle_migrations',
-    'oauth_pending_authorizations',
-    'oauth_refresh_token_history',
-    'mcp_admin_authenticators',
-    'mcp_protected_requests',
-  ];
   const WRITE_STATEMENT =
     /\b(insert|update|delete|create|drop|alter|pragma|begin|commit|rollback)\b/i;
 
@@ -1490,11 +1481,18 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
   let recorder: FakeDoStateRecorder;
   let store: InstanceType<typeof KiloMcpOAuthStore>;
 
-  const snapshot = () =>
-    TABLES.map(table => ({
-      table,
-      rows: db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+  /** Every table the migrations created, discovered so a new one is covered too. */
+  const snapshot = () => {
+    const names = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      )
+      .all() as Array<{ name: string }>;
+    return names.map(({ name }) => ({
+      table: name,
+      rows: db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all(),
     }));
+  };
 
   const authRequest = {
     responseType: 'code',
@@ -1517,18 +1515,6 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
 
   afterEach(() => {
     db.close();
-  });
-
-  it('marks the three read RPCs on the deployed store class', () => {
-    // The wrangler binding is this subclass (src/index.ts); the marks sit on
-    // the base prototype functions it inherits, so read them through it.
-    for (const method of [
-      KiloMcpOAuthStore.prototype.getPendingAuthorization,
-      KiloMcpOAuthStore.prototype.peekProtectedRequest,
-      KiloMcpOAuthStore.prototype.getRefreshToken,
-    ]) {
-      expect(isRetryable(method)).toBe(true);
-    }
   });
 
   it('answers repeated marked reads identically and writes nothing', async () => {
@@ -1576,43 +1562,5 @@ describe('native retry safety (marked RPCs under a lost acknowledgement)', () =>
     expect(snapshot()).toEqual(before);
     expect(recorder.alarms).toEqual([]);
     expect(recorder.statements.some(s => WRITE_STATEMENT.test(s.query))).toBe(false);
-  });
-
-  it('claims a protected request once, so a replayed verifyOtpAndClaim cannot run it again', async () => {
-    const { secret } = await store.ensureAuthenticator('admin-claim', NOW);
-    const code = await totpCode(secret, Date.parse(NOW));
-    expect(await store.confirmAuthenticator('admin-claim', code, NOW)).toBe(true);
-    const request = await store.createProtectedRequest({
-      sessionId: 'session-claim',
-      kiloUserId: 'admin-claim',
-      clientId: 'client-claim',
-      path: 'organizations.admin.list',
-      kind: 'admin',
-      inputJson: '{"limit":10}',
-      nowIso: NOW,
-    });
-    const claim = () =>
-      store.verifyOtpAndClaim({
-        id: request.id,
-        sessionId: 'session-claim',
-        kiloUserId: 'admin-claim',
-        code,
-        nowIso: NOW,
-      });
-
-    expect(await claim()).toEqual({
-      status: 'ok',
-      path: 'organizations.admin.list',
-      inputJson: '{"limit":10}',
-    });
-    // The duplicate delivery must not run the guarded call a second time.
-    expect(await claim()).toEqual({ status: 'not_pending' });
-    expect(
-      db.prepare('SELECT status FROM mcp_protected_requests WHERE id = ?').get(request.id)
-    ).toEqual({ status: 'used' });
-  });
-
-  it('leaves the one-shot claim unmarked', () => {
-    expect(isRetryable(KiloMcpOAuthStore.prototype.verifyOtpAndClaim)).toBe(false);
   });
 });

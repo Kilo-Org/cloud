@@ -1,6 +1,6 @@
 import 'server-only';
 import { getVercelOidcToken } from '@vercel/oidc';
-import { OAuth2Client } from 'google-auth-library';
+import { OAuth2Client, type gaxios } from 'google-auth-library';
 import { z } from 'zod';
 
 /**
@@ -15,8 +15,8 @@ import { z } from 'zod';
 
 /**
  * The WIF provider resource name. The provider accepts only its default
- * audience, so `getVercelOidcToken` must mint with this exact audience: a token
- * minted for the plain team audience is rejected by GCP.
+ * audience, so the Vercel token must be exchanged for this exact audience: a
+ * token minted for the plain team audience is rejected by GCP.
  */
 const WIF_PROVIDER_RESOURCE =
   '//iam.googleapis.com/projects/1000529458754/locations/global/workloadIdentityPools/vercel-oidc/providers/kilocode';
@@ -24,12 +24,14 @@ const WIF_PROVIDER_RESOURCE =
 /** The https form of the provider resource name, used as the Vercel token audience. */
 export const GCP_VERCEL_WIF_AUDIENCE = `https:${WIF_PROVIDER_RESOURCE}`;
 
+/** Vercel's custom-audience exchange, the endpoint `getVercelOidcToken({ audience })` calls. */
+const VERCEL_OIDC_EXCHANGE_URL = 'https://oidc.vercel.com/~token';
 const STS_TOKEN_URL = 'https://sts.googleapis.com/v1/token';
 const IAM_CREDENTIALS_URL = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts';
 /** The federated token itself needs this scope to impersonate a service account. */
 const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
-/** Abort budget for the Vercel token and both Google exchanges. */
+/** Abort budget for the Vercel exchange and both Google exchanges. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
 
 /** Refresh a cached access token this long before its real expiry. */
@@ -38,9 +40,9 @@ const TOKEN_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 export type VercelWifAuthStage = 'oidc' | 'sts' | 'impersonation';
 
 /**
- * A keyless-auth failure that names only the stage and, when Google answered,
- * the HTTP status. It deliberately keeps no `cause` and no response body: both
- * can echo the Vercel token or an exchanged access token.
+ * A keyless-auth failure that names only the stage and, when a provider
+ * answered, the HTTP status. It deliberately keeps no `cause` and no response
+ * body: both can echo the Vercel token or an exchanged access token.
  */
 export class VercelWifAuthError extends Error {
   readonly stage: VercelWifAuthStage;
@@ -67,6 +69,8 @@ export type VercelWifAuthOptions = z.infer<typeof optionsSchema>;
 
 export type VercelWifAccessToken = { accessToken: string; expiresAt: number };
 
+const subjectTokenResponseSchema = z.object({ token: z.string().min(1) });
+
 const stsResponseSchema = z.object({ access_token: z.string().min(1) });
 
 const impersonationResponseSchema = z.object({
@@ -86,9 +90,9 @@ function cacheKey({ serviceAccountEmail, scopes }: VercelWifAuthOptions): string
 }
 
 /**
- * Resolve `pending` within `timeoutMs`. `getVercelOidcToken` fetches without an
- * abort signal, so a stalled Vercel request would otherwise leave every WIF
- * caller waiting forever on the shared in-flight exchange.
+ * Resolve `pending` within `timeoutMs`. Every HTTP call carries its own abort
+ * signal, but a transport that ignores one must not leave callers waiting on
+ * the shared in-flight exchange forever.
  */
 async function withDeadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
   const deadline = Promise.withResolvers<never>();
@@ -100,14 +104,37 @@ async function withDeadline<T>(pending: Promise<T>, timeoutMs: number): Promise<
   }
 }
 
+/**
+ * Exchange the function's own Vercel OIDC token for the provider audience. The
+ * request mirrors the repository's Vercel exchange transport: the base token
+ * travels in the body, so a redirect is never followed and the fetch aborts at
+ * the HTTP boundary.
+ */
+async function requestSubjectToken(): Promise<string> {
+  const baseToken = z
+    .string()
+    .min(1)
+    .parse(await getVercelOidcToken());
+  const response = await fetch(VERCEL_OIDC_EXCHANGE_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ token: baseToken, aud: GCP_VERCEL_WIF_AUDIENCE }),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new VercelWifAuthError('oidc', response.status);
+  try {
+    return subjectTokenResponseSchema.parse(await response.json()).token;
+  } catch {
+    throw new VercelWifAuthError('oidc');
+  }
+}
+
 async function getSubjectToken(): Promise<string> {
   try {
-    const token = await withDeadline(
-      getVercelOidcToken({ audience: GCP_VERCEL_WIF_AUDIENCE }),
-      GOOGLE_FETCH_TIMEOUT_MS
-    );
-    return z.string().min(1).parse(token);
-  } catch {
+    return await withDeadline(requestSubjectToken(), GOOGLE_FETCH_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof VercelWifAuthError) throw error;
     throw new VercelWifAuthError('oidc');
   }
 }
@@ -212,24 +239,74 @@ export async function mintVercelWifAccessToken(
   return pending;
 }
 
+/** Whether an upstream failure is a credential refusal worth one fresh token. */
+function isAuthRefusal(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const response = Reflect.get(error, 'response');
+  if (typeof response !== 'object' || response === null) return false;
+  const status = Reflect.get(response, 'status');
+  return status === 401 || status === 403;
+}
+
 /**
- * Build a google-auth-library client that mints its bearer token through WIF.
- * `@googleapis/androidpublisher` refreshes through it, so the caller needs no
- * static key. `forceRefreshOnFailure` makes the client mint again after a
- * 401/403 instead of replaying a token whose `expiry_date` is still ahead.
+ * A google-auth-library client whose every request carries a token minted by
+ * this module. `@googleapis/androidpublisher` sends through it, so the caller
+ * needs no static key.
+ *
+ * Each request keeps its own token instead of a shared `credentials` field: a
+ * refused token is evicted by identity, so a concurrent request that already
+ * minted a fresh one keeps it. A refusal of the retry token evicts that token
+ * too, so a known-refused credential never stays cached.
  */
+class VercelWifAuthClient extends OAuth2Client {
+  readonly #options: VercelWifAuthOptions;
+
+  constructor(options: VercelWifAuthOptions) {
+    super();
+    this.#options = options;
+  }
+
+  override async getRequestHeaders(): Promise<Headers> {
+    const { accessToken } = await mintVercelWifAccessToken(this.#options);
+    return new Headers({ Authorization: `Bearer ${accessToken}` });
+  }
+
+  override request<T>(opts: gaxios.GaxiosOptions): gaxios.GaxiosPromise<T> {
+    return this.#send<T>(opts);
+  }
+
+  async #send<T>(opts: gaxios.GaxiosOptions): Promise<gaxios.GaxiosResponse<T>> {
+    const sent = await mintVercelWifAccessToken(this.#options);
+    try {
+      return await this.#dispatch<T>(opts, sent.accessToken);
+    } catch (error) {
+      if (!isAuthRefusal(error)) throw error;
+      invalidateVercelWifAccessToken(this.#options, sent.accessToken);
+      const retry = await mintVercelWifAccessToken(this.#options);
+      try {
+        return await this.#dispatch<T>(opts, retry.accessToken);
+      } catch (retryError) {
+        if (isAuthRefusal(retryError)) {
+          invalidateVercelWifAccessToken(this.#options, retry.accessToken);
+        }
+        throw retryError;
+      }
+    }
+  }
+
+  async #dispatch<T>(
+    opts: gaxios.GaxiosOptions,
+    accessToken: string
+  ): Promise<gaxios.GaxiosResponse<T>> {
+    const headers = new Headers(opts.headers);
+    headers.set('Authorization', `Bearer ${accessToken}`);
+    return this.transporter.request<T>({ ...opts, headers });
+  }
+}
+
+/** Build a google-auth-library client that mints its bearer token through WIF. */
 export function createVercelWifAuthClient(options: VercelWifAuthOptions): OAuth2Client {
-  const valid = optionsSchema.parse(options);
-  const authClient = new OAuth2Client({ forceRefreshOnFailure: true });
-  authClient.refreshHandler = async () => {
-    const refusedToken = authClient.credentials.access_token;
-    // Evict the token the client just presented, never a newer one another
-    // caller may already have minted.
-    if (refusedToken) invalidateVercelWifAccessToken(valid, refusedToken);
-    const { accessToken, expiresAt } = await mintVercelWifAccessToken(valid);
-    return { access_token: accessToken, expiry_date: expiresAt };
-  };
-  return authClient;
+  return new VercelWifAuthClient(optionsSchema.parse(options));
 }
 
 /**

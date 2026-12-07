@@ -21,9 +21,7 @@ describe('nextAlarmAfterFailure', () => {
   it('backs off a due instant when only the failed obligation remains', () => {
     const candidates: AlarmCandidate[] = [{ obligation: 'backend', at: now - 100 }];
 
-    expect(nextAlarmAfterFailure(candidates, failed, now)).toBe(
-      now + ALARM_FAILURE_BACKOFF_MS
-    );
+    expect(nextAlarmAfterFailure(candidates, failed, now)).toBe(now + ALARM_FAILURE_BACKOFF_MS);
   });
 
   it('leaves a failed obligation future deadline intact', () => {

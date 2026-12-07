@@ -28,10 +28,7 @@ import {
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
 import { createCloudWakeups } from './wakeups.js';
-import {
-  nextAlarmAfterFailure,
-  type AlarmCandidate,
-} from '../alarm-failure-backoff.js';
+import { nextAlarmAfterFailure, type AlarmCandidate } from '../alarm-failure-backoff.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
@@ -4079,9 +4076,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * deadline, transport recovery, the next report or callback obligation.
    * Outbox due times retry failed reporting even once no message is open.
    */
-  private async armAlarm(
-    failedObligations: ReadonlySet<string> = new Set()
-  ): Promise<void> {
+  private async armAlarm(failedObligations: ReadonlySet<string> = new Set()): Promise<void> {
     let statusDueAt: number | null = null;
     try {
       if (

@@ -69,10 +69,7 @@ import {
   commitReadTimeoutSubtypeEnabled,
 } from '../../shared/runtime-environment.js';
 import { z } from 'zod';
-import {
-  nextAlarmAfterFailure,
-  type AlarmCandidate,
-} from '../alarm-failure-backoff.js';
+import { nextAlarmAfterFailure, type AlarmCandidate } from '../alarm-failure-backoff.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -9567,10 +9564,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     state: AllocationState,
     failedObligations: ReadonlySet<string> = new Set()
   ): Promise<void> {
-    const at = nextAlarmAfterFailure(
-      await this.alarmCandidates(state),
-      failedObligations
-    );
+    const at = nextAlarmAfterFailure(await this.alarmCandidates(state), failedObligations);
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Write only when the instant
     // changes; `getAlarm` is null inside the handler, so its re-arm still runs.

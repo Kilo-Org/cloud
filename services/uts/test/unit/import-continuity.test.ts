@@ -149,19 +149,30 @@ function ssoIdentity(
   };
 }
 
+/** A WorkOS identity names the SSO connection; Web always pairs one with the scoped identity. */
+function workosIdentity(connectionId: string): ImportedIdentity {
+  return {
+    provider: 'workos',
+    provider_subject: 'fixture-workos-subject',
+    verified_email: null,
+    workos_connection_id: connectionId,
+    linked_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
 function mirrorRequest(
   fields: Partial<Pick<AccountImportRequest, 'status' | 'sso_authority'>> & {
-    identity?: ImportedIdentity;
+    identities?: ImportedIdentity[];
   } = {}
 ): AccountImportRequest {
-  const { identity = ssoIdentity('openai', OPENAI_PAIR), ...rest } = fields;
+  const { identities = [ssoIdentity('openai', OPENAI_PAIR)], ...rest } = fields;
   return {
     mode: 'web_mirror',
     rp_id: 'app.kilo.ai',
     app_user_id: 'fixture-user',
     primary_email: 'owner@example.com',
     status: 'active',
-    verified_identities: [identity],
+    verified_identities: identities,
     sso_authority: null,
     passkeys: [],
     source_version: 1,
@@ -176,7 +187,10 @@ describe('mirror primary mailbox admission', () => {
       const continuity = continuityAdmitting({ [provider]: pair });
       const request = mirrorRequest({
         sso_authority: SSO_AUTHORITY,
-        identity: ssoIdentity(provider, pair),
+        identities: [
+          ssoIdentity(provider, pair),
+          workosIdentity(SSO_AUTHORITY.workos_connection_id),
+        ],
       });
       expect(await continuity.admits(request)).toBe('admitted');
     }

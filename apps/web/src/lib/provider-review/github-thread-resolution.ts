@@ -13,8 +13,8 @@ import { z } from 'zod';
 import {
   fetchGitHubInstallationDetails,
   generateGitHubRepositoryInstallationToken,
-  getGitHubAppBotUserId,
 } from '@/lib/integrations/platforms/github/adapter';
+import { getGitHubAppBotUserId } from '@/lib/integrations/platforms/github/app-identity';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewThreadResolutionCandidate } from '@kilocode/db/schema-types';
@@ -307,13 +307,13 @@ export async function readGitHubThreadResolutionState(params: {
   repo: string;
   prNumber: number;
 }): Promise<GitHubThreadResolutionState> {
-  const [token, botUserId, installation] = await Promise.all([
+  const botUserId = getGitHubAppBotUserId(params.appType);
+  const [token, installation] = await Promise.all([
     generateGitHubRepositoryInstallationToken(
       params.installationId,
       params.repositoryId,
       params.appType
     ),
-    getGitHubAppBotUserId(params.installationId, params.appType),
     fetchGitHubInstallationDetails(params.installationId, params.appType),
   ]);
   const octokit = makeOctokit(token.token);

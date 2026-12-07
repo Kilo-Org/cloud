@@ -199,6 +199,12 @@ environmentGrants:
       - uts:accounts.import
       - uts:accounts.read
       - uts:ci-bot-account.provision
+      # The bot work grants: production Web exchanges a user's installation-bound grant at UTS
+      # (`uts:token-exchange`) for the bot's runtime delegation, and revokes that grant when the
+      # user unlinks the bot (`uts:work-grant.revoke`). UTS admits the `web` actor for the Slack,
+      # GitHub and Discord installation rules alone, so this caller token buys those three bots
+      # and nothing else.
+      - uts:token-exchange
       - uts:work-grant.revoke
       - uts:grants.live.read
       - uts:workflow-token.mint

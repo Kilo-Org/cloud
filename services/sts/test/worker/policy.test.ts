@@ -282,6 +282,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:accounts.import',
   'uts:accounts.read',
   'uts:ci-bot-account.provision',
+  'uts:token-exchange',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
   'uts:workflow-token.mint',
@@ -2231,18 +2232,20 @@ describe('the shipped kilo-mcp policy', () => {
   });
 
   it.each(STS_ENVIRONMENTS)(
-    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
+    'limits STS exchange enrollment to the exact workloads in %s; UTS admission is separate',
     environment => {
       const exchangeCallers = policyIndex
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
         environment === 'production'
-          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp', 'web'].sort()
           : []
       );
       for (const policy of exchangeCallers) {
-        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.identity.kind).toBe(
+          policy.workload === 'web' ? 'vercel-oidc' : 'worker-binding'
+        );
         expect(policy.audiences).toContain('uts');
       }
     }
@@ -2291,6 +2294,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       ...ACCOUNT_SCOPES,
       CI_BOT_PROVISION_SCOPE,
+      'uts:token-exchange',
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:workflow-token.mint',

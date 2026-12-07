@@ -321,6 +321,47 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 });
 
+describe('UTS bot work-grant scopes of the shipped web policy', () => {
+  const WORK_GRANT_SCOPES = ['uts:token-exchange', 'uts:work-grant.revoke'];
+
+  it.each(WORK_GRANT_SCOPES)('lets web mint $scope in production', async scope => {
+    // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
+    // belong to staging and refuse a production request, so the answer is `unavailable`, never a
+    // denial.
+    expect(await mintAsShipped('production', 'web', { audience: 'uts', scope })).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each(WORK_GRANT_SCOPES)('bounds $scope by workload, audience and environment', async scope => {
+    const entry = { audience: 'uts', scope };
+    // The request schema refuses a scope under an audience it does not belong to, before policy.
+    expect(await mintAsShipped('production', 'web', { audience: 'uts-feed', scope })).toEqual({
+      status: 'invalid_request',
+    });
+    // Staging Web holds the uts audience but neither bot grant: both are production only.
+    expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+    });
+    // Another workload with the uts audience is refused the scope, and a workload without that
+    // audience is refused the audience.
+    for (const [workload, reason] of [
+      ['ai-gateway', 'scope_not_allowed'],
+      ['container-usage-meter', 'audience_not_allowed'],
+    ] as const) {
+      expect(await mintAsShipped('production', workload, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason }],
+      });
+    }
+    expect(await issuedRows()).toEqual([]);
+  });
+});
+
 describe('UTS sandbox scopes of a policy that grants them', () => {
   const SANDBOX_SCOPES = [STS_UTS_SANDBOX_GRANT_ISSUE, STS_UTS_SANDBOX_TOKEN_MINT];
   const SANDBOX_POLICY = `

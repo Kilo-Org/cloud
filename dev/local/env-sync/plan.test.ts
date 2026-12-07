@@ -712,9 +712,6 @@ test('leaves the session share signing secret to the strict local profile', () =
     new URL(`../../../${sessionIngestDir}/wrangler.jsonc`, import.meta.url),
     'utf-8'
   );
-  // The Worker still declares the generated binding, but the strict profile
-  // takes it from the local STS instead of a local Secrets Store secret.
-  assert.match(wranglerConfig, /SESSION_SHARE_JWT_SECRET_PROD/);
 
   const repo = createRepo({
     '.env.local':

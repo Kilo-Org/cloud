@@ -37,10 +37,9 @@ export type ClassifierUsageIdentity = {
   bouncerSpendWatch?: AutoRoutingPreviewRequest['bouncerSpendWatch'];
 };
 
-type ClassifierUsageEnv = Pick<
-  Env,
-  'AUTO_ROUTING_DECISION_CACHE' | 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'
-> & { STS_ENVIRONMENT?: string };
+type ClassifierUsageEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE' | 'KILO_WEB_API_BASE_URL'> & {
+  STS_ENVIRONMENT?: string;
+};
 
 function clean(value: string | null): string | null {
   return value?.replaceAll('\u0000', '') ?? null;
@@ -138,10 +137,7 @@ export async function buildClassifierUsage(
 }
 
 export async function writeClassifierUsage(
-  env: Pick<
-    ClassifierUsageEnv,
-    'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'
-  > &
+  env: Pick<ClassifierUsageEnv, 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'> &
     Omit<WebInternalAuthEnv, 'STS'> & { STS?: Parameters<typeof readAutoRoutingSecret>[0]['STS'] },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext

@@ -6,9 +6,6 @@ declare namespace Cloudflare {
 		durableNamespaces: 'GrafanaContainer';
 	}
 	interface Env {
-		// Bound in production only: the `dev` block runs the analytics proxy off, so this reads as
-		// absent there and src/secrets.ts treats it as a feature that deployment does not deploy.
-		CF_ANALYTICS_API_KEY?: SecretsStoreSecret;
 		GF_SECRET_KEY: SecretsStoreSecret;
 		SECRETS_SOURCE?: 'secrets-store' | 'sts';
 		ENVIRONMENT: 'production' | 'development';

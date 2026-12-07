@@ -139,26 +139,6 @@
       "new_sqlite_classes": [],
     },
   ],
-  // PRODUCTION Secrets Store (shared Kilo secrets store). Production never
-  // reads these bindings (src/secrets.ts); they stay bound so reverting the
-  // change that fixed production on STS needs no binding change.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "CALLBACK_TOKEN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "CALLBACK_TOKEN_SECRET_PROD",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-  ],
   // ============================================
   // DEVELOPMENT ENVIRONMENT
   // Local-only: run with `pnpm dev` (wrangler dev). Never deploy it; it has

@@ -9,8 +9,7 @@ import {
  * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared`; `SESSION_SYNC_SECRET`
  * resolves from `/workloads/session-sync`. services/sts/policy/session-sync.yaml grants them.
  * The erasure route stopped reading `INTERNAL_API_SECRET` (#13653), so the policy grants no shared
- * internal secret and nothing here asks STS for it. Its Secrets Store binding stays as a retired
- * production binding until Layer-3 cleanup.
+ * internal secret and nothing here asks STS for it.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',

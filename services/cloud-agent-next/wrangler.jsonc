@@ -197,16 +197,6 @@
       "props": { "caller": "cloud-agent-next" },
     },
   ],
-  // Retained for the non-production legacy arms; production reads the STS bundle and the policy
-  // no longer grants INTERNAL_API_SECRET. A shared-key rollback must restore that grant in
-  // services/sts/policy/cloud-agent-next.yaml and deploy it first (src/secrets.ts).
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-  ],
   /**
    * Smart Placement
    * Docs: https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement

@@ -2517,7 +2517,7 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
       assert.equal(step.with.workingDirectory, dir);
       assert.equal(
         step.with.command,
-        "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
+        "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
       );
     }
   }
@@ -2600,7 +2600,7 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
     assert.equal(step.with.workingDirectory, 'services/sts');
     assert.equal(
       step.with.command,
-      "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
+      "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
     );
   }
 

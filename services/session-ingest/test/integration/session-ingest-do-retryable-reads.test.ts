@@ -6,9 +6,7 @@ import type { SessionIngestDO } from '../../src/dos/SessionIngestDO';
 type SessionIngestStub = DurableObjectStub<SessionIngestDO>;
 
 function getStub(kiloUserId: string, sessionId: string): SessionIngestStub {
-  return env.SESSION_INGEST_DO.get(
-    env.SESSION_INGEST_DO.idFromName(`${kiloUserId}/${sessionId}`)
-  );
+  return env.SESSION_INGEST_DO.get(env.SESSION_INGEST_DO.idFromName(`${kiloUserId}/${sessionId}`));
 }
 
 /**

@@ -1592,10 +1592,15 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
 
   const publicId = crypto.randomUUID();
-  const removeSnapshot = () =>
-    getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data })
-      .deleteShareInfo(publicId)
-      .catch(() => undefined);
+  const removeSnapshot = async () => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        publicId
+      );
+    } catch {
+      // Best-effort cleanup of the uncommitted snapshot.
+    }
+  };
 
   // Freeze the public info and mint the capability before mutating the row so
   // a snapshot or signing failure leaves the previous generation untouched.
@@ -1702,9 +1707,13 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
   const previousPublicId = sharedSession.publicId;
   if (previousPublicId) {
-    await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data })
-      .deleteShareInfo(previousPublicId)
-      .catch(() => undefined);
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch {
+      // Best-effort cleanup of the retired share snapshot.
+    }
   }
 
   /* The capability it just wrote, not only the token: the app compares it with
@@ -1763,14 +1772,16 @@ api.post('/session/:sessionId/unshare', async c => {
   }
   const previousPublicId = previous.publicId;
   if (previousPublicId) {
-    await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data })
-      .deleteShareInfo(previousPublicId)
-      .catch(error => {
-        console.warn('Failed to clear share snapshot after unshare', {
-          sessionId: parsed.data,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch (error) {
+      console.warn('Failed to clear share snapshot after unshare', {
+        sessionId: parsed.data,
+        error: error instanceof Error ? error.message : String(error),
       });
+    }
   }
 
   return c.json({ success: true }, 200);

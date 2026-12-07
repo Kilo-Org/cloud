@@ -481,9 +481,8 @@ export async function cloneSessionIntoDestination(
     }
   }
 
-  const inspected: InspectCloneStageResult = await destinationStub().inspectCloneStage(
-    stageIdentity
-  );
+  const inspected: InspectCloneStageResult =
+    await destinationStub().inspectCloneStage(stageIdentity);
 
   if (inspected.status === 'complete') {
     // A finalized stage recorded the item count and digest it verified against
@@ -621,24 +620,21 @@ export async function cloneSessionIntoDestination(
 
   if (copiedItemCount === 0) {
     const sessionInfo = synthesizeEmptySessionInfo(destinationSessionId, destinationTitle);
-    const stagedEmpty: StageCloneBatchResult = await destinationStub().stageCloneBatch(
-      kiloUserId,
-      {
-        ...stageIdentity,
-        rows: [
-          {
-            itemId: 'session',
-            itemType: 'session',
-            itemData: JSON.stringify(sessionInfo),
-            itemDataR2Key: null,
-            ingestedAt: null,
-          },
-        ],
-        nextCursor: null,
-        rollingDigest: chain,
-        copiedItemCount: 0,
-      }
-    );
+    const stagedEmpty: StageCloneBatchResult = await destinationStub().stageCloneBatch(kiloUserId, {
+      ...stageIdentity,
+      rows: [
+        {
+          itemId: 'session',
+          itemType: 'session',
+          itemData: JSON.stringify(sessionInfo),
+          itemDataR2Key: null,
+          ingestedAt: null,
+        },
+      ],
+      nextCursor: null,
+      rollingDigest: chain,
+      copiedItemCount: 0,
+    });
     if (stagedEmpty.status === 'mismatch') {
       return reject('clone_setup_failed');
     }

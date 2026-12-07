@@ -71,6 +71,10 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
     posthog?.capture('sso_setup_initiated', { organizationId });
   };
 
+  const handleDirectorySync = () => {
+    generatePortalLink.mutate({ organizationId, linkType: 'dsync' });
+  };
+
   if (inheritedPolicy) {
     return (
       <Card>
@@ -225,6 +229,20 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
                           className="cursor-pointer text-sm text-primary underline hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {generatePortalLink.isPending ? 'Opening...' : 'Complete setup'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {!shell && (
+                    <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-md p-3">
+                      <span className="text-muted-foreground text-sm">Directory Sync</span>
+                      {canManageOrganization(role) && (
+                        <button
+                          onClick={handleDirectorySync}
+                          disabled={generatePortalLink.isPending}
+                          className="cursor-pointer text-sm text-primary underline hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {generatePortalLink.isPending ? 'Opening...' : 'Set up'}
                         </button>
                       )}
                     </div>

@@ -106,6 +106,13 @@ import { createDefaultOrganizationServiceFeeExemptionStore } from '@kilocode/web
 import { invalidateOrganizationSessionAccessForUsers } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
+import { getWorkOsClient } from '@/lib/workos';
+import {
+  DirectorySyncConflictError,
+  bindDirectorySubOrganization,
+  unbindDirectorySubOrganization,
+} from '@/lib/scim/directory-sync';
+import { isUniqueViolation } from '@/lib/db-errors';
 
 const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).default(1),
@@ -247,12 +254,21 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
 const OrganizationHierarchySummarySchema = z.object({
   id: z.string(),
   name: z.string(),
+  directory_id: z.string().nullable(),
+  directory_group_id: z.string().nullable(),
+  directory_idp_id: z.string().nullable(),
 });
 
 const AdminOrganizationHierarchySchema = z.object({
   parent: OrganizationHierarchySummarySchema.nullable(),
   ancestors: z.array(OrganizationHierarchySummarySchema),
   children: z.array(OrganizationHierarchySummarySchema),
+  directory_id: z.string().nullable(),
+});
+
+const BindDirectoryGroupInputSchema = z.object({
+  organizationId: z.uuid(),
+  directoryGroupId: z.string().trim().min(1).max(255),
 });
 
 const SetServiceFeeExemptionInputSchema = z.object({
@@ -507,6 +523,193 @@ export const organizationAdminRouter = createTRPCRouter({
           previousRequireSeats: previous?.require_seats ?? null,
           previousFreeTrialEndAt: previous?.free_trial_end_at ?? null,
         },
+      });
+
+      return successResult();
+    }),
+
+  bindDirectoryGroup: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.directory.bind',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(BindDirectoryGroupInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const [organization] = await db
+        .select({
+          id: organizations.id,
+          parent_organization_id: organizations.parent_organization_id,
+          directory_group_id: organizations.directory_group_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, input.organizationId))
+        .limit(1);
+      if (!organization || organization.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      if (!organization.parent_organization_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only a direct child of a directory-managed organization can be bound',
+        });
+      }
+
+      const [parent] = await db
+        .select({
+          id: organizations.id,
+          directory_id: organizations.directory_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.parent_organization_id))
+        .limit(1);
+      if (!parent || parent.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
+      }
+      if (!parent.directory_id) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Parent organization is not managed by a directory',
+        });
+      }
+      if (
+        organization.directory_group_id &&
+        organization.directory_group_id !== input.directoryGroupId
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Unbind the current directory group before binding another',
+        });
+      }
+
+      const workos = await getWorkOsClient();
+      const group = await workos.directorySync
+        .getGroup({ id: input.directoryGroupId })
+        .catch(error => {
+          if (error && typeof error === 'object' && 'status' in error && error.status === 404) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Directory group not found in WorkOS',
+            });
+          }
+          throw error;
+        });
+      if (group.directoryId !== parent.directory_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: "Directory group belongs to a different organization's directory",
+        });
+      }
+
+      try {
+        const { updated: bound } = await bindDirectorySubOrganization({
+          organizationId: organization.id,
+          directoryId: parent.directory_id,
+          directoryGroupId: input.directoryGroupId,
+          directoryIdpId: group.idpId,
+          expectedParentOrganizationId: organization.parent_organization_id,
+          requiredParentOrganizationId: parent.id,
+          markAdopted: true,
+        });
+        if (!bound) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Organization hierarchy changed; retry the operation',
+          });
+        }
+      } catch (error) {
+        if (error instanceof DirectorySyncConflictError) {
+          throw new TRPCError({ code: 'CONFLICT', message: error.message });
+        }
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This directory group is already bound to another organization',
+          });
+        }
+        throw error;
+      }
+
+      await createAuditLog({
+        action: 'organization.directory.bind',
+        actor_email: ctx.user.google_user_email,
+        actor_id: ctx.user.id,
+        actor_name: ctx.user.google_user_name,
+        message: `Bound directory group ${input.directoryGroupId}`,
+        organization_id: organization.id,
+      });
+
+      return successResult();
+    }),
+
+  unbindDirectoryGroup: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.directory.unbind',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(OrganizationIdInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const [organization] = await db
+        .select({
+          id: organizations.id,
+          parent_organization_id: organizations.parent_organization_id,
+          directory_group_id: organizations.directory_group_id,
+          directory_idp_id: organizations.directory_idp_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, input.organizationId))
+        .limit(1);
+      if (!organization || organization.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      if (!organization.parent_organization_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only a direct child of a directory-managed organization can be unbound',
+        });
+      }
+
+      const [parent] = await db
+        .select({
+          id: organizations.id,
+          directory_id: organizations.directory_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.parent_organization_id))
+        .limit(1);
+      if (!parent || parent.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
+      }
+      if (!parent.directory_id) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Parent organization is not managed by a directory',
+        });
+      }
+
+      const unbound = await unbindDirectorySubOrganization(organization.id);
+      if (!unbound) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+
+      await createAuditLog({
+        action: 'organization.directory.unbind',
+        actor_email: ctx.user.google_user_email,
+        actor_id: ctx.user.id,
+        actor_name: ctx.user.google_user_name,
+        message: unbound.directoryGroupId
+          ? `Unbound directory group ${unbound.directoryGroupId}`
+          : 'Removed directory bindings',
+        organization_id: organization.id,
       });
 
       return successResult();
@@ -928,8 +1131,12 @@ export const organizationAdminRouter = createTRPCRouter({
 
       const [organizationHierarchy] = await db
         .select({
+          directory_id: organizations.directory_id,
           parent_id: parentOrganizations.id,
           parent_name: parentOrganizations.name,
+          parent_directory_id: parentOrganizations.directory_id,
+          parent_directory_group_id: parentOrganizations.directory_group_id,
+          parent_directory_idp_id: parentOrganizations.directory_idp_id,
         })
         .from(organizations)
         .leftJoin(
@@ -961,6 +1168,9 @@ export const organizationAdminRouter = createTRPCRouter({
             id: organizations.id,
             name: organizations.name,
             parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+            directory_idp_id: organizations.directory_idp_id,
           })
           .from(organizations)
           .where(eq(organizations.id, currentParentId))
@@ -970,7 +1180,13 @@ export const organizationAdminRouter = createTRPCRouter({
           break;
         }
 
-        ancestors.push({ id: ancestor.id, name: ancestor.name });
+        ancestors.push({
+          id: ancestor.id,
+          name: ancestor.name,
+          directory_id: ancestor.directory_id,
+          directory_group_id: ancestor.directory_group_id,
+          directory_idp_id: ancestor.directory_idp_id,
+        });
         currentParentId = ancestor.parent_organization_id;
       }
 
@@ -978,6 +1194,9 @@ export const organizationAdminRouter = createTRPCRouter({
         .select({
           id: organizations.id,
           name: organizations.name,
+          directory_id: organizations.directory_id,
+          directory_group_id: organizations.directory_group_id,
+          directory_idp_id: organizations.directory_idp_id,
         })
         .from(organizations)
         .where(eq(organizations.parent_organization_id, organizationId))
@@ -988,10 +1207,14 @@ export const organizationAdminRouter = createTRPCRouter({
           ? {
               id: organizationHierarchy.parent_id,
               name: organizationHierarchy.parent_name ?? 'Unknown organization',
+              directory_id: organizationHierarchy.parent_directory_id,
+              directory_group_id: organizationHierarchy.parent_directory_group_id,
+              directory_idp_id: organizationHierarchy.parent_directory_idp_id,
             }
           : null,
         ancestors,
         children,
+        directory_id: organizationHierarchy.directory_id,
       };
     }),
 

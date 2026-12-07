@@ -13,7 +13,11 @@ jest.mock('@workos-inc/node', () => {
 
   return {
     WorkOS: jest.fn(() => mockWorkOSInstance),
-    GenerateLinkIntent: { SSO: 'sso', DomainVerification: 'domain-verification' },
+    GenerateLinkIntent: {
+      SSO: 'sso',
+      DSync: 'dsync',
+      DomainVerification: 'domain-verification',
+    },
     OrganizationDomainState: { Verified: 'verified', Pending: 'pending', Unverified: 'unverified' },
     mockWorkOSInstance,
   };
@@ -36,6 +40,10 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  WorkOsOrganizationLinkError,
+  linkWorkOsOrganization,
+} from '@/lib/organizations/workos-organization-link';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { planSsoAuthorityEffect, runHeldSsoMutation } from '@/lib/organizations/held-sso-mutation';
@@ -65,6 +73,7 @@ const getOrganizationByExternalId = mockWorkOSInstance.organizations.getOrganiza
 const createWorkOSOrganization = mockWorkOSInstance.organizations.createOrganization;
 const deleteOrganization = mockWorkOSInstance.organizations.deleteOrganization;
 const listConnections = mockWorkOSInstance.sso.listConnections;
+const generateAdminPortalLink = mockWorkOSInstance.adminPortal.generateLink;
 
 describe('organization SSO router', () => {
   let admin: User;
@@ -480,6 +489,78 @@ describe('organization SSO router', () => {
       await expect(
         caller.organizations.sso.createConfig({ organizationId: target.id })
       ).resolves.toEqual({ id: 'workos-created-organization' });
+
+      const [linked] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(linked.external_org_id).toBe('workos-created-organization');
+    });
+
+    test('refuses when the organization is already linked to another WorkOS organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Already Linked Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'workos-org-existing' })
+        .where(eq(organizations.id, target.id));
+
+      await expect(
+        caller.organizations.sso.createConfig({ organizationId: target.id })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'Organization is already linked to WorkOS organization workos-org-existing',
+      });
+      expect(createWorkOSOrganization).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('linkWorkOsOrganization', () => {
+    test('refuses to replace a different WorkOS organization link', async () => {
+      const target = await createSsoOrganization('Linked Elsewhere Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'workos-org-first' })
+        .where(eq(organizations.id, target.id));
+
+      await expect(linkWorkOsOrganization(target.id, 'workos-org-second')).rejects.toBeInstanceOf(
+        WorkOsOrganizationLinkError
+      );
+
+      const [row] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(row.external_org_id).toBe('workos-org-first');
+    });
+  });
+
+  describe('generateAdminPortalLink', () => {
+    beforeEach(() => {
+      getOrganizationByExternalId.mockReset();
+      generateAdminPortalLink.mockReset();
+    });
+
+    test('generates a directory-sync admin portal link', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_dsync',
+        externalId: organization.id,
+        domains: [],
+      });
+      generateAdminPortalLink.mockResolvedValue({ link: 'https://admin.workos.test/dsync' });
+
+      await expect(
+        caller.organizations.sso.generateAdminPortalLink({
+          organizationId: organization.id,
+          linkType: 'dsync',
+        })
+      ).resolves.toEqual({ link: 'https://admin.workos.test/dsync' });
+
+      expect(generateAdminPortalLink).toHaveBeenCalledWith({
+        organization: 'workos_org_dsync',
+        intent: 'dsync',
+      });
     });
   });
 
@@ -545,11 +626,20 @@ describe('organization SSO router', () => {
         externalId: target.id,
         domains: [],
       });
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'workos_org_deleted' })
+        .where(eq(organizations.id, target.id));
 
       await caller.organizations.sso.deleteConfig({ organizationId: target.id });
 
       expect(deleteOrganization).toHaveBeenCalledWith('workos_org_deleted');
       await expect(readSsoDomain(target.id)).resolves.toBeNull();
+      const [unlinked] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(unlinked.external_org_id).toBeNull();
       await expect(readDomainAudits(target.id)).resolves.toEqual([
         {
           action: 'organization.sso.remove_domain',

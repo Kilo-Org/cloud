@@ -3948,6 +3948,32 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(metadata.http_x_vercel_ja4_digest).toBe('abc');
   });
 
+  test("records no project or session ids for an anonymous caller's arbitrary headers", () => {
+    const identifiers = {
+      project_id: 'some-project',
+      session_id: 'ses_anon',
+      parent_session_id: 'ses_parent',
+    };
+    const anonymous = extractUsageContextInfo(
+      makeUsageContext({ kiloUserId: 'anon:192.0.2.1', mode: 'code', ...identifiers })
+    );
+    const signedIn = extractUsageContextInfo(makeUsageContext(identifiers));
+
+    expect(anonymous).toMatchObject({
+      project_id: null,
+      session_id: null,
+      routing: { parent_session_id: null },
+      mode: 'code',
+      editor_name: 'vscode',
+      machine_id: 'machine',
+    });
+    expect(signedIn).toMatchObject({
+      project_id: 'some-project',
+      session_id: 'ses_anon',
+      routing: { parent_session_id: 'ses_parent' },
+    });
+  });
+
   test('generates a UUIDv7 usage id unless the context supplies one', () => {
     expect(version(extractUsageContextInfo(makeUsageContext()).id)).toBe(7);
 

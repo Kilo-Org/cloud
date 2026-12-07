@@ -98,6 +98,7 @@ import {
   GATEWAY_HEADER_VALUE_MAX_LENGTH,
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
+import { isAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-limiter';
 import {
   byokNonInferenceCost_mUsd,
   computeOpenRouterCostFields,
@@ -183,6 +184,9 @@ const extractMessageTextContent = (m: Message) =>
 export type UsageContextInfo = ReturnType<typeof extractUsageContextInfo>;
 
 export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
+  // An anonymous caller's project and session ids are arbitrary header values that no reader
+  // uses. The project would also add a `usage_hourly` row and a `usage_project` entry per value.
+  const anonymous = isAnonymousUserId(usageContext.kiloUserId);
   return {
     id: usageContext.usageId ?? createUsageId(),
     kilo_user_id: usageContext.kiloUserId,
@@ -195,7 +199,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     provider: usageContext.provider,
     ...usageContext.promptInfo,
     max_tokens: usageContext.max_tokens,
-    project_id: usageContext.project_id,
+    project_id: anonymous ? null : usageContext.project_id,
     requested_model: usageContext.requested_model,
     is_free: usageContext.is_free,
     status_code: usageContext.status_code,
@@ -205,7 +209,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     is_user_byok: usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider),
     has_tools: usageContext.has_tools,
     feature: usageContext.feature,
-    session_id: usageContext.session_id,
+    session_id: anonymous ? null : usageContext.session_id,
     mode: usageContext.mode,
     auto_model: usageContext.auto_model,
     reasoning_setting: usageContext.reasoning_setting,
@@ -213,7 +217,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     ttfb_ms: usageContext.ttfb_ms,
     routing: {
       ...usageContext.routing_usage,
-      parent_session_id: usageContext.parent_session_id ?? null,
+      parent_session_id: anonymous ? null : (usageContext.parent_session_id ?? null),
     } satisfies Partial<RoutingUsageMetadata>,
   };
 }

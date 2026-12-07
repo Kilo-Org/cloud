@@ -361,9 +361,8 @@ describe('upsertDirectoryOrganization', () => {
     const existing = await createOrganization(`DNS Adopted ${suffix}`, null);
     trackOrganization(existing.id);
     await db
-      .update(organizations)
-      .set({ sso_domain: verifiedDomain.toUpperCase() })
-      .where(eq(organizations.id, existing.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: existing.id, domain: verifiedDomain });
     getWorkOsOrganization.mockResolvedValue({
       id: workOSOrganizationId,
       externalId: null,
@@ -459,8 +458,11 @@ describe('upsertDirectoryOrganization', () => {
     trackOrganization(parented.id);
     await db
       .update(organizations)
-      .set({ parent_organization_id: parent.id, sso_domain: parentedDomain })
+      .set({ parent_organization_id: parent.id })
       .where(eq(organizations.id, parented.id));
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: parented.id, domain: parentedDomain });
     const parentedWorkOsOrganizationId = `org_parented_domain_${suffix}`;
     getWorkOsOrganization.mockResolvedValueOnce({
       id: parentedWorkOsOrganizationId,
@@ -480,16 +482,21 @@ describe('upsertDirectoryOrganization', () => {
     trackOrganization(createdFromParented.id);
   });
 
-  test('refuses a verified domain claimed by more than one unbound root', async () => {
+  test('adopts the only root claiming a verified domain after the unique key refuses a second', async () => {
     const ambiguousDomain = `adopt-ambiguous-${suffix}.test`;
     const first = await createOrganization(`Ambiguous First ${suffix}`, null);
     const second = await createOrganization(`Ambiguous Second ${suffix}`, null);
     trackOrganization(first.id);
     trackOrganization(second.id);
     await db
-      .update(organizations)
-      .set({ sso_domain: ambiguousDomain })
-      .where(inArray(organizations.id, [first.id, second.id]));
+      .insert(organization_sso_domains)
+      .values({ organization_id: first.id, domain: ambiguousDomain });
+    await expect(
+      db
+        .insert(organization_sso_domains)
+        .values({ organization_id: second.id, domain: ambiguousDomain })
+    ).rejects.toMatchObject({ cause: { code: '23505' } });
+
     const ambiguousDirectoryId = `directory_ambiguous_${suffix}`;
     getWorkOsOrganization.mockResolvedValue({
       id: workOSOrganizationId,
@@ -502,13 +509,7 @@ describe('upsertDirectoryOrganization', () => {
         workOSOrganizationId,
         name: `Ambiguous Directory Root ${suffix}`,
       })
-    ).rejects.toMatchObject({ code: 'directory_organization_ambiguous' });
-
-    const boundRoots = await db
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(eq(organizations.directory_id, ambiguousDirectoryId));
-    expect(boundRoots).toEqual([]);
+    ).resolves.toEqual({ id: first.id, created: false });
   });
 
   test('is idempotent: a replayed event returns the same organization', async () => {
@@ -2502,9 +2503,8 @@ describe('deleteDirectoryOrganization', () => {
     const adoptedRoot = await createOrganization(`Adopted Root ${suffix}`, null);
     trackOrganization(adoptedRoot.id);
     await db
-      .update(organizations)
-      .set({ sso_domain: adoptedDomain })
-      .where(eq(organizations.id, adoptedRoot.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: adoptedRoot.id, domain: adoptedDomain });
     getWorkOsOrganization.mockResolvedValue({
       id: workOSOrganizationId,
       externalId: null,

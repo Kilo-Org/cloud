@@ -670,7 +670,7 @@ export type BindDirectorySubOrganizationInput = {
  * procedure so both take the same locks and validate the same state.
  *
  * Rebinding changes the child's inherited policy. A child normally records no
- * domain of its own, so fencing only its `sso_domain` fences nothing: this
+ * domain of its own, so fencing only its domains fences nothing: this
  * locks the child with its actual old and new roots in ascending id order,
  * re-reads the live directory root and the child's current parent after those
  * waits, and only then fences the sorted own/old-root/new-root domains before
@@ -856,10 +856,14 @@ export async function unbindDirectorySubOrganization(
     const child = lockedById.get(organizationId);
     if (!child || child.deleted_at) return null;
 
-    const parent = child.parent_organization_id
-      ? lockedById.get(child.parent_organization_id)
-      : undefined;
-    await lockSsoDomainAuthorities(tx, [child.sso_domain, parent?.sso_domain]);
+    const lockedDomainRows = await tx
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(inArray(organization_sso_domains.organization_id, candidateOrganizationIds));
+    await lockSsoDomainAuthorities(
+      tx,
+      lockedDomainRows.map(row => row.domain)
+    );
 
     await tx
       .update(organizations)

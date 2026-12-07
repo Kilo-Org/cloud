@@ -186,6 +186,7 @@ export async function POST(request: Request): Promise<Response> {
         action: 'auth.sign_out',
         outcome: 'success',
         method: 'web',
+        userId: auth.user.id,
       }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
       return ended(setCookies);
     }
@@ -301,8 +302,9 @@ export async function POST(request: Request): Promise<Response> {
           await recordAuthEvent(audit, {
             action: 'auth.sign_out',
             outcome: 'failure',
-            method: 'uts',
+            method: authority.family === 'uts' ? 'uts' : 'web',
             failureReason: outcome.reason,
+            userId: authority.user_id,
           });
           return settled;
         }
@@ -313,7 +315,19 @@ export async function POST(request: Request): Promise<Response> {
       bySubject &&
       !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
     ) {
-      return settledAfterLoss(retry);
+      // Deletion can retire this binding while the UTS call is in flight; the
+      // reread settles that as a successful end, so no failure is recorded
+      // before it decides. Only a still-unsettled attempt is the failure.
+      const settled = await settledAfterLoss(retry);
+      if (settled.status === 200) return settled;
+      await recordAuthEvent(audit, {
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        method: authority.family === 'uts' ? 'uts' : 'web',
+        failureReason: 'uts_sign_out_unavailable',
+        userId: authority.user_id,
+      }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+      return settled;
     }
     const setCookies = await retireBrowserAuthority(
       authority,
@@ -326,7 +340,8 @@ export async function POST(request: Request): Promise<Response> {
     await recordAuthEvent(audit, {
       action: 'auth.sign_out',
       outcome: 'success',
-      method: 'uts',
+      method: authority.family === 'uts' ? 'uts' : 'web',
+      userId: authority.user_id,
     }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
     return ended(setCookies);
   } catch {

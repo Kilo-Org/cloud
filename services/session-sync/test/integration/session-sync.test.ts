@@ -1,7 +1,7 @@
 import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { blobs, receipts } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
@@ -682,5 +682,37 @@ describe('entity pages', () => {
     });
 
     await expectError(await api.entities(id, { cursor: 'not-a-cursor' }), 400, 'invalid_request');
+  });
+});
+
+describe('initialization', () => {
+  it('shares one migration between concurrent registrations of a new session', async () => {
+    const principal = personal(`usr-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+
+    // Construct the object without a schema, then watch the statements its first writes run.
+    let recorded: (() => string[]) | undefined;
+    await runInDurableObject(stub, (_instance, state) => {
+      const exec = vi.spyOn(state.storage.sql, 'exec');
+      recorded = () => exec.mock.calls.map(([statement]) => String(statement));
+    });
+    const register = () =>
+      stub.register({ principal, sessionID, request: { version: 1 as const, sourceID } });
+
+    const results = await Promise.all([register(), register()]);
+
+    expect(results.map(result => result.ok)).toEqual([true, true]);
+    const created = results.flatMap(result => (result.ok ? [result.value.created] : []));
+    expect(created.sort()).toEqual([false, true]);
+    if (!recorded) throw new Error('SQL instrumentation was not installed');
+    const texts = await runInDurableObject(stub, () => recorded?.() ?? []);
+    expect(
+      texts.filter(
+        statement =>
+          /create table/i.test(statement) && statement.includes('__drizzle_migrations')
+      )
+    ).toHaveLength(1);
   });
 });

@@ -21,12 +21,6 @@
   "vars": {
     // Base URL for OIDC audience construction — the worker appends /push/user/<userId>
     "OIDC_AUDIENCE_BASE": "https://kiloclaw-gmail.kiloapps.io",
-    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads only the
-    // bundle over the `STS` binding, with no fallback to the Secrets Store; the first served value
-    // logs `gmail_push_secret_source_read`. Local `wrangler dev` reads the `.dev.vars` that
-    // .dev.vars.example pins to `development`, which reads the Secrets Store binding; without it,
-    // the `STS` binding (no `remote` flag) reaches only an `sts` in the local dev registry, never
-    // the deployed broker. Any other value refuses every read.
     "WORKER_ENV": "production",
   },
   "services": [
@@ -36,21 +30,12 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET. WORKER_ENV `production` serves every
-    // read from it. The Secrets Store binding below stays bound for local development, which reads
-    // it, and production never does.
+    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET.
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "cloudflare-gmail-push" },
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "queues": {

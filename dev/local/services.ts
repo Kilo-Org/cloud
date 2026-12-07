@@ -166,7 +166,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'container-usage-meter': {
     group: 'cloud-agent',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/container-usage-meter',
   },
   'cloudflare-webhook-agent-ingest': {
@@ -246,7 +246,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   'kiloclaw-docker-tcp': { group: 'kiloclaw', dependsOn: [] },
   notifications: {
     group: 'notifications',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/notifications',
   },
   kiloclaw: {
@@ -256,7 +256,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'kiloclaw-inbound-email': {
     group: 'kiloclaw',
-    dependsOn: ['kiloclaw'],
+    dependsOn: ['kiloclaw', 'sts'],
     dir: 'services/kiloclaw-inbound-email',
   },
   'kiloclaw-billing': {

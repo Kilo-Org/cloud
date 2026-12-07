@@ -37,14 +37,7 @@ describe('gmail-push wrangler.jsonc', () => {
         props: { caller: 'cloudflare-gmail-push' },
       },
     ]);
-    // Bound for local development, which reads it; production never does.
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
     expect(production.queues).toEqual({
       producers: [{ binding: 'GMAIL_PUSH_QUEUE', queue: 'gmail-push-notifications' }],
       consumers: [{ queue: 'gmail-push-notifications', max_retries: 0 }],

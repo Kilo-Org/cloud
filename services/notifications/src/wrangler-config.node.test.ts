@@ -90,7 +90,6 @@ describe('notifications wrangler.jsonc', () => {
       'durable_objects',
       'hyperdrive',
       'queues',
-      'secrets_store_secrets',
       'services',
     ]);
     // The item-9 counter dataset: exactly one, shared with usage-ingest, read back by o11y.
@@ -132,28 +131,7 @@ describe('notifications wrangler.jsonc', () => {
         props: { caller: 'notifications' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'APNS_PRIVATE_KEY',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'APNS_PRIVATE_KEY_PROD',
-      },
-      {
-        binding: 'EXPO_ACCESS_TOKEN',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'EXPO_ACCESS_TOKEN',
-      },
-      {
-        binding: 'NEXTAUTH_SECRET',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
   it('closes staging: its own database and object only, push off, no signer, route or schedule', () => {

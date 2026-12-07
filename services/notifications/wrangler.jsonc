@@ -123,35 +123,6 @@
     },
   ],
 
-  // Secrets Store bindings. Production never reads them (src/secrets.ts);
-  // they stay bound so reverting the change that removed the production
-  // Secrets Store read is one redeploy, and local `wrangler dev` reads its
-  // seeded copies through them.
-  "secrets_store_secrets": [
-    {
-      // The APNs .p8 auth key, stored as one line: `pemToDer()` strips every
-      // whitespace character, so the newlines the file had are not needed.
-      "binding": "APNS_PRIVATE_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "APNS_PRIVATE_KEY_PROD",
-    },
-    {
-      "binding": "EXPO_ACCESS_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "EXPO_ACCESS_TOKEN",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-  ],
-
   "migrations": [
     {
       "tag": "v1",

@@ -893,9 +893,8 @@ it('links nothing when the domain no longer requires SSO', async () => {
   const google = randomUUID();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
   await db
-    .update(organizations)
-    .set({ sso_domain: null })
-    .where(eq(organizations.id, input.appOrganizationId));
+    .delete(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, input.appOrganizationId));
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();

@@ -408,10 +408,9 @@ describe('organization SSO policy', () => {
   });
 
   test('resolves many domains from one read, bucketed by the database lowercase', async () => {
-    const organization = await createOrganization({
-      name: 'Batch Domain Organization',
-      sso_domain: 'Example.COM',
-    });
+    const organization = await createOrganization({ name: 'Batch Domain Organization' }, [
+      'example.com',
+    ]);
 
     const authorities = await resolveSsoAuthoritiesForDomains([
       'EXAMPLE.com',
@@ -430,21 +429,20 @@ describe('organization SSO policy', () => {
       domain: 'unclaimed.example',
     });
 
-    // A second live claimant makes PostgreSQL's own lowercase key ambiguous for every input.
-    await createOrganization({ name: 'Second Domain Organization', sso_domain: 'example.com' });
-    const ambiguous = await resolveSsoAuthoritiesForDomains(['Example.com']);
-    expect(ambiguous.get('Example.com')).toEqual({
-      status: 'misconfigured',
-      domain: 'example.com',
-      reason: 'ambiguous_domain',
-    });
+    // A second live claimant cannot exist: the table's unique key rejects it.
+    const second = await createOrganization({ name: 'Second Domain Organization' });
+    await expect(
+      db.insert(organization_sso_domains).values({
+        organization_id: second.id,
+        domain: 'example.com',
+      })
+    ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
   test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
-    const organization = await createOrganization({
-      name: 'Greek Case Organization',
-      sso_domain: 'Example.ΟΣ',
-    });
+    const organization = await createOrganization({ name: 'Greek Case Organization' }, [
+      'example.οσ',
+    ]);
 
     // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
     // (example.ος). The claim matches the query through the database expression, so it stays

@@ -107,4 +107,3 @@ export function toGcpVertexAnthropicRequest(
   Reflect.deleteProperty(context.request.body, 'model');
   Reflect.set(context.request.body, 'anthropic_version', VERTEX_ANTHROPIC_VERSION);
 }
-

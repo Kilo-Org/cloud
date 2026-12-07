@@ -1,4 +1,5 @@
 import {
+  ReasoningDetailsTransform,
   isAllowedByokPrivateProviderHeaderName,
   type ByokPrivateProviderConnection,
   type ByokPrivateProviderCredentials,
@@ -10,6 +11,7 @@ import {
   appendByokPrivateProviderApiPath,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
@@ -236,6 +238,10 @@ function createProvider(
         replaceMaxTokensWithMaxCompletionTokens(request.body);
       }
       const body = request.body as Record<string, unknown>;
+      // So the effort map sees the effort Mistral thinking would otherwise default to.
+      if (route.responseTransforms === ReasoningDetailsTransform.MistralThinking) {
+        applyMistralDefaultReasoningEffort(request);
+      }
       applyReasoningEffortMap(request, route.reasoningEffortMap);
       for (const path of route.removeFromBody ?? []) deleteAtPath(body, path);
       // A copy, so later request transforms never change the loaded definition.

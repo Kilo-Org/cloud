@@ -330,6 +330,19 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
+  it('maps the effort Mistral thinking defaults to through the reasoning effort map', async () => {
+    const privateProvider = mistralDefinition({
+      reasoning_effort_map: { high: 'medium' },
+      models: [
+        { id: 'magistral', internal_id: 'magistral-medium', flags: ['reasoning'], ...MODEL_SIZE },
+      ],
+    });
+
+    const { body } = await transform(privateProvider, chatRequest(), 'magistral');
+
+    expect(body.reasoning_effort).toBe('medium');
+  });
+
   it("states each model's own catalog mode, if it sets one", () => {
     const base = definition();
     const provider = createByokPrivateProviderDirectProvider(

@@ -1,5 +1,5 @@
 {
-  "id": "ee2058c5-fff0-435f-9a90-9c668bf4c479",
+  "id": "c6b37020-a879-4155-81d5-045fb99acd5d",
   "prevId": "dfd9a9c8-eb15-4cfd-b238-50c1172d94ff",
   "version": "7",
   "dialect": "postgresql",
@@ -16461,6 +16461,121 @@
           "value": "\"github_installation_webhook_receipts\".\"status\" IN ('processing', 'completed')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.github_review_repository_assignments": {
+      "name": "github_review_repository_assignments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "pg_catalog.gen_random_uuid()"
+        },
+        "github_installation_id": {
+          "name": "github_installation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "repository_id": {
+          "name": "repository_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "UQ_github_review_repository_assignments_installation_repository": {
+          "name": "UQ_github_review_repository_assignments_installation_repository",
+          "columns": [
+            {
+              "expression": "github_installation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repository_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_github_review_repository_assignments_organization_id": {
+          "name": "IDX_github_review_repository_assignments_organization_id",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "github_review_repository_assignments_github_installation_id_github_app_installations_id_fk": {
+          "name": "github_review_repository_assignments_github_installation_id_github_app_installations_id_fk",
+          "tableFrom": "github_review_repository_assignments",
+          "tableTo": "github_app_installations",
+          "columnsFrom": [
+            "github_installation_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "github_review_repository_assignments_organization_id_organizations_id_fk": {
+          "name": "github_review_repository_assignments_organization_id_organizations_id_fk",
+          "tableFrom": "github_review_repository_assignments",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.http_ip": {

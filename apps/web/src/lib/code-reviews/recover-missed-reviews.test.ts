@@ -41,6 +41,7 @@ const mockGetBotUserId = jest.fn<Promise<string | null>, unknown[]>();
 const mockGetAgentConfig = jest.fn<Promise<unknown>, unknown[]>();
 const mockCouncilEntitled = jest.fn<Promise<boolean>, unknown[]>();
 const mockAssertAuthorized = jest.fn<Promise<void>, unknown[]>();
+const mockResolveRouting = jest.fn<Promise<unknown>, unknown[]>();
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   getAgentConfigForOwner: (...args: unknown[]) => mockGetAgentConfig(...args),
@@ -107,6 +108,10 @@ jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: (organizationId: string, botType: string) =>
     mockGetBotUserId(organizationId, botType),
+}));
+
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  resolveReviewRoutingIntegration: (...args: unknown[]) => mockResolveRouting(...args),
 }));
 
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
@@ -279,7 +284,11 @@ function installedSlice(
     unaddressable: 0,
   }
 ): void {
-  const slice = rows.map(row => ({ integration_id: row.integrationId, full_name: row.fullName }));
+  const slice = rows.map(row => ({
+    integration_id: row.integrationId,
+    repository_id: 501,
+    full_name: row.fullName,
+  }));
   mockDbExecute.mockReset();
   mockDbExecute.mockImplementation(async query => {
     const { sql: text } = new PgDialect().sqlToQuery(query as SQL);
@@ -309,11 +318,49 @@ beforeEach(() => {
   mockGetAgentConfig.mockResolvedValue({ config: {}, is_enabled: true });
   mockCouncilEntitled.mockResolvedValue(false);
   mockAssertAuthorized.mockResolvedValue();
+  mockResolveRouting.mockResolvedValue({ status: 'workflow' });
   handlerVerdict = 'started';
   mockHandlePullRequestCodeReview.mockClear();
 });
 
 describe('recoverMissedReviews', () => {
+  it('recovers an assigned repository as the delegated organization', async () => {
+    const delegated = makeIntegration({
+      id: 'child-integration',
+      owned_by_organization_id: 'child-organization',
+    });
+    mockSelectIntegrations.mockResolvedValue([makeIntegration(), delegated]);
+    mockResolveRouting.mockResolvedValue({ status: 'assigned', integration: delegated });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary.reviewsStarted).toBe(1);
+    expect(mockHandlePullRequestCodeReview).toHaveBeenCalledTimes(1);
+    const [, integration] = mockHandlePullRequestCodeReview.mock.calls[0];
+    expect(integration).toMatchObject({ id: 'child-integration' });
+    expect(mockAssertAuthorized).toHaveBeenCalledWith(
+      '123456',
+      'standard',
+      'child-integration',
+      'code_review',
+      501
+    );
+    expect(mockFindExistingReview).toHaveBeenCalledWith(
+      expect.objectContaining({ platformIntegrationId: 'child-integration' }),
+      'abc123'
+    );
+  });
+
+  it('skips an assigned repository whose delegated organization is unavailable', async () => {
+    mockResolveRouting.mockResolvedValue({ status: 'unavailable' });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary.reviewsStarted).toBe(0);
+    expect(summary.skippedAssignedUnavailable).toBe(1);
+    expect(mockHandlePullRequestCodeReview).not.toHaveBeenCalled();
+  });
+
   it('hands a pull request without a review row to the webhook handler once per head', async () => {
     const first = await recoverMissedReviews({ now: FROZEN_NOW });
     expect(first).toMatchObject({

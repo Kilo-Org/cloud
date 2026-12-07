@@ -5298,6 +5298,41 @@ export const github_installation_webhook_receipts = pgTable(
   ]
 );
 
+/**
+ * Which organization in the GitHub installation's family reviews a repository.
+ *
+ * A GitHub App installation has one workflow holder. A repository may instead
+ * be reviewed on behalf of a sibling or child organization that shares the
+ * installation, so the assignment names the organization the review belongs
+ * to. One row per repository keeps a pull request from fanning out to several
+ * tenants; unassigned repositories keep the workflow holder's behavior.
+ */
+export const github_review_repository_assignments = pgTable(
+  'github_review_repository_assignments',
+  {
+    id: idPrimaryKeyColumn,
+    github_installation_id: uuid()
+      .notNull()
+      .references(() => github_app_installations.id, { onDelete: 'cascade' }),
+    repository_id: bigint({ mode: 'number' }).notNull(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    created_by: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_github_review_repository_assignments_installation_repository').on(
+      table.github_installation_id,
+      table.repository_id
+    ),
+    index('IDX_github_review_repository_assignments_organization_id').on(table.organization_id),
+  ]
+);
+
+export type GitHubReviewRepositoryAssignment =
+  typeof github_review_repository_assignments.$inferSelect;
+
 export const provider_oauth_attempts = pgTable(
   'provider_oauth_attempts',
   {

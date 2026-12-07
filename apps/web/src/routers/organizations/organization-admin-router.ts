@@ -62,6 +62,8 @@ import {
   assertNoHeldOrganizationAuthority,
   WebOrganizationAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
+import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -374,6 +376,8 @@ export const organizationAdminRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       let previous;
+      let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
+        null;
       try {
         previous = await db.transaction(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(
@@ -458,6 +462,16 @@ export const organizationAdminRouter = createTRPCRouter({
                 : { parent_organization_id: null, anthropic_user_profile_id: null }
             )
             .where(eq(organizations.id, input.organizationId));
+          if (currentParentId !== input.parentOrganizationId) {
+            await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(
+              input.organizationId,
+              tx
+            );
+            leftFamily = {
+              organizationId: input.organizationId,
+              previousRootOrganizationId: currentParentId ?? input.organizationId,
+            };
+          }
 
           return before;
         });
@@ -478,6 +492,9 @@ export const organizationAdminRouter = createTRPCRouter({
         throw error;
       }
 
+      if (leftFamily) {
+        await disconnectLeavingFamilyReviewLinks(leftFamily);
+      }
       await recordAdminAction(ctx, {
         action: 'organization.parent.set',
         target: organizationActionTarget(input.organizationId),
@@ -1435,11 +1452,17 @@ export const organizationAdminRouter = createTRPCRouter({
       }
 
       let affectedUserIds: string[] = [];
+      let deletedParentId: string | null = null;
       try {
         await withWebAuthorityWriter(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(tx, organizationId);
+          deletedParentId = currentParentId;
           await assertOrganizationHierarchyChangeAllowed(tx, organizationId, currentParentId);
           affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
+        });
+        await disconnectLeavingFamilyReviewLinks({
+          organizationId,
+          previousRootOrganizationId: deletedParentId ?? organizationId,
         });
       } catch (error) {
         if (error instanceof Error && error.message === KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR) {

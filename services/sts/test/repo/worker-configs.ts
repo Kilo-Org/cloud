@@ -386,6 +386,7 @@ const HyperdriveBindingSchema = z.strictObject({
   binding: z.string(),
   id: z.string(),
   localConnectionString: z.string().optional(),
+  remote: z.boolean().optional(),
 });
 
 const RouteObjectSchema = z.strictObject({

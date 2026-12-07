@@ -147,7 +147,126 @@ describe('forwardResolvedScmCapability', () => {
     expect(logging.warn).toHaveBeenCalledExactlyOnceWith(
       'Managed GitHub upstream rate-limit response'
     );
+    expect(logging.info).not.toHaveBeenCalled();
     expect(logging.withFields).toHaveBeenCalledOnce();
+  });
+
+  const rateLimitEvidence: Array<{
+    label: string;
+    evidenceHeaders: Record<string, string>;
+    evidenceBody?: string;
+    quotaClass: string;
+    bodySignal: string;
+  }> = [
+    {
+      label: 'an exhausted quota',
+      evidenceHeaders: { 'x-ratelimit-remaining': '0' },
+      quotaClass: 'primary_exhausted',
+      bodySignal: 'none',
+    },
+    {
+      label: 'retry-after',
+      evidenceHeaders: { 'retry-after': '30' },
+      quotaClass: 'unknown',
+      bodySignal: 'none',
+    },
+    {
+      label: 'a secondary rate-limit body',
+      evidenceHeaders: {},
+      evidenceBody: 'You have exceeded a secondary rate limit.',
+      quotaClass: 'secondary_or_abuse_signal',
+      bodySignal: 'secondary_limit',
+    },
+    {
+      label: 'a Too Many Requests body',
+      evidenceHeaders: {},
+      evidenceBody: 'Too Many Requests',
+      quotaClass: 'unknown',
+      bodySignal: 'too_many_requests',
+    },
+  ];
+  it.each(rateLimitEvidence)(
+    'logs a GitHub 403 with $label as a rate limit',
+    async ({ evidenceHeaders, evidenceBody, quotaClass, bodySignal }) => {
+      const fixture = providers[0];
+      const upstream = new Response(evidenceBody ?? null, {
+        status: 403,
+        headers: {
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-resource': 'core',
+          ...evidenceHeaders,
+        },
+      });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream));
+      const response = await forwardResolvedScmCapability(
+        new Request('https://api.github.com/user'),
+        { [fixture.method]: vi.fn().mockResolvedValue(fixture.result) },
+        { provider: 'github', capability: 'kgh2.resolved' },
+        'trusted-container'
+      );
+      expect(response).toBe(upstream);
+      expect(logging.warn).toHaveBeenCalledExactlyOnceWith(
+        'Managed GitHub upstream rate-limit response'
+      );
+      expect(logging.info).not.toHaveBeenCalled();
+      expect(logging.withFields).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          upstreamStatus: 403,
+          quotaClass,
+          bodySignal,
+        })
+      );
+    }
+  );
+
+  it('logs a GitHub 403 without rate-limit evidence as one bounded access denial', async () => {
+    const body = JSON.stringify({ message: 'Resource not accessible by integration' });
+    const upstream = new Response(body, {
+      status: 403,
+      headers: {
+        'x-ratelimit-limit': '4321',
+        'x-ratelimit-remaining': '4302',
+        'x-ratelimit-resource': 'core',
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream));
+    const response = await forwardResolvedScmCapability(
+      new Request('https://api.github.com/user', {
+        headers: { 'User-Agent': 'GitHub CLI 2.82.1' },
+      }),
+      {
+        redeemGitHubSessionCapability: vi.fn().mockResolvedValue({
+          success: true,
+          authorization: 'Bearer synthetic-upstream-secret',
+          installationId: 'installation-1',
+          source: 'installation',
+          appType: 'standard',
+        }),
+      },
+      { provider: 'github', capability: 'kgh2.resolved' },
+      'trusted-container'
+    );
+    expect(response).toBe(upstream);
+    expect(logging.warn).not.toHaveBeenCalled();
+    expect(logging.info).toHaveBeenCalledExactlyOnceWith('Managed GitHub upstream access denied');
+    expect(logging.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        client: 'github-cli',
+        method: 'GET',
+        route: 'user',
+        upstreamStatus: 403,
+        quotaClass: 'unknown',
+        bodySignal: 'none',
+        accessSignal: 'installation_token_denied',
+        githubInstallationId: 'installation-1',
+        githubAuthSource: 'installation',
+        githubAppType: 'standard',
+      })
+    );
+    await expect(response.text()).resolves.toBe(body);
+    const logs = JSON.stringify(logging.withFields.mock.calls);
+    expect(logs).not.toContain('Resource not accessible');
+    expect(logs).not.toContain('synthetic-upstream-secret');
   });
 
   it.each(providers)('fails closed for $provider without a redemption binding', async fixture => {

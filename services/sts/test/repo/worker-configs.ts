@@ -343,6 +343,7 @@ const WorkflowSchema = z.strictObject({
   class_name: z.string(),
   script_name: z.string().optional(),
   concurrency: z.unknown().optional(),
+  jurisdiction: z.string().optional(),
   default_retention: z.unknown().optional(),
   limits: z.unknown().optional(),
   schedules: z.unknown().optional(),

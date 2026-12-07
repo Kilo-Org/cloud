@@ -242,7 +242,7 @@ export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<Sig
       method: 'passkey',
       passkeyId: input.passkeyId,
     });
-    return { outcome: 'sso_required' };
+    return { outcome: 'sso_required', email: account.email };
   }
   const session = await openBrowserSession(tx, input, accountId, 'passkey', {
     passkeyId: input.passkeyId,

@@ -230,6 +230,11 @@ async function verifySignIn(
     if (result.outcome === 'temporarily_unavailable') {
       return jsonResponse({ error: 'temporarily_unavailable' }, 503);
     }
+    // The assertion verified, so the page may name the address its organization requires; every
+    // refusal before that point answers with its reason alone.
+    if (result.outcome === 'sso_required') {
+      return jsonResponse({ error: 'sso_required', email: result.email }, 403);
+    }
     if (result.outcome !== 'signed_in') return refused(result.outcome);
     const response = jsonResponse({ outcome: 'signed_in' }, 200, {
       'Set-Cookie': sessionCookie(sessionToken),

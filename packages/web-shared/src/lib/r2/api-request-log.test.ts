@@ -43,12 +43,15 @@ afterEach(() => {
 
 describe('uploadApiRequestLogBlob', () => {
   it('signs each upload with the credentials read for that request', async () => {
-    installServerSecretRead(async () => 'sts-secret');
+    let accessKeyId = 'FIRSTLOGKEYID';
+    installServerSecretRead(async name =>
+      name === 'R2_API_REQUEST_LOG_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret'
+    );
 
     expect(await uploadApiRequestLogBlob('first.json', blob)).toContain(
       'R2 request captured after signing'
     );
-    process.env.R2_API_REQUEST_LOG_ACCESS_KEY_ID = 'ROTATEDLOGKEYID';
+    accessKeyId = 'ROTATEDLOGKEYID';
     expect(await uploadApiRequestLogBlob('second.json', blob)).toContain(
       'R2 request captured after signing'
     );

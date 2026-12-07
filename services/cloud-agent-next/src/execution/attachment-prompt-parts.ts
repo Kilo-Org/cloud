@@ -112,13 +112,21 @@ export async function buildSignedPromptAttachments({
 }): Promise<WrapperBootstrapAttachment[]> {
   if (!attachments) return [];
 
-  // A missing or unreadable secret keeps the existing fail-closed configuration error.
-  const secretAccessKey = await readCloudAgentNextSecret(
-    env,
-    'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
-    ctx
-  ).catch(() => undefined);
-  const config = { ...env, R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: secretAccessKey };
+  // A missing or unreadable secret keeps the existing fail-closed configuration error. Both key
+  // halves are read for this request, so a rotated pair takes effect without a redeploy.
+  const [accessKeyId, secretAccessKey] = await Promise.all([
+    readCloudAgentNextSecret(env, 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID', ctx).catch(
+      () => undefined
+    ),
+    readCloudAgentNextSecret(env, 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY', ctx).catch(
+      () => undefined
+    ),
+  ]);
+  const config = {
+    ...env,
+    R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: accessKeyId,
+    R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: secretAccessKey,
+  };
   assertR2AttachmentDownloadConfigured(config);
 
   const r2Client = createR2Client({

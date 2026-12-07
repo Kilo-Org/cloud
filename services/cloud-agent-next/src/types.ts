@@ -716,7 +716,7 @@ export type Env = {
   RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
-  /** R2 read-only access key ID for downloading image attachments */
+  /** R2 read-only access key ID for attachment downloads; read through readCloudAgentNextSecret (secrets.ts). */
   R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID?: string;
   /** R2 read-only secret access key; read through readCloudAgentNextSecret (secrets.ts). */
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY?: string;

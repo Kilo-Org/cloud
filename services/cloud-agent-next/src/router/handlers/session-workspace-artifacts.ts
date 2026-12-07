@@ -28,10 +28,7 @@ import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 
 type SandboxControlStub = ReturnType<typeof getSandboxControlStub>;
-type SandboxTransferEnv = Pick<
-  Env,
-  'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME' | 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'
-> &
+type SandboxTransferEnv = Pick<Env, 'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME'> &
   CloudAgentNextSecretsEnv;
 
 const ListWorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
@@ -137,6 +134,7 @@ function workspaceArtifactsFor<T>(
 
 function requireDownloadConfig(
   env: SandboxTransferEnv,
+  accessKeyId: string | undefined,
   secretAccessKey: string | undefined
 ): {
   bucketName: string;
@@ -145,7 +143,6 @@ function requireDownloadConfig(
   endpoint: string;
 } {
   const bucketName = env.WORKSPACE_ARTIFACTS_BUCKET_NAME;
-  const accessKeyId = env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID;
   const endpoint = env.R2_ENDPOINT;
 
   if (!bucketName || !accessKeyId || !secretAccessKey || !endpoint) {
@@ -242,14 +239,21 @@ export function createSessionWorkspaceArtifactsHandlers() {
             sandboxId,
           });
 
-          const config = requireDownloadConfig(
-            ctx.env,
-            await readCloudAgentNextSecret(
+          // Both key halves are read for this request, so a rotated pair takes effect without a
+          // redeploy. A missing or unreadable secret keeps the explicit configuration error.
+          const [accessKeyId, secretAccessKey] = await Promise.all([
+            readCloudAgentNextSecret(
+              ctx.env,
+              'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+              ctx.executionCtx
+            ).catch(() => undefined),
+            readCloudAgentNextSecret(
               ctx.env,
               'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
               ctx.executionCtx
-            ).catch(() => undefined)
-          );
+            ).catch(() => undefined),
+          ]);
+          const config = requireDownloadConfig(ctx.env, accessKeyId, secretAccessKey);
           const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
             stub.getWorkspaceArtifact(input.relativePath)
           );

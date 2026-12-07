@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   PROMPT_MIME_BY_EXTENSION,
   PROMPT_MIME_FALLBACK,
@@ -10,12 +11,15 @@ import type { Attachments } from '../router/schemas.js';
 import type { Env } from '../types.js';
 
 const r2Mocks = vi.hoisted(() => ({
+  createR2Client: vi.fn(),
   getSignedURL: vi.fn(async (_bucket: string, key: string) => `https://r2.example.com/${key}`),
 }));
 
-vi.mock('@kilocode/worker-utils', () => ({
-  createR2Client: vi.fn(() => ({ getSignedURL: r2Mocks.getSignedURL })),
-}));
+vi.mock('@kilocode/worker-utils', () => ({ createR2Client: r2Mocks.createR2Client }));
+
+beforeEach(() => {
+  r2Mocks.createR2Client.mockReturnValue({ getSignedURL: r2Mocks.getSignedURL });
+});
 
 const createEnv = (overrides: Partial<Env> = {}): Env =>
   ({
@@ -25,6 +29,36 @@ const createEnv = (overrides: Partial<Env> = {}): Env =>
     R2_ATTACHMENTS_BUCKET: 'attachments',
     ...overrides,
   }) as Env;
+
+const ETAG = '"0123456789abcdef"';
+
+function okBundle(secrets: Record<string, string>) {
+  return {
+    status: 'ok' as const,
+    workload: 'cloud-agent-next',
+    environment: 'production' as const,
+    etag: ETAG,
+    stale: false,
+    fetchedAt: '2026-12-07T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing: [],
+  };
+}
+
+/** A production env whose pair is served by a fresh STS bundle, with a stale env pair beside it. */
+function stsEnv(secrets: Record<string, string>): Env {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(secrets));
+  return {
+    ...createEnv({
+      R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'stale-env-access-key-id',
+      R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'stale-env-secret-access-key',
+    }),
+    ENVIRONMENT: 'production',
+    STS: { getBundle, mintTokens: vi.fn() },
+  } as Env;
+}
 
 /**
  * Exact canonical extension → MIME table mirroring the worker
@@ -118,6 +152,46 @@ describe('buildSignedPromptAttachments', () => {
         mime: 'application/octet-stream',
       })
     );
+  });
+
+  it('signs with the key pair read for the request, so a rotated pair takes effect', async () => {
+    let accessKeyId = 'first-bundle-access-key-id';
+    const env = stsEnv({
+      R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: accessKeyId,
+      R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'bundle-secret-access-key',
+    });
+    const attachments = {
+      path: '00000000-0000-4000-8000-000000000000',
+      files: ['33333333-3333-4333-8333-333333333333.png'],
+    } satisfies Attachments;
+
+    await buildSignedPromptAttachments({
+      env,
+      userId: 'user_test',
+      sessionId: 'agent_test',
+      attachments,
+    });
+    expect(r2Mocks.createR2Client).toHaveBeenLastCalledWith({
+      accessKeyId: 'first-bundle-access-key-id',
+      secretAccessKey: 'bundle-secret-access-key',
+      endpoint: 'https://example.r2.cloudflarestorage.com',
+    });
+
+    accessKeyId = 'rotated-bundle-access-key-id';
+    await buildSignedPromptAttachments({
+      env: stsEnv({
+        R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: accessKeyId,
+        R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'bundle-secret-access-key',
+      }),
+      userId: 'user_test',
+      sessionId: 'agent_test',
+      attachments,
+    });
+    expect(r2Mocks.createR2Client).toHaveBeenLastCalledWith({
+      accessKeyId: 'rotated-bundle-access-key-id',
+      secretAccessKey: 'bundle-secret-access-key',
+      endpoint: 'https://example.r2.cloudflarestorage.com',
+    });
   });
 });
 

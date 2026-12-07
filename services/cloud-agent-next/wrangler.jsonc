@@ -71,7 +71,6 @@
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
-    "R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID": "0ebd35a0ab4771f6d230dd09364e0cc0",
     "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
     // The web origins that open /stream and /terminal. The staging web target
     // reaches this Worker too, because cloud-agent-next has no staging

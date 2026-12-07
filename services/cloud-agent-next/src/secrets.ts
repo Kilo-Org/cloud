@@ -7,7 +7,7 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
- * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the two secrets that live
+ * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the three secrets that live
  * in `/workloads/cloud-agent-next`.
  *
  * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
@@ -33,6 +33,7 @@ const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
+  R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
 } as const;
 

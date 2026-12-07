@@ -637,7 +637,7 @@ describe('legacy migration recovery', () => {
         ['total', 3],
       ],
       nextCursor: null,
-      alarmAt: null,
+      alarmAt: legacyAlarmAt,
       hadStorage: true,
     });
     expect((await storedState(legacy)).alarm).toBe(legacyAlarmAt);

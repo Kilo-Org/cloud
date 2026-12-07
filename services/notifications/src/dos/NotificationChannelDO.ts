@@ -930,8 +930,6 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
           this.ctx.storage,
           glanceableDeliveryDeps(this.env, this.ctx)
         );
-    const idemEntries = await this.ctx.storage.list<IdemRecord>({ prefix: IDEM_PREFIX });
-    const expiredIdem: string[] = [];
     let nextAlarmAt: number | undefined;
     const requestAlarmAtOrBefore = (deadline: number) => {
       if (nextAlarmAt === undefined || deadline < nextAlarmAt) {
@@ -941,10 +939,13 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     if (glanceableAlarmAt !== null) requestAlarmAtOrBefore(glanceableAlarmAt);
 
     // A drain whose copy committed but whose legacy clear failed retries here,
-    // before the empty-storage probe below can reclaim the marker that stops the
-    // copy from running again.
+    // before reading `idem:` snapshots (avoiding an inter-DO await between read
+    // and delete) and before the empty-storage probe can reclaim the marker.
     const legacyClearAt = await this.retryPendingLegacyClear();
     if (legacyClearAt !== null) requestAlarmAtOrBefore(legacyClearAt);
+
+    const idemEntries = await this.ctx.storage.list<IdemRecord>({ prefix: IDEM_PREFIX });
+    const expiredIdem: string[] = [];
 
     for (const [key, rec] of idemEntries) {
       if (rec.stage === 'accepted') {

@@ -28,7 +28,12 @@ import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, operation_ledgers } from '@kilocode/db/schema';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } from '../secrets.js';
+import {
+  readCloudAgentNextSecret,
+  runtimeAuthorizationSecretFault,
+  secretReadFailure,
+  type SecretReadFailure,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   isSelectableSandboxAllocation,
@@ -337,8 +342,7 @@ export function executionTurnSubmissionFromAcceptedTurn(
 type NewSessionAllocation = SessionRegistrationResult & {
   generatedBranch: string;
   credentialContainment: CredentialContainment;
-  /** Resolves true when the staged ownership row is gone, false when the cleanup is unconfirmed. */
-  rollbackCliSession: () => Promise<boolean>;
+  rollbackCliSession: () => Promise<void>;
   runtimeAuthorization?: DelegatedRuntimeTokens & { seal: string };
   botRuntimeToken?: string;
   builtinAgents?: RuntimeBuiltinAgents;
@@ -947,6 +951,62 @@ function recordedChildWorktreeId(
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * The runtime-authorization signing secret could not be read. The read is classified and
+ * the caller owns the answer: only a retained split preparation may invite a retry.
+ */
+class RuntimeAuthorizationSecretUnavailableError extends Error {
+  constructor(readonly secretFailure: SecretReadFailure) {
+    super(SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE);
+    this.name = 'RuntimeAuthorizationSecretUnavailableError';
+  }
+}
+
+/**
+ * Reads the secret that seals the runtime authorization. A failure is always classified:
+ * the bundle's typed reason, `empty` for an empty value, or `unclassified` otherwise, so
+ * the caller's log always names a bounded reason.
+ */
+async function readRuntimeAuthorizationSecret(
+  ctx: SessionRegistrationContext
+): Promise<{ type: 'read'; secret: string } | { type: 'failed'; failure: SecretReadFailure }> {
+  try {
+    const fault = runtimeAuthorizationSecretFault(ctx.env, 'worker');
+    if (fault !== undefined) throw fault;
+    const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx);
+    return secret === ''
+      ? { type: 'failed', failure: { reason: 'empty', retryable: false } }
+      : { type: 'read', secret };
+  } catch (error) {
+    return {
+      type: 'failed',
+      failure: secretReadFailure(error) ?? { reason: 'unclassified', retryable: false },
+    };
+  }
+}
+
+/**
+ * The answer for a failed runtime-authorization secret read. A retryable read answers
+ * SERVICE_UNAVAILABLE only where the caller allowed it; every other caller keeps the base
+ * internal error.
+ */
+function runtimeAuthorizationSecretError(
+  secretFailure: SecretReadFailure,
+  allowRetry: boolean
+): TRPCError {
+  return new TRPCError({
+    code: allowRetry && secretFailure.retryable ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
+    message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  });
+}
+
+function rethrowRuntimeAuthorizationSecret(error: unknown, allowRetry: boolean): never {
+  if (error instanceof RuntimeAuthorizationSecretUnavailableError) {
+    throw runtimeAuthorizationSecretError(error.secretFailure, allowRetry);
+  }
+  throw error;
+}
+
 async function issueSessionRuntimeAuthorization(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
@@ -997,30 +1057,18 @@ async function issueSessionRuntimeAuthorization(
   }
   let runtimeAuthorization: NewSessionAllocation['runtimeAuthorization'];
   if (isPolicyBearingAuthToken(ctx.authToken)) {
-    let nextAuthSecret: string | undefined;
-    let secretFailure: SecretReadFailure | undefined;
-    try {
-      nextAuthSecret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx);
-    } catch (error) {
-      secretFailure = secretReadFailure(error);
+    const secretRead = await readRuntimeAuthorizationSecret(ctx);
+    if (secretRead.type === 'failed') {
+      logger
+        .withFields({
+          logTag: 'session_runtime_authorization_secret_unavailable',
+          secretReason: secretRead.failure.reason,
+          retryable: secretRead.failure.retryable,
+        })
+        .error('Runtime authorization signing secret could not be read');
+      throw new RuntimeAuthorizationSecretUnavailableError(secretRead.failure);
     }
-    if (!nextAuthSecret) {
-      // A retryable read is the only failure here a later prepare can fix. Nothing is
-      // staged before this read, so answering retryably strands no ownership or clone.
-      if (secretFailure !== undefined) {
-        logger
-          .withFields({
-            logTag: 'session_runtime_authorization_secret_unavailable',
-            secretReason: secretFailure.reason,
-            retryable: secretFailure.retryable,
-          })
-          .error('Runtime authorization signing secret could not be read');
-      }
-      throw new TRPCError({
-        code: secretFailure?.retryable === true ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
-        message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
-      });
-    }
+    const nextAuthSecret = secretRead.secret;
     const created = await createRuntimeAuthorization({
       token: ctx.authToken,
       secret: nextAuthSecret,
@@ -1581,14 +1629,12 @@ async function allocateNewSession(
             ? { cloneSourceSessionId: cloneFromKiloSessionId }
             : { onlyIfEmpty: true }),
         });
-        return true;
       } catch (rollbackError: unknown) {
         logger
           .withFields({
             error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           })
           .error('Failed to rollback cli_sessions_v2 record');
-        return false;
       }
     },
     ...(runtimeAuthorization ? { runtimeAuthorization } : {}),
@@ -1737,14 +1783,12 @@ async function rebuildRecordedSessionAllocation(
             ? { cloneSourceSessionId: cloneFromKiloSessionId }
             : { onlyIfEmpty: true }),
         });
-        return true;
       } catch (rollbackError: unknown) {
         logger
           .withFields({
             error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           })
           .error('Failed to rollback cli_sessions_v2 record');
-        return false;
       }
     },
   };
@@ -1984,16 +2028,17 @@ function registrationRejectedError(
 }
 
 /**
- * The rejection of a retained split preparation. A secret read the session classified as
- * retryable is the one rejection a caller may repeat: registration was refused before any
- * turn existed, so the only staged state is the ownership row, and that row is gone. An
- * unconfirmed cleanup or any other rejection keeps the shared mapping.
+ * The rejection of a retained split preparation. Only a bot work grant stages nothing for
+ * cleanup, so only there a retryable secret read may invite a retry. Every path that ran
+ * the ingest rollback keeps the base internal error: the deletion RPC returns void, so a
+ * resolved call does not prove the ownership row is gone, and the rollback fences a
+ * caller-supplied session id.
  */
 function splitRegistrationRejectedError(
   result: Extract<ControlPlaneRegisterOutcome, { success: false }>,
-  cleanupConfirmed: boolean
+  nothingStaged: boolean
 ): TRPCError {
-  if (cleanupConfirmed && result.rejectionReason === 'authorization_unavailable') {
+  if (nothingStaged && result.rejectionReason === 'authorization_unavailable') {
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
@@ -2015,7 +2060,14 @@ export async function registerNewSession(
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options);
   const input = rawInput;
-  const allocation = await allocateNewSession(input, ctx, options);
+  let allocation: NewSessionAllocation;
+  try {
+    allocation = await allocateNewSession(input, ctx, options);
+  } catch (error) {
+    // A failed signing-secret read is the one allocate failure this caller may invite a
+    // retry for: nothing is staged before that read.
+    rethrowRuntimeAuthorizationSecret(error, true);
+  }
   let registerResult: ControlPlaneRegisterOutcome;
   try {
     registerResult = await registerControlPlaneSession(
@@ -2048,9 +2100,9 @@ export async function registerNewSession(
         ctx.env
       )
     );
-    // A bot retry uses the same ownership row as any concurrent prepare, so nothing is
-    // staged for cleanup. Every other split prepare staged one empty ownership row.
-    const cleanupConfirmed = ctx.botWorkGrant ? true : await allocation.rollbackCliSession();
+    // A bot retry uses the same ownership row as any concurrent prepare, so nothing was
+    // staged for cleanup. Every other split prepare rolled back a staged ownership row.
+    if (!ctx.botWorkGrant) await allocation.rollbackCliSession();
     logger
       .withFields({
         error: registerResult.error,
@@ -2063,7 +2115,7 @@ export async function registerNewSession(
             }),
       })
       .error('Failed to register session in DO');
-    throw splitRegistrationRejectedError(registerResult, cleanupConfirmed);
+    throw splitRegistrationRejectedError(registerResult, ctx.botWorkGrant !== undefined);
   }
 
   await recordParentChildSession(input, ctx, {
@@ -2240,7 +2292,8 @@ async function allocateSessionForCreate(
       await ledger.onFailure(error.stage, error.stage);
       throw error.cause;
     }
-    throw error;
+    // Grouped start and keyed creation may not invite a retry for the signing-secret read.
+    rethrowRuntimeAuthorizationSecret(error, false);
   }
 }
 
@@ -3218,12 +3271,17 @@ async function resumeAllocatedSession(
   hooks: SessionCreationLedgerHooks
 ): Promise<LedgerSessionCreateResult> {
   if (ctx.utsPrepareBearer === undefined) {
-    allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
-      input,
-      ctx,
-      allocation.cloudAgentSessionId,
-      allocation.initialTurn
-    );
+    try {
+      allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
+        input,
+        ctx,
+        allocation.cloudAgentSessionId,
+        allocation.initialTurn
+      );
+    } catch (error) {
+      // A keyed resume may not invite a retry for the signing-secret read.
+      rethrowRuntimeAuthorizationSecret(error, false);
+    }
   }
   allocation.builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,

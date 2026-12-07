@@ -2758,7 +2758,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_secret_unreadable'],
         [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
         [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
-      ]) {
+      ] as const) {
         await runInDurableObject(stub, instance => {
           instance.env.NEXTAUTH_SECRET = nextAuthSecret;
           instance.env.SECRETS_SOURCE = 'secrets-store';
@@ -2768,6 +2768,27 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           stub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: seal })
         ).resolves.toMatchObject({ success: false, code, rejectionReason });
       }
+      await runInDurableObject(stub, instance => {
+        instance.env.NEXTAUTH_SECRET = '';
+        instance.env.SECRETS_SOURCE = 'secrets-store';
+        delete instance.env.STS;
+      });
+      await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+        success: false,
+        rejectionReason: 'authorization_secret_unreadable',
+        secretFailure: { reason: 'empty', retryable: false },
+      });
+      // A source that cannot read at all classifies no reason, and never invites a retry.
+      await runInDurableObject(stub, instance => {
+        instance.env.SECRETS_SOURCE = 'sts';
+        delete instance.env.STS;
+      });
+      await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+        success: false,
+        code: 'INTERNAL',
+        rejectionReason: 'authorization_secret_unreadable',
+        secretFailure: { reason: 'unclassified', retryable: false },
+      });
       // Only a bundle read the secret client classified as retryable may answer retryably.
       for (const [bundle, rejectionReason, secretFailure] of [
         [

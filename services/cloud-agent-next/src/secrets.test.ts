@@ -4,6 +4,7 @@ import {
   readCloudAgentNextAttachmentsR2Credentials,
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
+  runtimeAuthorizationSecretFault,
   secretReadFailure,
   secretsSource,
   type CloudAgentNextSecretName,
@@ -299,5 +300,40 @@ describe('secretReadFailure', () => {
   it('returns no classification for an error without a secret reason', () => {
     expect(secretReadFailure(new Error('NEXTAUTH_SECRET is not configured'))).toBeUndefined();
     expect(secretReadFailure(undefined)).toBeUndefined();
+  });
+});
+
+describe('runtimeAuthorizationSecretFault', () => {
+  const fault = (value: string) => ({ CLOUD_AGENT_NEXT_RUNTIME_SECRET_FAULT: value });
+
+  it('is off without a value and in production', () => {
+    expect(runtimeAuthorizationSecretFault({}, 'worker')).toBeUndefined();
+    expect(runtimeAuthorizationSecretFault(fault('worker:unavailable'), 'worker')).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+    });
+    expect(
+      runtimeAuthorizationSecretFault(
+        { ENVIRONMENT: 'production', ...fault('worker:unavailable') },
+        'worker'
+      )
+    ).toBeUndefined();
+  });
+
+  it('applies only to the configured read site', () => {
+    expect(runtimeAuthorizationSecretFault(fault('session-do:denied'), 'worker')).toBeUndefined();
+    expect(runtimeAuthorizationSecretFault(fault('session-do:denied'), 'session-do')).toMatchObject(
+      { reason: 'denied', retryable: false }
+    );
+    expect(runtimeAuthorizationSecretFault(fault('both:missing'), 'worker')).toMatchObject({
+      reason: 'missing',
+      retryable: false,
+    });
+  });
+
+  it('ignores a malformed value', () => {
+    for (const value of ['worker', ':denied', 'worker:', 'worker:bogus', 'other:denied']) {
+      expect(runtimeAuthorizationSecretFault(fault(value), 'worker')).toBeUndefined();
+    }
   });
 });

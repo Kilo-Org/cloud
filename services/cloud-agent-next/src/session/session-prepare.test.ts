@@ -40,6 +40,7 @@ import { ByocCredentialMissingError } from '../byoc/vercel-credential-resolver.j
 import type * as SandboxPlacementModule from '../sandbox-placement.js';
 import type * as MessageIdModule from './message-id.js';
 import type * as SecretsModule from '../secrets.js';
+import type * as BotWorkGrantModule from '../bot-work-grant.js';
 import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
@@ -110,6 +111,11 @@ vi.mock('../secrets.js', async importOriginal => {
   readSecretMock.mockImplementation(actual.readCloudAgentNextSecret);
   return { ...actual, readCloudAgentNextSecret: readSecretMock };
 });
+
+vi.mock('../bot-work-grant.js', async importOriginal => ({
+  ...(await importOriginal<typeof BotWorkGrantModule>()),
+  authorizeBotSession: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
   ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
@@ -306,6 +312,7 @@ function makeDb(limitResults: (unknown[] | Error)[]): WorkerDb {
 type DoStubOverrides = {
   registerSessionFromMetadata?: ReturnType<typeof vi.fn>;
   createSessionWithInitialAdmission?: ReturnType<typeof vi.fn>;
+  reserveBotRuntime?: ReturnType<typeof vi.fn>;
   getMetadata?: ReturnType<typeof vi.fn>;
   getMessageResult?: ReturnType<typeof vi.fn>;
   recordChild?: ReturnType<typeof vi.fn>;
@@ -316,6 +323,7 @@ function makeDoStub(overrides: DoStubOverrides = {}) {
   return {
     registerSessionFromMetadata:
       overrides.registerSessionFromMetadata ?? vi.fn().mockResolvedValue({ success: true }),
+    reserveBotRuntime: overrides.reserveBotRuntime ?? vi.fn(),
     createSessionWithInitialAdmission:
       overrides.createSessionWithInitialAdmission ??
       vi.fn().mockResolvedValue({
@@ -893,7 +901,7 @@ describe('explicit sandbox session creation', () => {
   it.each([
     ['authorization_invalid', 'FORBIDDEN', 'Runtime delegation refused'],
     ['authorization_revoked', 'FORBIDDEN', 'Runtime delegation refused'],
-    ['authorization_unavailable', 'SERVICE_UNAVAILABLE', 'Authentication unavailable'],
+    ['authorization_unavailable', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
     ['authorization_secret_unreadable', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
     ['invalid_input', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
   ] as const)(
@@ -918,7 +926,28 @@ describe('explicit sandbox session creation', () => {
     }
   );
 
-  it('keeps a retryable secret rejection an internal error when cleanup is unconfirmed', async () => {
+  it('keeps a transient secret rejection internal after the rollback resolves', async () => {
+    // deleteSessionForCloudAgent returns void and may not delete the row, so a resolved
+    // call does not prove cleanup; the base internal error stays.
+    const doStub = makeDoStub({
+      registerSessionFromMetadata: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'INTERNAL',
+        error: 'Authentication unavailable',
+        failureBoundary: 'registration',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unavailable', retryable: true },
+      }),
+    });
+    const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(deleteCliSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a transient secret rejection internal when the rollback RPC fails', async () => {
     const doStub = makeDoStub({
       registerSessionFromMetadata: vi.fn().mockResolvedValue({
         success: false,
@@ -938,14 +967,80 @@ describe('explicit sandbox session creation', () => {
     expect(deleteCliSessionMock).toHaveBeenCalledOnce();
   });
 
+  it('keeps a transient secret rejection internal when the caller supplied the session id', async () => {
+    // The rollback fences a caller-supplied session id, so a retry could not reuse it.
+    const doStub = makeDoStub({
+      registerSessionFromMetadata: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'INTERNAL',
+        error: 'Authentication unavailable',
+        failureBoundary: 'registration',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unavailable', retryable: true },
+      }),
+    });
+    const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+
+    await expect(
+      registerNewSession(makeRequest({ options: { kiloSessionId: KILO_SESSION_ID } }), ctx)
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(deleteCliSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('answers a bot work grant transient secret rejection as unavailable', async () => {
+    // Nothing is staged for cleanup against a bot grant, so a retry is safe there.
+    const doStub = makeDoStub({
+      reserveBotRuntime: vi.fn().mockResolvedValue({
+        kind: 'ok',
+        token: 'bot-runtime-token',
+        kiloSessionId: KILO_SESSION_ID,
+        initialMessageId: INITIAL_MESSAGE_ID,
+      }),
+      registerSessionFromMetadata: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'INTERNAL',
+        error: 'Authentication unavailable',
+        failureBoundary: 'registration',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unavailable', retryable: true },
+      }),
+    });
+    const ctx = modernContext({
+      ...makeContext(doStub),
+      botWorkGrant: {
+        binding: {
+          grantId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+          subject: USER_ID,
+          target: 'installation:11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+          purpose: 'slack-bot',
+        },
+        platform: 'slack',
+        token: 'bot-work-token',
+        launch: {
+          sessionId: 'workspace_420ae020-e3c4-4e67-878b-66672c3d997e',
+          deadline: Date.now() + 60_000,
+        },
+      },
+    });
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Authentication unavailable',
+    });
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
   it.each([
-    ['unavailable', true, 'authorization_unavailable', 'SERVICE_UNAVAILABLE'],
-    ['denied', false, 'authorization_secret_unreadable', 'INTERNAL_SERVER_ERROR'],
-    ['not_granted', false, 'authorization_secret_unreadable', 'INTERNAL_SERVER_ERROR'],
-    ['missing', false, 'authorization_secret_unreadable', 'INTERNAL_SERVER_ERROR'],
+    ['unavailable', true, 'authorization_unavailable'],
+    ['denied', false, 'authorization_secret_unreadable'],
+    ['not_granted', false, 'authorization_secret_unreadable'],
+    ['missing', false, 'authorization_secret_unreadable'],
+    ['empty', false, 'authorization_secret_unreadable'],
+    ['unclassified', false, 'authorization_secret_unreadable'],
   ] as const)(
     'logs the %s secret reason and its retryability for a registration rejection',
-    async (secretReason, retryable, rejectionReason, code) => {
+    async (secretReason, retryable, rejectionReason) => {
       const doStub = makeDoStub({
         registerSessionFromMetadata: vi.fn().mockResolvedValue({
           success: false,
@@ -964,7 +1059,9 @@ describe('explicit sandbox session creation', () => {
           utsPrepareBearer: 'uts-prepare-bearer',
         };
 
-        await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({ code });
+        await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+          code: 'INTERNAL_SERVER_ERROR',
+        });
 
         expect(withFields).toHaveBeenCalledWith(
           expect.objectContaining({ rejectionReason, secretReason, retryable })
@@ -980,25 +1077,126 @@ describe('explicit sandbox session creation', () => {
   );
 
   it.each([
-    ['a retryable read', new SecretUnavailableError('unavailable'), 'SERVICE_UNAVAILABLE'],
-    ['a denied read', new SecretUnavailableError('denied'), 'INTERNAL_SERVER_ERROR'],
-    ['a missing value', new SecretUnavailableError('missing'), 'INTERNAL_SERVER_ERROR'],
+    [
+      'a retryable read',
+      () => readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable')),
+      'SERVICE_UNAVAILABLE',
+      'unavailable',
+      true,
+    ],
+    [
+      'a denied read',
+      () => readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('denied')),
+      'INTERNAL_SERVER_ERROR',
+      'denied',
+      false,
+    ],
+    [
+      'a missing value',
+      () => readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('missing')),
+      'INTERNAL_SERVER_ERROR',
+      'missing',
+      false,
+    ],
+    [
+      'an empty value',
+      () => readSecretMock.mockResolvedValueOnce(''),
+      'INTERNAL_SERVER_ERROR',
+      'empty',
+      false,
+    ],
     [
       'an unclassified read error',
-      new Error('NEXTAUTH_SECRET is not configured'),
+      () => readSecretMock.mockRejectedValueOnce(new Error('NEXTAUTH_SECRET is not configured')),
       'INTERNAL_SERVER_ERROR',
+      'unclassified',
+      false,
     ],
-  ])('answers %s of the runtime authorization secret with %s', async (_label, error, code) => {
-    readSecretMock.mockRejectedValueOnce(error);
+  ])(
+    'answers %s of the runtime authorization secret with %s and logs it',
+    async (_label, arrange, code, secretReason, retryable) => {
+      const withFields = vi.spyOn(logger, 'withFields');
+      const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      try {
+        arrange();
+        const ctx = modernContext(makeContext(makeDoStub()));
+
+        await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+          code,
+          message: 'Authentication unavailable',
+        });
+
+        // The read is the first step that can fail, so no ownership row is staged.
+        expect(createCliSessionMock).not.toHaveBeenCalled();
+        expect(deleteCliSessionMock).not.toHaveBeenCalled();
+        expect(withFields).toHaveBeenCalledWith(
+          expect.objectContaining({
+            logTag: 'session_runtime_authorization_secret_unavailable',
+            secretReason,
+            retryable,
+          })
+        );
+      } finally {
+        withFields.mockRestore();
+        errorLog.mockRestore();
+      }
+    }
+  );
+
+  it('answers a retryable signing-secret read internal for grouped start', async () => {
+    readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
     const ctx = modernContext(makeContext(makeDoStub()));
 
-    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
-      code,
+    await expect(startNewSession(makeRequest({ options: undefined }), ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
       message: 'Authentication unavailable',
     });
-    // The read is the first step that can fail, so no ownership row is staged.
-    expect(createCliSessionMock).not.toHaveBeenCalled();
-    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable signing-secret read internal for a keyed create', async () => {
+    admitOperationMock.mockResolvedValueOnce({ admission: 'admitted', row: makeLedgerRow() });
+    readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+    const ctx = modernContext(makeContext(makeDoStub()));
+
+    await expect(runCreate(ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Authentication unavailable',
+    });
+    expect(settleOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable signing-secret read internal for a keyed resume', async () => {
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'takeover',
+      row: makeLedgerRow({
+        canonical_result: {
+          cloudAgentSessionId: WORKSPACE_SESSION_ID,
+          kiloSessionId: KILO_SESSION_ID,
+          initialMessageId: INITIAL_MESSAGE_ID,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+        },
+      }),
+    });
+    // Ownership absent → a clone create resumes its recorded destination.
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    createCliSessionMock.mockResolvedValueOnce({ status: 'ready' });
+    readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+    const ctx = modernContext(makeContext(makeDoStub()));
+
+    await expect(
+      runCreate(
+        ctx,
+        makeRequest({
+          initialTurn: undefined,
+          clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+          options: { operationKey: OPERATION_KEY },
+        })
+      )
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Authentication unavailable',
+    });
   });
 
   it.each(['vercel-small', 'cloudflare-shared'] as const)(

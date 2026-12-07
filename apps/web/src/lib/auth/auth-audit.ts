@@ -4,8 +4,9 @@ import { headers } from 'next/headers';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { sql } from 'drizzle-orm';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
+import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
+import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import type { AuthAuditAction, AuthAuditOutcome } from '@kilocode/db/schema-types';
 import {
   clientIpFromHeaders,
@@ -429,18 +430,75 @@ export async function recordAuthEvent(
 // long per event, never until the platform's request deadline.
 const INSERT_STATEMENT_TIMEOUT_MS = 3_000;
 
+/** The anonymized subject {@link anonymizeCloudUserData} writes for a deleted account. */
+const DELETED_SUBJECT = 'deleted-user';
+
+type StoredAuthAuditRow = {
+  id: string | null;
+  /** The subject the row names: the request's id, or the anonymized one. */
+  userId: string | null;
+};
+
+/**
+ * Inserts one audit row, resolving the subject under the account row's lock.
+ * Account deletion holds `FOR UPDATE` on `kilocode_users` for its whole
+ * anonymization and rewrites the account's audit rows to {@link DELETED_SUBJECT}.
+ * `FOR SHARE` here waits for that transaction; the reread then sees the
+ * soft-delete marker, and the row keeps only the anonymized subject, with no
+ * original id and no email hash to re-identify it.
+ */
 async function insertAuthAuditRow(
   values: typeof auth_audit_logs.$inferInsert
-): Promise<string | null> {
+): Promise<StoredAuthAuditRow> {
   return db.transaction(async tx => {
     // PostgreSQL rejects a parameterized SET; the value is a constant.
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${INSERT_STATEMENT_TIMEOUT_MS}'`));
+    const requestedUserId = values.user_id ?? null;
+    let userId = requestedUserId;
+    if (requestedUserId !== null) {
+      const [subject] = await tx
+        .select({ blockedReason: kilocode_users.blocked_reason })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, requestedUserId))
+        .for('share')
+        .limit(1);
+      if (subject && isSoftDeletedBlockedReason(subject.blockedReason)) userId = DELETED_SUBJECT;
+    }
+    const anonymized = userId !== requestedUserId;
     const [row] = await tx
       .insert(auth_audit_logs)
-      .values(values)
+      .values({
+        ...values,
+        user_id: userId,
+        ...(anonymized ? { subject_email_hash: null } : {}),
+      })
       .returning({ id: auth_audit_logs.id });
-    return row?.id ?? null;
+    return { id: row?.id ?? null, userId };
   });
+}
+
+/**
+ * The subject a failed insert's log line may name. The insert did not report
+ * the account's state, so this rereads it without a lock: a deleted account
+ * keeps only its anonymized subject, and a read that fails names no subject at
+ * all rather than risk the original id.
+ */
+async function auditSubjectAfterFailedInsert(
+  requestedUserId: string | null
+): Promise<string | null> {
+  if (requestedUserId === null) return null;
+  try {
+    const [subject] = await db
+      .select({ blockedReason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, requestedUserId))
+      .limit(1);
+    return subject && isSoftDeletedBlockedReason(subject.blockedReason)
+      ? DELETED_SUBJECT
+      : requestedUserId;
+  } catch {
+    return null;
+  }
 }
 
 async function writeAuthEvent(
@@ -448,7 +506,8 @@ async function writeAuthEvent(
   entry: AuthAuditEntry,
   rateLimited: boolean
 ): Promise<void> {
-  const userId = entry.userId ?? null;
+  const requestedUserId = entry.userId ?? null;
+  let userId = requestedUserId;
   const method = auditCode(entry.method, 'method');
   const failureReason =
     entry.outcome === 'failure' ? auditCode(entry.failureReason, 'failureReason') : null;
@@ -457,7 +516,7 @@ async function writeAuthEvent(
     ? {
         action: entry.action,
         outcome: entry.outcome,
-        user_id: userId,
+        user_id: requestedUserId,
         method,
         failure_reason: failureReason,
         subject_email_hash: await subjectEmailHash(entry.email),
@@ -469,12 +528,16 @@ async function writeAuthEvent(
     let auditLogId: string | null = null;
     if (row) {
       try {
-        auditLogId = await insertAuthAuditRow(row);
+        const inserted = await insertAuthAuditRow(row);
+        auditLogId = inserted.id;
+        // The insert may have anonymized the subject after account deletion.
+        userId = inserted.userId;
       } catch (error) {
         captureException(error, {
           tags: { operation: 'auth_audit_insert' },
           extra: { action: entry.action },
         });
+        userId = await auditSubjectAfterFailedInsert(requestedUserId);
       }
     }
 

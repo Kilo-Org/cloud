@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { createHmac } from 'node:crypto';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
+import { anonymizeCloudUserData } from '@/lib/user';
 import {
   auditAuthProcedure,
   auditAuthRoute,
@@ -393,5 +396,101 @@ describe('auditAuthProcedure', () => {
       }),
     ]);
     expect(events.map(event => event.stored)).toEqual([true, false]);
+  });
+});
+
+describe('account deletion serialization', () => {
+  test('a deferred insert released after anonymization stores only the anonymized subject', async () => {
+    const user = await insertTestUser();
+    const released = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const realTransaction = db.transaction.bind(db) as typeof db.transaction;
+    const gate = jest.spyOn(db, 'transaction').mockImplementationOnce((async (work: never) => {
+      started.resolve();
+      await released.promise;
+      return realTransaction(work);
+    }) as never);
+
+    try {
+      const recorded = recordAuthEvent(request, {
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        userId: user.id,
+        email: user.google_user_email,
+      });
+      await started.promise;
+      // The account is deleted and its audit rows anonymized before the
+      // deferred insert runs.
+      await realTransaction(tx => anonymizeCloudUserData(tx, user.id));
+      released.resolve();
+      await recorded;
+    } finally {
+      gate.mockRestore();
+    }
+
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, 'deleted-user'));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        subject_email_hash: null,
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({ userId: 'deleted-user', stored: true, persisted: true }),
+    ]);
+    expect(JSON.stringify({ rows, events })).not.toContain(user.id);
+  });
+
+  test('an attributed insert waits for the account deletion lock, then stores the anonymized subject', async () => {
+    const user = await insertTestUser();
+    let recorded: Promise<void> | undefined;
+
+    await db.transaction(async tx => {
+      await tx.select().from(kilocode_users).where(eq(kilocode_users.id, user.id)).for('update');
+      const {
+        rows: [{ pid }],
+      } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+
+      recorded = recordAuthEvent(request, {
+        action: 'auth.sign_out',
+        outcome: 'success',
+        userId: user.id,
+      });
+
+      let waiting = false;
+      for (let attempt = 0; attempt < 2_000 && !waiting; attempt++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
+        `);
+        waiting = rows.length > 0;
+      }
+      expect(waiting).toBe(true);
+
+      // The deletion marker commits with the row lock.
+      await tx
+        .update(kilocode_users)
+        .set({ blocked_reason: createSoftDeletedBlockedReason() })
+        .where(eq(kilocode_users.id, user.id));
+    });
+
+    await recorded;
+
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, 'deleted-user'));
+    expect(rows).toEqual([
+      expect.objectContaining({ action: 'auth.sign_out', outcome: 'success', method: null }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({ userId: 'deleted-user', stored: true, persisted: true }),
+    ]);
+    expect(JSON.stringify({ rows, events })).not.toContain(user.id);
   });
 });

@@ -587,6 +587,29 @@ test('deletion during a reserved commit settles only the same verified binding',
   expect(endBrowserSession).not.toHaveBeenCalled();
 });
 
+test('deletion during the account-wide UTS call settles without a failure record', async () => {
+  authority = {
+    ...authority,
+    binding_hash: bindingHash,
+    generation: oldGeneration,
+    family: 'nextauth',
+  };
+  const commit = await prepare(deletedHeader);
+  jest.mocked(recordAuthEvent).mockClear();
+  jest.mocked(endUtsBrowserSessionsOf).mockImplementationOnce(async () => {
+    observeDeletion();
+    return false;
+  });
+
+  const response = await call(commit, deletedHeader);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: 'ended' });
+  expect(response.headers.getSetCookie()).toEqual([deletedExpiry]);
+  // The reread proved the binding was retired by deletion, so no sign-out
+  // failure is recorded for an attempt that did not fail.
+  expect(recordAuthEvent).not.toHaveBeenCalled();
+});
+
 test.each([
   'deleted',
   'ordinary expiry',

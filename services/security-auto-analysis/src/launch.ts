@@ -142,6 +142,8 @@ type StartSecurityAnalysisParams = {
    */
   preReserved?: boolean;
   lifecycleClaim: AnalysisStartLifecycleClaim;
+  /** Receives each guarded queue write immediately, before any downstream start work. */
+  onAnalysisTransition?: (transition: AnalysisStartTransition) => void;
 };
 
 export async function buildSecurityAnalysisCallbackTarget(
@@ -190,6 +192,13 @@ export async function buildSecurityAnalysisCallbackTarget(
   };
 }
 
+export type AnalysisStartTransition = {
+  transitioned: boolean;
+  fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
+  attemptCount?: number | null;
+  toState: 'running' | 'completed';
+};
+
 export type StartSecurityAnalysisResult = {
   started: boolean;
   error?: string;
@@ -202,11 +211,7 @@ export type StartSecurityAnalysisResult = {
    */
   failureCode?: AutoAnalysisFailureCode;
   /** The guarded queue write this launch performed, when it reached one. */
-  transition?: {
-    transitioned: boolean;
-    fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
-    attemptCount?: number | null;
-  };
+  transition?: AnalysisStartTransition;
 };
 
 export async function startSecurityAnalysis(
@@ -345,6 +350,13 @@ export async function startSecurityAnalysis(
         claim: params.lifecycleClaim,
         outcome: { type: 'triage-only-completed', analysis: triageOnlyAnalysis },
       });
+      const triageTransition: AnalysisStartTransition = {
+        transitioned: transition.transitioned,
+        fromState: transition.fromState,
+        attemptCount: transition.attemptCount,
+        toState: 'completed',
+      };
+      params.onAnalysisTransition?.(triageTransition);
       if (!transition.transitioned) {
         await clearSupersededAnalysisStatus(params.db, {
           findingId: params.findingId,
@@ -362,11 +374,7 @@ export async function startSecurityAnalysis(
       return {
         started: true,
         triageOnly: true,
-        transition: {
-          transitioned: true,
-          fromState: transition.fromState,
-          attemptCount: transition.attemptCount,
-        },
+        transition: triageTransition,
       };
     }
 
@@ -480,6 +488,15 @@ export async function startSecurityAnalysis(
       claim: params.lifecycleClaim,
       outcome: { type: 'sandbox-running', cloudAgentSessionId, kiloSessionId },
     });
+    const sandboxTransition: AnalysisStartTransition = {
+      transitioned: runningTransition.transitioned,
+      fromState: runningTransition.fromState,
+      attemptCount: runningTransition.attemptCount,
+      toState: 'running',
+    };
+    // Emit before the downstream initiation: a committed running write still reports even when
+    // the initiation later fails, and a rejected write reports guard_rejected.
+    params.onAnalysisTransition?.(sandboxTransition);
     if (!runningTransition.transitioned) {
       await clearSupersededAnalysisStatus(params.db, {
         findingId: params.findingId,
@@ -526,11 +543,7 @@ export async function startSecurityAnalysis(
     return {
       started: true,
       triageOnly: false,
-      transition: {
-        transitioned: true,
-        fromState: runningTransition.fromState,
-        attemptCount: runningTransition.attemptCount,
-      },
+      transition: sandboxTransition,
     };
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {

@@ -919,10 +919,23 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
   });
 
   it('logs a sandbox start as running rather than a requeue', async () => {
-    vi.mocked(startSecurityAnalysis).mockResolvedValue({
-      started: true,
-      triageOnly: false,
-      transition: { transitioned: true, fromState: 'running', attemptCount: 4 },
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      params.onAnalysisTransition?.({
+        transitioned: true,
+        fromState: 'running',
+        attemptCount: 4,
+        toState: 'running',
+      });
+      return {
+        started: true,
+        triageOnly: false,
+        transition: {
+          transitioned: true,
+          fromState: 'running',
+          attemptCount: 4,
+          toState: 'running',
+        },
+      };
     });
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
 
@@ -946,6 +959,68 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
       ([message]) => message === 'Processed owner auto-analysis message'
     );
     expect(summary?.[1]).toMatchObject({ launched: 1, requeued: 0 });
+  });
+
+  it('emits the applied running transition before a downstream initiation failure', async () => {
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      params.onAnalysisTransition?.({
+        transitioned: true,
+        fromState: 'pending',
+        attemptCount: 0,
+        toState: 'running',
+      });
+      return {
+        started: false,
+        error: 'Cloud Agent start returned HTTP 503',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'UPSTREAM_5XX',
+      };
+    });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const running = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'running'
+    );
+    expect(running?.[1]).toMatchObject({
+      from_state: 'pending',
+      attempt_count: 0,
+      transition_outcome: 'applied',
+      disposition: 'running',
+    });
+  });
+
+  it('emits guard_rejected for a rejected launch transition', async () => {
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      params.onAnalysisTransition?.({
+        transitioned: false,
+        fromState: 'pending',
+        attemptCount: 1,
+        toState: 'completed',
+      });
+      return { started: false, error: 'Finding was superseded during analysis' };
+    });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const rejected = warn.mock.calls.find(
+      ([message]) => message === 'Auto-analysis queue transition was not applied'
+    );
+    expect(rejected?.[1]).toMatchObject({
+      to_state: 'completed',
+      transition_outcome: 'guard_rejected',
+      disposition: 'analyzed',
+    });
   });
 
   it('settles a status-race skip through the completed transition, not a failure', async () => {

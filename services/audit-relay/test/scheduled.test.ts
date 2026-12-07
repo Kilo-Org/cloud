@@ -147,6 +147,32 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
   ]);
 });
 
+it('does not persist an override while a fresh verifier initialization is interrupted', async () => {
+  freezeClock();
+  const stream = uniqueStream('legacy-floor-interrupted-init');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      value: {
+        ...env,
+        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
+        AUDIT_ARCHIVE: {
+          list: async () => ({ objects: [], truncated: true, cursor: 'next' }),
+        },
+      },
+    });
+  });
+
+  await stub.check(stream);
+
+  const [floor, state] = await runInDurableObject(stub, async (_instance, storage) => [
+    await storage.storage.get<number>('legacy_floor'),
+    await storage.storage.get<HoleScanState>('sequence_holes'),
+  ]);
+  expect(floor).toBeUndefined();
+  expect(state).toBeUndefined();
+});
+
 it('does not replay a page-capable check on a retryable object error', async () => {
   const stream = uniqueStream('hourly-check-reset');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(2, 2, stream));

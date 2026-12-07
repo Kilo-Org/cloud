@@ -133,13 +133,13 @@ BEGIN
   END IF;
   -- pg_stat_statements can record utility statement text, including the password-bearing
   -- CREATE/ALTER ROLE below. Nothing is tracked while `track = none`.
-  IF pg_catalog.current_setting('pg_stat_statements.track', true) IS NOT NULL
-    AND pg_catalog.current_setting('pg_stat_statements.track') <> 'none' THEN
+  -- `top` (the stock default) records only top-level statements, so the nested CREATE ROLE /
+  -- ALTER ROLE inside the DO block below is not tracked. Only `all` captures it.
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all' THEN
     BEGIN
       EXECUTE 'SET LOCAL pg_stat_statements.track = none';
     EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'pg_stat_statements.track=% cannot be disabled',
-        pg_catalog.current_setting('pg_stat_statements.track');
+      RAISE EXCEPTION 'pg_stat_statements.track=all cannot be disabled';
     END;
   END IF;
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
@@ -174,9 +174,8 @@ BEGIN
     RAISE EXCEPTION 'error parameter logging is enabled (log_parameter_max_length_on_error=%)',
       pg_catalog.current_setting('log_parameter_max_length_on_error');
   END IF;
-  IF COALESCE(pg_catalog.current_setting('pg_stat_statements.track', true), 'none') <> 'none' THEN
-    RAISE EXCEPTION 'pg_stat_statements tracking is enabled (track=%)',
-      pg_catalog.current_setting('pg_stat_statements.track');
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all' THEN
+    RAISE EXCEPTION 'pg_stat_statements tracks nested utility statements (track=all)';
   END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',

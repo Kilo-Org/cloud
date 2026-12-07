@@ -619,21 +619,23 @@ async function processOwnerMessage(params: {
           queueRowId: row.id,
           claimToken: row.claim_token,
         },
+        onAnalysisTransition: transition => {
+          logQueueTransition({
+            jobId,
+            owner: launchOwner,
+            findingId: row.finding_id,
+            queueId: row.id,
+            fromState: transition.fromState ?? 'pending',
+            toState: transition.toState,
+            attemptCount: transition.attemptCount ?? row.attempt_count,
+            actorUserId: actorResolution.user.id,
+            actorResolutionMode: actorResolution.mode,
+            outcome: transition.transitioned ? 'applied' : 'guard_rejected',
+          });
+        },
       });
 
       if (startResult.started) {
-        logQueueTransition({
-          jobId,
-          owner: launchOwner,
-          findingId: row.finding_id,
-          queueId: row.id,
-          fromState: startResult.transition?.fromState ?? 'pending',
-          toState: startResult.triageOnly ? 'completed' : 'running',
-          attemptCount: startResult.transition?.attemptCount ?? row.attempt_count,
-          actorUserId: actorResolution.user.id,
-          actorResolutionMode: actorResolution.mode,
-          outcome: startResult.transition?.transitioned === false ? 'guard_rejected' : 'applied',
-        });
         if (startResult.triageOnly) {
           counters.completed += 1;
         } else {

@@ -319,6 +319,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: true,
       triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
     });
 
     expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
@@ -451,6 +457,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: true,
       triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
     });
 
     expect(generateControlToken).toHaveBeenCalledWith(
@@ -504,6 +516,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: true,
       triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
     });
 
     expect(triageSecurityFinding).not.toHaveBeenCalled();
@@ -560,6 +578,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     await expect(startSecurityAnalysis(createParams(true, vi.fn() as never))).resolves.toEqual({
       started: true,
       triageOnly: true,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'completed',
+      },
     });
 
     expect(triageSecurityFinding).toHaveBeenCalledTimes(1);
@@ -604,6 +628,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       await expect(startSecurityAnalysis(params)).resolves.toEqual({
         started: true,
         triageOnly: true,
+        transition: {
+          transitioned: true,
+          fromState: undefined,
+          attemptCount: undefined,
+          toState: 'completed',
+        },
       });
 
       expect(setFindingPending).toHaveBeenCalledWith(
@@ -648,6 +678,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     ).resolves.toEqual({
       started: true,
       triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
     });
 
     expect(cloudAgentFetch).toHaveBeenCalledTimes(2);
@@ -680,6 +716,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       {
         started: true,
         triageOnly: true,
+        transition: {
+          transitioned: true,
+          fromState: undefined,
+          attemptCount: undefined,
+          toState: 'completed',
+        },
       }
     );
 
@@ -732,6 +774,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       {
         started: true,
         triageOnly: true,
+        transition: {
+          transitioned: true,
+          fromState: undefined,
+          attemptCount: undefined,
+          toState: 'completed',
+        },
       }
     );
 
@@ -756,6 +804,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       {
         started: true,
         triageOnly: true,
+        transition: {
+          transitioned: true,
+          fromState: undefined,
+          attemptCount: undefined,
+          toState: 'completed',
+        },
       }
     );
 
@@ -1063,7 +1117,16 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
 
     await expect(
       startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
-    ).resolves.toEqual({ started: true, triageOnly: false });
+    ).resolves.toEqual({
+      started: true,
+      triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
+    });
 
     expect(requestsTo(cloudAgentFetch.mock.calls, '/trpc/interruptSession')).toHaveLength(0);
     expect(cloudAgentFetch).toHaveBeenCalledTimes(2);
@@ -1081,7 +1144,16 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
 
     await expect(
       startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
-    ).resolves.toEqual({ started: true, triageOnly: true });
+    ).resolves.toEqual({
+      started: true,
+      triageOnly: true,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'completed',
+      },
+    });
 
     expect(requestsTo(cloudAgentFetch.mock.calls, '/trpc/prepareSession')).toHaveLength(0);
     expect(
@@ -1161,7 +1233,16 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
 
     await expect(
       startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
-    ).resolves.toEqual({ started: true, triageOnly: false });
+    ).resolves.toEqual({
+      started: true,
+      triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
+    });
 
     expect(firstCallOrder(vi.mocked(generateControlToken))).toBeLessThan(
       firstCallOrder(vi.mocked(readAnalysisCreditAdmission))

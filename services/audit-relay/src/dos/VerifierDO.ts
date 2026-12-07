@@ -93,7 +93,8 @@ export class VerifierDO extends DurableObject<Env> {
         ? stored
         : trimHolesToFloor(stored, floor);
     let legacyFloor = floor;
-    if (savedFloor !== floor) {
+    const previouslyInitialized = stored !== undefined || savedFloor !== undefined;
+    if (previouslyInitialized && savedFloor !== floor) {
       await this.ctx.storage.put(LEGACY_FLOOR, floor);
     }
     if (state === undefined) {
@@ -103,7 +104,12 @@ export class VerifierDO extends DurableObject<Env> {
         legacyFloor = Math.max(legacyFloor, await getRegistryDOStub(this.env).legacyFloor(stream));
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
-      if (seed === null) return;
+      if (seed === null) {
+        // A fresh verifier must re-seed from the registry and legacy keys next run; a partial
+        // completeLegacyFloor write must not pin an override before that happens.
+        if (!previouslyInitialized) await this.ctx.storage.delete(LEGACY_FLOOR);
+        return;
+      }
       legacyFloor = seed;
       if (legacyFloor > (savedFloor ?? 0)) {
         await this.ctx.storage.put(LEGACY_FLOOR, legacyFloor);

@@ -76,7 +76,11 @@ describe('analysis start lifecycle durable transitions', () => {
           analysis,
         },
       })
-    ).resolves.toEqual({ transitioned: true });
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'pending',
+      attemptCount: 0,
+    });
 
     const findingRows = await client.db
       .select({
@@ -442,7 +446,11 @@ describe('analysis start lifecycle durable transitions', () => {
           kiloSessionId: 'kilo-session-123',
         },
       })
-    ).resolves.toEqual({ transitioned: true });
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'pending',
+      attemptCount: 1,
+    });
 
     const findingRows = await client.db
       .select({
@@ -496,7 +504,11 @@ describe('analysis start lifecycle durable transitions', () => {
           nextRetryAt: null,
         },
       })
-    ).resolves.toEqual({ transitioned: true });
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'running',
+      attemptCount: 1,
+    });
 
     const auditRows = await getFindingAuditRows(findingId);
     expect(auditRows).toHaveLength(1);
@@ -542,7 +554,11 @@ describe('analysis start lifecycle durable transitions', () => {
           nextRetryAt: '2026-05-19T09:05:00.000Z',
         },
       })
-    ).resolves.toEqual({ transitioned: true });
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'running',
+      attemptCount: 1,
+    });
 
     const findingRows = await client.db
       .select({
@@ -604,7 +620,11 @@ describe('analysis start lifecycle durable transitions', () => {
           nextRetryAt: '2026-05-19T09:05:00.000Z',
         },
       })
-    ).resolves.toEqual({ transitioned: true });
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'pending',
+      attemptCount: 1,
+    });
 
     const findingRows = await client.db
       .select({

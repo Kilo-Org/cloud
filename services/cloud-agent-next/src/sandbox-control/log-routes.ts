@@ -19,50 +19,7 @@ import {
   mediaType,
   readBoundedBytes,
 } from './sandbox-transfer-http.js';
-
-/**
- * Stable Axiom event for a control-log write that did not reach R2. The wrapper
- * retries archives and batches, so one occurrence is not data loss; the fields
- * separate a slow request body from a slow or failing R2 write.
- */
-export const CONTROL_LOG_STORE_FAILED = 'cloud_agent_control_log_store_failed';
-
-type ControlLogKind = 'archive' | 'batch';
-
-type StorageFailureFields = {
-  bytes: number;
-  elapsedMs: number;
-  putMs: number;
-  clientAborted: boolean;
-};
-
-/**
- * The Workers R2 binding reports a numeric R2 error code as a parenthesised
- * suffix on the message (for example `put: ... (10001)`) and does not set
- * `code`. Argument-validation errors carry no code. Return a fixed
- * classification and never copy the message, which can contain object keys.
- */
-function describeStorageError(error: unknown): { reason: string; errorCode?: number } {
-  if (!(error instanceof Error)) return { reason: 'unclassified' };
-  const code = /\((\d{3,6})\)$/.exec(error.message.trimEnd())?.[1];
-  if (code === undefined) return { reason: 'unclassified' };
-  return { reason: `r2_${code}`, errorCode: Number(code) };
-}
-
-function reportStorageFailure(
-  kind: ControlLogKind,
-  error: unknown,
-  fields: StorageFailureFields
-): void {
-  logger
-    .withTags({ path: 'control-log-upload' })
-    .withFields({
-      kind,
-      ...fields,
-      ...describeStorageError(error),
-    })
-    .error(CONTROL_LOG_STORE_FAILED);
-}
+import { CONTROL_LOG_STORE_FAILED, reportStorageFailure } from './storage-failure.js';
 
 function reportUnreapedOwnedProcessCleanup(
   identity: ControlLogIdentity,
@@ -142,7 +99,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
         { httpMetadata: { contentType: 'application/gzip' } }
       );
     } catch (error) {
-      reportStorageFailure('archive', error, {
+      reportStorageFailure(CONTROL_LOG_STORE_FAILED, 'control-log-upload', 'archive', error, {
         bytes: body.byteLength,
         elapsedMs: Date.now() - startedAt,
         putMs: Date.now() - putStartedAt,
@@ -198,7 +155,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
         }
       );
     } catch (error) {
-      reportStorageFailure('batch', error, {
+      reportStorageFailure(CONTROL_LOG_STORE_FAILED, 'control-log-upload', 'batch', error, {
         bytes: bodyBytes,
         elapsedMs: Date.now() - startedAt,
         putMs: Date.now() - putStartedAt,

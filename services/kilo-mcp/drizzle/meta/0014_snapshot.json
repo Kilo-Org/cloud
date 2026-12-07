@@ -156,27 +156,17 @@
       "indexes": {
         "idx_mcp_protected_requests_session": {
           "name": "idx_mcp_protected_requests_session",
-          "columns": [
-            "session_id",
-            "status",
-            "expires_at"
-          ],
+          "columns": ["session_id", "status", "expires_at"],
           "isUnique": false
         },
         "idx_mcp_protected_requests_owner": {
           "name": "idx_mcp_protected_requests_owner",
-          "columns": [
-            "kilo_user_id",
-            "status",
-            "expires_at"
-          ],
+          "columns": ["kilo_user_id", "status", "expires_at"],
           "isUnique": false
         },
         "idx_mcp_protected_requests_expires_at": {
           "name": "idx_mcp_protected_requests_expires_at",
-          "columns": [
-            "expires_at"
-          ],
+          "columns": ["expires_at"],
           "isUnique": false
         }
       },
@@ -270,16 +260,12 @@
       "indexes": {
         "uq_oauth_pending_authorizations_device_auth_code": {
           "name": "uq_oauth_pending_authorizations_device_auth_code",
-          "columns": [
-            "device_auth_code"
-          ],
+          "columns": ["device_auth_code"],
           "isUnique": true
         },
         "idx_oauth_pending_authorizations_expires_at": {
           "name": "idx_oauth_pending_authorizations_expires_at",
-          "columns": [
-            "expires_at"
-          ],
+          "columns": ["expires_at"],
           "isUnique": false
         }
       },
@@ -338,17 +324,12 @@
       "indexes": {
         "idx_oauth_refresh_token_grant": {
           "name": "idx_oauth_refresh_token_grant",
-          "columns": [
-            "user_id",
-            "grant_id"
-          ],
+          "columns": ["user_id", "grant_id"],
           "isUnique": false
         },
         "idx_oauth_refresh_token_history_expires_at": {
           "name": "idx_oauth_refresh_token_history_expires_at",
-          "columns": [
-            "expires_at"
-          ],
+          "columns": ["expires_at"],
           "isUnique": false
         }
       },

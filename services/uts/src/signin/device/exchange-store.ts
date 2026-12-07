@@ -18,7 +18,10 @@ import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/re
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
-import { selectedOrgSsoFromBrowser } from '../../subjects/selected-sso';
+import {
+  selectedOrgAuthorityIsCurrent,
+  selectedOrgSsoFromBrowser,
+} from '../../subjects/selected-sso';
 import { declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
 import { accessTokenLifetimeSeconds } from '../../token/mint';
@@ -297,7 +300,17 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
-  const { active, role } = await grantAuthority(tx, accountId, orgId, amr);
+  if (
+    orgId !== null &&
+    !(await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, {
+      connection: family.connection,
+      organization: family.organization,
+      activation: family.activation,
+    }))
+  ) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  const { active, role } = await grantAuthority(tx, accountId, orgId);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

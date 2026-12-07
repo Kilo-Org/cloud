@@ -436,6 +436,25 @@ it('allows device authorization only for declared clients when enabled and discl
     ).status
   ).toBe(403);
   const fields = { client_id: CLIENT_ID, device_code: issued.device_code };
+  // The code is consumed before signing, so a retryable mint failure must not invite a retry that
+  // the reuse path would revoke the new family for: it answers a terminal invalid_grant instead.
+  const failingPoll = deviceCodeGrant(
+    {
+      config,
+      sign: async () => ({ status: 'unavailable' }),
+      scopes: testScopes,
+      publish: recordingPublisher().publish,
+    },
+    signIn.deps.signIn,
+    deps.thirdParty.clients
+  );
+  const failed = await failingPoll(
+    pageForm('/token', fields),
+    paramsOf(new URLSearchParams(fields))
+  );
+  expect(failed.status).toBe(400);
+  expect(failed.headers.get('Retry-After')).toBeNull();
+  expect(await failed.json()).toMatchObject({ error: 'invalid_grant' });
   const poll = deviceCodeGrant(
     {
       config,

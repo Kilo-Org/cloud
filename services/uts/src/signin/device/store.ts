@@ -15,6 +15,7 @@ import { identifyClient } from '../../oauth/clients';
 import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { grantConsent } from '../../third-party/consent-store';
 import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
+import { browserSessionSatisfiesOrgSso } from '../../subjects/selected-sso';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { checkUserCode, clientNetwork } from '../rate-store';
@@ -231,9 +232,10 @@ export async function decideDeviceCode(
     ) {
       return 'consent_required';
     }
-    const { active, role } = await grantAuthority(tx, accountId, orgId, live.amr);
+    const { active, role } = await grantAuthority(tx, accountId, orgId);
     if (
       !active ||
+      (orgId !== null && !(await browserSessionSatisfiesOrgSso(tx, live.id, accountId, orgId))) ||
       orgScopeRefusal(code.scopes, orgId, role, scopes) !== null ||
       accountOnlyRefusal(code.scopes, orgId, scopes) !== null
     ) {

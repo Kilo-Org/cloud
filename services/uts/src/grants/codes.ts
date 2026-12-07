@@ -148,7 +148,7 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
     return { outcome: 'access_denied' };
   if (mcp && proof?.activation !== consentActivation) return { outcome: 'consent_required' };
 
-  const { active, role } = await grantAuthority(tx, accountId, orgId, input.amr);
+  const { active, role } = await grantAuthority(tx, accountId, orgId);
   if (!active) return { outcome: 'access_denied' };
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
   if (consentId !== null) {
@@ -336,7 +336,7 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   }
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
-  const { active, role } = await grantAuthority(tx, code.accountId, code.orgId, code.amr);
+  const { active, role } = await grantAuthority(tx, code.accountId, code.orgId);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };

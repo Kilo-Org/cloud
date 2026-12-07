@@ -20,12 +20,13 @@ const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
 const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
 
-export async function grantAuthority(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string | null,
-  amr: readonly string[]
-) {
+/**
+ * The account and its active membership of `orgId`, without any SSO judgement: an SSO sign-in for
+ * another organization cannot stand in for this one, so callers verify the selected organization's
+ * authority through `browserSessionSatisfiesOrgSso` (a browser session) or
+ * `selectedOrgAuthorityIsCurrent` (a stored proof).
+ */
+export async function grantAuthority(tx: UtsDb, accountId: string, orgId: string | null) {
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
@@ -34,20 +35,11 @@ export async function grantAuthority(
     orgId === null
       ? []
       : await tx
-          .select({
-            status: orgMemberships.status,
-            role: orgMemberships.role,
-            enforcement: orgSsoPolicies.enforcement,
-          })
+          .select({ status: orgMemberships.status, role: orgMemberships.role })
           .from(orgMemberships)
-          .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
           .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
   return {
-    active:
-      account?.status === 'active' &&
-      (orgId === null ||
-        ((member?.status ?? null) === 'active' &&
-          (member?.enforcement !== 'required' || amr.includes('sso')))),
+    active: account?.status === 'active' && (orgId === null || member?.status === 'active'),
     role: member?.role ?? null,
   };
 }

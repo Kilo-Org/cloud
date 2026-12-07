@@ -248,6 +248,87 @@ describe('third-party device approval and redemption', () => {
       }
     }
   );
+
+  it('refuses an SSO sign-in of another organization on approval', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version)
+       VALUES ($1, $2, 'member', 1), ($1, $3, 'member', 1)`,
+      [accountId, orgA, orgB]
+    );
+    const connectionOf = new Map<string, { connection: string; organization: string }>();
+    for (const orgId of [orgA, orgB]) {
+      await owner.query(
+        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+         VALUES ($1, 'required', 1)`,
+        [orgId]
+      );
+      const { rows } = await owner.query<{
+        connection: string;
+        organization: string;
+      }>(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)
+         RETURNING workos_connection_id AS connection, workos_organization_id AS organization`,
+        [orgId, `conn_${randomUUID()}`, `org_${randomUUID()}`]
+      );
+      connectionOf.set(orgId, rows[0]);
+    }
+    // The session signed in with organization A; an `sso` AMR alone must not admit B.
+    const signedInWith = connectionOf.get(orgA);
+    if (signedInWith === undefined) throw new Error('missing organization A connection');
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = (SELECT selected_sso_activation FROM uts.sso_connections
+           WHERE org_id = $4 AND workos_connection_id = $2)
+       WHERE token_hash = $1`,
+      [sessionTokenHash, signedInWith.connection, signedInWith.organization, orgA]
+    );
+    const userCodeHash = randomBytes(32);
+    expect(
+      await signIn.createDeviceCode({
+        deviceCodeHash: randomBytes(32),
+        userCodeHash,
+        clientId,
+        scopes: [SCOPE],
+        network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+      })
+    ).toMatchObject({ outcome: 'created' });
+    const pending = await signIn.readDeviceCode({ userCodeHash, sessionTokenHash, clientIp: null });
+    if (pending.outcome !== 'pending_third_party')
+      throw new Error('expected a pending third-party code');
+    const approve = {
+      environment,
+      userCodeHash,
+      sessionTokenHash,
+      source: 'typed' as const,
+      clientIp: null,
+      approve: true,
+      thirdParty: {
+        deviceCodeId: pending.deviceCodeId,
+        orgId: null,
+        consent: [SCOPE],
+        scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+      },
+    };
+    expect(
+      await signIn.decideDeviceCode({
+        ...approve,
+        thirdParty: { ...approve.thirdParty, orgId: orgB },
+      })
+    ).toBe('org_denied');
+    expect(
+      await signIn.decideDeviceCode({
+        ...approve,
+        thirdParty: { ...approve.thirdParty, orgId: orgA },
+      })
+    ).toBe('approved');
+  });
 });
 
 it('reads the latest consent for the same account and client as the organization default', async () => {

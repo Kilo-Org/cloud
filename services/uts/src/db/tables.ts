@@ -686,7 +686,7 @@ export const thirdPartyClients = uts.table(
     ),
     check(
       'third_party_clients_redirect_uris_check',
-      sql`(cardinality(redirect_uris) <= 32 AND array_position(redirect_uris, NULL::text) IS NULL AND (cardinality(redirect_uris) >= 1 OR (document @> '{"grant_types":["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb AND NOT document @> '{"grant_types":["authorization_code"]}'::jsonb)))`
+      sql`((cardinality(redirect_uris) <= 32) AND (array_position(redirect_uris, NULL::text) IS NULL) AND ((cardinality(redirect_uris) >= 1) OR ((document @> '{"grant_types": ["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb) AND (NOT (document @> '{"grant_types": ["authorization_code"]}'::jsonb)))))`
     ),
     check(
       'third_party_clients_document_check',
@@ -1624,7 +1624,7 @@ END`
     ),
     check(
       'device_codes_grant_shape',
-      sql`(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = (grant_id IS NOT NULL AND client_id NOT LIKE 'https://%')))`
+      sql`(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND (client_id !~~ 'https://%'::text))))`
     ),
   ]
 );

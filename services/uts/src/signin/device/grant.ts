@@ -97,8 +97,8 @@ export function deviceCodeGrant(
     );
     if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
     switch (result.outcome) {
-      case 'issued':
-        return await completeMint(
+      case 'issued': {
+        const response = await completeMint(
           tokenDeps,
           mintClient,
           result.grantId,
@@ -106,6 +106,18 @@ export function deviceCodeGrant(
           { token: refreshToken, expiresAt: result.refreshExpiresAt },
           'device_code'
         );
+        // The third-party code is consumed and its family created before signing. Answering a
+        // retryable failure would look like a code reuse on the retry and revoke that family, so
+        // tell the client to start the device sign-in again instead.
+        if (firstParty === undefined && response.status >= 500) {
+          return oauthError(
+            'invalid_grant',
+            400,
+            'the device sign-in was approved but its tokens could not be issued; start again'
+          );
+        }
+        return response;
+      }
       case 'authorization_pending':
       case 'slow_down':
       case 'access_denied':
@@ -114,7 +126,6 @@ export function deviceCodeGrant(
       case 'dpop_replay':
         return replayedDpopProof();
       default:
-        await tokenDeps.publish(result.feedEntries);
         return grantError(result.outcome);
     }
   };

@@ -748,15 +748,27 @@ export function deviceApprovalPage(
   }
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
+  // An organization-only request with no eligible membership cannot be approved: render the
+  // refusal instead of an Approve button the decision would always refuse.
+  const noEligibleOrganization =
+    thirdParty !== undefined &&
+    !thirdParty.picker.allowPersonal &&
+    thirdParty.picker.organizations.length === 0;
   const scopes =
-    thirdParty === undefined
+    thirdParty === undefined || noEligibleOrganization
       ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
       : '';
   const linkNotice =
     source === 'link'
       ? `\n<p>This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
       : '';
-  const approve = `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const approve =
+    noEligibleOrganization
+      ? ''
+      : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const noOrganization = noEligibleOrganization
+    ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
+    : '';
   const escapedApprovalSession = escapeHtml(approvalSession);
   return render(
     'Approve a device sign-in',
@@ -780,12 +792,15 @@ ${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-${thirdParty === undefined ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
+${thirdParty === undefined || noEligibleOrganization ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 </dl>
+${noOrganization}
 ${
   thirdParty === undefined
     ? ''
-    : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
+    : noEligibleOrganization
+      ? `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"></div>`
+      : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
 ${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
 </div>`

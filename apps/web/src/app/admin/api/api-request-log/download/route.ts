@@ -35,7 +35,7 @@ import { MAX_LOG_EXPORT_IDS, splitIdList } from '@/lib/admin/log-export-ids';
 // maxDuration the Vercel function was killed mid-stream, producing a ZIP
 // without a central directory record. macOS Archive Utility then refused to
 // extract it ("Error 79 - Inappropriate file type or format").
-export const maxDuration = 800;
+export const maxDuration = 1800;
 
 const BATCH_SIZE = 10;
 

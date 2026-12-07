@@ -1393,7 +1393,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       try {
         const response = await handleEmbeddingsRequest(makeRequest());
 
-        expect(timeoutSpy).toHaveBeenCalledWith(600_000);
+        expect(timeoutSpy).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(503);
         await expect(response.json()).resolves.toMatchObject({
           error_type: ProxyErrorType.upstream_disconnect,

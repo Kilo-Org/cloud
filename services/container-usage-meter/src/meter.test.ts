@@ -42,10 +42,13 @@ const context = {
 };
 
 function createMeter(env: BillingConfigEnv = {}) {
-  return new ContainerUsageMeter({ passThroughOnException() {}, props: {}, waitUntil() {} }, {
-    WORKER_ENV: 'development',
-    ...env,
-  } as unknown as Cloudflare.Env);
+  return new ContainerUsageMeter(
+    { passThroughOnException() {}, props: {}, waitUntil() {} } as unknown as ExecutionContext,
+    {
+      WORKER_ENV: 'development',
+      ...env,
+    } as unknown as Cloudflare.Env
+  );
 }
 
 function billingFixture(sts: BundleBinding) {

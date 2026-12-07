@@ -51,7 +51,10 @@ function boundKinds(effective: Effective): string[] {
     if (Array.isArray(value)) return value.length > 0;
     if (kind === 'durable_objects') return effective.durable_objects.bindings.length > 0;
     if (kind === 'queues') {
-      return effective.queues.producers.length > 0 || (effective.queues.consumers ?? []).length > 0;
+      return (
+        (effective.queues.producers ?? []).length > 0 ||
+        (effective.queues.consumers ?? []).length > 0
+      );
     }
     return typeof value === 'object' ? Object.keys(value).length > 0 : true;
   });

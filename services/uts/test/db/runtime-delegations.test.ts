@@ -1388,7 +1388,7 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   const stsKid = 'discord-stream-fixture';
   const { serviceTokens } = deployedStsCallers(
     config,
-    { ...context, props: undefined, passThroughOnException() {} },
+    context,
     () => async () => ({
       body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
       age: null,

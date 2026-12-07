@@ -11,7 +11,7 @@ import {
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
-import type { GithubHttpCaller } from '../dos/common';
+import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
 import {
   denialOperation,
   type BundleDenial,
@@ -780,8 +780,8 @@ export function deployTokenScriptCheckFailedEvent(input: {
   });
 }
 
-/** Who asked for a GitHub App installation token: a verified GitHub job of a policy workload. */
-export type GithubAppTokenAuditCaller = GithubHttpCaller;
+/** Who asked for a GitHub App installation token: a verified GitHub job or Vercel deployment. */
+export type GithubAppTokenAuditCaller = GithubAppTokenCaller;
 
 /**
  * One GitHub App installation token STS handed to its caller: the installation, the exact

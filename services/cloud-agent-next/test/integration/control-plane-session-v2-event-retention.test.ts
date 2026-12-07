@@ -464,7 +464,10 @@ describe('event retention', () => {
           throw new Error('wipe failed');
         })
       ).toThrow('wipe failed');
-      expect(state.storage.kv.get(EVENT_PRUNABLE_COUNT_KEY)).toBe(3);
+      expect(state.storage.kv.get(EVENT_PRUNABLE_COUNT_KEY)).toEqual({
+        count: 3,
+        latestEventId: 3,
+      });
       expect(state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)).toBe(deadline);
 
       wipe(() => state.storage.sql.exec('DELETE FROM events'));
@@ -500,6 +503,41 @@ describe('event retention', () => {
         state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)
       )
     ).toBeUndefined();
+  });
+
+  it('recounts and arms when a rolled-forward worker left the count stale', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      insertDisposable(queries, EVENT_RETENTION_KEEP);
+      // Simulate an older Worker's cache: in sync at id keep, then it inserts
+      // rows directly into SQLite without ever updating the cache.
+      state.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, null);
+      state.storage.kv.put(EVENT_PRUNABLE_COUNT_KEY, {
+        count: EVENT_RETENTION_KEEP,
+        latestEventId: EVENT_RETENTION_KEEP,
+      });
+      for (let index = 1; index <= 5; index += 1)
+        state.storage.sql.exec(
+          `INSERT INTO events
+             (execution_id, session_id, stream_event_type, payload, timestamp, mutation_cursor)
+           VALUES ('', 'retention-session', 'output', '{}', 1, ?)`,
+          EVENT_RETENTION_KEEP + index
+        );
+    });
+    await evictAllDurableObjects();
+
+    // A read-only wake detects the drift, recounts once, and arms the sweep.
+    await runInDurableObject(stub, instance => instance.getSession());
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.kv.get(EVENT_PRUNABLE_COUNT_KEY)
+      )
+    ).toEqual({
+      count: EVENT_RETENTION_KEEP + 5,
+      latestEventId: EVENT_RETENTION_KEEP + 5,
+    });
+    expect(await readAlarm(stub)).not.toBeNull();
   });
 
   it('re-emits pending interactions after a disposable-row prune', async () => {

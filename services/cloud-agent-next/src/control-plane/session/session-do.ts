@@ -4141,6 +4141,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private async scheduleOversizedLogPrune(now = Date.now()): Promise<void> {
     try {
+      // A Worker rollback/roll-forward can insert rows without updating the
+      // cached count; the high-water mark makes this wake recount once.
+      this.eventQueries.revalidatePrunableCount();
       const storedDeadline = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
       if (typeof storedDeadline === 'number') {
         const currentAlarm = await this.ctx.storage.getAlarm();

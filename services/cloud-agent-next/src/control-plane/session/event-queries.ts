@@ -147,11 +147,7 @@ export function createSessionEventQueries(
 
   function countPrunableEvents(): number {
     return (
-      db
-        .select({ total: count() })
-        .from(events)
-        .where(prunableEventPredicate)
-        .get()?.total ?? 0
+      db.select({ total: count() }).from(events).where(prunableEventPredicate).get()?.total ?? 0
     );
   }
 

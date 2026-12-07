@@ -2,7 +2,7 @@ import {
   baseGetSandboxStatusNextOutputSchema,
   type SandboxStatusSnapshot,
 } from '@/routers/cloud-agent-next-schemas';
-import { createWebSocketManager } from '@/lib/cloud-agent/websocket-manager';
+import { createWebSocketManager } from '@/lib/cloud-agent-next/websocket-manager';
 
 export function subscribeSandboxStatus({
   baseUrl,
@@ -13,7 +13,7 @@ export function subscribeSandboxStatus({
 }: {
   baseUrl: string;
   sessionId: string;
-  getTicket: () => Promise<{ ticket: string; expiresAt: number }>;
+  getTicket: () => Promise<{ ticket: string }>;
   onSnapshot: (snapshot: SandboxStatusSnapshot) => void;
   onDisconnected: () => void;
 }) {
@@ -31,8 +31,8 @@ export function subscribeSandboxStatus({
         manager = createWebSocketManager({
           url: url.toString(),
           ticket: ticket.ticket,
-          ticketExpiresAt: ticket.expiresAt,
-          onRefreshTicket: getTicket,
+          singleUseTicket: true,
+          onRefreshTicket: async () => (await getTicket()).ticket,
           onStateChange: state => {
             if (!disposed && state.status !== 'connected') onDisconnected();
           },

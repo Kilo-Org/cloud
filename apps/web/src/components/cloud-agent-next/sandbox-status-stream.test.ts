@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type { WebSocketManagerConfig } from '@/lib/cloud-agent/websocket-manager';
-import type * as WebSocketManager from '@/lib/cloud-agent/websocket-manager';
+import type { WebSocketManagerConfig } from '@/lib/cloud-agent-next/websocket-manager';
+import type * as WebSocketManager from '@/lib/cloud-agent-next/websocket-manager';
 import type * as SandboxStatusStream from './sandbox-status-stream';
 
-jest.mock('@/lib/cloud-agent/websocket-manager', () => ({ createWebSocketManager: jest.fn() }));
+jest.mock('@/lib/cloud-agent-next/websocket-manager', () => ({
+  createWebSocketManager: jest.fn(),
+}));
 const { createWebSocketManager } = jest.requireMock<typeof WebSocketManager>(
-  '@/lib/cloud-agent/websocket-manager'
+  '@/lib/cloud-agent-next/websocket-manager'
 );
 const { subscribeSandboxStatus } =
   jest.requireActual<typeof SandboxStatusStream>('./sandbox-status-stream');
@@ -63,6 +65,7 @@ describe('sandbox status subscription', () => {
     expect(config.url).toBe(
       'wss://worker.test/stream?cloudAgentSessionId=workspace_test&sandboxStatus=true'
     );
+    expect(config.singleUseTicket).toBe(true);
     expect(connect).toHaveBeenCalledTimes(1);
     config.onEvent({ ...frame(), sessionId: 'other' });
     config.onEvent({ ...frame(), streamEventType: 'kilocode' });
@@ -91,7 +94,8 @@ describe('sandbox status subscription', () => {
       })
     );
     expect(onSnapshot).toHaveBeenCalledTimes(2);
-    await config.onRefreshTicket?.();
+    const refreshedTicket = await config.onRefreshTicket?.();
+    expect(refreshedTicket).toBe('single-use-ticket');
     expect(getTicket).toHaveBeenCalledTimes(2);
     dispose();
   });

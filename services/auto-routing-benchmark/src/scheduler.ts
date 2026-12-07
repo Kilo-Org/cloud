@@ -439,13 +439,22 @@ export async function scheduleRunChunks(
       cursor = last.id;
     }
   }
-  // A first plan (no fingerprint recorded yet) writes its rows in lane order, so its partial
-  // batch is a prefix that can resume without a rescan. A re-plan moves cases past the rows
-  // already written, so only a completed scan may record its version: an interrupted re-plan
-  // must rescan and keep case-level deduplication rather than trust a moved position.
+  // A first plan on a run with no rows yet writes in lane order, so its partial batch is a
+  // prefix that can resume without a rescan. A run upgraded from an old worker may already
+  // hold partial rows with no recorded version; those are not proof of a prefix this build
+  // wrote, so they keep the rescan until the plan completes. A re-plan relocates cases past
+  // the rows already written and clears the old version with its first batch, so neither an
+  // interrupted re-plan nor a revert to the previous plan can trust a moved position.
+  const existingChunkCount = lanes.results.reduce((total, lane) => total + lane.written, 0);
   const recordedPlanFingerprint = recordedFingerprint?.plan_fingerprint ?? null;
-  const persistFingerprintEarly = planChanged && recordedPlanFingerprint === null;
+  const persistFingerprintEarly =
+    planChanged && recordedPlanFingerprint === null && existingChunkCount === 0;
+  const isReplan =
+    planFingerprint !== null &&
+    recordedPlanFingerprint !== null &&
+    recordedPlanFingerprint !== planFingerprint;
   let fingerprintPersisted = !planChanged;
+  let fingerprintInvalidated = false;
   const writeBatch = async (final: boolean): Promise<boolean> => {
     const status = await db
       .prepare('SELECT status FROM benchmark_runs WHERE id = ?')
@@ -454,10 +463,19 @@ export async function scheduleRunChunks(
     if (status?.status !== 'running') return false;
     // A first plan's version commits with the first batch that writes rows, so a pass that
     // stops at its deadline resumes from its lane prefixes instead of re-reading every row.
-    // A re-plan records only when its scan completes: its relocated rows are not a prefix.
+    // A re-plan clears the old version before its relocated rows and records the new one only
+    // when its scan completes.
+    const invalidateFingerprint = isReplan && !final && !fingerprintInvalidated;
     const persistFingerprint =
       planChanged && !fingerprintPersisted && (final || persistFingerprintEarly);
     await db.batch([
+      ...(invalidateFingerprint
+        ? [
+            db
+              .prepare('UPDATE benchmark_runs SET plan_fingerprint = NULL WHERE id = ?')
+              .bind(run.runId),
+          ]
+        : []),
       ...(persistFingerprint
         ? [
             db
@@ -474,6 +492,7 @@ export async function scheduleRunChunks(
           ]
         : []),
     ]);
+    if (invalidateFingerprint) fingerprintInvalidated = true;
     if (persistFingerprint) fingerprintPersisted = true;
     statements.length = 0;
     return true;

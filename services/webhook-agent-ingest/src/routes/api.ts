@@ -19,6 +19,11 @@ import { clampRequestLimit } from '../util/constants';
 import { decodeUserIdFromPath, encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
+import type {
+  ScheduledInvocationResult,
+  TriggerConfig,
+  TriggerConfigResponse,
+} from '../dos/TriggerDO';
 
 const api = new Hono<HonoContext>();
 
@@ -428,7 +433,8 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await triggerStub(c, doKey).getConfigForResponse();
+    const config: TriggerConfigResponse | null =
+      await triggerStub(c, doKey).getConfigForResponse();
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -448,7 +454,7 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
 async function handleInvokeScheduled(c: RouteContext, namespace: string, triggerId: string) {
   const doKey = buildDOKey(namespace, triggerId);
   try {
-    const result = await triggerStub(c, doKey).invokeScheduled();
+    const result: ScheduledInvocationResult = await triggerStub(c, doKey).invokeScheduled();
 
     if (result.success) {
       return c.json(resSuccess({ requestId: result.requestId }), 202);
@@ -493,7 +499,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await triggerStub(c, doKey).getConfig();
+    const existingConfig: TriggerConfig | null = await triggerStub(c, doKey).getConfig();
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -542,7 +548,8 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await triggerStub(c, doKey).getConfigForResponse();
+    const updatedConfig: TriggerConfigResponse | null =
+      await triggerStub(c, doKey).getConfigForResponse();
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {

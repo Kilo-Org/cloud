@@ -68,11 +68,12 @@ function agentConfigOwnerConditions(owner: AgentConfigOwner, agentType: string, 
 export async function assertAgentConfigCanBeEnabled(input: {
   owner: AgentConfigOwner;
   platform: string;
+  agentType: string;
   enabled: boolean;
   executor?: typeof db | DrizzleTransaction;
 }): Promise<void> {
   if (input.platform === 'github' && input.enabled) {
-    await assertGitHubAutomationCanBeEnabled(input.owner, input.executor ?? db);
+    await assertGitHubAutomationCanBeEnabled(input.owner, input.executor ?? db, input.agentType);
   }
 }
 
@@ -373,6 +374,7 @@ export async function upsertAgentConfigForOwner(
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
+      agentType: data.agentType,
       enabled: data.isEnabled === true,
       executor: tx,
     });
@@ -503,6 +505,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
+      agentType: data.agentType,
       enabled: true,
       executor: tx,
     });
@@ -583,6 +586,7 @@ export async function setAgentEnabledForOwner(
     await assertAgentConfigCanBeEnabled({
       owner,
       platform,
+      agentType,
       enabled: isEnabled,
       executor: tx,
     });

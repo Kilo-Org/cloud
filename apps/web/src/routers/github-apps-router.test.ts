@@ -119,6 +119,7 @@ const mockListBranches =
     ) => Promise<{ branches: Array<{ name: string; isDefault: boolean }> }>
   >();
 const mockLogExceptInTest = jest.fn();
+const mockGetWorkflowGitHubIntegrationById = jest.fn<(integrationId: string) => Promise<unknown>>();
 const mockCreateInstallState =
   jest.fn<
     (input: {
@@ -131,6 +132,15 @@ const mockCreateInstallState =
   >();
 const mockObserveGitHubInstallationLifecycle = jest.fn();
 const mockBindGitHubIntegrationToCanonicalInstallation = jest.fn();
+
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  getWorkflowGitHubIntegrationById: (integrationId: string) =>
+    mockGetWorkflowGitHubIntegrationById(integrationId),
+  getGitHubReviewOrganizationFamily: jest.fn(),
+  listGitHubReviewRepositoryAssignments: jest.fn(),
+  assignGitHubReviewRepository: jest.fn(),
+  unassignGitHubReviewRepository: jest.fn(),
+}));
 
 jest.mock('@/lib/integrations/github-apps-service', () => ({
   listIntegrations: (owner: Owner) => mockListIntegrations(owner),
@@ -305,6 +315,21 @@ let createCaller: (ctx: { user: User }) => {
     integrationId: string;
     repositoryFullName: string;
   }) => Promise<{ branches: Array<{ name: string; isDefault: boolean }> }>;
+  listReviewRepositoryAssignments: (input: {
+    organizationId: string;
+    integrationId: string;
+  }) => Promise<unknown>;
+  assignReviewRepository: (input: {
+    organizationId: string;
+    integrationId: string;
+    repositoryId: number;
+    targetOrganizationId: string;
+  }) => Promise<{ success: boolean }>;
+  unassignReviewRepository: (input: {
+    organizationId: string;
+    integrationId: string;
+    repositoryId: number;
+  }) => Promise<{ success: boolean }>;
 };
 
 describe('personal GitHub token submission', () => {
@@ -402,6 +427,37 @@ function organizationIntegration(): PlatformIntegration {
     updated_at: timestamp,
   };
 }
+
+describe('githubAppsRouter review repository assignments', () => {
+  it('denies repository assignment to a caller who cannot manage the installation organization', async () => {
+    mockGetWorkflowGitHubIntegrationById.mockResolvedValueOnce({
+      ...organizationIntegration(),
+      github_installation_id: '00000000-0000-4000-8000-000000000003',
+    });
+    mockEnsureOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      })
+    );
+
+    const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+
+    await expect(
+      caller.assignReviewRepository({
+        organizationId,
+        integrationId,
+        repositoryId: 123,
+        targetOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      organizationId,
+      organizationManageRoles
+    );
+  });
+});
 
 describe('githubAppsRouter organization install capability', () => {
   beforeEach(() => {

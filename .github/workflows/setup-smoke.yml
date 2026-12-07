@@ -14,9 +14,11 @@ on:
       - '.env.local.example'
       - 'apps/web/.env'
       - 'apps/web/.env.development.local.example'
+      - 'dev/local/cli.ts'
       - 'dev/local/setup-env.ts'
       - 'dev/local/env-sync/**'
       - 'scripts/dev.sh'
+      - 'scripts/worktree-prepare.sh'
       - '.github/workflows/setup-smoke.yml'
 
 permissions:
@@ -36,13 +38,10 @@ jobs:
 
     env:
       NODE_ENV: development
-      DEBUG_SHOW_DEV_UI: 'true'
       PORT: '3000'
-      NEXTAUTH_URL: http://localhost:3000
+      # Playwright inserts its fixture independently of the dev stack's dotenv files.
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       POSTGRES_CONNECT_TIMEOUT: '30000'
-      SKIP_STRIPE_API: 'true'
-      NEXT_PUBLIC_POSTHOG_KEY: fake-token
       PLAYWRIGHT_BASE_URL: http://localhost:3000
 
     steps:

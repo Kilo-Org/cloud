@@ -457,9 +457,8 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   }
 
   const envLocalPath = path.join(repoRoot, '.env.local');
-  const envLocalExists = fs.existsSync(envLocalPath);
-  if (!envLocalExists) {
-    console.warn('⚠ .env.local not found — worker secrets will use defaults.');
+  if (!fs.existsSync(envLocalPath)) {
+    throw new Error('.env.local not found. Run pnpm dev:setup-env.');
   }
 
   // Always start core (always-on) groups; additional targets are merged in
@@ -647,6 +646,12 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     }
   }
 
+  const skipStripe = process.env.SKIP_STRIPE_API ?? readEnvValue(envLocalPath, 'SKIP_STRIPE_API');
+  const stripeKey =
+    process.env.STRIPE_SECRET_KEY ?? readEnvValue(envLocalPath, 'STRIPE_SECRET_KEY');
+  if (skipStripe === 'true' || !stripeKey) {
+    serviceNames = serviceNames.filter(name => name !== 'stripe');
+  }
   if (serviceNames.includes('stripe')) {
     try {
       execSync('stripe --version', { stdio: 'ignore' });
@@ -664,7 +669,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   // compose secrets env file built from .env.local).
   if (serviceNames.includes('grafana')) {
     const tokenFromShell = process.env.CF_AE_TOKEN;
-    const tokenFromFile = envLocalExists ? readEnvValue(envLocalPath, 'CF_AE_TOKEN') : undefined;
+    const tokenFromFile = readEnvValue(envLocalPath, 'CF_AE_TOKEN');
     if (!tokenFromShell && !tokenFromFile) {
       console.warn('⚠ CF_AE_TOKEN not set — Grafana will boot but AE queries will fail.');
       console.warn('  Create a CF user API token with "All accounts → Account Analytics: Read",');

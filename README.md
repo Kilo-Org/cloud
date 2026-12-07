@@ -27,12 +27,11 @@ cd cloud
 nvm install && nvm use
 pnpm install
 pnpm dev:setup-env
-docker compose -f dev/docker-compose.yml up -d
-pnpm drizzle migrate
+pnpm test:db
 pnpm dev:start
 ```
 
-`pnpm dev:setup-env` writes the root `.env.local` that migrations read. Local secrets come from a future STS staging flow; until then, set the needed values there by hand.
+`pnpm dev:setup-env` generates local-only configuration without Vercel or provider credentials. Add sandbox credentials to `.env.local` only for the integration you are testing.
 
 ## External resources
 

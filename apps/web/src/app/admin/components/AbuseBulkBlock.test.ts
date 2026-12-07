@@ -192,7 +192,7 @@ it('shows unconfirmed closures by receiver apart from the committed count', asyn
       updatedCount: 2,
       alreadyBlockedCount: 0,
       skippedCount: 0,
-      unconfirmedClosures: { 'session-ingest': 3, 'event-service': 5 },
+      unconfirmedClosures: { 'session-ingest': 1, 'event-service': 2 },
     })
   );
 
@@ -209,7 +209,8 @@ it('shows unconfirmed closures by receiver apart from the committed count', asyn
 
     expect(container.textContent).toContain('Updated 2 users');
     expect(container.textContent).toContain('Socket closures unconfirmed');
-    expect(container.textContent).toContain('session-ingest: 3, event-service: 5');
+    expect(container.textContent).toContain('session-ingest (1), event-service (2)');
+    expect(container.textContent).toContain('some sessions may still be open');
   });
 });
 
@@ -219,12 +220,12 @@ it('shows unconfirmed closures when a batch outcome is unknown', async () => {
       {
         success: false,
         error: 'Confirmed 1000 blocks. Batch outcome unknown; re-check and resubmit the IDs shown.',
-        foundIds: ['user-1000'],
+        foundIds: ['user-1000', 'user-1001'],
         batchFailure: {
           code: 'batch_outcome_unknown',
           committedCount: 1000,
-          batchSize: 1,
-          unconfirmedClosures: { 'session-ingest': 4, 'event-service': 0 },
+          batchSize: 2,
+          unconfirmedClosures: { 'session-ingest': 1, 'event-service': 0 },
         },
       },
       { status: 500 }
@@ -244,7 +245,7 @@ it('shows unconfirmed closures when a batch outcome is unknown', async () => {
 
     expect(container.textContent).toContain('Confirmed 1000 blocks');
     expect(container.textContent).toContain('Socket closures unconfirmed');
-    expect(container.textContent).toContain('session-ingest: 4');
-    expect(container.textContent).not.toContain('event-service: 0');
+    expect(container.textContent).toContain('session-ingest (1)');
+    expect(container.textContent).not.toContain('event-service (0)');
   });
 });

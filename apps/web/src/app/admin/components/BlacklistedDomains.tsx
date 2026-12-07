@@ -21,7 +21,10 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { AlertTriangle, CheckCircle2, Shield, Users } from 'lucide-react';
-import { describeUnconfirmedClosures } from '@/lib/abuse/unconfirmed-closures';
+import {
+  UNCONFIRMED_CLOSURES_TITLE,
+  unconfirmedClosureWarning,
+} from '@/lib/abuse/unconfirmed-closures';
 
 function EditTab() {
   const trpc = useTRPC();
@@ -77,11 +80,9 @@ function EditTab() {
           toast.success('Blacklisted domains updated');
         }
 
-        const unconfirmed = describeUnconfirmedClosures(result.backfill.unconfirmedClosures);
+        const unconfirmed = unconfirmedClosureWarning(result.backfill.unconfirmedClosures);
         if (unconfirmed) {
-          toast.warning('Socket closures unconfirmed', {
-            description: `${unconfirmed}. Affected sessions stay open until they disconnect.`,
-          });
+          toast.warning(UNCONFIRMED_CLOSURES_TITLE, { description: unconfirmed });
         }
       },
       onError: error => {

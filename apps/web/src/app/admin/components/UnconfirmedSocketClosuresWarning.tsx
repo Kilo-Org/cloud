@@ -2,7 +2,10 @@
 
 import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { describeUnconfirmedClosures } from '@/lib/abuse/unconfirmed-closures';
+import {
+  UNCONFIRMED_CLOSURES_TITLE,
+  unconfirmedClosureWarning,
+} from '@/lib/abuse/unconfirmed-closures';
 
 /**
  * A block or backfill committed, but at least one realtime service did not
@@ -16,16 +19,13 @@ export function UnconfirmedSocketClosuresWarning({
   totals: UnconfirmedDeviceClosures;
   className?: string;
 }) {
-  const summary = describeUnconfirmedClosures(totals);
-  if (summary === null) return null;
+  const warning = unconfirmedClosureWarning(totals);
+  if (warning === null) return null;
 
   return (
     <Alert variant="warning" className={className}>
-      <AlertTitle>Socket closures unconfirmed</AlertTitle>
-      <AlertDescription>
-        The realtime services did not confirm every socket close: {summary}. Affected sessions stay
-        open until they disconnect.
-      </AlertDescription>
+      <AlertTitle>{UNCONFIRMED_CLOSURES_TITLE}</AlertTitle>
+      <AlertDescription>{warning}</AlertDescription>
     </Alert>
   );
 }

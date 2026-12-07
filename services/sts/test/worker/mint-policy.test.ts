@@ -336,34 +336,31 @@ describe('UTS bot work-grant scopes of the shipped web policy', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each(WORK_GRANT_SCOPES)(
-    'bounds $scope by workload, audience and environment',
-    async scope => {
-      const entry = { audience: 'uts', scope };
-      // The scope is registered under `uts` alone, so another audience cannot carry it.
-      expect(await mintAsShipped('production', 'web', { audience: 'uts-feed', scope })).toEqual({
+  it.each(WORK_GRANT_SCOPES)('bounds $scope by workload, audience and environment', async scope => {
+    const entry = { audience: 'uts', scope };
+    // The scope is registered under `uts` alone, so another audience cannot carry it.
+    expect(await mintAsShipped('production', 'web', { audience: 'uts-feed', scope })).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', audience: 'uts-feed', scope, reason: 'unknown_scope' }],
+    });
+    // Staging Web holds the uts audience but neither bot grant: both are production only.
+    expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+    });
+    // Another workload with the uts audience is refused the scope, and a workload without that
+    // audience is refused the audience.
+    for (const [workload, reason] of [
+      ['ai-gateway', 'scope_not_allowed'],
+      ['container-usage-meter', 'audience_not_allowed'],
+    ] as const) {
+      expect(await mintAsShipped('production', workload, entry)).toEqual({
         status: 'ok',
-        tokens: [{ status: 'denied', audience: 'uts-feed', scope, reason: 'unknown_scope' }],
+        tokens: [{ status: 'denied', ...entry, reason }],
       });
-      // Staging Web holds the uts audience but neither bot grant: both are production only.
-      expect(await mintAsShipped('staging', 'web', entry)).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
-      });
-      // Another workload with the uts audience is refused the scope, and a workload without that
-      // audience is refused the audience.
-      for (const [workload, reason] of [
-        ['ai-gateway', 'scope_not_allowed'],
-        ['container-usage-meter', 'audience_not_allowed'],
-      ] as const) {
-        expect(await mintAsShipped('production', workload, entry)).toEqual({
-          status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason }],
-        });
-      }
-      expect(await issuedRows()).toEqual([]);
     }
-  );
+    expect(await issuedRows()).toEqual([]);
+  });
 });
 
 describe('UTS sandbox scopes of a policy that grants them', () => {

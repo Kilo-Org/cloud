@@ -152,26 +152,33 @@ describe('denial stream', () => {
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {
-    const stub = getDenialStub(env, config);
-    const total = DENIAL_FLUSH_PER_ALARM + 2;
-    await runInDurableObject(stub, async (_instance, state) => {
-      for (let index = 0; index < total; index += 1) {
-        state.storage.sql.exec(
-          'INSERT INTO denial_window (minute, key, count, denial) VALUES (?, ?, 1, ?)',
-          '2020-01-01T00:00',
-          `key-${index}`,
-          JSON.stringify(githubDenial(`refs/heads/branch-${index}`))
-        );
-      }
-      await state.storage.setAlarm(Date.now());
-    });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await events()).toHaveLength(DENIAL_FLUSH_PER_ALARM);
-    expect(await remainingWindows()).toBe(2);
+    // Freeze JS Date ahead of the native clock so neither the initial alarm nor the 1s
+    // continuation alarm can auto-fire before runDurableObjectAlarm() drives each step.
+    vi.useFakeTimers({ now: Date.now() + 60 * 60 * 1000, toFake: ['Date'] });
+    try {
+      const stub = getDenialStub(env, config);
+      const total = DENIAL_FLUSH_PER_ALARM + 2;
+      await runInDurableObject(stub, async (_instance, state) => {
+        for (let index = 0; index < total; index += 1) {
+          state.storage.sql.exec(
+            'INSERT INTO denial_window (minute, key, count, denial) VALUES (?, ?, 1, ?)',
+            '2020-01-01T00:00',
+            `key-${index}`,
+            JSON.stringify(githubDenial(`refs/heads/branch-${index}`))
+          );
+        }
+        await state.storage.setAlarm(Date.now());
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await events()).toHaveLength(DENIAL_FLUSH_PER_ALARM);
+      expect(await remainingWindows()).toBe(2);
 
-    await runDurableObjectAlarm(stub);
-    expect(await events()).toHaveLength(total);
-    expect(await remainingWindows()).toBe(0);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await events()).toHaveLength(total);
+      expect(await remainingWindows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('files each count under the minute the isolate saw it in', async () => {

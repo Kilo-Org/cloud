@@ -1,11 +1,7 @@
 import type { WebhookDeliveryMessage } from './util/queue';
-import type {
-  CapturedRequest,
-  DispatchClaimResult,
-  TriggerConfig,
-  TriggerDO,
-} from './dos/TriggerDO';
+import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
+import { readTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
 import {
   CreatorExecutionAuthorizationError,
@@ -360,8 +356,10 @@ async function processWebhookMessage(
     const doId = env.TRIGGER_DO.idFromName(doKey);
     const stub = env.TRIGGER_DO.get(doId);
 
-    const [request, triggerConfig]: [CapturedRequest | null, TriggerConfig | null] =
-      await Promise.all([stub.getRequest(webhook.requestId), stub.getConfig()]);
+    const [request, triggerConfig] = await Promise.all([
+      stub.getRequest(webhook.requestId),
+      readTriggerConfig(stub),
+    ]);
     requestRead = true;
 
     if (!request) {
@@ -646,7 +644,7 @@ async function processWebhookMessage(
         capabilityHash: callbackCapability.hash,
       };
       claimingDispatch = dispatch;
-      const claim: DispatchClaimResult = await stub.claimDispatch(webhook.requestId, {
+      const claim = await stub.claimDispatch(webhook.requestId, {
         ...dispatch,
         capabilityExpiresAt: callbackCapability.expiresAt,
         startedAt: new Date().toISOString(),

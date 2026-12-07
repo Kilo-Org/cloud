@@ -20,6 +20,7 @@ type Effective = ReturnType<typeof unstable_readConfig>;
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
 const BINDING_KINDS = [
   'ai',
+  'analytics',
   'analytics_engine_datasets',
   'assets',
   'browser',
@@ -29,11 +30,14 @@ const BINDING_KINDS = [
   'durable_objects',
   'hyperdrive',
   'images',
+  'k2',
   'kv_namespaces',
   'mtls_certificates',
+  'oidc_tokens',
   'pipelines',
   'queues',
   'r2_buckets',
+  'realtimekit',
   'secrets_store_secrets',
   'send_email',
   'services',
@@ -49,9 +53,14 @@ function boundKinds(effective: Effective): string[] {
     const value: unknown = effective[kind];
     if (value === undefined || value === null) return false;
     if (Array.isArray(value)) return value.length > 0;
+    if (kind === 'analytics')
+      return effective.analytics !== undefined && effective.analytics.binding.length > 0;
     if (kind === 'durable_objects') return effective.durable_objects.bindings.length > 0;
     if (kind === 'queues') {
-      return effective.queues.producers.length > 0 || (effective.queues.consumers ?? []).length > 0;
+      return (
+        (effective.queues.producers ?? []).length > 0 ||
+        (effective.queues.consumers ?? []).length > 0
+      );
     }
     return typeof value === 'object' ? Object.keys(value).length > 0 : true;
   });

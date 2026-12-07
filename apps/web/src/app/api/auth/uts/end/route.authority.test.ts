@@ -732,4 +732,15 @@ test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by sub
   );
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
   expect(endBrowserSession).not.toHaveBeenCalled();
+  // A NextAuth bridge sign-out is a `web` sign-out attributed to its subject,
+  // not a UTS session's.
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { ip: null, route: '/api/auth/uts/end' },
+    expect.objectContaining({
+      action: 'auth.sign_out',
+      outcome: 'success',
+      method: 'web',
+      userId: oldUser.id,
+    })
+  );
 });

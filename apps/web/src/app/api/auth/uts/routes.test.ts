@@ -46,6 +46,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
+  auth_audit_logs,
   kilocode_users,
   organization_audit_logs,
   organization_memberships,
@@ -1093,6 +1094,23 @@ describe('UTS browser session routes', () => {
     expect(after.headers.getSetCookie()).toEqual([]);
   });
 
+  test('a fake-issuer sign-in through the callback writes a durable audit row', async () => {
+    const user = await insertTestUser();
+    await signIn(user.id);
+
+    const rows = (
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).filter(row => row.action === 'auth.sign_in');
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        user_id: user.id,
+      }),
+    ]);
+  });
+
   test('end refuses another scheme or origin with no end, cookie or audit event', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);
@@ -1154,8 +1172,25 @@ describe('UTS browser session routes', () => {
       expect(cleared).toHaveLength(1);
       expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
       expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
-      expect(events.map(event => [event.action, event.outcome])).toEqual([
-        ['auth.sign_out', 'success'],
+      expect(
+        events.map(event => [
+          event.action,
+          event.outcome,
+          event.method,
+          event.userId,
+          event.persisted,
+        ])
+      ).toEqual([['auth.sign_out', 'success', 'uts', user.id, true]]);
+      const signOutRows = (
+        await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+      ).filter(row => row.action === 'auth.sign_out');
+      expect(signOutRows).toEqual([
+        expect.objectContaining({
+          action: 'auth.sign_out',
+          outcome: 'success',
+          method: 'uts',
+          user_id: user.id,
+        }),
       ]);
     } finally {
       setAuthActionSinkForTest(null);

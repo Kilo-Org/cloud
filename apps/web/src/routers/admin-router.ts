@@ -21,8 +21,9 @@ import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin, platformAdminDomains } from '@/lib/admin/platform-admin';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
 import {
@@ -579,33 +580,76 @@ function adminRoleSnapshot(user: User) {
   };
 }
 
-const sessionViewReasonSchema = z.string().trim().min(1).max(500).optional();
+// A reason is operator-typed text that every platform admin can read in the
+// audit table. NUL, C0 controls and lone surrogates break a text round trip and
+// have no place in it; an email address is redacted before the value is stored.
+const sessionViewReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(
+    value =>
+      value.isWellFormed() &&
+      !Array.from(value).some(character => {
+        const code = character.codePointAt(0) ?? 0;
+        return code < 0x20 || code === 0x7f;
+      }),
+    'A reason must be well-formed text without control characters'
+  )
+  .optional();
 
-// A session page refetches its content, so one admin reading one owner's
-// conversation can otherwise write hundreds of rows a minute. The first view
-// of (admin, action, owner) claims a short Redis window; a repeat inside it is
-// the same access event and is not recorded again. The claim is keyed by admin
-// and owner, so a different admin or subject always records. Redis NX works
-// across serverless instances, and a Redis failure records the view rather
-// than losing the audit (fail open). A write that then fails is reported by
-// `recordAdminAction`, and its window suppresses a retry of the same event.
+// A session page refetches its content, so one admin reading one stored
+// session can otherwise write hundreds of rows a minute. The first reasonless
+// view of (admin, action, session) claims a short Redis window; a repeat inside
+// it is the same access event and is not recorded again. The key names the
+// stored session, so opening a second session always records. A view that
+// carries a `reason` is never coalesced: the admin stated a new justification.
+//
+// Redis NX works across serverless instances, and a Redis failure records the
+// view rather than losing the audit (fail open). If the audit insert then
+// fails, the claim is released compare-and-delete style, so the refetch the
+// admin makes next is recorded rather than suppressed.
 const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
+
+const SESSION_VIEW_AUDIT_RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
+
+type SessionViewAuditClaim =
+  | { kind: 'claimed'; redis: RedisClient; key: string; value: string }
+  | { kind: 'coalesced' }
+  | { kind: 'unavailable' }
+  | { kind: 'not-needed' };
 
 async function claimSessionViewAudit(
   ctx: AdminActionContext,
   action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  ownerKiloUserId: string
-): Promise<boolean> {
+  sessionId: string
+): Promise<SessionViewAuditClaim> {
   try {
     const redis = await getRedisClient();
     const key = adminSessionViewAuditRedisKey({
       adminUserId: ctx.user.id,
       action,
-      ownerUserId: ownerKiloUserId,
+      sessionId,
     });
-    return (await redis.set(key, '1', { nx: true, px: SESSION_VIEW_AUDIT_WINDOW_MS })) !== null;
+    const value = crypto.randomUUID();
+    const claimed = await redis.set(key, value, {
+      nx: true,
+      px: SESSION_VIEW_AUDIT_WINDOW_MS,
+    });
+    return claimed === null ? { kind: 'coalesced' } : { kind: 'claimed', redis, key, value };
   } catch {
-    return true;
+    return { kind: 'unavailable' };
+  }
+}
+
+async function releaseSessionViewAuditClaim(
+  claim: Extract<SessionViewAuditClaim, { kind: 'claimed' }>
+): Promise<void> {
+  try {
+    await claim.redis.eval(SESSION_VIEW_AUDIT_RELEASE, [claim.key], [claim.value]);
+  } catch {
+    warnExceptInTest('Could not release a session view audit claim');
   }
 }
 
@@ -621,11 +665,16 @@ async function recordSessionContentView(
   {
     sessionId,
     ownerKiloUserId,
-    reason,
+    reason: rawReason,
   }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
-  if (!(await claimSessionViewAudit(ctx, action, ownerKiloUserId))) return;
-  await recordAdminAction(ctx, {
+  const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
+  const claim =
+    reason === undefined
+      ? await claimSessionViewAudit(ctx, action, sessionId)
+      : ({ kind: 'not-needed' } as const);
+  if (claim.kind === 'coalesced') return;
+  const persisted = await recordAdminAction(ctx, {
     action,
     target: userActionTarget(ownerKiloUserId),
     message:
@@ -634,6 +683,7 @@ async function recordSessionContentView(
         : 'Viewed session API conversation history',
     metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
   });
+  if (!persisted && claim.kind === 'claimed') await releaseSessionViewAuditClaim(claim);
 }
 
 export const adminRouter = createTRPCRouter({

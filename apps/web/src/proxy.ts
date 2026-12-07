@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
+import { PROXY_MATCHER } from './middleware/proxy-matcher';
 import {
   buildContentSecurityPolicy,
   getConfiguredConnectSrcOrigins,
@@ -50,12 +51,10 @@ export const proxy = withAdminEdgePathGuard(
 
 export const config = {
   /*
-   * Match all request paths except for the ones starting with:
-   * - api routes that don't need middleware
-   * - _next/static (static files)
-   * - _next/image (image optimization files)
-   * - favicon.ico (favicon file)
-   * - public folder
+   * Every API path runs the proxy, whatever its suffix, so an admin tRPC batch
+   * cannot reach a handler by adding an image extension. Other paths skip the
+   * static asset locations. `PROXY_MATCHER` and `proxyMatcherMatches` are the
+   * one definition the tests exercise.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)'],
+  matcher: [...PROXY_MATCHER],
 };

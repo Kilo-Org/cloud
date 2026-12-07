@@ -90,12 +90,12 @@ export const watchPrCiInboxRedisKey = (input: {
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
 
 /**
- * One admin's rapid repeated content views of one session owner; see
+ * One admin's rapid repeated content view of one stored session; see
  * `recordSessionContentView` in `admin-router.ts`.
  */
 export const adminSessionViewAuditRedisKey = (input: {
   adminUserId: string;
   action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view';
-  ownerUserId: string;
+  sessionId: string;
 }) =>
-  redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.ownerUserId}`);
+  redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);

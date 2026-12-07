@@ -4,7 +4,15 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { GET } from './route';
 import { completeBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import {
+  recordAuthEvent,
+  setAuthActionSinkForTest,
+  type AuthActionEvent,
+} from '@/lib/auth/auth-audit';
+import type * as AuthAuditModule from '@/lib/auth/auth-audit';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { auth_audit_logs } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import {
   consumeBrowserContinuation,
   publishBrowserAuthority,
@@ -15,9 +23,12 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
-jest.mock('@/lib/auth/auth-audit', () => ({
-  recordAuthEvent: jest.fn(),
-}));
+jest.mock('@/lib/auth/auth-audit', () => {
+  const actual = jest.requireActual('@/lib/auth/auth-audit');
+  // The spy delegates to the real writer unless a test replaces it, so the
+  // durable tests below exercise the same insert the route runs in production.
+  return { ...actual, recordAuthEvent: jest.fn(actual.recordAuthEvent) };
+});
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
   readServerSecret: jest.fn(),
@@ -216,6 +227,94 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
           userId,
         }
   );
+});
+
+const realRecordAuthEvent =
+  jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent;
+
+async function durableRows(userId: string) {
+  return db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+}
+
+test('a successful issuer callback writes a durable sign-in row attributed to the user', async () => {
+  const userId = `uts-durable-success-${crypto.randomUUID()}`;
+  const events: AuthActionEvent[] = [];
+  setAuthActionSinkForTest(event => events.push(event));
+  jest.mocked(recordAuthEvent).mockImplementation(realRecordAuthEvent);
+  jest.mocked(publishBrowserAuthority).mockResolvedValue(['__Host-kilo-web-authority-new=x']);
+  jest
+    .mocked(completeBrowserSignIn)
+    .mockImplementationOnce(async (_setup, _request, _admit, reserve) => {
+      expect((await reserve?.(state, code))?.kind).toBe('ready');
+      return {
+        kind: 'signed_in',
+        userId,
+        location: 'https://app.example.test/profile',
+        expiresAt: '2099-01-01T00:00:00Z',
+        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+      };
+    });
+
+  try {
+    expect((await callback()).status).toBe(303);
+    expect(await durableRows(userId)).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        user_id: userId,
+      }),
+    ]);
+    expect(events).toEqual([expect.objectContaining({ userId, stored: true, persisted: true })]);
+  } finally {
+    setAuthActionSinkForTest(null);
+  }
+});
+
+test('a refusal that resolved the account writes a durable failure row attributed to it', async () => {
+  const userId = `uts-durable-refused-${crypto.randomUUID()}`;
+  jest.mocked(recordAuthEvent).mockImplementation(realRecordAuthEvent);
+  jest.mocked(completeBrowserSignIn).mockImplementationOnce(async () => ({
+    kind: 'failed',
+    userId,
+    reason: 'account_refused',
+    code: 'account_blocked',
+    setCookies: [],
+  }));
+
+  expect((await callback()).status).toBe(403);
+  expect(await durableRows(userId)).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'uts',
+      failure_reason: 'account_blocked',
+      user_id: userId,
+    }),
+  ]);
+});
+
+test('a refusal that resolved no account leaves no durable row', async () => {
+  const events: AuthActionEvent[] = [];
+  setAuthActionSinkForTest(event => events.push(event));
+  jest.mocked(recordAuthEvent).mockImplementation(realRecordAuthEvent);
+  jest.mocked(completeBrowserSignIn).mockImplementationOnce(async () => ({
+    kind: 'failed',
+    reason: 'account_refused',
+    code: 'account_blocked',
+    setCookies: [],
+  }));
+
+  const before = await db.select().from(auth_audit_logs);
+  try {
+    expect((await callback()).status).toBe(403);
+    expect(await db.select().from(auth_audit_logs)).toHaveLength(before.length);
+    expect(events).toEqual([
+      expect.objectContaining({ userId: null, stored: false, persisted: false }),
+    ]);
+  } finally {
+    setAuthActionSinkForTest(null);
+  }
 });
 
 test('a reauth callback uses only the reauth subject and the existing issue claim', async () => {

@@ -1,14 +1,15 @@
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
 const mockRedisSet = jest.fn();
+const mockRedisEval = jest.fn();
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
   getBlobContent: (...args: unknown[]) => mockGetBlobContent(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  getRedisClient: async () => ({ set: mockRedisSet }),
-  getDeferredRedisClient: async () => ({ set: mockRedisSet }),
+  getRedisClient: async () => ({ set: mockRedisSet, eval: mockRedisEval }),
+  getDeferredRedisClient: async () => ({ set: mockRedisSet, eval: mockRedisEval }),
 }));
 
 jest.mock('@/lib/session-ingest-client', () => ({
@@ -37,12 +38,28 @@ async function insertAdmin(overrides: Parameters<typeof insertTestUser>[0] = {})
 }
 
 describe('admin.sessionTraces authorization', () => {
+  // The coalescing claim is an NX set whose value the release script compares
+  // before deleting; this store reproduces both halves in memory.
+  let claims: Map<string, string>;
+
   beforeEach(() => {
     mockGetBlobContent.mockReset();
     mockFetchSessionSnapshot.mockReset();
     mockRedisSet.mockReset();
-    // Every view claims its window unless a test says otherwise.
-    mockRedisSet.mockResolvedValue('OK');
+    mockRedisEval.mockReset();
+    claims = new Map();
+    mockRedisSet.mockImplementation(async (key: string, value: string) => {
+      if (claims.has(key)) return null;
+      claims.set(key, value);
+      return 'OK';
+    });
+    mockRedisEval.mockImplementation(async (_script: string, keys: string[], args: string[]) => {
+      const key = keys[0];
+      const value = args[0];
+      if (key === undefined || value === undefined || claims.get(key) !== value) return 0;
+      claims.delete(key);
+      return 1;
+    });
   });
 
   test.each([
@@ -182,68 +199,161 @@ describe('admin.sessionTraces authorization', () => {
     }
   });
 
-  test('a repeated view of one subject by one admin inside the window is one audit row', async () => {
-    const owner = await insertTestUser();
-    const viewer = await insertAdmin({ can_view_sessions: true });
+  async function insertV1Session(ownerId: string, title: string) {
     const [session] = await db
       .insert(cliSessions)
       .values({
-        kilo_user_id: owner.id,
-        title: 'Refetched support trace',
-        ui_messages_blob_url: 'sessions/refetched.json',
+        kilo_user_id: ownerId,
+        title,
+        ui_messages_blob_url: `sessions/${crypto.randomUUID()}.json`,
       })
       .returning();
     if (!session) throw new Error('Failed to create v1 session');
+    return session;
+  }
+
+  async function auditsFor(viewerId: string) {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewerId));
+  }
+
+  test('a repeated view of one session by one admin inside the window is one audit row', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Refetched support trace');
     mockGetBlobContent.mockResolvedValue([{ type: 'user', text: 'hello' }]);
-    // The first fetch claims the window; the refetch inside it does not.
-    mockRedisSet.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
 
     const caller = await createSessionCallerForUser(viewer.id);
     await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
     await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
 
-    const audits = await db
-      .select()
-      .from(admin_action_audit_logs)
-      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
-    expect(audits).toHaveLength(1);
+    expect(await auditsFor(viewer.id)).toHaveLength(1);
     expect(mockRedisSet).toHaveBeenCalledTimes(2);
     expect(mockRedisSet).toHaveBeenCalledWith(
-      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${owner.id}`,
-      '1',
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`,
+      expect.any(String),
       { nx: true, px: 60_000 }
     );
   });
 
-  test('a view records the caller-supplied reason when it has one', async () => {
+  test('two different sessions of one owner inside the window are both audited', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });
-    const [session] = await db
-      .insert(cliSessions)
-      .values({
-        kilo_user_id: owner.id,
-        title: 'Justified support trace',
-        ui_messages_blob_url: 'sessions/justified.json',
-      })
-      .returning();
-    if (!session) throw new Error('Failed to create v1 session');
+    const first = await insertV1Session(owner.id, 'First support trace');
+    const second = await insertV1Session(owner.id, 'Second support trace');
     mockGetBlobContent.mockResolvedValue([]);
 
     const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({ session_id: first.session_id });
+    await caller.admin.sessionTraces.getMessages({ session_id: second.session_id });
+
+    const audits = await auditsFor(viewer.id);
+    expect(audits).toHaveLength(2);
+    expect(audits.map(audit => audit.metadata)).toEqual([
+      { sessionId: first.session_id },
+      { sessionId: second.session_id },
+    ]);
+  });
+
+  test('a justified view is never coalesced by a reasonless one inside the window', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Justified support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
     await caller.admin.sessionTraces.getMessages({
       session_id: session.session_id,
       reason: 'support ticket #4242',
     });
 
-    const [audit] = await db
-      .select()
-      .from(admin_action_audit_logs)
-      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
-    expect(audit).toMatchObject({
-      action: 'cloud_agent_session.messages.view',
-      target_id: owner.id,
-      metadata: { sessionId: session.session_id, reason: 'support ticket #4242' },
+    const audits = await auditsFor(viewer.id);
+    expect(audits).toHaveLength(2);
+    // A justified access claims no window, so the reasonless claim stays the only one.
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    expect(audits[1]?.metadata).toEqual({
+      sessionId: session.session_id,
+      reason: 'support ticket #4242',
     });
+  });
+
+  test('a reason with an email address is stored redacted', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Redacted support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({
+      session_id: session.session_id,
+      reason: 'asked by customer@example.com',
+    });
+
+    const [audit] = await auditsFor(viewer.id);
+    expect(audit?.metadata).toEqual({
+      sessionId: session.session_id,
+      reason: 'asked by [redacted-email]',
+    });
+  });
+
+  test.each([
+    ['nul', 'bad\u0000reason'],
+    ['control', 'bad\u0007reason'],
+  ])('a reason with a %s character is rejected at the input boundary', async (_label, reason) => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Rejected support trace');
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: session.session_id, reason })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await auditsFor(viewer.id)).toEqual([]);
+  });
+
+  test('a failed insert releases the claim so the refetch is audited', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Retried support trace');
+    mockGetBlobContent.mockResolvedValue([]);
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce((() => {
+      throw new Error('audit table unavailable');
+    }) as never);
+
+    try {
+      const caller = await createSessionCallerForUser(viewer.id);
+      await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      expect(await auditsFor(viewer.id)).toEqual([]);
+      expect(mockRedisEval).toHaveBeenCalledWith(
+        expect.stringContaining('redis.call("del", KEYS[1])'),
+        [
+          `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${session.session_id}`,
+        ],
+        [expect.any(String)]
+      );
+
+      await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+      expect(await auditsFor(viewer.id)).toHaveLength(1);
+    } finally {
+      insert.mockRestore();
+    }
+  });
+
+  test('a Redis outage still returns the transcript and writes the audit row', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const session = await insertV1Session(owner.id, 'Outage support trace');
+    mockGetBlobContent.mockResolvedValue([{ type: 'user', text: 'hello' }]);
+    mockRedisSet.mockRejectedValueOnce(new Error('redis unavailable'));
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: session.session_id })
+    ).resolves.toEqual({ messages: [{ type: 'user', text: 'hello' }], format: 'v1' });
+    expect(await auditsFor(viewer.id)).toHaveLength(1);
   });
 
   test('a session viewer can resolve and read v2 metadata and messages', async () => {

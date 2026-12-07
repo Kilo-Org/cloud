@@ -302,7 +302,7 @@ export async function POST(request: Request): Promise<Response> {
           await recordAuthEvent(audit, {
             action: 'auth.sign_out',
             outcome: 'failure',
-            method: 'uts',
+            method: authority.family === 'uts' ? 'uts' : 'web',
             failureReason: outcome.reason,
             userId: authority.user_id,
           });
@@ -328,7 +328,7 @@ export async function POST(request: Request): Promise<Response> {
     await recordAuthEvent(audit, {
       action: 'auth.sign_out',
       outcome: 'success',
-      method: 'uts',
+      method: authority.family === 'uts' ? 'uts' : 'web',
       userId: authority.user_id,
     }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
     return ended(setCookies);

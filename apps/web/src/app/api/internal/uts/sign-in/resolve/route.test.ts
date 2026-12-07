@@ -411,7 +411,10 @@ const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISO
 const workosProofOf = async (id: string) =>
   (
     await db.query.user_auth_provider.findFirst({
-      where: eq(user_auth_provider.kilo_user_id, id),
+      where: and(
+        eq(user_auth_provider.kilo_user_id, id),
+        eq(user_auth_provider.provider, 'workos')
+      ),
       columns: { uts_import_proof: true },
     })
   )?.uts_import_proof ?? null;
@@ -744,9 +747,9 @@ it('replaces an already-mirrored method through the snapshot, not as a standalon
   expect(kinds).not.toContain('credential-removal');
   await publishCommittedEffects(id);
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-  expect(mockSend.mock.calls[0][0].verified_identities.map(row => row.provider)).toEqual([
-    'workos',
-  ]);
+  expect(mockSend.mock.calls[0][0]).toMatchObject({
+    verified_identities: [expect.objectContaining({ provider: 'workos' })],
+  });
 });
 
 it('refreshes the proof when another callback links the subject before the transaction', async () => {

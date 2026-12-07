@@ -24,6 +24,8 @@ import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   customLlmDefinition,
@@ -40,6 +42,19 @@ import {
   policyNeedsCandidateEvaluation,
 } from './auto-routing-denied-models';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProvidersModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  return {
+    getByokOnlyProvidersConfig: async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
   getCachedRoutingTable: jest.fn(),
 }));

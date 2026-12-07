@@ -23,8 +23,8 @@ import {
 import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
-import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
-import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
@@ -55,9 +55,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
   getByokOnlyProvidersConfig: jest.fn(
     async () =>
-      jest.requireActual<typeof ByokOnlyProviders>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
-      ).DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG
+      jest.requireActual<typeof ByokOnlyProvidersHelper>(
+        '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+      ).TEST_BYOK_ONLY_PROVIDERS_CONFIG
   ),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
@@ -1565,7 +1565,7 @@ describe('applyPreferredProvider', () => {
     model => {
       const request = makeRequest(model);
 
-      applyPreferredProvider(config, DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, true);
+      applyPreferredProvider(config, TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, true);
 
       expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
     }
@@ -1575,7 +1575,7 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-oss-120b';
     const request = makeRequest(model);
 
-    applyPreferredProvider(config, DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, false);
+    applyPreferredProvider(config, TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, false);
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1586,7 +1586,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       model,
       request.body,
       true
@@ -1601,7 +1601,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       model,
       request.body,
       false
@@ -1616,7 +1616,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       model,
       request.body,
       false
@@ -1630,7 +1630,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'anthropic/claude-fable-5',
       request.body,
       false
@@ -1647,7 +1647,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'anthropic/claude-sonnet-4.5',
       request.body,
       true
@@ -1662,7 +1662,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'anthropic/claude-sonnet-4.5',
       request.body,
       false
@@ -1679,7 +1679,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'openai/gpt-5.5',
       request.body,
       false
@@ -1693,7 +1693,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'openai/gpt-5.5',
       request.body,
       true
@@ -1707,7 +1707,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'openai/gpt-oss-120b',
       request.body,
       false
@@ -1722,7 +1722,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'anthropic/claude-sonnet-4.5',
       request.body,
       false
@@ -1741,7 +1741,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'moonshotai/kimi-k3',
       request.body,
       false
@@ -1756,7 +1756,7 @@ describe('applyPreferredProvider', () => {
 
     applyPreferredProvider(
       config,
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
       'anthropic/claude-sonnet-4.5',
       request.body,
       false

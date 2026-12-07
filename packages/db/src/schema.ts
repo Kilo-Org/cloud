@@ -6864,7 +6864,7 @@ export const ai_gateway_config = pgTable(
     vercel_model_id_overrides: jsonb().$type<VercelModelIdOverridesConfig>(),
     latest_alias_targets: jsonb().$type<LatestAliasTargetsConfig>(),
     preferred_provider_order: jsonb().$type<PreferredProviderOrderConfig>(),
-    /** Null means the built-in default, `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. */
+    /** Null means no rules. */
     byok_only_providers: jsonb().$type<ByokOnlyProvidersConfig>(),
     /** Per-model custom pricing configured in the admin UI was removed in
      * https://github.com/Kilo-Org/cloud/pull/13568; revert that PR to restore it. */

@@ -2,7 +2,6 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import { ByokOnlyProvidersConfigSchema } from '@kilocode/db/schema-types';
-import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { OpenRouterInferenceProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { eq } from 'drizzle-orm';
 import * as z from 'zod';
@@ -32,7 +31,7 @@ export const adminByokOnlyProvidersRouter = createTRPCRouter({
       .from(ai_gateway_config)
       .where(eq(ai_gateway_config.id, 1))
       .limit(1);
-    return { config: row?.config ?? null, defaultConfig: DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG };
+    return { config: row?.config ?? null };
   }),
 
   set: adminProcedure

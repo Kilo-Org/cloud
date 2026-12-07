@@ -137,7 +137,7 @@ Deliberate limitations until users ask:
 `ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists
 providers Kilo never routes a model to on routes it pays for; only the caller's
 own key serves the model there. Rules match the requested chat model id by
-substring. Null means `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. Read it only through
+substring. Null means no rules. Read it only through
 the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),

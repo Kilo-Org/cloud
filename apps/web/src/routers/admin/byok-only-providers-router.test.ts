@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config, type User } from '@kilocode/db/schema';
 import type { ByokOnlyProvidersConfig } from '@kilocode/db/schema-types';
-import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 
@@ -47,21 +46,15 @@ describe('adminByokOnlyProvidersRouter', () => {
     });
   });
 
-  it('returns the default when no row exists', async () => {
+  it('returns no config when no row exists', async () => {
     const caller = await createSessionCallerForUser(admin.id);
-    await expect(caller.admin.byokOnlyProviders.get()).resolves.toEqual({
-      config: null,
-      defaultConfig: DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
-    });
+    await expect(caller.admin.byokOnlyProviders.get()).resolves.toEqual({ config: null });
   });
 
-  it('returns the default when the column is null', async () => {
+  it('returns no config when the column is null', async () => {
     await db.insert(ai_gateway_config).values({ config: {} });
     const caller = await createSessionCallerForUser(admin.id);
-    await expect(caller.admin.byokOnlyProviders.get()).resolves.toEqual({
-      config: null,
-      defaultConfig: DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
-    });
+    await expect(caller.admin.byokOnlyProviders.get()).resolves.toEqual({ config: null });
   });
 
   it('stores, updates, and clears the config without touching other columns', async () => {

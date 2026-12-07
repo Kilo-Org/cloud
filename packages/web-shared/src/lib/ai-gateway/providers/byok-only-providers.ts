@@ -1,21 +1,7 @@
 import type { ByokOnlyProviderRule, ByokOnlyProvidersConfig } from '@kilocode/db/schema-types';
 
-/**
- * Used while `ai_gateway_config.byok_only_providers` is not stored. OpenAI models (not gpt-oss)
- * never go to Amazon Bedrock, and Claude goes to Anthropic only for non-trial enterprise
- * organizations.
- */
-export const DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG: ByokOnlyProvidersConfig = {
-  rules: [
-    {
-      includes: ['openai', 'gpt'],
-      excludes: ['gpt-oss'],
-      providers: ['amazon-bedrock'],
-      includePaidEnterprise: true,
-    },
-    { includes: ['claude'], providers: ['anthropic'], includePaidEnterprise: false },
-  ],
-};
+/** Used while `ai_gateway_config.byok_only_providers` is not stored: no provider is BYOK-only. */
+export const EMPTY_BYOK_ONLY_PROVIDERS_CONFIG: ByokOnlyProvidersConfig = { rules: [] };
 
 /** The rule fields that decide which models and providers it covers. */
 export type ByokOnlyProviderMatch = Pick<

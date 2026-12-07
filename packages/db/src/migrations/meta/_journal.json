@@ -3074,6 +3074,13 @@
       "when": 1796646416304,
       "tag": "0438_drop_legacy_enkrypt_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 439,
+      "version": "7",
+      "when": 1796654447345,
+      "tag": "0439_maintenance_windows_notices",
+      "breakpoints": true
     }
   ]
 }

@@ -319,6 +319,24 @@ describe('STS scope registry', () => {
       'github-app-relay': {
         scopes: ['github-app-relay:sts.github-app-mint'],
       },
+      'github-egress-rest': {
+        scopes: [
+          'github-egress-rest:git-token-service',
+          'github-egress-rest:cloud-agent-next',
+          'github-egress-rest:web',
+          'github-egress-rest:cloudflare-security-sync',
+          'github-egress-rest:security-auto-analysis',
+        ],
+      },
+      'github-egress-git': {
+        scopes: [
+          'github-egress-git:git-token-service',
+          'github-egress-git:cloud-agent-next',
+          'github-egress-git:web',
+          'github-egress-git:cloudflare-security-sync',
+          'github-egress-git:security-auto-analysis',
+        ],
+      },
       bouncer: {
         scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },

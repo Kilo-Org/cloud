@@ -428,10 +428,13 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
-  if (error instanceof ScmCapabilityIssueError && error.githubInstallationTokenRejected) {
+  if (
+    error instanceof ScmCapabilityIssueError &&
+    error.githubCapabilityDenialReason !== undefined
+  ) {
     // GitHub answered and refused the installation token. The attempt fails and
-    // the session may retry; this reason is not a permanent denial.
-    return { reason: 'github_installation_token_rejected', stage: fallbackStage };
+    // a later attempt may succeed once the organization's access policy changes.
+    return { reason: error.githubCapabilityDenialReason, stage: fallbackStage };
   }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
@@ -455,12 +458,12 @@ export function grantIssueFailure(
   if (error instanceof EnvironmentMemberCredentialError) {
     // A member's bounded denial keeps the member stage; every other member
     // failure keeps the existing repository-access reason.
+    const deniedReason =
+      error.cause instanceof ScmCapabilityIssueError
+        ? error.cause.githubCapabilityDenialReason
+        : undefined;
     return {
-      reason:
-        error.cause instanceof ScmCapabilityIssueError &&
-        error.cause.githubInstallationTokenRejected
-          ? 'github_installation_token_rejected'
-          : 'repository_access_failed',
+      reason: deniedReason ?? 'repository_access_failed',
       stage: memberCredentialFailureStage(error),
     };
   }

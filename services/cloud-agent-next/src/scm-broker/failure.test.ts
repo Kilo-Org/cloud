@@ -67,6 +67,21 @@ describe('SCM failures survive issuance and build authorization', () => {
     );
   });
 
+  it('classifies an IP allow-list capability denial as denied', async () => {
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        issueGitHubSessionCapability: async () => ({
+          success: false as const,
+          reason: 'github_ip_allow_list',
+        }),
+      } as unknown as GitTokenService,
+    };
+    await expect(
+      refreshScmCapability(env, grant, github, 'allocation-binding', 1000)
+    ).rejects.toMatchObject({ kind: 'denied' });
+    expect(scmFailureKind('github', 'github_ip_allow_list')).toBe('denied');
+  });
+
   it('keeps a bounded installation-token denial retryable', async () => {
     const env = {
       GIT_TOKEN_SERVICE: {

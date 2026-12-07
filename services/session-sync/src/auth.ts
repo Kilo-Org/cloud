@@ -414,16 +414,22 @@ export async function exchange(
   const denial: ExchangeDenial = {};
   const response = await exchangeRequest(request, env, ctx, gate, denial);
   if (response.status === 403) {
-    const hashKey = await clientGeoHashKey(env, ctx);
-    console.warn(
-      JSON.stringify({
-        event: 'session_sync.auth_exchange_denied',
-        status: 403,
-        code: denial.code !== undefined && DENIAL_CODE.test(denial.code) ? denial.code : 'unknown',
-        ...(denial.gateReason === undefined ? {} : { gateReason: denial.gateReason }),
-        ...(await clientGeoContext(request, { hashKey })),
-      })
-    );
+    // The refusal is already decided: never make the caller wait for a cold STS bundle here.
+    const log = (async () => {
+      const hashKey = await clientGeoHashKey(env, ctx);
+      console.warn(
+        JSON.stringify({
+          event: 'session_sync.auth_exchange_denied',
+          status: 403,
+          code:
+            denial.code !== undefined && DENIAL_CODE.test(denial.code) ? denial.code : 'unknown',
+          ...(denial.gateReason === undefined ? {} : { gateReason: denial.gateReason }),
+          ...(await clientGeoContext(request, { hashKey })),
+        })
+      );
+    })();
+    if (ctx !== undefined) ctx.waitUntil(log);
+    else void log;
   }
   return response;
 }

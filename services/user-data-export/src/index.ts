@@ -302,16 +302,21 @@ export default {
       );
     }
     if (authentication.status !== 'authenticated') {
-      // A request that presents the retired shared key is refused before any secret read, and
-      // that refusal must not read the STS bundle either; its line simply omits the network hash.
-      const hashKey = request.headers.has(LEGACY_SERVICE_HEADER)
-        ? undefined
-        : await clientGeoHashKey(env, ctx);
-      logExportEvent('warn', 'export_http_unauthorized', {
-        method: request.method,
-        path: url.pathname,
-        ...(await clientGeoContext(request, { hashKey })),
-      });
+      // The refusal is already decided. The line is scheduled, never awaited: a cold STS bundle
+      // must not delay it, and a request that presented the retired shared key must not read the
+      // bundle at all (its line then omits the network hash).
+      const log = (async () => {
+        const hashKey = request.headers.has(LEGACY_SERVICE_HEADER)
+          ? undefined
+          : await clientGeoHashKey(env, ctx);
+        logExportEvent('warn', 'export_http_unauthorized', {
+          method: request.method,
+          path: url.pathname,
+          ...(await clientGeoContext(request, { hashKey })),
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
       return authentication.status === 'refused'
         ? authentication.response
         : Response.json({ error: 'Unauthorized' }, { status: 401 });

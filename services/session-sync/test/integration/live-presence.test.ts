@@ -1465,6 +1465,7 @@ describe('Cloud Agent presence runner tickets', () => {
         raw,
         clientIp,
         cf,
+        ctx,
       }: {
         proof?: boolean;
         binding?: Env;
@@ -1472,6 +1473,7 @@ describe('Cloud Agent presence runner tickets', () => {
         raw?: string;
         clientIp?: string;
         cf?: unknown;
+        ctx?: ExecutionContext;
       } = {}
     ) => {
       const incoming = new Request(`https://session-sync.test${path}`, {
@@ -1485,7 +1487,7 @@ describe('Cloud Agent presence runner tickets', () => {
         body: raw ?? JSON.stringify(body),
       });
       if (cf !== undefined) Object.defineProperty(incoming, 'cf', { value: cf });
-      return app.fetch(incoming, { ...binding, ...overrides });
+      return app.fetch(incoming, { ...binding, ...overrides }, ctx);
     };
     return {
       userID,
@@ -1618,6 +1620,7 @@ describe('Cloud Agent presence runner tickets', () => {
     const h = await hosted();
     const warn = vi.spyOn(console, 'warn');
     try {
+      const pending: Promise<unknown>[] = [];
       const response = await h.request(
         '/v1/presence/ticket',
         { role: 'runner' },
@@ -1628,10 +1631,14 @@ describe('Cloud Agent presence runner tickets', () => {
           },
           clientIp: '203.0.113.77',
           cf: { asn: 64512, country: 'US' },
+          ctx: {
+            waitUntil: (work: Promise<unknown>) => void pending.push(work),
+          } as unknown as ExecutionContext,
         }
       );
       expect(response.status).toBe(429);
       expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+      await Promise.allSettled(pending);
       const logged = warn.mock.calls
         .map(([value]) => value)
         .find(

@@ -333,9 +333,11 @@ describe('exchange', () => {
     ],
   ])('rejects %s before any account lookup', async (_name, token, status, code) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, settled } = collectingContext();
     try {
-      const response = await exchange(exchangeRequest(await token()), env());
+      const response = await exchange(exchangeRequest(await token()), env(), ctx);
       expect(await errorCode(response)).toEqual({ status, code });
+      await settled();
       if (status === 403) {
         // The log's code is the response body's code, whichever path refused the credential.
         const line = warn.mock.calls
@@ -515,6 +517,15 @@ describe('authorize with a UTS access token', () => {
   });
 });
 
+/** A request's `waitUntil`: the refusal returns first, and the test awaits the scheduled line. */
+function collectingContext() {
+  const pending: Promise<unknown>[] = [];
+  return {
+    ctx: { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
+    settled: () => Promise.allSettled(pending),
+  };
+}
+
 describe('exchange with a UTS access token', () => {
   const SCOPE = 'session-sync:grants.exchange';
   const OTHER_ORGANIZATION = '00000000-0000-4000-8000-000000000002';
@@ -603,13 +614,15 @@ describe('exchange with a UTS access token', () => {
         body: JSON.stringify({ version: 1, organizationID: ORGANIZATION }),
       });
       Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+      const { ctx, settled } = collectingContext();
       const response = await exchange(
         request,
         env({ UTS_FEED: feed, CLIENT_GEO_HASH_KEY: 'geo-test-key' }),
-        undefined,
+        ctx,
         gate
       );
       expect(response.status).toBe(403);
+      await settled();
       const line = warn.mock.calls
         .map(([value]) => String(value))
         .find(value => value.includes('session_sync.auth_exchange_denied'));
@@ -636,14 +649,11 @@ describe('exchange with a UTS access token', () => {
       const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, org: ORGANIZATION });
       // A personal exchange route rejects an organization-bound token: the body says
       // `org_mismatch`, while the gate's own reason is `org_forbidden`.
-      const response = await exchange(
-        exchangeRequest(token),
-        env({ UTS_FEED: feed }),
-        undefined,
-        gate
-      );
+      const { ctx, settled } = collectingContext();
+      const response = await exchange(exchangeRequest(token), env({ UTS_FEED: feed }), ctx, gate);
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+      await settled();
       const line = warn.mock.calls
         .map(([value]) => String(value))
         .find(value => value.includes('session_sync.auth_exchange_denied'));
@@ -652,6 +662,74 @@ describe('exchange with a UTS access token', () => {
         code: 'org_mismatch',
         gateReason: 'org_forbidden',
       });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  /** A gate that refuses with a fixed 403: these tests exercise the denial logger itself. */
+  function refusingGate(): typeof gate {
+    return {
+      ...gate,
+      decide: async () => ({
+        kind: 'refused' as const,
+        response: Response.json({ error: 'org_mismatch' }, { status: 403 }),
+        reason: 'org_forbidden',
+        code: 'org_mismatch',
+      }),
+    };
+  }
+
+  it('hashes a staging refusal through its direct Secrets Store binding', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { ctx, settled } = collectingContext();
+      const request = new Request('https://session-sync.test/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer kilo_pat_${'A'.repeat(49)}`,
+          'cf-connecting-ip': '203.0.113.77',
+        },
+        body: JSON.stringify({ version: 1, organizationID: ORGANIZATION }),
+      });
+      const response = await exchange(
+        request,
+        env({
+          ENVIRONMENT: 'staging',
+          // The rendered staging Worker binds the Secrets Store item, not a plain string.
+          CLIENT_GEO_HASH_KEY: { get: async () => 'staging-client-geo-key' },
+        }),
+        ctx,
+        refusingGate()
+      );
+      expect(response.status).toBe(403);
+      await settled();
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('session_sync.auth_exchange_denied'));
+      expect(JSON.parse(line ?? '{}').clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('returns a refusal without waiting for a stalled STS bundle', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pending: Promise<unknown>[] = [];
+      const stalled = { getBundle: () => new Promise<never>(() => {}) };
+      const startedAt = Date.now();
+      const response = await exchange(
+        exchangeRequest('kilo_pat_' + 'A'.repeat(49), { version: 1, organizationID: ORGANIZATION }),
+        env({ ENVIRONMENT: 'production', STS: stalled }),
+        { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
+        refusingGate()
+      );
+      expect(response.status).toBe(403);
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      // The line is scheduled, not awaited: its key read is still stalled on the bundle.
+      expect(pending).toHaveLength(1);
     } finally {
       warn.mockRestore();
     }

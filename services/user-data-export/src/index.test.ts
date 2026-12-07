@@ -851,14 +851,19 @@ describe('client context on the unauthorized export log', () => {
         headers: { 'cf-connecting-ip': '203.0.113.77' },
       });
       Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+      const pending: Promise<unknown>[] = [];
       const response = await worker.fetch(
         request,
         exportEnv({
           STS: testSts({ INTERNAL_API_SECRET: 'stored-value', NEXTAUTH_SECRET: 'assertion-key' }),
           CLIENT_GEO_HASH_KEY: 'geo-test-key',
-        })
+        }),
+        {
+          waitUntil: (work: Promise<unknown>) => void pending.push(work),
+        } as unknown as ExecutionContext
       );
       expect(response.status).toBe(401);
+      await Promise.allSettled(pending);
       const line = warn.mock.calls
         .map(([value]) => String(value))
         .find(value => value.includes('export_http_unauthorized'));

@@ -13,6 +13,7 @@ import { withTimeout } from '@kilocode/worker-utils';
 import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
 import { clientGeoHashKey, type SessionSyncSecretsEnv } from './secrets';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 export type CloudAgentUploadEnv = Partial<SessionSyncSecretsEnv> & {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
@@ -121,7 +122,8 @@ export async function authorizeCloudAgentPresenceRunner(
   request: Request,
   env: CloudAgentUploadEnv,
   handle: string,
-  role: 'viewer' | 'runner' | 'controller'
+  role: 'viewer' | 'runner' | 'controller',
+  ctx?: SecretsExecutionContext
 ): Promise<
   | {
       principal: Principal;
@@ -130,14 +132,20 @@ export async function authorizeCloudAgentPresenceRunner(
     }
   | Response
 > {
-  // The context is built only when a rejection is logged: a minted runner ticket costs nothing.
-  const reject = async (status: number, code: string, reason: string, message: string) => {
-    console.warn({
-      event: 'cloud_agent_presence_runner_denied',
-      reason,
-      code,
-      ...(await clientGeoContext(request, { hashKey: await clientGeoHashKey(env) })),
-    });
+  // The context is built only when a rejection is logged, and the line is scheduled rather than
+  // awaited: a cold STS bundle must not delay the refusal it describes. A minted ticket costs
+  // nothing at all.
+  const reject = (status: number, code: string, reason: string, message: string) => {
+    const log = (async () => {
+      console.warn({
+        event: 'cloud_agent_presence_runner_denied',
+        reason,
+        code,
+        ...(await clientGeoContext(request, { hashKey: await clientGeoHashKey(env, ctx) })),
+      });
+    })();
+    if (ctx !== undefined) ctx.waitUntil(log);
+    else void log;
     return failure(status, code, message);
   };
   const invalid = (reason: string) =>

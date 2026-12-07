@@ -17,8 +17,11 @@ async function snapshot(stub: DurableObjectStub<NotificationChannelDO>) {
 }
 
 describe('native Durable Object retries', () => {
-  it('answers repeated empty listNonZeroBuckets reads identically and writes nothing', async () => {
+  it('answers repeated empty reads identically and writes nothing after the first', async () => {
     const stub = getDO('retry-empty');
+    expect(await stub.listNonZeroBuckets()).toEqual([]);
+    // The first read records the one-time legacy drain. A native retry of that
+    // read replays the drain, which the marker turns back into a read.
     const before = await snapshot(stub);
 
     expect(await stub.listNonZeroBuckets()).toEqual([]);
@@ -27,7 +30,7 @@ describe('native Durable Object retries', () => {
     expect(await snapshot(stub)).toEqual(before);
   });
 
-  it('answers repeated populated listNonZeroBuckets reads identically and leaves storage and alarm untouched', async () => {
+  it('answers repeated populated reads identically and keeps storage and alarm', async () => {
     const stub = getDO('retry-populated');
     const alarmAt = Date.now() + 10 * 60 * 1000;
     await runInDurableObject(stub, async (_inst, state) => {
@@ -37,7 +40,6 @@ describe('native Durable Object retries', () => {
       await state.storage.put<number>('total', 7);
       await state.storage.setAlarm(alarmAt);
     });
-    const before = await snapshot(stub);
 
     const first = await stub.listNonZeroBuckets();
     first.sort((a, b) => a.badgeBucket.localeCompare(b.badgeBucket));
@@ -45,6 +47,7 @@ describe('native Durable Object retries', () => {
       { badgeBucket: 'kiloclaw:sb1:conv1', badgeCount: 2 },
       { badgeBucket: 'kiloclaw:sb1:conv2', badgeCount: 5 },
     ]);
+    const before = await snapshot(stub);
 
     expect(await stub.listNonZeroBuckets()).toEqual(await stub.listNonZeroBuckets());
     expect(await snapshot(stub)).toEqual(before);

@@ -84,7 +84,7 @@ import {
   type GuardRoute,
 } from './secrets';
 
-export { NotificationChannelDO } from './dos/NotificationChannelDO';
+export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 
@@ -124,7 +124,7 @@ app.use('/v1/*', authMiddleware);
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
-  const buckets = await stub.listNonZeroBuckets();
+  const buckets = await stub.listNonZeroBuckets(userId);
   const response = { buckets } satisfies ListBadgesResponse;
   return c.json(response);
 });
@@ -137,7 +137,7 @@ app.post('/v1/badges/mark-read', async c => {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
-  const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket);
+  const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket, userId);
   const response = { badgeCount } satisfies MarkBadgeReadResponse;
   return c.json(response);
 });
@@ -483,7 +483,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
       this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
     );
-    const badgeCount = await stub.markBucketRead(input.badgeBucket);
+    const badgeCount = await stub.markBucketRead(input.badgeBucket, input.userId);
     return { badgeCount } satisfies ClearBadgeBucketForUserOutput;
   }
 

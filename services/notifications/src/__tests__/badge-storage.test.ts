@@ -74,7 +74,9 @@ describe('NotificationChannelDO badge storage helpers', () => {
       const entries = await state.storage.list();
       return Array.from(entries.entries());
     });
-    expect(stored).toEqual([]);
+    // The first badge call records the one-time legacy drain and nothing else:
+    // no `total` key and no bucket appear for a bucket that never existed.
+    expect(stored).toEqual([['meta:migrated_v1', { state: 'done' }]]);
   });
 
   it('markBucketRead does not create aggregate storage for an empty bucket', async () => {
@@ -87,7 +89,10 @@ describe('NotificationChannelDO badge storage helpers', () => {
       const entries = await state.storage.list();
       return Array.from(entries.entries());
     });
-    expect(stored).toEqual([['bucket:empty', 0]]);
+    expect(stored).toEqual([
+      ['bucket:empty', 0],
+      ['meta:migrated_v1', { state: 'done' }],
+    ]);
   });
 
   it('markBucketRead is idempotent and returns the running total', async () => {

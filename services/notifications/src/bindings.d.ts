@@ -1,6 +1,7 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { NotificationChannelDO } from './dos/NotificationChannelDO';
 import type {} from './worker-configuration.d.ts';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
@@ -9,6 +10,11 @@ import type {} from './worker-configuration.d.ts';
 // stay optional, as generated: the closed staging environment binds neither.
 declare global {
   interface Env {
+    // Read/drain-only: the KV-backed channel `NOTIFICATION_CHANNEL_DO` copied
+    // every user's badges out of before it became `NotificationChannelSqlDO`.
+    // Optional because a synthetic env (unit tests, the closed staging
+    // environment's own blocks) may bind only the SQLite channel.
+    LEGACY_NOTIFICATION_CHANNEL_DO?: DurableObjectNamespace<NotificationChannelDO>;
     EVENT_SERVICE?: Fetcher & {
       isUserInContext(userId: string, context: string): Promise<boolean>;
     };

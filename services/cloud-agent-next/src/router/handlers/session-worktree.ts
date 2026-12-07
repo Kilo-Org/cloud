@@ -1170,32 +1170,38 @@ async function registerWorktreeSession(
       ? await readSessionMetadata(destinationStub).catch(() => null)
       : null;
     if (recovered) {
-      assertRegisteredMetadata(recovered, source, progress);
-      await assertDestinationRuntimeAuthorizationActive(
-        ctx,
-        progress.cloudAgentSessionId,
-        preissuedRuntimeAuthorization !== undefined
-      );
+      try {
+        assertRegisteredMetadata(recovered, source, progress);
+        await assertDestinationRuntimeAuthorizationActive(
+          ctx,
+          progress.cloudAgentSessionId,
+          preissuedRuntimeAuthorization !== undefined
+        );
+      } catch (recoveryError) {
+        await markPending(db, rowId);
+        throw recoveryError;
+      }
       logControlDiagnostic('worktree_chat_reconciliation', {
         ...diagnostic,
         result: 'registration_recovered',
         durationMs: Date.now() - startedAt,
       });
-      return;
+      response = { success: true };
+    } else {
+      logControlDiagnostic(
+        'worktree_chat_result',
+        {
+          ...diagnostic,
+          result: 'reconciliation_pending',
+          stage: 'registration',
+          reason: 'registration_outcome_unknown',
+          durationMs: Date.now() - startedAt,
+        },
+        'warn'
+      );
+      await markPending(db, rowId);
+      throw error;
     }
-    logControlDiagnostic(
-      'worktree_chat_result',
-      {
-        ...diagnostic,
-        result: 'reconciliation_pending',
-        stage: 'registration',
-        reason: 'registration_outcome_unknown',
-        durationMs: Date.now() - startedAt,
-      },
-      'warn'
-    );
-    await markPending(db, rowId);
-    throw error;
   }
 
   const result = registrationResultSchema.safeParse(response);

@@ -12,7 +12,11 @@ import type { Env } from './types.js';
 import { logger, sentryLogIdentity, withSentryLogTagCapture } from './logger.js';
 import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
 import { sessionIdFromDoName } from './session-identity.js';
-import { isRegisteredRetryable, markRetryable } from './utils/retryable-registry.js';
+import {
+  isRegisteredRetryable,
+  isRetryableFunction,
+  markRetryable,
+} from './utils/retryable-registry.js';
 import {
   type CloudAgentSentryIdentity,
   getSentryConfig,
@@ -233,7 +237,7 @@ export function instrumentCloudAgentDurableObject<
         get(targetInstance, property, receiver) {
           const value = Reflect.get(targetInstance, property, receiver);
           if (
-            typeof value === 'function' &&
+            isRetryableFunction(value) &&
             isRegisteredRetryable(Reflect.get(target.prototype, property)) &&
             !propagated.has(value)
           ) {

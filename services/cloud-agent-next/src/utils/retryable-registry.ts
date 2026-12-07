@@ -12,6 +12,10 @@ export function markRetryable(...methods: ReadonlyArray<(...args: never[]) => un
   for (const method of methods) registered.add(method);
 }
 
+export function isRetryableFunction(value: unknown): value is (...args: never[]) => unknown {
+  return typeof value === 'function';
+}
+
 export function isRegisteredRetryable(method: unknown): boolean {
   return typeof method === 'function' && registered.has(method);
 }

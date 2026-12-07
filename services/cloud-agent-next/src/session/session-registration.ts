@@ -97,7 +97,7 @@ import {
 } from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
 import { withCallScope } from '@kilocode/worker-utils';
-import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
+import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
 import type { RegistrationRejectionReason } from '../control-plane/session/registration-rejection.js';
@@ -3197,7 +3197,7 @@ async function readSessionMetadata(
 ): Promise<SessionMetadata | null> {
   let metadata: SessionMetadata | null;
   try {
-    metadata = await readSessionMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
+    metadata = await readSessionStubMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
     throw creationInProgressError();
   }

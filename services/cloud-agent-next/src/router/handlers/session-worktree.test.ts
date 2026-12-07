@@ -1465,7 +1465,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
 
   it.each([false, true])(
     'creates the sibling when source catalog reads fail (retryable: %s)',
-    async _retryable => {
+    async retryable => {
       const { caller, input, sourceStub, destinationStub } = fixture();
       sourceStub.getAvailableCommands.mockRejectedValue(
         Object.assign(new Error('catalog unavailable'), { retryable })
@@ -2002,6 +2002,10 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
     expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
     expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'completed' })
+    );
   });
 
   it('resumes the recorded IDs when ownership exists but destination metadata is absent', async () => {
@@ -2170,6 +2174,13 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
       );
       expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
       expect(settleOperationMock).not.toHaveBeenCalled();
+      if (path === 'transport retry') {
+        expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.anything(), {
+          rowId: LEDGER_ROW_ID,
+        });
+      } else {
+        expect(markReconcilePendingMock).not.toHaveBeenCalled();
+      }
     });
   });
 

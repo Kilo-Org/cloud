@@ -659,6 +659,18 @@ export type WorkosSettlement = {
   replacedProviders: AuthProviderId[];
 };
 
+/** How a settlement treats the methods it replaces. */
+export type WorkosSettlementOptions = {
+  /** Stored on the method row this settlement writes. */
+  proof?: UtsAuthMethodProof;
+  /**
+   * Retires the replaced methods as standalone authority effects. A caller that delivers the full
+   * mirror snapshot next leaves retirement to that snapshot, so UTS adds the replacement before it
+   * removes anything and never quarantines the account for a missing method.
+   */
+  retireRemovedMethods: boolean;
+};
+
 /**
  * Settles a verified WorkOS identity onto an existing account inside the caller's transaction.
  * The link replaces the account's sign-in methods with the verified one, rotates its browser
@@ -668,7 +680,7 @@ export async function settleWorkosMethod(
   tx: DrizzleTransaction,
   user: User,
   args: CreateOrUpdateUserArgs,
-  proof?: UtsAuthMethodProof
+  { proof, retireRemovedMethods }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
   const removed = await tx
     .delete(user_auth_provider)
@@ -716,12 +728,15 @@ export async function settleWorkosMethod(
       tx,
       updatedUser.id,
       { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
-      ...removed
-        .filter(
-          row =>
-            row.provider !== args.provider || row.provider_account_id !== args.provider_account_id
-        )
-        .map(row => providerRemovalEvent(row, actor))
+      ...(retireRemovedMethods
+        ? removed
+            .filter(
+              row =>
+                row.provider !== args.provider ||
+                row.provider_account_id !== args.provider_account_id
+            )
+            .map(row => providerRemovalEvent(row, actor))
+        : [])
     );
   }
   return {
@@ -865,16 +880,25 @@ export async function createOrUpdateUser(
         const isNewWorkosLink = !existingProviders.some(
           p => p.provider === 'workos' && p.provider_account_id === args.provider_account_id
         );
-        // The deletion fence covers the window before a completed deletion writes its block.
-        const settled = await withWebAuthorityWriter(async tx =>
-          (await authPassesDeletionFence({
-            email: userByEmail.google_user_email,
-            userId: userByEmail.id,
-            executor: tx,
-          }))
-            ? settleWorkosMethod(tx, userByEmail, args)
-            : ({ outcome: 'refused' } as const)
-        );
+        // The settlement locks the account row before it replaces its methods, matching the UTS
+        // resolve path, and re-checks the status and deletion fence on the locked row.
+        const settled = await withWebAuthorityWriter(async tx => {
+          const [locked] = await tx
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, userByEmail.id))
+            .for('update');
+          if (!locked || isBlockedAccount(locked)) return { outcome: 'refused' } as const;
+          if (
+            !(await authPassesDeletionFence({
+              email: locked.google_user_email,
+              userId: locked.id,
+              executor: tx,
+            }))
+          )
+            return { outcome: 'refused' } as const;
+          return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
+        });
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);

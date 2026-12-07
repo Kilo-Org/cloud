@@ -7,12 +7,13 @@ import { persistUtsSignInProof } from '@/lib/auth/uts-account-import';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { announceWorkosSettlement, createOrUpdateUser, settleWorkosMethod } from '@/lib/user';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
-import { authPassesDeletionFence } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deliverSnapshot, pendingAuthority, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
   organization_membership_removals,
   organization_memberships,
+  organizations,
   passkey_credentials as passkeys,
   user_auth_provider as methods,
   uts_auth_import_handoffs,
@@ -35,6 +36,7 @@ import {
   addSsoUserToOrganization,
   lockOrganizationMembershipMutation,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
@@ -335,10 +337,26 @@ async function reconcileWorkosSignIn(
 
   try {
     const settled = await withWebAuthorityWriter(async tx => {
-      // Canonical order: the SSO domain authority, the organization membership mutation, the
-      // account row, then the authority version every enqueue advances.
-      await lockSsoDomainAuthorities(tx, [input.domain]);
+      // Canonical order for a membership write: the membership mutation, the group-policy advisory
+      // lock and the organization row the first settings row takes a key share on, the SSO domain
+      // authority, then the account row.
       await lockOrganizationMembershipMutation(tx, input.appOrganizationId, accountId);
+      const memberBefore = await tx.query.organization_memberships.findFirst({
+        where: and(
+          eq(organization_memberships.organization_id, input.appOrganizationId),
+          eq(organization_memberships.kilo_user_id, accountId)
+        ),
+        columns: { role: true },
+      });
+      if (!memberBefore) {
+        await lockOrganizationGroupPolicy(tx, input.appOrganizationId);
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, input.appOrganizationId))
+          .for('key share');
+      }
+      await lockSsoDomainAuthorities(tx, [input.domain]);
       const [locked] = await tx.select().from(users).where(eq(users.id, accountId)).for('update');
       if (!locked) return { outcome: 'refused', reason: 'account_missing' } as const;
 
@@ -353,11 +371,12 @@ async function reconcileWorkosSignIn(
         where: exactProviderKey('workos', input.subject),
         columns: { kilo_user_id: true },
       });
-      if (exactId !== undefined) {
-        // The exact WorkOS subject still owns this account.
-        if (methodOwner?.kilo_user_id !== locked.id)
-          return { outcome: 'refused', reason: 'workos_subject_moved' } as const;
-      } else {
+      // A concurrent callback can link the exact subject after the pre-lock lookup, so the locked
+      // state decides: an already-linked account only refreshes its proof.
+      const alreadyLinked = methodOwner?.kilo_user_id === locked.id;
+      if (exactId !== undefined && !alreadyLinked)
+        return { outcome: 'refused', reason: 'workos_subject_moved' } as const;
+      if (exactId === undefined) {
         // The mailbox still names this account, and nothing else.
         if (getDeliveredEmailAddress(locked.google_user_email) !== deliveredEmail)
           return { outcome: 'refused', reason: 'mailbox_changed' } as const;
@@ -368,19 +387,20 @@ async function reconcileWorkosSignIn(
           .limit(1);
         if (ambiguous.length !== 0)
           return { outcome: 'refused', reason: 'account_ambiguous' } as const;
-        if (methodOwner && methodOwner.kilo_user_id !== locked.id)
+        if (methodOwner && !alreadyLinked)
           return { outcome: 'refused', reason: 'workos_subject_taken' } as const;
       }
 
       const identityRefusal = workosIdentityRefusal(locked, input);
       if (identityRefusal) return { outcome: 'refused', reason: identityRefusal } as const;
-      if (
-        !(await authPassesDeletionFence({
-          email: locked.google_user_email,
-          userId: locked.id,
-          executor: tx,
-        }))
-      )
+      const fence = await deletionFenceVerdict({
+        email: locked.google_user_email,
+        userId: locked.id,
+        executor: tx,
+      });
+      // A fence that cannot be evaluated is retried, never reported as a deletion.
+      if (fence === 'unavailable') return retry;
+      if (fence === 'active')
         return { outcome: 'refused', reason: 'account_deletion_requested' } as const;
 
       const version = await readUserAuthorityVersion(tx, locked.id);
@@ -412,25 +432,28 @@ async function reconcileWorkosSignIn(
       });
       if (removal) return { outcome: 'refused', reason: 'organization_removed' } as const;
 
-      // Every write below commits together or not at all.
-      const linked =
-        exactId === undefined
-          ? await settleWorkosMethod(
-              tx,
-              locked,
-              {
-                provider: 'workos',
-                provider_account_id: input.subject,
-                google_user_email: locked.google_user_email,
-                google_user_name: '',
-                google_user_image_url: '',
-                hosted_domain: input.domain,
-                display_name: null,
-              },
-              proof
-            )
-          : undefined;
-      if (exactId !== undefined)
+      // Every write below commits together or not at all. An already-linked account refreshes its
+      // proof instead of replacing its methods again, which would end the other callback's session.
+      const linked = alreadyLinked
+        ? undefined
+        : await settleWorkosMethod(
+            tx,
+            locked,
+            {
+              provider: 'workos',
+              provider_account_id: input.subject,
+              google_user_email: locked.google_user_email,
+              google_user_name: '',
+              google_user_image_url: '',
+              hosted_domain: input.domain,
+              display_name: null,
+            },
+            // The full mirror snapshot delivers right after this commit, so UTS retires the
+            // replaced methods after it adds the replacement instead of quarantining the account
+            // for a standalone removal that lands first.
+            { proof, retireRemovedMethods: false }
+          );
+      if (alreadyLinked)
         await persistUtsSignInProof(
           tx,
           locked.id,

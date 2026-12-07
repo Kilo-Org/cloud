@@ -26,6 +26,7 @@ import {
   deleteTransactionalEmailLogForUsers,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -118,6 +119,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
   else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
   if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
@@ -670,6 +672,21 @@ it('refuses an account with an active deletion request before any write', async 
   ).toEqual({ id: deletionId });
 });
 
+it('retries when the deletion fence itself is unavailable', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  installServerSecretRead(
+    Object.assign(
+      async () => {
+        throw Object.assign(new Error('synthetic read error'), { reason: 'unavailable' });
+      },
+      { fromSts: () => true }
+    )
+  );
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  await expectUntouched(input, id);
+});
+
 it('refuses when the domain stops requiring SSO before the settlement writes', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
@@ -709,6 +726,66 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
       },
     })
   );
+});
+
+it('replaces an already-mirrored method through the snapshot, not as a standalone removal', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: randomUUID() }]);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  const kinds = (
+    await db
+      .select({ kind: uts_web_authority_outbox.kind })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, id))
+  ).map(effect => effect.kind);
+  expect(kinds).toContain('end-browser-sessions');
+  // A standalone removal that reached UTS first would leave the account with no usable method and
+  // quarantine it, so the replacement is retired by the snapshot that carries its successor.
+  expect(kinds).not.toContain('credential-removal');
+  await publishCommittedEffects(id);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend.mock.calls[0][0].verified_identities.map(row => row.provider)).toEqual([
+    'workos',
+  ]);
+});
+
+it('refreshes the proof when another callback links the subject before the transaction', async () => {
+  const input = await seedWorkosSignup();
+  const google = randomUUID();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
+  // A concurrent callback links the exact subject between the pre-lock lookup and the transaction.
+  mockEmailReserved.mockImplementationOnce(async () => {
+    await db.insert(user_auth_provider).values({
+      provider: 'workos',
+      provider_account_id: input.subject,
+      kilo_user_id: id,
+      email: input.email,
+      avatar_url: '',
+    });
+    return false;
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  // The locked state already links the subject, so the account keeps both methods and its browser
+  // sessions; only the proof is refreshed.
+  expect(await methodsOf(id)).toEqual([
+    { provider: 'google', subject: google },
+    { provider: 'workos', subject: input.subject },
+  ]);
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, id),
+      columns: { web_session_pepper: true },
+    })
+  ).toEqual({ web_session_pepper: null });
+  const kinds = (
+    await db
+      .select({ kind: uts_web_authority_outbox.kind })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, id))
+  ).map(effect => effect.kind);
+  expect(kinds).not.toContain('credential-removal');
+  expect(kinds).not.toContain('end-browser-sessions');
 });
 
 it('reconciles a pre-SSO account whose stored address differs only in case', async () => {

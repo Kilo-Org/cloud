@@ -61,43 +61,6 @@ function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
   }
 }
 
-/**
- * Gemini 2.x sets thinking with a token budget and rejects `thinking_level`. These are the budgets
- * Google maps `reasoning_effort` to on its OpenAI-compatible endpoints.
- */
-const GEMINI_2_THINKING_BUDGETS: Readonly<Record<string, number>> = {
-  minimal: 1024,
-  low: 1024,
-  medium: 8192,
-  high: 24576,
-  xhigh: 24576,
-  max: 24576,
-};
-
-function isGemini2Model(model: string) {
-  return /gemini-2(\.|-|$)/.test(model);
-}
-
-/** Gemini 2.0 and 2.x Flash-Lite think only when given a budget. */
-function isGemini2ThinkingOffByDefault(model: string) {
-  return /gemini-2\.0|gemini-2(\.\d+)?-flash-lite/.test(model);
-}
-
-/**
- * The thinking config for an effort, or null to leave thinking to the model. Gemini rejects
- * `include_thoughts` when the model does not think, so it is not asked for from a Gemini 2.x model
- * that does not think by default and gets no effort.
- */
-function geminiThinkingConfig(model: string, effort: string | undefined) {
-  if (effort === 'none') return null;
-  if (!isGemini2Model(model)) {
-    return { ...(effort !== undefined && { thinking_level: effort }), include_thoughts: true };
-  }
-  const budget = effort === undefined ? undefined : GEMINI_2_THINKING_BUDGETS[effort];
-  if (budget !== undefined) return { thinking_budget: budget, include_thoughts: true };
-  return isGemini2ThinkingOffByDefault(model) ? null : { include_thoughts: true };
-}
-
 export function applyGeminiReasoningRequestTransform(request: OpenRouterChatCompletionRequest) {
   // The effort comes as `reasoning_effort` or in OpenRouter's `reasoning` object, which Kilo
   // clients send and Gemini does not know.
@@ -109,12 +72,14 @@ export function applyGeminiReasoningRequestTransform(request: OpenRouterChatComp
   delete extra.reasoning_effort;
   delete extra.reasoning;
 
-  const thinkingConfig = geminiThinkingConfig(request.model, reasoningEffort ?? undefined);
-  if (thinkingConfig) {
+  if (reasoningEffort !== 'none') {
     const existingGoogle = isRecord(extra.google) ? extra.google : {};
     extra.google = {
       ...existingGoogle,
-      thinking_config: thinkingConfig,
+      thinking_config: {
+        ...(reasoningEffort !== undefined ? { thinking_level: reasoningEffort } : {}),
+        include_thoughts: true,
+      },
       // Without streaming, thoughts and answer share one content string, and
       // only these tags separate them. Streams flag thought chunks instead, and
       // asking for tags there would also put the closing tag in the answer.

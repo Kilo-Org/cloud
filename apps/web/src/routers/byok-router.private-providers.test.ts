@@ -1093,7 +1093,7 @@ describe('BYOK private providers', () => {
     test.each([
       ['reasoning-content', { reasoning_effort: 'low' }],
       ['reasoning-details', { reasoning: { effort: 'low' } }],
-      ['gemini-thought', { google: { thinking_config: { thinking_budget: 1024 } } }],
+      ['gemini-thought', { google: { thinking_config: { thinking_level: 'low' } } }],
       ['mistral-thinking', { reasoning_effort: 'low' }],
     ] as const)(
       'sends a reasoning model the first effort clients offer, in the %s format',
@@ -1104,7 +1104,7 @@ describe('BYOK private providers', () => {
           models: [
             {
               ...DEFINITION.models[0],
-              internal_id: 'google/gemini-2.5-flash',
+              internal_id: 'google/gemini-3-flash-preview',
               flags: ['reasoning'],
               reasoning_options: [{ type: 'effort', values: [null, 'none', 'low', 'high'] }],
             },

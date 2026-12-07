@@ -242,10 +242,13 @@ export function readWorkspaceSnapshotRaw(db: RouteDatabase, workspaceId: string)
     .get()?.data;
 }
 
+/** The snapshot fields a status projection adds for one workspace identity. */
+export type WorkspaceSnapshotStatus = { workspaceSnapshot?: { capturedAt: number } };
+
 export function workspaceSnapshotStatus(
   db: RouteDatabase,
   identity: WorkspaceSnapshotIdentity | null
-): { workspaceSnapshot?: { capturedAt: number } } {
+): WorkspaceSnapshotStatus {
   if (identity === null) return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)

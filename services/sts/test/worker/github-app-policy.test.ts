@@ -95,8 +95,8 @@ describe('github-app-token grant schema', () => {
       '    installation: someone-else\n    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }',
     ],
     [
-      'more than the hourly ceiling',
-      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 13',
+      'more than the read-only hourly ceiling',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 61',
     ],
     [
       'more than the per-run ceiling',
@@ -104,6 +104,21 @@ describe('github-app-token grant schema', () => {
     ],
   ])('refuses %s', (_label, fields) => {
     expect(schemaFails(fields)).toBe(true);
+  });
+
+  it('refuses more than twelve mints an hour on a GitHub job', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions: { contents: read }
+    maxPerHour: 13`)
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a github-oidc policy allows at most 12 mints per hour`
+    );
   });
 
   it('refuses a repository listed twice', () => {
@@ -329,7 +344,124 @@ dynamic:
     maxPerHour: 4
 `;
     expect(problems(worker)).toContain(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc policy`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+    );
+  });
+});
+
+describe('github-app-token grants of a Vercel policy', () => {
+  const vercelPolicy = (grants: string) => `
+workload: web
+environments: [staging, production]
+identity:
+  kind: vercel-oidc
+  teamSlug: acme
+  teamId: team_Acme1
+  projectId: prj_Web1
+  projectName: acme-web
+  environments:
+    - production
+    - preview
+secrets: []
+${grants}`;
+
+  const productionGrant = (fields: string) =>
+    vercelPolicy(`environmentGrants:
+  production:
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories: [Kilo-Org/widgets]
+${fields}`);
+
+  it('loads a read-only grant in the production target alone', () => {
+    const source = productionGrant(`        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 60`);
+    expect(problems(source)).toEqual([]);
+    const index = loadPolicies({ 'web.yaml': source });
+    expect(index.get('production', 'web')?.dynamic).toEqual([
+      {
+        grant: GITHUB_APP_TOKEN_GRANT,
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/widgets'],
+        permissions: { members: 'read', pull_requests: 'read' },
+        maxPerHour: 60,
+      },
+    ]);
+    // Nothing a staging or preview deployment reads holds the grant.
+    expect(index.get('staging', 'web')?.dynamic).toEqual([]);
+  });
+
+  it.each(['pull_requests', 'members', 'contents'])(
+    'refuses %s at write, which a Vercel policy never holds',
+    name => {
+      expect(
+        problems(
+          productionGrant(`        permissions: { ${name}: write }
+        maxPerHour: 4`)
+        )
+      ).toContain(
+        `production: dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy holds ${name} at read only`
+      );
+    }
+  );
+
+  it('refuses a run limit on a caller that names no run', () => {
+    expect(
+      problems(
+        productionGrant(`        permissions: { pull_requests: read }
+        maxPerHour: 4
+        maxPerRun: 4`)
+      )
+    ).toContain(
+      `production: dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy names no run, so it cannot set maxPerRun`
+    );
+  });
+
+  it('refuses any dynamic grant but github-app-token in an environment grant', () => {
+    expect(() =>
+      loadPolicies({
+        'web.yaml': vercelPolicy(`environmentGrants:
+  production:
+    dynamic:
+      - grant: cloudflare-deploy
+        permissionSet: deploy-web
+        permissionGroups:
+          - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+        maxActive: 1
+        maxPerHour: 1`),
+      })
+    ).toThrow(/environmentGrants/);
+  });
+
+  it('refuses the grant outside the production target', () => {
+    expect(
+      problems(
+        vercelPolicy(`dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions: { pull_requests: read }
+    maxPerHour: 4`)
+      )
+    ).toContain(
+      `a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in environmentGrants.production`
+    );
+    expect(
+      problems(
+        vercelPolicy(`environmentGrants:
+  preview:
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories: [Kilo-Org/widgets]
+        permissions: { pull_requests: read }
+        maxPerHour: 4`)
+      )
+    ).toContain(
+      `environmentGrants.preview: a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in production`
     );
   });
 });

@@ -602,8 +602,13 @@ export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
 
 export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
-/** The most mints a grant may allow per hour, and per GitHub run attempt under `maxPerRun`. */
+/** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
+/**
+ * The most mints a read-only Vercel grant may allow per hour: an admin page on a quiet deployment
+ * cold starts a fresh function instance, and each instance mints once per token lifetime.
+ */
+export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
 export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
 /** The most disjoint `github-app-token` entries one policy may list. */
 export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
@@ -650,7 +655,7 @@ export const GithubAppTokenGrantSchema = z.strictObject({
   installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
-  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING),
+  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING),
   /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
   maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
 });
@@ -743,6 +748,15 @@ const EnvironmentGrantsSchema = z.strictObject({
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
   secrets: z.array(SecretNameSchema).max(256).default([]),
+  /**
+   * Dynamic grants for this exact environment or Vercel target. Only an installation-token grant
+   * may sit here: the deploy-token capacity check reads the base policy, and a Vercel deployment
+   * holds no deploy or migration grant.
+   */
+  dynamic: z
+    .array(GithubAppTokenGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+    .default([]),
   aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
 });
 
@@ -808,6 +822,7 @@ export function effectivePolicy(
         audiences: grant?.audiences ?? [],
         scopes: grant?.scopes ?? [],
         secrets: grant?.secrets ?? [],
+        dynamic: grant?.dynamic ?? [],
         localOnlySecrets: policy.localOnlySecrets?.filter(name => grant?.secrets.includes(name)),
         ...(grant?.aliases === undefined ? {} : { aliases: grant.aliases }),
         environmentGrants: {},
@@ -819,11 +834,18 @@ export function effectivePolicy(
     const aliases = Object.fromEntries(
       grants.flatMap(grant => Object.entries(grant.aliases ?? {}))
     );
+    // Two targets may list the same grant; the union holds it once.
+    const dynamic = [
+      ...new Map(
+        grants.flatMap(grant => grant.dynamic).map(entry => [JSON.stringify(entry), entry])
+      ).values(),
+    ];
     return {
       ...policy,
       audiences: [...new Set(grants.flatMap(grant => grant.audiences))],
       scopes: [...new Set(grants.flatMap(grant => grant.scopes))],
       secrets: [...new Set(grants.flatMap(grant => grant.secrets))],
+      dynamic,
       localOnlySecrets: policy.localOnlySecrets?.filter(name =>
         grants.some(grant => grant.secrets.includes(name))
       ),
@@ -838,6 +860,7 @@ export function effectivePolicy(
     audiences: [...policy.audiences, ...(extra?.audiences ?? [])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
+    dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
     ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},
   };
@@ -980,19 +1003,36 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
 }
 
 /**
- * A GitHub App installation-token grant serves only a GitHub job bound to a protected GitHub
- * environment on `main`: the token can write where the App is installed, so the same main-only
- * gate as every deploy grant applies in every STS environment. A production ref exception that
- * pins this grant exactly (its workload, repository and ids, environment, ref, workflow file,
- * events, secrets and permissions) is the one way a policy off `main` holds it. No grant may hold
- * a permission whose write level can mint or grant a credential that outlives the one-hour token,
- * and every list is explicit (the schema refuses a wildcard).
+ * A GitHub App installation-token grant serves a GitHub job bound to a protected GitHub environment
+ * on `main`: the token can write where the App is installed, so the same main-only gate as every
+ * deploy grant applies in every STS environment. A production ref exception that pins this grant
+ * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
+ * permissions) is the one way a policy off `main` holds it. A Vercel deployment holds the grant
+ * read-only, in its production target alone (an installation token can write where the App is
+ * installed, and a preview deployment runs any pull request's code), and names no run. No grant may
+ * hold a permission whose write level can mint or grant a credential that outlives the one-hour
+ * token, and every list is explicit (the schema refuses a wildcard).
  */
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
-  if (identity.kind !== 'github-oidc') {
-    problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc policy`);
+  if (identity.kind === 'vercel-oidc') {
+    if (entry.maxPerRun !== undefined) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy names no run, so it cannot set maxPerRun`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (level === 'write') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy holds ${name} at read only`
+        );
+      }
+    }
+  } else if (identity.kind !== 'github-oidc') {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+    );
   } else {
     if (identity.environment === undefined) {
       problems.push(
@@ -1005,6 +1045,11 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     ) {
       problems.push(
         `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+    if (entry.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a github-oidc policy allows at most ${String(GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING)} mints per hour`
       );
     }
   }
@@ -1033,12 +1078,14 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
     );
   }
-  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
-  for (const [name, level] of Object.entries(permissions)) {
-    if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
-      problems.push(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
-      );
+  if (identity.kind !== 'vercel-oidc') {
+    const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+    for (const [name, level] of Object.entries(permissions)) {
+      if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+        );
+      }
     }
   }
   return problems;
@@ -1384,6 +1431,26 @@ export function policyFileProblems(
       ? policy.identity.environments.map(vercelEnvironmentKey)
       : null;
   const stagingAliases = new Map<string, string>();
+  if (vercelTargets !== null) {
+    // Any pull request builds a preview deployment, so its identity must never hold an
+    // installation token: only the production target grants one.
+    if (policy.dynamic.some(entry => entry.grant === GITHUB_APP_TOKEN_GRANT)) {
+      problems.push(
+        `a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in environmentGrants.production`
+      );
+    }
+    for (const [key, grants] of Object.entries(policy.environmentGrants)) {
+      if (
+        key !== 'production' &&
+        grants !== undefined &&
+        grants.dynamic.some(entry => entry.grant === GITHUB_APP_TOKEN_GRANT)
+      ) {
+        problems.push(
+          `environmentGrants.${key}: a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in production`
+        );
+      }
+    }
+  }
   for (const [key, grants] of Object.entries(policy.environmentGrants)) {
     if (grants === undefined) continue;
     if (key === 'staging' && vercelTargets !== null) {
@@ -1400,7 +1467,11 @@ export function policyFileProblems(
       problems.push(`environmentGrants.${key} names an environment the policy does not list`);
     }
     if (
-      grants.audiences.length + grants.scopes.length + grants.secrets.length === 0 &&
+      grants.audiences.length +
+        grants.scopes.length +
+        grants.secrets.length +
+        grants.dynamic.length ===
+        0 &&
       Object.keys(grants.aliases ?? {}).length === 0
     ) {
       problems.push(`environmentGrants.${key} grants nothing`);

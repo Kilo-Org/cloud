@@ -14,7 +14,8 @@ export const RELAY_MAX_BACKOFF_MS = 60_000;
  * row committed just after an idle run is read and sent well before the alert's check, and a row
  * that becomes readable just after one leaves 40 seconds for the run that sends it. The count stops
  * at the longest delay, so an idle shard writes it only until it reaches the cap and then sends
- * nothing.
+ * nothing. A shard whose read reports a committed row behind the transaction horizon never takes
+ * these delays: it keeps the base interval until the row can be sent.
  */
 export const RELAY_IDLE_DELAYS_MS = [5_000, 10_000, 20_000] as const;
 
@@ -68,6 +69,10 @@ export function nextRelayRun(
   if (outcome.kind === 'ran') {
     const { result } = outcome;
     if (result.status === 'more') return { delayMs: 0, failedRuns: 0, idleRuns: 0 };
+    // A committed row waits behind the oldest open transaction: never back off while one does.
+    if (result.status === 'waiting_horizon') {
+      return { delayMs: RELAY_INTERVAL_MS, failedRuns: 0, idleRuns: 0 };
+    }
     if (result.sent > 0) return { delayMs: RELAY_INTERVAL_MS, failedRuns: 0, idleRuns: 0 };
     const idleRuns = Math.min(idleBefore + 1, RELAY_IDLE_DELAYS_MS.length);
     return { delayMs: idleDelayMs(idleRuns), failedRuns: 0, idleRuns };

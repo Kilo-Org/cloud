@@ -37,6 +37,19 @@ describe('relay schedule', () => {
     });
   });
 
+  it('keeps the base interval while a committed row waits behind the transaction horizon', () => {
+    let idleRuns = 0;
+    for (let run = 0; run < 3; run += 1) {
+      const next = nextRelayRun(
+        { kind: 'ran', result: { status: 'waiting_horizon', sent: 0 } },
+        0,
+        idleRuns
+      );
+      expect(next).toEqual({ delayMs: RELAY_INTERVAL_MS, failedRuns: 0, idleRuns: 0 });
+      idleRuns = next.idleRuns;
+    }
+  });
+
   it('waits longer after each idle run in a row, and stops at the longest delay', () => {
     expect(idle(0)).toEqual({ delayMs: 5_000, failedRuns: 0, idleRuns: 1 });
     expect(idle(1)).toEqual({ delayMs: 10_000, failedRuns: 0, idleRuns: 2 });

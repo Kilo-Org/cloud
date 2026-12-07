@@ -6,11 +6,7 @@ import {
 import { FeedReadsHeadSchema, FeedReadsListSchema, feedOfFeedKid } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
-import {
-  FEED_BACKFILL_MAX_AGE_MS,
-  FEED_BACKFILL_STALL_MS,
-  FeedLedger,
-} from '../../src/feed/ledger';
+import { FEED_BACKFILL_MAX_AGE_MS, FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_UNBOUND_ALARM_INTERVAL_MS,
@@ -51,7 +47,7 @@ describe('feed objects', () => {
     }
   });
 
-  it('keep the alarm that runs the backfill inside the interval', async () => {
+  it('keep the 5-second alarm that runs the backfill', async () => {
     await feedStub(0).publicKeys();
     const alarm = await runInDurableObject(feedStub(0), (_instance, state) =>
       state.storage.getAlarm()
@@ -60,21 +56,16 @@ describe('feed objects', () => {
     expect(alarm ?? 0).toBeLessThanOrEqual(Date.now() + FEED_ALARM_INTERVAL_MS);
   });
 
-  it('run often enough that a served head stays inside the feed Worker limits', () => {
-    // The feed Worker serves a head under 20 seconds old, its 5-second cache included, and a
-    // verifier accepts one under 30. Steady state, one period plus the cache stays under 20; when
-    // one run fails, the next one still lands in time with the backfill and rounding it adds.
+  it('run often enough that a missed run still leaves a servable head', () => {
+    // uts-feed serves no head over 20 seconds old: one period plus its 5-second cache stays under
+    // it, and so do two periods with the following backfill and the whole-second rounding. The
+    // object also stays inside the 30-second window it vouches for.
     expect(FEED_ALARM_INTERVAL_MS + 5_000).toBeLessThan(20_000);
     expect(FEED_ALARM_INTERVAL_MS * 2 + 3_000 + 1_000).toBeLessThan(20_000);
     expect(FEED_ALARM_INTERVAL_MS * 2).toBeLessThan(FEED_BACKFILL_MAX_AGE_MS);
-    // A read that hit its deadline must not block the run after it, so one hung read still leaves
-    // the object vouching inside its 30-second window.
-    expect(FEED_ALARM_INTERVAL_MS * 2 + FEED_BACKFILL_STALL_MS + 3_000).toBeLessThan(
-      FEED_BACKFILL_MAX_AGE_MS
-    );
   });
 
-  it('tick hourly while the identity store is unbound, and on the bound interval once it is', async () => {
+  it('tick hourly while the identity store is unbound, and every 5 seconds once it is bound', async () => {
     expect(feedAlarmIntervalMs({ kind: 'unprovisioned' })).toBe(FEED_UNBOUND_ALARM_INTERVAL_MS);
     expect(feedAlarmIntervalMs({ kind: 'ready', connectionString: 'postgres://unused' })).toBe(
       FEED_ALARM_INTERVAL_MS

@@ -67,7 +67,9 @@ function logOutcome(stream: string, outcome: RelayRunOutcome, next: NextRelayRun
  * stopped at its read budget, and with backoff after a failure (`src/audit/relay-schedule.ts`). One
  * object owns each shard; the watermark's compare-and-set keeps a shard correct even if two runs
  * overlap across a deploy. It stores its counts of failed runs and of idle runs in a row; the
- * watermark lives in the identity store. It finds its shard by its id, not its name, so an alarm
+ * watermark lives in the identity store. A run whose read finds no eligible row asks whether a
+ * committed row waits behind the oldest open transaction, and while one does the object keeps the
+ * 5-second interval instead of backing off. It finds its shard by its id, not its name, so an alarm
  * that starts it without a name keeps the loop going. The cron (`src/scheduled.ts`) calls
  * `ensureStarted` every minute, which arms a missing alarm.
  */

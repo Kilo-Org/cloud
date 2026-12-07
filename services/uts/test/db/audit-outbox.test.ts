@@ -736,7 +736,10 @@ describe('the relay watermark advance', () => {
         [String(target.txid), String(target.id)]
       );
       expect(rows).toEqual([{ last_seq: 1n, target: true }]);
-      expect(await first.read(0, 100)).toEqual({ status: 'empty' });
+      expect(await first.read(0, 100)).toEqual({
+        status: 'empty',
+        waitingBehindHorizon: false,
+      });
     } finally {
       await isolated.drop();
     }

@@ -189,7 +189,7 @@ async function admitted() {
 
 async function conditional() {
   const headers = await bearer({ workload: 'ai-gateway' });
-  // The head changes at each backfill (every 7 s); a few tries find two reads of one head.
+  // The head changes at each backfill (every 5 s); a few tries find two reads of one head.
   let head304: { status: number; bytes: number } | null = null;
   for (let attempt = 0; attempt < 5 && head304?.status !== 304; attempt += 1) {
     const first = await get('/revocation/head', headers);

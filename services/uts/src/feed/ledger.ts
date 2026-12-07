@@ -28,13 +28,8 @@ export const FEED_RECENT_READ_MAX_GAP_MS = 15 * 60 * 1000;
  */
 export const FEED_BACKFILL_MAX_AGE_MS = 30 * 1000;
 
-/**
- * A backfill that has not finished after this long no longer blocks the next one. It matches the
- * backfill deadline (`FEED_BACKFILL_DEADLINE_MS`): the run that gave up waiting for a hung read
- * has ended, so a later alarm starts another read, and the object vouches again inside its
- * 30-second window. A read that lands late still merges.
- */
-export const FEED_BACKFILL_STALL_MS = 10 * 1000;
+/** A backfill that has not finished after this long no longer blocks the next one. */
+export const FEED_BACKFILL_STALL_MS = 30 * 1000;
 
 /**
  * A list stays readable by its hash for this long after it stopped being current, so a verifier

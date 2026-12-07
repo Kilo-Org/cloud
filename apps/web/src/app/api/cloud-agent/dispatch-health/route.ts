@@ -11,6 +11,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { evaluateDispatchHealth } from '@/lib/cloud-agent/dispatch-health/detector';
+import { WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import {
   buildCompletedHealthyResponse,
   buildCompletedUnhealthyResponse,
@@ -56,7 +57,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!evaluation.tripped) {
       return NextResponse.json(buildCompletedHealthyResponse(), {
         status: 200,
-        headers: NO_STORE_HEADERS,
+        headers: { ...NO_STORE_HEADERS, [WEB_HEALTH_OUTCOME_HEADER]: 'healthy' },
       });
     }
 
@@ -69,7 +70,7 @@ export async function GET(request: Request): Promise<Response> {
     });
     return NextResponse.json(buildCompletedUnhealthyResponse(evaluation.details), {
       status: 503,
-      headers: NO_STORE_HEADERS,
+      headers: { ...NO_STORE_HEADERS, [WEB_HEALTH_OUTCOME_HEADER]: 'unhealthy' },
     });
   } catch (error) {
     captureException(error, {
@@ -81,7 +82,7 @@ export async function GET(request: Request): Promise<Response> {
     });
     return NextResponse.json(buildFailedOpenHealthyResponse(), {
       status: 200,
-      headers: NO_STORE_HEADERS,
+      headers: { ...NO_STORE_HEADERS, [WEB_HEALTH_OUTCOME_HEADER]: 'indeterminate' },
     });
   }
 }

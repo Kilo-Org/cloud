@@ -11,6 +11,7 @@ import { microdollar_usage } from '@kilocode/db/schema';
 import { NextResponse } from 'next/server';
 import { and, gte, gt } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import { WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const CACHE_TTL_MS = 60_000;
@@ -86,5 +87,11 @@ export async function GET(request: Request): Promise<Response> {
     result = await inFlight;
   }
 
-  return NextResponse.json(result.body, { status: result.status, headers: NO_STORE_HEADERS });
+  return NextResponse.json(result.body, {
+    status: result.status,
+    headers: {
+      ...NO_STORE_HEADERS,
+      [WEB_HEALTH_OUTCOME_HEADER]: result.status === 200 ? 'healthy' : 'unhealthy',
+    },
+  });
 }

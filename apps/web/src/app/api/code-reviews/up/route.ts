@@ -9,6 +9,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -131,5 +132,11 @@ export async function GET(request: Request): Promise<Response> {
       });
     result = await inFlight;
   }
-  return NextResponse.json(result.body, { status: result.status, headers: NO_STORE_HEADERS });
+  return NextResponse.json(result.body, {
+    status: result.status,
+    headers: {
+      ...NO_STORE_HEADERS,
+      [WEB_HEALTH_OUTCOME_HEADER]: result.status === 200 ? 'healthy' : 'unhealthy',
+    },
+  });
 }

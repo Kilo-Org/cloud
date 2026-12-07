@@ -51,6 +51,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { pagesAuthAcceptance } from '@/lib/pages-auth/pages-auth-accept';
 
 // Both headers carry the same shared secret; the two spellings come from
@@ -294,6 +295,16 @@ type ReceiverEdge = {
 };
 
 const SECRET_HEADERS = ['x-internal-api-key', 'x-internal-secret'] as const;
+
+/**
+ * Whether a bearer can be an STS service token at all: three base64url segments. A legacy shared
+ * secret is one opaque value, so a dual-phase edge never asks STS about one.
+ */
+function isStsServiceTokenCandidate(token: string | null): boolean {
+  if (token === null) return false;
+  const segments = token.split('.');
+  return segments.length === 3 && segments.every(segment => /^[A-Za-z0-9_-]+$/.test(segment));
+}
 
 /**
  * Every header that carries a legacy internal credential on some web route. An STS bearer beside
@@ -605,6 +616,15 @@ export async function authorizeInternalServiceRequest(
     // STS path of this edge also depends on that read; under `sts` it is never read.
     const refusal = await legacy();
     if (refusal === null) return { credential: 'legacy' };
+    // A dual-phase edge answers a bearer that cannot be an STS token with the route's own refusal,
+    // never a deployment verdict: an external monitor's stale shared secret keeps its exact answer
+    // whatever STS holds.
+    if (
+      config.dualPhase === true &&
+      !isStsServiceTokenCandidate(extractBearerToken(request.headers.get('authorization')))
+    ) {
+      return refusal instanceof NextResponse ? refusal : toNextResponse(refusal);
+    }
   }
   if (mode === 'sts' && !bearer) {
     const deployment = await webStsDeployment();

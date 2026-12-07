@@ -825,6 +825,16 @@ export const STS_WEB_DISPATCH_HEALTH_READ = {
   scope: 'web:dispatch-health.read',
 } as const;
 
+/**
+ * The three web health endpoints state their own verdict in this header beside the HTTP status
+ * they have always answered with, so a reader never mistakes a status some earlier layer produced
+ * (a refused credential, a key-set fault) or a response that completed without a verdict for the
+ * endpoint's answer.
+ */
+export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
+
+export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',

@@ -205,11 +205,39 @@ describe('a dual-phase edge keeps its legacy credential in production', () => {
     }
   );
 
-  it.each(edges)('sends another bearer on %s to the STS arm', async (edge, selector) => {
+  it.each(edges)(
+    'answers a bearer that cannot be an STS token on %s with the legacy refusal',
+    async (edge, selector) => {
+      const legacy = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'cache-control': 'no-store' },
+          })
+      );
+
+      const refusal = await authorizeInternalServiceRequest(
+        request({ authorization: `Bearer not-${selector}` }),
+        edge,
+        edge,
+        legacy
+      );
+
+      // A stale shared secret keeps the route's exact answer, never a deployment verdict.
+      if (!(refusal instanceof Response)) throw new Error('expected the legacy refusal');
+      expect(refusal.status).toBe(401);
+      expect(refusal.headers.get('cache-control')).toBe('no-store');
+      await expect(refusal.json()).resolves.toEqual({ error: 'Unauthorized' });
+      expect(legacy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(edges)('sends an STS-shaped bearer on %s to the STS arm', async edge => {
     const legacy = jest.fn(async () => new Response(null, { status: 401 }));
+    const candidate = ['aaa', 'bbb', 'ccc'].join('.');
 
     const refusal = await authorizeInternalServiceRequest(
-      request({ authorization: `Bearer not-${selector}` }),
+      request({ authorization: `Bearer ${candidate}` }),
       edge,
       edge,
       legacy

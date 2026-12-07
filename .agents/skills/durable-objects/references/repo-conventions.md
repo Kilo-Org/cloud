@@ -20,12 +20,16 @@ const result = await withDORetry(
 ```
 
 Services that need service-local log correlation wrap it with their own logger
-bound in, e.g. `services/cloud-agent-next/src/utils/do-retry.ts` and
-`services/webhook-agent-ingest/src/util/do-retry.ts` — both are thin
-logger-binding adapters over the shared `withDORetry`, not reimplementations.
+bound in, e.g. `services/cloud-agent-next/src/utils/do-retry.ts` — a thin
+logger-binding adapter over the shared `withDORetry`, not a reimplementation.
 Prefer this pattern (a local `withDORetry` re-export bound to the service logger)
 over calling the base helper directly with no logger, and over copying the retry
 loop itself.
+
+Durable Objects migrating to Cloudflare's native automatic retries mark their
+provably idempotent RPC methods with `retryable()` from
+`cloudflare:durable-objects` and call the stub directly; the runtime then owns
+the retry budget and de-duplicates a redelivered request.
 
 ## DO stub helper
 

@@ -1,9 +1,31 @@
+import { DurableObject } from 'cloudflare:workers';
 import type { CallbackSenderAuthEnv } from '../../../cloud-agent-next/src/callbacks/callback-auth.js';
 import { createCallbackQueueConsumer } from '../../../cloud-agent-next/src/callbacks/queue-consumer.js';
 import type { CallbackQueueJob } from '../../../cloud-agent-next/src/callbacks/types.js';
 import type { Env as AgentEnv } from '../../../cloud-agent-next/src/types.js';
 import webhookWorker from '../../src/index';
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
+
+/**
+ * Test-only object whose method fails with the retry flags a Durable Object error can carry. A
+ * caller that still retried in its own code would run it more than once; the stored count makes
+ * that visible after the error crosses the RPC boundary (test/integration/durable-object-retries).
+ */
+export class RetryProbeDO extends DurableObject {
+  async recordFailure(kind: 'retryable' | 'overloaded' | 'plain'): Promise<never> {
+    const attempts = ((await this.ctx.storage.get<number>('attempts')) ?? 0) + 1;
+    await this.ctx.storage.put('attempts', attempts);
+    const error = Object.assign(new Error(`probe ${kind} failure`), {
+      ...(kind === 'plain' ? {} : { retryable: true }),
+      ...(kind === 'overloaded' ? { overloaded: true } : {}),
+    });
+    throw error;
+  }
+
+  async attempts(): Promise<number> {
+    return (await this.ctx.storage.get<number>('attempts')) ?? 0;
+  }
+}
 
 export { SandboxSessionV2 } from '../../../cloud-agent-next/src/control-plane/session/session-do.js';
 export { TriggerDO } from '../../src/index';

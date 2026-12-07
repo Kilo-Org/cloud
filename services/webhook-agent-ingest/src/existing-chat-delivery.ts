@@ -16,7 +16,6 @@ import {
   getTokenMintingService,
   PersonalExecutionAuthorizationError,
 } from './services/token-minting-service';
-import { withDORetry } from './util/do-retry';
 import { renderPromptTemplate } from './util/prompt-template';
 
 export class ExistingChatDeliveryError extends Error {
@@ -97,8 +96,7 @@ export async function deliverExistingChatMessage(
       throw error;
     });
 
-  const saveRequest = (updates: RequestUpdates) =>
-    withDORetry(getStub, stub => stub.updateRequest(request.id, updates), 'updateRequest');
+  const saveRequest = (updates: RequestUpdates) => getStub().updateRequest(request.id, updates);
   if (request.processStatus === 'captured') {
     const saved = await saveRequest({
       process_status: 'inprogress',

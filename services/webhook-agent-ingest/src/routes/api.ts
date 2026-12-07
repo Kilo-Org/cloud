@@ -14,17 +14,11 @@ import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
-import { withDORetry } from '../util/do-retry';
 import { internalApiMiddleware } from '../util/auth';
 import { clampRequestLimit } from '../util/constants';
 import { decodeUserIdFromPath, encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import type {
-  ScheduledInvocationResult,
-  TriggerConfigResponse,
-  TriggerConfig,
-} from '../dos/TriggerDO';
 
 const api = new Hono<HonoContext>();
 
@@ -384,11 +378,7 @@ async function handleCreateTrigger(
   }
 
   try {
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.configure(namespace, triggerId, config),
-      'configure'
-    );
+    const result = await triggerStub(c, doKey).configure(namespace, triggerId, config);
 
     if (!result.success) {
       return c.json(resError('Failed to configure trigger'), 500);
@@ -438,11 +428,7 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async (stub): Promise<TriggerConfigResponse | null> => await stub.getConfigForResponse(),
-      'getConfigForResponse'
-    );
+    const config = await triggerStub(c, doKey).getConfigForResponse();
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -462,15 +448,7 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
 async function handleInvokeScheduled(c: RouteContext, namespace: string, triggerId: string) {
   const doKey = buildDOKey(namespace, triggerId);
   try {
-    const result: ScheduledInvocationResult = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async stub => {
-        const result = await stub.invokeScheduled();
-        return result;
-      },
-      'invokeScheduled',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+    const result = await triggerStub(c, doKey).invokeScheduled();
 
     if (result.success) {
       return c.json(resSuccess({ requestId: result.requestId }), 202);
@@ -515,11 +493,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async (stub): Promise<TriggerConfig | null> => await stub.getConfig(),
-      'getConfig'
-    );
+    const existingConfig = await triggerStub(c, doKey).getConfig();
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -557,11 +531,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       return c.json(resError('environmentId is not applicable for kiloclaw_chat triggers'), 400);
     }
 
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.updateConfig(updates),
-      'updateConfig'
-    );
+    const result = await triggerStub(c, doKey).updateConfig(updates);
 
     if (!result.success) {
       return c.json(resError('Failed to update trigger'), 500);
@@ -572,11 +542,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async (stub): Promise<TriggerConfigResponse | null> => await stub.getConfigForResponse(),
-      'getConfigForResponse'
-    );
+    const updatedConfig = await triggerStub(c, doKey).getConfigForResponse();
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {
@@ -602,21 +568,13 @@ async function handleListRequests(c: RouteContext, namespace: string, triggerId:
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.exists(),
-      'exists'
-    );
+    const exists = await triggerStub(c, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.listRequests(limit),
-      'listRequests'
-    );
+    const result = await triggerStub(c, doKey).listRequests(limit);
 
     return c.json(resSuccess(result));
   } catch (error) {
@@ -638,21 +596,13 @@ async function handleGetRequest(
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.exists(),
-      'exists'
-    );
+    const exists = await triggerStub(c, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const request = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.getRequest(requestId),
-      'getRequest'
-    );
+    const request = await triggerStub(c, doKey).getRequest(requestId);
 
     if (!request) {
       return c.json(resError('Request not found'), 404);
@@ -674,21 +624,13 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.exists(),
-      'exists'
-    );
+    const exists = await triggerStub(c, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.deleteTrigger(),
-      'deleteTrigger'
-    );
+    const result = await triggerStub(c, doKey).deleteTrigger();
 
     if (!result.success) {
       return c.json(resError('Failed to delete trigger'), 500);
@@ -716,6 +658,10 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
 
 function buildDOKey(namespace: string, triggerId: string): string {
   return `${namespace}/${triggerId}`;
+}
+
+function triggerStub(c: RouteContext, doKey: string) {
+  return c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
 }
 
 export { api };

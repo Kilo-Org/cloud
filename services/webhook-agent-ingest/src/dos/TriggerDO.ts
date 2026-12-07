@@ -16,6 +16,7 @@ import {
   type WebhookTriggerTarget,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { and, eq, gt, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
@@ -195,6 +196,22 @@ type UpdateConfigInput = {
 
 export class TriggerDO extends DurableObject<Env> {
   private db;
+
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    retryable(
+      this.prototype.isActive,
+      this.prototype.exists,
+      this.prototype.getConfig,
+      this.prototype.getConfigForResponse,
+      this.prototype.getAuthConfig,
+      this.prototype.listRequests,
+      this.prototype.getRequest,
+      this.prototype.authorizeAutomationDispatch,
+      this.prototype.hasLiveCallbackCapability
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);

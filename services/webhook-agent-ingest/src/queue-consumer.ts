@@ -2,7 +2,6 @@ import type { WebhookDeliveryMessage } from './util/queue';
 import type { DispatchClaimResult, TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { logger } from './util/logger';
-import { withDORetry } from './util/do-retry';
 import {
   CreatorExecutionAuthorizationError,
   getTokenMintingService,
@@ -94,16 +93,11 @@ async function failRequest(
   requestId: string,
   message: string
 ): Promise<void> {
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(requestId, {
-        process_status: 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: message,
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(requestId, {
+    process_status: 'failed',
+    completed_at: new Date().toISOString(),
+    error_message: message,
+  });
 }
 
 async function failClaimed(
@@ -112,16 +106,11 @@ async function failClaimed(
   sessionId: string,
   message: string
 ): Promise<void> {
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.settleExecutionCallback(requestId, sessionId, {
-        process_status: 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: message,
-      }),
-    'settleExecutionCallback'
-  );
+  await stub.settleExecutionCallback(requestId, sessionId, {
+    process_status: 'failed',
+    completed_at: new Date().toISOString(),
+    error_message: message,
+  });
 }
 
 /**
@@ -135,19 +124,14 @@ async function failUnclaimed(
   message: string,
   dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null
 ): Promise<{ failed: boolean }> {
-  return withDORetry(
-    () => stub,
-    doStub =>
-      doStub.failUnclaimedRequest(
-        requestId,
-        {
-          process_status: 'failed',
-          completed_at: new Date().toISOString(),
-          error_message: message,
-        },
-        dispatch
-      ),
-    'failUnclaimedRequest'
+  return stub.failUnclaimedRequest(
+    requestId,
+    {
+      process_status: 'failed',
+      completed_at: new Date().toISOString(),
+      error_message: message,
+    },
+    dispatch
   );
 }
 
@@ -284,15 +268,10 @@ export async function processKiloclawChatMessage(
   // allow normal retries. On retry after this point, the outer guard in
   // processWebhookMessage sees 'inprogress' without a cloudAgentSessionId
   // and acks the message.
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(webhook.requestId, {
-        process_status: 'inprogress',
-        started_at: new Date().toISOString(),
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(webhook.requestId, {
+    process_status: 'inprogress',
+    started_at: new Date().toISOString(),
+  });
 
   // The request is now `inprogress` in the DO. Any path out of this
   // function from here on must either flip it to `success` or `failed`,
@@ -342,15 +321,10 @@ export async function processKiloclawChatMessage(
     messageId: result.messageId,
   });
 
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(webhook.requestId, {
-        process_status: 'success',
-        completed_at: new Date().toISOString(),
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(webhook.requestId, {
+    process_status: 'success',
+    completed_at: new Date().toISOString(),
+  });
 }
 
 async function processWebhookMessage(
@@ -382,16 +356,8 @@ async function processWebhookMessage(
     const stub = env.TRIGGER_DO.get(doId);
 
     const [request, triggerConfig] = await Promise.all([
-      withDORetry(
-        () => stub,
-        doStub => doStub.getRequest(webhook.requestId),
-        'getRequest'
-      ),
-      withDORetry(
-        () => stub,
-        async (doStub): Promise<TriggerConfig | null> => await doStub.getConfig(),
-        'getConfig'
-      ),
+      stub.getRequest(webhook.requestId),
+      stub.getConfig(),
     ]);
     requestRead = true;
 
@@ -682,17 +648,12 @@ async function processWebhookMessage(
         capabilityHash: callbackCapability.hash,
       };
       claimingDispatch = dispatch;
-      const claim = await withDORetry(
-        () => stub,
-        async (doStub): Promise<DispatchClaimResult> =>
-          await doStub.claimDispatch(webhook.requestId, {
-            ...dispatch,
-            capabilityExpiresAt: callbackCapability.expiresAt,
-            startedAt: new Date().toISOString(),
-            workGrantId: triggerConfig.utsWorkGrantId ?? undefined,
-          }),
-        'claimDispatch'
-      );
+      const claim: DispatchClaimResult = await stub.claimDispatch(webhook.requestId, {
+        ...dispatch,
+        capabilityExpiresAt: callbackCapability.expiresAt,
+        startedAt: new Date().toISOString(),
+        workGrantId: triggerConfig.utsWorkGrantId ?? undefined,
+      });
 
       if (claim.outcome === 'missing') {
         logger.error('Failed to persist session id for request', {

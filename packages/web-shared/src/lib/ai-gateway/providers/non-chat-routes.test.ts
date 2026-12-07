@@ -642,6 +642,266 @@ describe('resolveEmbeddingOrDecisionRoute and the Kilo-credits fallback setting'
     });
   });
 
+  describe.each([false, true])(
+    'a key that cannot serve yields to the owner’s next key (falling back %s)',
+    kiloCreditsFallback => {
+      it('serves with a Vercel AI Gateway key after an unreadable OpenRouter key', async () => {
+        const decrypt = storeKeys(
+          key('openrouter', { priority: 0 }),
+          key('vercel-ai-gateway', { priority: 1 })
+        );
+        decrypt.mockImplementation(async providerId =>
+          providerId === 'openrouter'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('embedding', vercelModelId);
+
+        const route = await resolveEmbedding({ kiloCreditsFallback });
+
+        expect(route.provider).toMatchObject({ type: 'vercel', apiKey: 'sk-vercel-ai-gateway' });
+        expect(route.userByok).toEqual([credential('vercel-ai-gateway')]);
+        expect(decrypt.mock.calls.map(([providerId]) => providerId)).toEqual([
+          'openrouter',
+          'vercel-ai-gateway',
+        ]);
+      });
+
+      it('serves with a Vercel AI Gateway key after an OpenRouter key whose decryption throws', async () => {
+        const decrypt = storeKeys(
+          key('openrouter', { priority: 0 }),
+          key('vercel-ai-gateway', { priority: 1 })
+        );
+        decrypt.mockImplementation(async providerId => {
+          if (providerId === 'openrouter') throw new Error('BYOK key has no encryption envelope');
+          return { kind: 'decrypted', credential: credential(providerId) };
+        });
+        vercelServes('embedding', vercelModelId);
+
+        const route = await resolveEmbedding({ kiloCreditsFallback });
+
+        expect(route.provider).toMatchObject({ type: 'vercel', apiKey: 'sk-vercel-ai-gateway' });
+      });
+
+      it('serves with the OpenRouter key after an unreadable Vercel AI Gateway key', async () => {
+        const decrypt = storeKeys(
+          key('vercel-ai-gateway', { priority: 0 }),
+          key('openrouter', { priority: 1 })
+        );
+        decrypt.mockImplementation(async providerId =>
+          providerId === 'vercel-ai-gateway'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('embedding', vercelModelId);
+
+        const route = await resolveEmbedding({ kiloCreditsFallback });
+
+        expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+      });
+
+      it('serves with provider keys through Vercel after an unreadable OpenRouter key', async () => {
+        mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+        const decrypt = storeKeys(
+          key('openrouter', { priority: 0 }),
+          key('mistral', { priority: 1 })
+        );
+        decrypt.mockImplementation(async providerId =>
+          providerId === 'openrouter'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('embedding', vercelModelId);
+
+        const route = await resolveEmbedding({ kiloCreditsFallback });
+
+        expect(route.provider).toBe(VERCEL_AI_GATEWAY);
+        expect(route.userByok).toEqual([credential('mistral')]);
+      });
+
+      it('serves with the OpenRouter key after provider keys that all fail', async () => {
+        mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+        storeKeys(
+          key('mistral', { priority: 0 }),
+          key('openrouter', { priority: 1 })
+        ).mockImplementation(async providerId =>
+          providerId === 'mistral'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('embedding', vercelModelId);
+
+        const route = await resolveEmbedding({ kiloCreditsFallback });
+
+        expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+      });
+
+      it('serves with the next key after a disabled one and an unreadable one', async () => {
+        const decrypt = storeKeys(
+          key('vercel-ai-gateway', { isEnabled: false, priority: 0 }),
+          key('openrouter', { priority: 1 }),
+          key('mistral', { priority: 2 })
+        );
+        mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+        decrypt.mockImplementation(async providerId =>
+          providerId === 'openrouter'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('embedding', vercelModelId);
+
+        const route = await resolveEmbedding({ kiloCreditsFallback });
+
+        expect(route.userByok).toEqual([credential('mistral')]);
+      });
+
+      it('applies to System One routes too', async () => {
+        const decrypt = storeKeys(
+          key('openrouter', { priority: 0 }),
+          key('vercel-ai-gateway', { priority: 1 })
+        );
+        decrypt.mockImplementation(async providerId =>
+          providerId === 'openrouter'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('evaluation', vercelModelId);
+
+        const route = await resolveEmbedding({ modelType: 'evaluation', kiloCreditsFallback });
+
+        expect(route.provider).toMatchObject({ type: 'vercel', apiKey: 'sk-vercel-ai-gateway' });
+      });
+
+      it('records nothing to refuse when a later key serves', async () => {
+        const decrypt = storeKeys(
+          key('openrouter', { priority: 0 }),
+          key('vercel-ai-gateway', { priority: 1 })
+        );
+        decrypt.mockImplementation(async providerId =>
+          providerId === 'openrouter'
+            ? unreadable
+            : { kind: 'decrypted', credential: credential(providerId) }
+        );
+        vercelServes('embedding', vercelModelId);
+
+        const result = await resolveEmbeddingOrUnreadable({ kiloCreditsFallback });
+
+        expect(result).not.toHaveProperty('kind');
+        expect(result).toMatchObject({ provider: { type: 'vercel' } });
+      });
+    }
+  );
+
+  describe('when no key serves after keys that cannot', () => {
+    const reasonOf = (
+      providerId: UserByokProviderId,
+      reason: 'disabled' | 'unreadable-credential' | 'unusable-credential'
+    ): NonChatKiloCreditsFallbackRefused['reasons'][number] => ({
+      route: 'byok-key',
+      provider_id: providerId,
+      reason,
+    });
+
+    it('resolves unreadable when every key is unreadable and falling back is off', async () => {
+      storeKeys(
+        key('vercel-ai-gateway', { priority: 0 }),
+        key('openrouter', { priority: 1 })
+      ).mockResolvedValue(unreadable);
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(unreadable);
+    });
+
+    it('rethrows the first error when every key’s decryption throws and falling back is off', async () => {
+      const decrypt = storeKeys(
+        key('vercel-ai-gateway', { priority: 0 }),
+        key('openrouter', { priority: 1 })
+      );
+      decrypt.mockImplementation(async providerId => {
+        throw new Error(`no envelope for ${providerId}`);
+      });
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).rejects.toThrow(
+        'no envelope for vercel-ai-gateway'
+      );
+    });
+
+    it('refuses with every reason when the keys fail in different ways', async () => {
+      const decrypt = storeKeys(
+        key('vercel-ai-gateway', { priority: 0 }),
+        key('openrouter', { priority: 1 })
+      );
+      decrypt.mockImplementation(async providerId => {
+        if (providerId === 'openrouter') throw new Error('no envelope');
+        return unreadable;
+      });
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(
+        refused(
+          reasonOf('vercel-ai-gateway', 'unreadable-credential'),
+          reasonOf('openrouter', 'unusable-credential')
+        )
+      );
+    });
+
+    it('refuses with every reason when an unreadable key follows a disabled one', async () => {
+      storeKeys(
+        key('vercel-ai-gateway', { isEnabled: false, priority: 0 }),
+        key('openrouter', { priority: 1 })
+      ).mockResolvedValue(unreadable);
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(
+        refused(
+          reasonOf('vercel-ai-gateway', 'disabled'),
+          reasonOf('openrouter', 'unreadable-credential')
+        )
+      );
+    });
+
+    it('rethrows the first provider-key error when no key serves and falling back is off', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
+      storeKeys(key('mistral'), key('codestral')).mockRejectedValue(
+        new Error('BYOK key has no encryption envelope')
+      );
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).rejects.toThrow('no encryption envelope');
+    });
+
+    it.each([
+      ['unreadable', () => unreadable],
+      [
+        'throwing',
+        () => {
+          throw new Error('no envelope');
+        },
+      ],
+    ])('takes Kilo’s route when every key is %s and falling back is on', async (_label, fail) => {
+      storeKeys(
+        key('vercel-ai-gateway', { priority: 0 }),
+        key('openrouter', { priority: 1 })
+      ).mockImplementation(async () => fail());
+      vercelServes('embedding', vercelModelId);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('takes Kilo’s Vercel route when OpenRouter is disabled for Kilo and falling back is on', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+      vercelServes('embedding', vercelModelId);
+
+      expect(
+        await resolveEmbedding({ kiloCreditsFallback: true, openRouterDisabled: true })
+      ).toEqual({ provider: VERCEL_AI_GATEWAY, userByok: null });
+    });
+  });
+
   describe('off', () => {
     it('refuses when the OpenRouter key is disabled', async () => {
       const decrypt = storeKeys(key('openrouter', { isEnabled: false }));

@@ -81,18 +81,24 @@ export type NonChatRouteResult =
   | NonChatKiloCreditsFallbackRefused;
 
 /**
- * Kilo's route once the owner's keys did not serve. A key that would have served but could not
- * makes the request a BYOK request, which takes Kilo's route only when the owner allows it.
+ * Why Kilo's route may not take a request the owner's keys did not serve, or null when it may. A
+ * key that would have served but could not makes it a BYOK request, which takes Kilo's route only
+ * when the owner allows it. Off, keys that were all unreadable keep their own `unreadable` result,
+ * and keys whose decryption all threw rethrow the first error.
  */
-function kiloRouteUnlessRefused(
+function byokRefusal(
   reasons: ByokUnservableReason[],
-  kiloCreditsFallback: boolean,
-  kiloRoute: () => Promise<NonChatRoute>
-): Promise<NonChatRouteResult> | NonChatKiloCreditsFallbackRefused {
-  if (reasons.length > 0 && !kiloCreditsFallback) {
-    return { kind: 'byok-kilo-credits-fallback-refused', reasons };
+  firstError: { error: unknown } | undefined,
+  kiloCreditsFallback: boolean
+): ByokKeysUnreadable | NonChatKiloCreditsFallbackRefused | null {
+  if (reasons.length === 0 || kiloCreditsFallback) return null;
+  if (firstError && reasons.every(reason => reason.reason === 'unusable-credential')) {
+    throw firstError.error;
   }
-  return kiloRoute();
+  if (reasons.every(reason => reason.reason === 'unreadable-credential')) {
+    return BYOK_KEYS_UNREADABLE;
+  }
+  return { kind: 'byok-kilo-credits-fallback-refused', reasons };
 }
 
 /**
@@ -132,15 +138,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   const servesOnVercel = () =>
     (vercelServesModel ??= isVercelNonChatModel(requestedModel, modelType));
   const reasons: ByokUnservableReason[] = [];
-  /** Null when the key's route serves; otherwise the request goes on to the next key. */
-  const unreadable = (key: ByokKeyState): ByokKeysUnreadable | null => {
-    reasons.push({
-      route: 'byok-key',
-      provider_id: key.providerId,
-      reason: 'unreadable-credential',
-    });
-    return kiloCreditsFallback ? null : BYOK_KEYS_UNREADABLE;
-  };
+  let firstError: { error: unknown } | undefined;
 
   if (!isAnonymousContext(user)) {
     const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
@@ -151,6 +149,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
       const { keys, decrypt } = await loadKeysInRouteOrder(user, organizationId);
       const candidates = keys.filter(key => allowedProviderIds.includes(key.providerId));
       let providerKeysTried = false;
+      // A key that cannot serve yields to the owner's next key, whatever the fallback setting.
       for (const key of candidates) {
         // Only the OpenRouter key serves without Vercel; every other key needs Vercel's model.
         if (key.providerId !== 'openrouter' && !(await servesOnVercel())) continue;
@@ -159,10 +158,24 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
           continue;
         }
         if (key.providerId === 'openrouter' || key.providerId === 'vercel-ai-gateway') {
-          const decryption = await decrypt(key);
+          let decryption: ByokDecryption;
+          try {
+            decryption = await decrypt(key);
+          } catch (error) {
+            firstError ??= { error };
+            reasons.push({
+              route: 'byok-key',
+              provider_id: key.providerId,
+              reason: 'unusable-credential',
+            });
+            continue;
+          }
           if (decryption.kind === 'unreadable') {
-            const refusal = unreadable(key);
-            if (refusal) return refusal;
+            reasons.push({
+              route: 'byok-key',
+              provider_id: key.providerId,
+              reason: 'unreadable-credential',
+            });
             continue;
           }
           return {
@@ -178,9 +191,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         const providerKeys = candidates.filter(
           candidate => candidate.isEnabled && !isGatewayUserByokProviderId(candidate.providerId)
         );
-        // One undecryptable key does not fail the request while another still decrypts. When none
-        // does, fail closed so the request never falls back to a route Kilo pays for, unless the
-        // owner allows that.
+        // One undecryptable key does not fail the request while another still decrypts.
         const results = await Promise.allSettled(providerKeys.map(decrypt));
         const credentials = results.flatMap(result =>
           result.status === 'fulfilled' && result.value.kind === 'decrypted'
@@ -188,25 +199,23 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
             : []
         );
         if (credentials.length > 0) return { provider: VERCEL_AI_GATEWAY, userByok: credentials };
-        const [first] = results;
-        if (first?.status === 'rejected' && !kiloCreditsFallback) throw first.reason;
-        for (const providerKey of providerKeys) {
+        for (const [index, result] of results.entries()) {
+          if (result.status === 'rejected') firstError ??= { error: result.reason };
           reasons.push({
             route: 'byok-key',
-            provider_id: providerKey.providerId,
-            reason: 'unreadable-credential',
+            provider_id: providerKeys[index].providerId,
+            reason: result.status === 'rejected' ? 'unusable-credential' : 'unreadable-credential',
           });
         }
-        if (!kiloCreditsFallback) return BYOK_KEYS_UNREADABLE;
       }
     }
   }
 
-  return kiloRouteUnlessRefused(reasons, kiloCreditsFallback, async () =>
-    input.openRouterDisabled && (await servesOnVercel())
-      ? { provider: VERCEL_AI_GATEWAY, userByok: null }
-      : { provider: OPENROUTER, userByok: null }
-  );
+  const refusal = byokRefusal(reasons, firstError, kiloCreditsFallback);
+  if (refusal) return refusal;
+  return input.openRouterDisabled && (await servesOnVercel())
+    ? { provider: VERCEL_AI_GATEWAY, userByok: null }
+    : { provider: OPENROUTER, userByok: null };
 }
 
 /**
@@ -224,29 +233,37 @@ export async function resolveTranscriptionRoute(input: {
 }): Promise<NonChatRouteResult> {
   const { requestedModel, user, organizationId, kiloCreditsFallback } = input;
   const reasons: ByokUnservableReason[] = [];
+  let firstError: { error: unknown } | undefined;
   if (!isAnonymousContext(user) && (await isGatewayUserByokEligibleModel(requestedModel))) {
     const { keys, decrypt } = await loadKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
     if (key && !key.isEnabled) {
       reasons.push({ route: 'byok-key', provider_id: key.providerId, reason: 'disabled' });
     } else if (key) {
-      const decryption = await decrypt(key);
+      let decryption: ByokDecryption;
+      try {
+        decryption = await decrypt(key);
+      } catch (error) {
+        firstError = { error };
+        decryption = BYOK_KEYS_UNREADABLE;
+      }
       if (decryption.kind === 'decrypted') {
         return {
           provider: createUserOpenRouterProvider(decryption.credential.decryptedAPIKey),
           userByok: [decryption.credential],
         };
       }
-      if (!kiloCreditsFallback) return decryption;
       reasons.push({
         route: 'byok-key',
         provider_id: key.providerId,
-        reason: 'unreadable-credential',
+        reason: firstError ? 'unusable-credential' : 'unreadable-credential',
       });
     }
   }
-  return kiloRouteUnlessRefused(reasons, kiloCreditsFallback, async () => ({
-    provider: OPENROUTER,
-    userByok: null,
-  }));
+  return (
+    byokRefusal(reasons, firstError, kiloCreditsFallback) ?? {
+      provider: OPENROUTER,
+      userByok: null,
+    }
+  );
 }

@@ -465,6 +465,7 @@ describe('GET /api/code-reviews/up', () => {
       const response = await GET(makeRequest());
 
       expect(response.status).toBe(200);
+      expect(response.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('indeterminate');
       const body = await response.json();
       expect(body).toMatchObject({ healthy: true, alerts: [] });
       expect(mockCaptureException).toHaveBeenCalledTimes(2);

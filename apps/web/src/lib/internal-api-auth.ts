@@ -2,6 +2,7 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  AccessTokenHeaderSchema,
   STS_WEB_BOT_LINK_VALIDATE,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE,
@@ -297,13 +298,23 @@ type ReceiverEdge = {
 const SECRET_HEADERS = ['x-internal-api-key', 'x-internal-secret'] as const;
 
 /**
- * Whether a bearer can be an STS service token at all: three base64url segments. A legacy shared
- * secret is one opaque value, so a dual-phase edge never asks STS about one.
+ * Whether a bearer can be an STS service token at all: a JWS whose protected header is the access
+ * token envelope STS mints. Only signature verification authorizes a caller; this only decides
+ * which refusal contract applies, so a stale shared secret keeps the route's own answer while a
+ * genuine STS token reaches the verifier and its challenge.
  */
 function isStsServiceTokenCandidate(token: string | null): boolean {
   if (token === null) return false;
   const segments = token.split('.');
-  return segments.length === 3 && segments.every(segment => /^[A-Za-z0-9_-]+$/.test(segment));
+  if (segments.length !== 3) return false;
+  const base64 = segments[0].replace(/-/g, '+').replace(/_/g, '/');
+  try {
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const header: unknown = JSON.parse(atob(padded));
+    return AccessTokenHeaderSchema.safeParse(header).success;
+  } catch {
+    return false;
+  }
 }
 
 /**

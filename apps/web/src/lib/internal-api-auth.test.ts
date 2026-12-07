@@ -232,12 +232,28 @@ describe('a dual-phase edge keeps its legacy credential in production', () => {
     }
   );
 
-  it.each(edges)('sends an STS-shaped bearer on %s to the STS arm', async edge => {
+  it.each(edges)('answers an opaque dotted bearer on %s with the legacy refusal', async edge => {
     const legacy = jest.fn(async () => new Response(null, { status: 401 }));
-    const candidate = ['aaa', 'bbb', 'ccc'].join('.');
 
     const refusal = await authorizeInternalServiceRequest(
-      request({ authorization: `Bearer ${candidate}` }),
+      request({ authorization: `Bearer ${['aaa', 'bbb', 'ccc'].join('.')}` }),
+      edge,
+      edge,
+      legacy
+    );
+
+    // Three dotted values are not an STS access token: the route's own answer stays.
+    if (!(refusal instanceof Response)) throw new Error('expected the legacy refusal');
+    expect(refusal.status).toBe(401);
+    expect(legacy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(edges)('sends an STS access-token envelope on %s to the STS arm', async edge => {
+    const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt', kid: 'route-test' }));
+    const legacy = jest.fn(async () => new Response(null, { status: 401 }));
+
+    const refusal = await authorizeInternalServiceRequest(
+      request({ authorization: `Bearer ${header}.payload.signature` }),
       edge,
       edge,
       legacy

@@ -175,6 +175,8 @@ async function withoutModelsOutsideInferenceRegion(
   policy: EffectiveOrganizationModelPolicy,
   models: OpenRouterCatalogModel[]
 ): Promise<OpenRouterCatalogModel[]> {
+  // Skips the feature lookup for the organizations it could never apply to.
+  if (organization.plan !== 'enterprise' || !organization.settings.data_region) return models;
   const { dataRegion } = getOrganizationGatewaySettings(
     await getRuntimeOrganizationFeatures(),
     organization
@@ -185,7 +187,7 @@ async function withoutModelsOutsideInferenceRegion(
     await kiloRouteIneligibleCandidates(
       {
         region: dataRegion,
-        // A model list serves every API, so a model any of them can use stays listed.
+        // The list is not tied to one chat API.
         apiKind: null,
         policy,
         settings: organization.settings,

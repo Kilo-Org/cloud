@@ -1428,7 +1428,13 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(provider.createCalls).toBe(2);
   });
 
-  it.each([
+  const storageFailureCases: Array<{
+    step: string;
+    descriptor: string;
+    bucket: Record<string, unknown>;
+    cause: string;
+    rawRejection?: string;
+  }> = [
     {
       step: 'runtime_release_read',
       descriptor: 'c'.repeat(64),
@@ -1452,9 +1458,22 @@ describe('SandboxControlV2 routes and forwarding', () => {
       },
       cause: 'head:_storage_unavailable',
     },
-  ])(
+    {
+      step: 'runtime_release_read',
+      descriptor: 'c'.repeat(64),
+      bucket: {
+        async get() {
+          throw 'raw-storage-rejection';
+        },
+      },
+      cause: 'unknown',
+      rawRejection: 'raw-storage-rejection',
+    },
+  ];
+
+  it.each(storageFailureCases)(
     'names the runtime-release preflight step in create_failed ($step)',
-    async ({ step, descriptor, bucket, cause }) => {
+    async ({ step, descriptor, bucket, cause, rawRejection }) => {
       const fields = vi.spyOn(logger, 'withFields');
       try {
         const provider = createFakeProvider();
@@ -1487,6 +1506,9 @@ describe('SandboxControlV2 routes and forwarding', () => {
             errorName: 'RuntimeReleaseStorageError',
             permanentReason: 'none',
           });
+          if (rawRejection !== undefined) {
+            expect(JSON.stringify(failure)).not.toContain(rawRejection);
+          }
         }
         // The preflight failed before provider work, and the route keeps its reason.
         expect(provider.createCalls).toBe(0);

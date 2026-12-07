@@ -152,6 +152,45 @@ describe('private descriptor references', () => {
     });
   });
 
+  it('keeps the step but not the text of a non-Error storage rejection', async () => {
+    const f = await fixture();
+    const raw = { code: 10001, detail: 'raw-storage-rejection' };
+    await expect(
+      loadRuntimeRelease(f.hash, {
+        ...f.reader,
+        async get() {
+          throw raw;
+        },
+      })
+    ).rejects.toMatchObject({ step: 'runtime_release_read', message: 'unknown' });
+    await expect(
+      loadRuntimeRelease(f.hash, {
+        ...f.reader,
+        async get() {
+          return {
+            size: 1,
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.error(raw);
+              },
+            }),
+          };
+        },
+      })
+    ).rejects.toMatchObject({ step: 'runtime_release_read', message: 'unknown' });
+    await expect(
+      loadRuntimeRelease(new TextDecoder().decode(f.bytes), {
+        ...f.reader,
+        async head() {
+          throw raw;
+        },
+      })
+    ).rejects.toMatchObject({
+      step: 'runtime_release_artifact_head',
+      message: 'unknown',
+    });
+  });
+
   it('keeps a missing or substituted artifact a permanent configuration error', async () => {
     const f = await fixture();
     await expect(

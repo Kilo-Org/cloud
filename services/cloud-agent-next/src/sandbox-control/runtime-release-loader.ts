@@ -17,16 +17,17 @@ export type RuntimeArtifactReader = {
 export type RuntimeReleaseStep = 'runtime_release_read' | 'runtime_release_artifact_head';
 
 /**
- * An R2 failure in the runtime-release preflight. It keeps the storage message
+ * An R2 failure in the runtime-release preflight. It keeps an Error's message
  * and stays transient; `step` names the failing subsystem for the create
- * diagnostic so triage does not attribute it to the container provider.
+ * diagnostic so triage does not attribute it to the container provider. A
+ * non-Error rejection keeps the base diagnostic's `unknown` cause text.
  */
 export class RuntimeReleaseStorageError extends Error {
   constructor(
     readonly step: RuntimeReleaseStep,
     cause: unknown
   ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    super(cause instanceof Error ? cause.message : 'unknown', { cause });
     this.name = 'RuntimeReleaseStorageError';
   }
 }

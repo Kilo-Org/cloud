@@ -218,8 +218,11 @@ custom domains and bindings. Zone routes and queue consumers are covered by the
 fence on the rendered config (no route other than the one custom domain, no
 production queue), not by the readback.
 
-Without `E2E_FAKE_LLM_HOSTNAME`, `E2E_WORKER_HOSTNAME`, the AUD or the team
-domain, the deploy script refuses before uploading anything.
+Without `E2E_FAKE_LLM_HOSTNAME`, `deploy-e2e-worker.sh` refuses before
+uploading anything. Omitting `E2E_WORKER_HOSTNAME` still uploads the Worker,
+warns that Wrangler leaves any earlier custom domain attached, and skips the
+post-deploy Access check (which requires `E2E_ACCESS_AUD` and
+`E2E_ACCESS_TEAM_DOMAIN` when `E2E_WORKER_HOSTNAME` is set).
 
 Rotating the service token:
 

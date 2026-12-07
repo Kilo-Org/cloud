@@ -2028,26 +2028,6 @@ function registrationRejectedError(
 }
 
 /**
- * The rejection of a retained split preparation. Only a bot work grant stages nothing for
- * cleanup, so only there a retryable secret read may invite a retry. Every path that ran
- * the ingest rollback keeps the base internal error: the deletion RPC returns void, so a
- * resolved call does not prove the ownership row is gone, and the rollback fences a
- * caller-supplied session id.
- */
-function splitRegistrationRejectedError(
-  result: Extract<ControlPlaneRegisterOutcome, { success: false }>,
-  nothingStaged: boolean
-): TRPCError {
-  if (nothingStaged && result.rejectionReason === 'authorization_unavailable') {
-    return new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
-    });
-  }
-  return registrationRejectedError(result);
-}
-
-/**
  * Register a new cloud-agent session for a retained split preparation flow.
  * No initial turn is admitted until a subsequent initiation request queues it.
  * Only a definitive first-attempt rejection permits empty ownership-row cleanup.
@@ -2115,7 +2095,7 @@ export async function registerNewSession(
             }),
       })
       .error('Failed to register session in DO');
-    throw splitRegistrationRejectedError(registerResult, ctx.botWorkGrant !== undefined);
+    throw registrationRejectedError(registerResult);
   }
 
   await recordParentChildSession(input, ctx, {

@@ -40,7 +40,6 @@ import { ByocCredentialMissingError } from '../byoc/vercel-credential-resolver.j
 import type * as SandboxPlacementModule from '../sandbox-placement.js';
 import type * as MessageIdModule from './message-id.js';
 import type * as SecretsModule from '../secrets.js';
-import type * as BotWorkGrantModule from '../bot-work-grant.js';
 import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
@@ -111,11 +110,6 @@ vi.mock('../secrets.js', async importOriginal => {
   readSecretMock.mockImplementation(actual.readCloudAgentNextSecret);
   return { ...actual, readCloudAgentNextSecret: readSecretMock };
 });
-
-vi.mock('../bot-work-grant.js', async importOriginal => ({
-  ...(await importOriginal<typeof BotWorkGrantModule>()),
-  authorizeBotSession: vi.fn().mockResolvedValue(undefined),
-}));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
   ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
@@ -312,7 +306,6 @@ function makeDb(limitResults: (unknown[] | Error)[]): WorkerDb {
 type DoStubOverrides = {
   registerSessionFromMetadata?: ReturnType<typeof vi.fn>;
   createSessionWithInitialAdmission?: ReturnType<typeof vi.fn>;
-  reserveBotRuntime?: ReturnType<typeof vi.fn>;
   getMetadata?: ReturnType<typeof vi.fn>;
   getMessageResult?: ReturnType<typeof vi.fn>;
   recordChild?: ReturnType<typeof vi.fn>;
@@ -323,7 +316,6 @@ function makeDoStub(overrides: DoStubOverrides = {}) {
   return {
     registerSessionFromMetadata:
       overrides.registerSessionFromMetadata ?? vi.fn().mockResolvedValue({ success: true }),
-    reserveBotRuntime: overrides.reserveBotRuntime ?? vi.fn(),
     createSessionWithInitialAdmission:
       overrides.createSessionWithInitialAdmission ??
       vi.fn().mockResolvedValue({
@@ -916,10 +908,12 @@ describe('explicit sandbox session creation', () => {
           rejectionReason,
         }),
       });
-      const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+      const ctx = modernContext(makeContext(doStub));
 
       await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({ code, message });
 
+      // A real split prepare sends the runtime authorization seal to the Session DO.
+      expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
       expect(deleteCliSessionMock).toHaveBeenCalledWith(
         expect.objectContaining({ kiloUserId: USER_ID, onlyIfEmpty: true })
       );
@@ -939,11 +933,12 @@ describe('explicit sandbox session creation', () => {
         secretFailure: { reason: 'unavailable', retryable: true },
       }),
     });
-    const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+    const ctx = modernContext(makeContext(doStub));
 
     await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
     });
+    expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
     expect(deleteCliSessionMock).toHaveBeenCalledOnce();
   });
 
@@ -959,11 +954,12 @@ describe('explicit sandbox session creation', () => {
       }),
     });
     deleteCliSessionMock.mockRejectedValueOnce(new Error('session ingest unavailable'));
-    const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+    const ctx = modernContext(makeContext(doStub));
 
     await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
     });
+    expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
     expect(deleteCliSessionMock).toHaveBeenCalledOnce();
   });
 
@@ -979,56 +975,13 @@ describe('explicit sandbox session creation', () => {
         secretFailure: { reason: 'unavailable', retryable: true },
       }),
     });
-    const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+    const ctx = modernContext(makeContext(doStub));
 
     await expect(
       registerNewSession(makeRequest({ options: { kiloSessionId: KILO_SESSION_ID } }), ctx)
     ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
     expect(deleteCliSessionMock).toHaveBeenCalledOnce();
-  });
-
-  it('answers a bot work grant transient secret rejection as unavailable', async () => {
-    // Nothing is staged for cleanup against a bot grant, so a retry is safe there.
-    const doStub = makeDoStub({
-      reserveBotRuntime: vi.fn().mockResolvedValue({
-        kind: 'ok',
-        token: 'bot-runtime-token',
-        kiloSessionId: KILO_SESSION_ID,
-        initialMessageId: INITIAL_MESSAGE_ID,
-      }),
-      registerSessionFromMetadata: vi.fn().mockResolvedValue({
-        success: false,
-        code: 'INTERNAL',
-        error: 'Authentication unavailable',
-        failureBoundary: 'registration',
-        rejectionReason: 'authorization_unavailable',
-        secretFailure: { reason: 'unavailable', retryable: true },
-      }),
-    });
-    const ctx = modernContext({
-      ...makeContext(doStub),
-      botWorkGrant: {
-        binding: {
-          grantId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-          subject: USER_ID,
-          target: 'installation:11111111-1111-4111-8111-111111111111',
-          organizationId: null,
-          purpose: 'slack-bot',
-        },
-        platform: 'slack',
-        token: 'bot-work-token',
-        launch: {
-          sessionId: 'workspace_420ae020-e3c4-4e67-878b-66672c3d997e',
-          deadline: Date.now() + 60_000,
-        },
-      },
-    });
-
-    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Authentication unavailable',
-    });
-    expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1054,15 +1007,13 @@ describe('explicit sandbox session creation', () => {
       const withFields = vi.spyOn(logger, 'withFields');
       const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
       try {
-        const ctx = {
-          ...modernContext(makeContext(doStub)),
-          utsPrepareBearer: 'uts-prepare-bearer',
-        };
+        const ctx = modernContext(makeContext(doStub));
 
         await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
           code: 'INTERNAL_SERVER_ERROR',
         });
 
+        expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
         expect(withFields).toHaveBeenCalledWith(
           expect.objectContaining({ rejectionReason, secretReason, retryable })
         );

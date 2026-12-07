@@ -33,6 +33,8 @@ export const WORKER_CONNECT_LIMIT_MS = 2_500;
 /**
  * The least time left on the caller's deadline for a second attempt to be
  * worth starting. Below it the budget, not the connection, decides the call.
+ * It is deliberately far below the connect limit, so the short session-list
+ * budget still gets its replay.
  */
 export const WORKER_CONNECT_RETRY_MIN_REMAINING_MS = 750;
 
@@ -97,9 +99,10 @@ export type ConnectRetryDecision = 'retry' | 'not_connect_phase' | 'cancelled' |
  * Decide whether one failed attempt may be replayed.
  *
  * Cancellation wins over everything: a caller that gave up must not trigger
- * more work. A connect failure with too little of the caller's deadline left
- * is not replayed either, because the second attempt could only race the same
- * deadline.
+ * more work. A connect failure with too little of the caller's absolute
+ * deadline left is not replayed either, because the second attempt could only
+ * race the same deadline. The deadline is always the caller's; this function
+ * never starts a clock.
  */
 export function connectRetryDecision(params: {
   error: unknown;
@@ -130,10 +133,9 @@ function workerConnectDispatcher(): Dispatcher {
  * attempt.
  *
  * `fetch` passes a dispatcher through to undici even under Next's server fetch
- * patch (verified for this runtime by
- * `ai-gateway/providers/upstream-connection.test.ts`). A pooled connection
- * skips the connect phase, so the limit applies only to a connection this
- * attempt opens.
+ * patch; `ai-gateway/providers/upstream-connection.next-patch.test.ts` verifies
+ * that pairing on this runtime. A pooled connection skips the connect phase,
+ * so the limit applies only to a connection this attempt opens.
  *
  * The Worker API answers its own origin and has no legitimate redirect. With
  * `redirect: 'error'` a redirect becomes a rejection before any followed
@@ -147,41 +149,112 @@ export function workerConnectRequestInit(
   return { ...init, redirect: 'error', dispatcher: workerConnectDispatcher() };
 }
 
-export type WorkerConnectRetryLog = {
-  destination: WorkerConnectDestination;
-  /** Allow-listed procedure or route label; never a URL, query or session id. */
-  procedure: string;
-  attempts: 1 | 2;
-  /**
-   * `recovered`: the retry reached the Worker; `failed`: the retry did not;
-   * `skipped`: a connect failure was seen but not replayed.
-   */
-  outcome: 'recovered' | 'failed' | 'skipped';
-  skippedReason?: 'cancelled' | 'deadline';
-  failureCode?: string;
-};
+/** Coarse HTTP status class for the transport counter; never the body. */
+export function statusClassOf(status: number): string {
+  if (status >= 100 && status < 600) return `${Math.floor(status / 100)}xx`;
+  return 'other';
+}
 
-/**
- * One line per retry decision, so the recovery rate is measurable:
- * `recovered / (recovered + failed + skipped)`. It carries no request data,
- * no URL, no token and no session id. Logging never throws into the call.
- */
-export function logWorkerConnectRetry(event: WorkerConnectRetryLog): void {
+export type WorkerConnectTransportOutcome =
+  | { outcome: 'response'; statusClass: string }
+  | { outcome: 'error'; failureCode?: string }
+  | { outcome: 'expiry' }
+  | { outcome: 'cancellation' };
+
+export type WorkerConnectProcedureOutcome =
+  | { outcome: 'completed' }
+  | {
+      outcome: 'error';
+      errorKind: 'trpc' | 'transport';
+      trpcCode?: string;
+      statusClass?: string;
+    }
+  | { outcome: 'expiry' }
+  | { outcome: 'cancellation' };
+
+function logWorkerConnectLine(line: Record<string, unknown>): void {
   try {
-    console.log(
-      JSON.stringify({
-        type: 'worker_connect_retry',
-        destination: event.destination,
-        procedure: event.procedure,
-        attempts: event.attempts,
-        outcome: event.outcome,
-        ...(event.skippedReason === undefined ? {} : { skippedReason: event.skippedReason }),
-        ...(event.failureCode === undefined ? {} : { failureCode: event.failureCode }),
-      })
-    );
+    console.log(JSON.stringify({ type: 'worker_connect_retry', ...line }));
   } catch {
     // Diagnostics must never change the outcome of the request.
   }
+}
+
+/**
+ * One line when the replay is actually sent. This is the attempt counter; it
+ * is not a success counter.
+ */
+export function logWorkerConnectDispatch(event: {
+  destination: WorkerConnectDestination;
+  procedure: string;
+}): void {
+  logWorkerConnectLine({
+    event: 'dispatch',
+    destination: event.destination,
+    procedure: event.procedure,
+    attempt: 2,
+  });
+}
+
+/**
+ * One line when the replay attempt settles at the transport. A response carries
+ * only its status class, never its body or URL; a failure, expiry or
+ * cancellation is recorded as itself. A response here is not a recovered call.
+ */
+export function logWorkerConnectTransport(
+  event: {
+    destination: WorkerConnectDestination;
+    procedure: string;
+  } & WorkerConnectTransportOutcome
+): void {
+  const { destination, procedure, ...outcome } = event;
+  logWorkerConnectLine({
+    event: 'transport',
+    destination,
+    procedure,
+    attempt: 2,
+    ...outcome,
+  });
+}
+
+/**
+ * One line only for a call that actually dispatched a replay, when the
+ * procedure settles. It separates a completed procedure from a tRPC/HTTP
+ * error, an expiry and a cancellation, so no retried call is counted as a
+ * recovered user turn.
+ */
+export function logWorkerConnectProcedure(
+  event: {
+    destination: WorkerConnectDestination;
+    procedure: string;
+  } & WorkerConnectProcedureOutcome
+): void {
+  const { destination, procedure, ...outcome } = event;
+  logWorkerConnectLine({
+    event: 'procedure',
+    destination,
+    procedure,
+    ...outcome,
+  });
+}
+
+/**
+ * Mutable state for one `fetchWithinBudget` call that opted in. The transport
+ * fills `dispatched` and logs its own lines; the call site reads it after the
+ * response body has been consumed and logs the procedure outcome only when a
+ * replay actually happened.
+ */
+export type WorkerConnectRetryCall = {
+  destination: WorkerConnectDestination;
+  procedure: string;
+  dispatched: boolean;
+};
+
+export function createWorkerConnectRetryCall(event: {
+  destination: WorkerConnectDestination;
+  procedure: string;
+}): WorkerConnectRetryCall {
+  return { ...event, dispatched: false };
 }
 
 /**

@@ -1046,6 +1046,72 @@ describe('fetchSessionMessagesPage', () => {
     );
   });
 
+  it('maps two exhausted connects to the typed retryable timeout', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch.mockRejectedValue(connectFailure);
+
+    const error = await fetchSessionMessagesPage(validSessionId, 'user_123', {
+      limit: 50,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(error).toMatchObject({ stage: 'fetch_headers' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(sessionIngestTrpcError('Failed', error).code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it('records a stalled response body after a replay as an expiry, not a recovery', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    const encoder = new TextEncoder();
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) controller.enqueue(encoder.encode('{"success":'));
+      },
+    });
+    mockFetch
+      .mockRejectedValueOnce(connectFailure)
+      .mockResolvedValueOnce(new Response(stream, { status: 200 }));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const error = await fetchSessionMessagesPage(validSessionId, 'user_123', {
+        limit: 50,
+        budgetMs: 900,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect(error).toMatchObject({ stage: 'response_body' });
+      const lines = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter(line => line?.type === 'worker_connect_retry');
+      expect(lines).toContainEqual(
+        expect.objectContaining({ event: 'transport', outcome: 'response', statusClass: '2xx' })
+      );
+      expect(lines).toContainEqual(
+        expect.objectContaining({ event: 'procedure', outcome: 'expiry' })
+      );
+      expect(JSON.stringify(lines)).not.toContain('recovered');
+    } finally {
+      log.mockRestore();
+    }
+  }, 5_000);
+
   it('preserves retryable_failure, too_large, and invalid_data outcomes from the worker', async () => {
     for (const history of [
       { kind: 'retryable_failure', phase: 'page_parts' },

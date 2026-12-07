@@ -592,7 +592,7 @@ export const activeSessionsRouter = createTRPCRouter({
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(listInputSchema)
-    .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
+    .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
       // A native UTS bearer reads only a roster it is entitled to: its personal
@@ -617,6 +617,7 @@ export const activeSessionsRouter = createTRPCRouter({
           userId: ctx.user.id,
           organizationId: requestedOrganizationId ?? null,
           includeCloudAgentSessions,
+          signal,
         });
       }
       const organizationId = requestedOrganizationId;
@@ -652,6 +653,7 @@ export const activeSessionsRouter = createTRPCRouter({
         userId: ctx.user.id,
         organizationId,
         includeCloudAgentSessions,
+        signal,
       });
     }),
 

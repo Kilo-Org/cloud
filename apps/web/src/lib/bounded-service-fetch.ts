@@ -4,9 +4,11 @@ import {
   connectRetryDecision,
   isConnectPhaseFailure,
   localWorkerConnectFault,
-  logWorkerConnectRetry,
+  logWorkerConnectDispatch,
+  logWorkerConnectTransport,
+  statusClassOf,
   workerConnectRequestInit,
-  type WorkerConnectDestination,
+  type WorkerConnectRetryCall,
 } from '@kilocode/web-shared/lib/worker-connect-retry';
 
 export { ServiceFetchTimeoutError };
@@ -85,12 +87,12 @@ export type FetchWithinBudgetDeps = {
    * key are both safe. Callers pass this only for those procedures: a
    * response-header timeout, a redirect and a post-send socket failure stay
    * single-attempt.
+   *
+   * The caller creates the handle with `createWorkerConnectRetryCall`, then
+   * reads `dispatched` after the response body has been consumed and logs the
+   * procedure outcome only when a replay actually happened.
    */
-  connectRetry?: {
-    destination: WorkerConnectDestination;
-    /** Allow-listed procedure label, never a URL, query or session id. */
-    procedure: string;
-  };
+  connectRetry?: WorkerConnectRetryCall;
 };
 
 /**
@@ -129,17 +131,24 @@ export async function fetchWithinBudget(
 
     const runAttempt = async (attempt: 1 | 2): Promise<void> => {
       try {
+        if (connectRetry !== undefined && attempt === 2) {
+          connectRetry.dispatched = true;
+          logWorkerConnectDispatch({
+            destination: connectRetry.destination,
+            procedure: connectRetry.procedure,
+          });
+        }
         if (connectRetry !== undefined && attempt === 1) {
           const fault = localWorkerConnectFault();
           if (fault !== undefined) throw fault;
         }
         const response = await fetchImpl(url, attemptInit);
         if (connectRetry !== undefined && attempt === 2) {
-          logWorkerConnectRetry({
+          logWorkerConnectTransport({
             destination: connectRetry.destination,
             procedure: connectRetry.procedure,
-            attempts: 2,
-            outcome: 'recovered',
+            outcome: 'response',
+            statusClass: statusClassOf(response.status),
           });
         }
         if (!settled) {
@@ -155,13 +164,26 @@ export async function fetchWithinBudget(
           return;
         }
         if (attempt === 2) {
-          logWorkerConnectRetry({
-            destination: connectRetry.destination,
-            procedure: connectRetry.procedure,
-            attempts: 2,
-            outcome: 'failed',
-            ...(isConnectPhaseFailure(error) ? { failureCode: connectFailureCode(error) } : {}),
-          });
+          if (callerSignal?.aborted === true) {
+            logWorkerConnectTransport({
+              destination: connectRetry.destination,
+              procedure: connectRetry.procedure,
+              outcome: 'cancellation',
+            });
+          } else if (Date.now() >= deadlineAt) {
+            logWorkerConnectTransport({
+              destination: connectRetry.destination,
+              procedure: connectRetry.procedure,
+              outcome: 'expiry',
+            });
+          } else {
+            logWorkerConnectTransport({
+              destination: connectRetry.destination,
+              procedure: connectRetry.procedure,
+              outcome: 'error',
+              ...(isConnectPhaseFailure(error) ? { failureCode: connectFailureCode(error) } : {}),
+            });
+          }
           if (!settled) {
             settled = true;
             reject(error);
@@ -176,16 +198,6 @@ export async function fetchWithinBudget(
         if (decision === 'retry') {
           void runAttempt(2);
           return;
-        }
-        if (decision === 'cancelled' || decision === 'deadline') {
-          logWorkerConnectRetry({
-            destination: connectRetry.destination,
-            procedure: connectRetry.procedure,
-            attempts: 1,
-            outcome: 'skipped',
-            skippedReason: decision,
-            failureCode: connectFailureCode(error),
-          });
         }
         if (!settled) {
           settled = true;

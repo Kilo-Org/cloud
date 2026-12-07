@@ -2,9 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import {
   connectFailureCode,
   connectRetryDecision,
+  createWorkerConnectRetryCall,
   isConnectPhaseFailure,
   localWorkerConnectFault,
-  logWorkerConnectRetry,
+  logWorkerConnectDispatch,
+  logWorkerConnectProcedure,
+  logWorkerConnectTransport,
+  statusClassOf,
   WORKER_CONNECT_RETRY_MIN_REMAINING_MS,
 } from './worker-connect-retry';
 
@@ -105,7 +109,7 @@ describe('connectRetryDecision', () => {
   });
 });
 
-describe('logWorkerConnectRetry', () => {
+describe('worker connect retry telemetry', () => {
   let log: jest.SpiedFunction<typeof console.log>;
 
   beforeEach(() => {
@@ -116,46 +120,128 @@ describe('logWorkerConnectRetry', () => {
     log.mockRestore();
   });
 
-  it('writes one line with the destination, procedure, attempts and outcome', () => {
-    logWorkerConnectRetry({
-      destination: 'session-ingest',
-      procedure: 'active_sessions_list',
-      attempts: 2,
-      outcome: 'recovered',
-    });
+  function lines() {
+    return log.mock.calls.map(call => JSON.parse(String(call[0])) as Record<string, unknown>);
+  }
 
-    expect(log).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toEqual({
-      type: 'worker_connect_retry',
-      destination: 'session-ingest',
-      procedure: 'active_sessions_list',
-      attempts: 2,
-      outcome: 'recovered',
-    });
+  it('counts a dispatch as attempt 2 without claiming a result', () => {
+    logWorkerConnectDispatch({ destination: 'session-ingest', procedure: 'active_sessions_list' });
+
+    expect(lines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        event: 'dispatch',
+        destination: 'session-ingest',
+        procedure: 'active_sessions_list',
+        attempt: 2,
+      },
+    ]);
   });
 
-  it('carries a skip reason but never request data', () => {
-    logWorkerConnectRetry({
+  it('records a transport response with its status class, not as recovered', () => {
+    logWorkerConnectTransport({
       destination: 'cloud-agent-next',
       procedure: 'getWakeup',
-      attempts: 1,
-      outcome: 'skipped',
-      skippedReason: 'deadline',
-      failureCode: 'UND_ERR_CONNECT_TIMEOUT',
+      outcome: 'response',
+      statusClass: statusClassOf(503),
     });
 
-    const line = String(log.mock.calls[0]?.[0]);
-    expect(JSON.parse(line)).toEqual({
-      type: 'worker_connect_retry',
-      destination: 'cloud-agent-next',
-      procedure: 'getWakeup',
-      attempts: 1,
-      outcome: 'skipped',
-      skippedReason: 'deadline',
+    const [line] = lines();
+    expect(line).toMatchObject({
+      event: 'transport',
+      outcome: 'response',
+      statusClass: '5xx',
+      attempt: 2,
+    });
+    expect(JSON.stringify(line)).not.toContain('recovered');
+  });
+
+  it('records an error, expiry and cancellation as themselves', () => {
+    logWorkerConnectTransport({
+      destination: 'session-ingest',
+      procedure: 'session_messages_page',
+      outcome: 'error',
       failureCode: 'UND_ERR_CONNECT_TIMEOUT',
     });
-    expect(line).not.toContain('/trpc/');
-    expect(line).not.toContain('?');
+    logWorkerConnectTransport({
+      destination: 'session-ingest',
+      procedure: 'session_messages_page',
+      outcome: 'expiry',
+    });
+    logWorkerConnectTransport({
+      destination: 'session-ingest',
+      procedure: 'session_messages_page',
+      outcome: 'cancellation',
+    });
+
+    expect(lines().map(line => line.outcome)).toEqual(['error', 'expiry', 'cancellation']);
+  });
+
+  it('separates a procedure completion from a tRPC error', () => {
+    logWorkerConnectProcedure({
+      destination: 'cloud-agent-next',
+      procedure: 'prepareSession',
+      outcome: 'completed',
+    });
+    logWorkerConnectProcedure({
+      destination: 'cloud-agent-next',
+      procedure: 'prepareSession',
+      outcome: 'error',
+      errorKind: 'trpc',
+      trpcCode: 'SERVICE_UNAVAILABLE',
+      statusClass: '5xx',
+    });
+
+    expect(lines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        event: 'procedure',
+        destination: 'cloud-agent-next',
+        procedure: 'prepareSession',
+        outcome: 'completed',
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'procedure',
+        destination: 'cloud-agent-next',
+        procedure: 'prepareSession',
+        outcome: 'error',
+        errorKind: 'trpc',
+        trpcCode: 'SERVICE_UNAVAILABLE',
+        statusClass: '5xx',
+      },
+    ]);
+  });
+
+  it('carries no request data in any line', () => {
+    logWorkerConnectDispatch({ destination: 'cloud-agent-next', procedure: 'getWakeup' });
+    logWorkerConnectTransport({
+      destination: 'cloud-agent-next',
+      procedure: 'getWakeup',
+      outcome: 'response',
+      statusClass: '2xx',
+    });
+
+    for (const line of lines()) {
+      const text = JSON.stringify(line);
+      expect(text).not.toContain('/trpc/');
+      expect(text).not.toContain('?');
+      expect(text).not.toContain('Bearer');
+    }
+  });
+});
+
+describe('createWorkerConnectRetryCall', () => {
+  it('starts undispatched and keeps the fixed labels', () => {
+    const call = createWorkerConnectRetryCall({
+      destination: 'session-ingest',
+      procedure: 'active_sessions_list',
+    });
+    expect(call).toEqual({
+      destination: 'session-ingest',
+      procedure: 'active_sessions_list',
+      dispatched: false,
+    });
   });
 });
 

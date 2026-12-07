@@ -2194,7 +2194,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   getSessionMessagesPage: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(getSessionMessagesPageInputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
 
       // The first page also carries what the stream would replay first: the
@@ -2228,6 +2228,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
             ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
             budgetMs: fetchDeadlineAt - Date.now(),
+            ...(signal === undefined ? {} : { signal }),
           });
         } catch (error) {
           // A refusal from the credential helper already carries its own

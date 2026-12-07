@@ -2480,7 +2480,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       autoInitiate: true,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         kilocodeOrganizationId: ORGANIZATION_ID,
         createdOnPlatform: 'cloud-agent-web',
@@ -2510,7 +2510,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       requireEnvironmentChoice: true,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ requestedEnvironment, requireEnvironmentChoice: true })
     );
   });
@@ -2535,7 +2535,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       clientProvenance: 'browser',
     } as z.input<typeof organizationPrepareSessionNextSchema>);
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         kilocodeOrganizationId: ORGANIZATION_ID,
         createdOnPlatform: 'cloud-agent-web',
@@ -2587,7 +2587,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       },
     });
     expect(mockPrepareSession).toHaveBeenCalledTimes(1);
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ autoInitiate: true, kilocodeOrganizationId: ORGANIZATION_ID })
     );
   });
@@ -2609,7 +2609,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       { type: 'org', id: ORGANIZATION_ID },
       'acme/repo'
     );
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ githubRepo: 'acme/repo', githubIntegrationId: integrationId })
     );
   });
@@ -2628,7 +2628,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
 
     expect(mockResolveGitHubIntegrationIdForRepository).not.toHaveBeenCalled();
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ githubIntegrationId: supplied })
     );
   });
@@ -2644,7 +2644,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       githubRepo: 'acme/repo',
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.not.objectContaining({ githubIntegrationId: expect.anything() })
     );
   });
@@ -2692,7 +2692,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
 
     await caller.prepareSession({ ...sandboxInput, attachments });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(expect.objectContaining({ attachments }));
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ attachments }));
     expect(releaseRefusedSend).not.toHaveBeenCalled();
   });
 
@@ -2747,7 +2747,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
         'acme/repo'
       );
       expect(mockBuildGitLabCloneUrl).toHaveBeenCalledWith('acme/repo', 'https://gitlab.com');
-      expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({
           gitUrl: 'https://gitlab.com/acme/repo.git',
           platform: 'gitlab',
@@ -2768,7 +2768,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
         'acme/repo',
         'https://gitlab.example.test'
       );
-      expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({
           gitUrl: 'https://gitlab.example.test/acme/repo.git',
           platform: 'gitlab',
@@ -2816,7 +2816,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       expect.objectContaining({ user: { id: 'member', is_admin: false } }),
       ORGANIZATION_ID
     );
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ ...policy, kilocodeOrganizationId: ORGANIZATION_ID })
     );
   });
@@ -2832,7 +2832,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
         expect.objectContaining({ user: { id: 'member', is_admin: false } }),
         ORGANIZATION_ID
       );
-      expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({
           sandboxAllocation: getSandboxAllocationRequest(sandboxAllocation),
           kilocodeOrganizationId: ORGANIZATION_ID,
@@ -2852,7 +2852,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
 
       await caller.prepareSession({ ...sandboxInput, sandboxAllocation });
 
-      expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({ sandboxAllocation, kilocodeOrganizationId: ORGANIZATION_ID })
       );
       expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
@@ -2878,7 +2878,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
 
     await caller.prepareSession(input);
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         operationKey: input.operationKey,
         initialMessageId: input.initialMessageId,
@@ -2967,7 +2967,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       devcontainer: false,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         gitUrl: 'https://bitbucket.org/acme/repo.git',
         platform: 'bitbucket',
@@ -3090,7 +3090,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       devcontainer: false,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ cloneFromKiloSessionId })
     );
   });

@@ -47,6 +47,7 @@ import {
   cloudAgentTrpcHeaders,
 } from './sender-auth';
 import { createConnectRetryFetch } from './connect-retry-fetch';
+import { withWorkerCallScope, type WorkerCallBudget } from './worker-call-scope';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
@@ -740,7 +741,12 @@ type ChatWakeup = {
 };
 
 type CloudAgentNextTRPCClient = {
-  getWakeup: { query: (input: { sessionId: string }) => Promise<ChatWakeup | null> };
+  getWakeup: {
+    query: (
+      input: { sessionId: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<ChatWakeup | null>;
+  };
   cancelWakeup: {
     mutate: (input: {
       sessionId: string;
@@ -802,10 +808,10 @@ type CloudAgentNextTRPCClient = {
     query: (input: GetSessionMessagesPageInput & { organizationId?: string }) => Promise<unknown>;
   };
   getBackgroundActivity: {
-    query: (input: GetSessionInput) => Promise<unknown>;
+    query: (input: GetSessionInput, options?: { signal?: AbortSignal }) => Promise<unknown>;
   };
   getAgentBoard: {
-    query: (input: GetSessionInput) => Promise<unknown>;
+    query: (input: GetSessionInput, options?: { signal?: AbortSignal }) => Promise<unknown>;
   };
   getSessionToolPartDetail: {
     query: (input: CloudToolPartDetailInput & { organizationId?: string }) => Promise<unknown>;
@@ -863,7 +869,10 @@ type CloudAgentNextTRPCClient = {
     query: (input: GetPreviewOptionsInput) => Promise<unknown>;
   };
   prepareSession: {
-    mutate: (input: PrepareSessionInput) => Promise<PrepareSessionOutput>;
+    mutate: (
+      input: PrepareSessionInput,
+      options?: { signal?: AbortSignal }
+    ) => Promise<PrepareSessionOutput>;
   };
   createWorktreeChat: {
     mutate: (input: CreateWorktreeChatInput) => Promise<CreateWorktreeChatOutput>;
@@ -1042,6 +1051,22 @@ export class CloudAgentNextClient {
   }
 
   /**
+   * Run one eligible call under a per-call budget the outbound transport can
+   * read. A call without a budget stays single-attempt.
+   */
+  private withWorkerCall<T>(
+    procedure: string,
+    budget: WorkerCallBudget | undefined,
+    work: () => Promise<T>
+  ): Promise<T> {
+    if (budget === undefined) return work();
+    return withWorkerCallScope(
+      { destination: 'cloud-agent-next', procedure, budget, retryDispatched: false },
+      work
+    );
+  }
+
+  /**
    * Check health status of the cloud agent API
    */
   async health(): Promise<HealthOutput> {
@@ -1076,10 +1101,17 @@ export class CloudAgentNextClient {
    * environment snapshot or the base image. This discards workspace changes
    * made since the snapshot was captured.
    */
-  async getWakeup(sessionId: string) {
-    return this.request('getWakeup', () => this.client.getWakeup.query({ sessionId }), {
-      sessionId,
-    });
+  async getWakeup(sessionId: string, options?: WorkerCallBudget) {
+    return this.request(
+      'getWakeup',
+      () =>
+        this.withWorkerCall('getWakeup', options, () =>
+          options?.signal === undefined
+            ? this.client.getWakeup.query({ sessionId })
+            : this.client.getWakeup.query({ sessionId }, { signal: options.signal })
+        ),
+      { sessionId }
+    );
   }
 
   async cancelWakeup(sessionId: string, id: string) {
@@ -1282,14 +1314,29 @@ export class CloudAgentNextClient {
   }
 
   async getBackgroundActivity(
-    cloudAgentSessionId: string
+    cloudAgentSessionId: string,
+    options?: WorkerCallBudget
   ): Promise<BackgroundActivityInventory | null> {
-    const result = await this.client.getBackgroundActivity.query({ cloudAgentSessionId });
+    const result = await this.withWorkerCall('getBackgroundActivity', options, () =>
+      options?.signal === undefined
+        ? this.client.getBackgroundActivity.query({ cloudAgentSessionId })
+        : this.client.getBackgroundActivity.query(
+            { cloudAgentSessionId },
+            { signal: options.signal }
+          )
+    );
     return result === null ? null : backgroundActivityInventorySchema.parse(result);
   }
 
-  async getAgentBoard(cloudAgentSessionId: string): Promise<AgentBoard | null> {
-    const result = await this.client.getAgentBoard.query({ cloudAgentSessionId });
+  async getAgentBoard(
+    cloudAgentSessionId: string,
+    options?: WorkerCallBudget
+  ): Promise<AgentBoard | null> {
+    const result = await this.withWorkerCall('getAgentBoard', options, () =>
+      options?.signal === undefined
+        ? this.client.getAgentBoard.query({ cloudAgentSessionId })
+        : this.client.getAgentBoard.query({ cloudAgentSessionId }, { signal: options.signal })
+    );
     return result === null ? null : agentBoardSchema.parse(result);
   }
 
@@ -1488,7 +1535,10 @@ export class CloudAgentNextClient {
   /**
    * Prepare a new cloud agent session.
    */
-  async prepareSession(input: PrepareSessionInput): Promise<PrepareSessionOutput> {
+  async prepareSession(
+    input: PrepareSessionInput,
+    options?: WorkerCallBudget
+  ): Promise<PrepareSessionOutput> {
     assertModelId(input.model);
     console.log('[CloudAgentNextClient.prepareSession] Starting request', {
       githubRepo: input.githubRepo,
@@ -1498,8 +1548,18 @@ export class CloudAgentNextClient {
       model: input.model,
     });
     const startTime = Date.now();
+    const replaySafe =
+      input.autoInitiate === true &&
+      typeof input.operationKey === 'string' &&
+      input.operationKey.length > 0;
     try {
-      const result = await this.client.prepareSession.mutate(input);
+      const run = () =>
+        options?.signal === undefined
+          ? this.client.prepareSession.mutate(input)
+          : this.client.prepareSession.mutate(input, { signal: options.signal });
+      const result = replaySafe
+        ? await this.withWorkerCall('prepareSession', options, run)
+        : await run();
       console.log('[CloudAgentNextClient.prepareSession] Request completed', {
         elapsed: Date.now() - startTime,
         kiloSessionId: result.kiloSessionId,

@@ -931,6 +931,17 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
+      fetchSessionMessagesPage.mockRejectedValueOnce(
+        new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')
+      );
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    });
+
     describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
       it.each(['credential', 'fetch_headers', 'response_body'] as const)(
         'recovers from a %s timeout without losing history',

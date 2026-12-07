@@ -1,18 +1,38 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+import { createServer, type Server } from 'node:http';
+import { TRPCClientError } from '@trpc/client';
 import { createConnectRetryFetch } from './connect-retry-fetch';
+import {
+  WORKER_CALL_REPLAY_DEADLINE_MS,
+  withWorkerCallScope,
+  type WorkerCallScope,
+} from './worker-call-scope';
 
 const READ_URL = 'http://cloud-agent-next.test/trpc/getWakeup?input=%7B%7D';
-const PREPARE_URL = 'http://cloud-agent-next.test/trpc/prepareSession';
-const PREPARE_BODY = JSON.stringify({
-  autoInitiate: true,
-  operationKey: 'operation-1',
-  model: 'kilo/test-model',
-});
 
 function connectFailure(code = 'UND_ERR_CONNECT_TIMEOUT') {
   return Object.assign(new TypeError('fetch failed'), {
     cause: Object.assign(new Error('Connect Timeout Error'), { code }),
   });
+}
+
+function scopeWith(overrides: Partial<WorkerCallScope> = {}): WorkerCallScope {
+  return {
+    destination: 'cloud-agent-next',
+    procedure: 'getWakeup',
+    budget: { replayDeadlineAt: Date.now() + WORKER_CALL_REPLAY_DEADLINE_MS },
+    retryDispatched: false,
+    ...overrides,
+  };
 }
 
 describe('createConnectRetryFetch', () => {
@@ -27,7 +47,7 @@ describe('createConnectRetryFetch', () => {
     jest.restoreAllMocks();
   });
 
-  function retryLines() {
+  function retryLines(): Array<Record<string, unknown>> {
     return log.mock.calls
       .map(call => {
         try {
@@ -36,124 +56,256 @@ describe('createConnectRetryFetch', () => {
           return undefined;
         }
       })
-      .filter(line => line?.type === 'worker_connect_retry');
+      .filter((line): line is Record<string, unknown> => line?.type === 'worker_connect_retry');
   }
 
-  it('recovers an eligible read with one replay of the same request', async () => {
+  it('recovers a connect failure with one replay and a completed procedure', async () => {
+    const scope = scopeWith();
     const response = new Response('{"wakeup":null}', { status: 200 });
     const fetchMock = jest
       .fn<typeof fetch>()
       .mockRejectedValueOnce(connectFailure())
       .mockResolvedValueOnce(response);
     const wrapped = createConnectRetryFetch(fetchMock);
-    const init: RequestInit = { method: 'GET', headers: { authorization: 'Bearer token-1' } };
 
-    const result = await wrapped(READ_URL, init);
+    const result = await withWorkerCallScope(scope, () => wrapped(READ_URL, { method: 'GET' }));
 
     expect(result).toBe(response);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(scope.retryDispatched).toBe(true);
     expect(fetchMock.mock.calls[0]?.[0]).toBe(READ_URL);
     expect(fetchMock.mock.calls[1]?.[0]).toBe(READ_URL);
     expect(fetchMock.mock.calls[0]?.[1]).toHaveProperty('dispatcher');
-    // A redirect is refused before it can be followed, so a redirect can never
-    // turn into a replay of the original request.
     expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('error');
     expect(retryLines()).toEqual([
       {
         type: 'worker_connect_retry',
+        event: 'dispatch',
         destination: 'cloud-agent-next',
         procedure: 'getWakeup',
-        attempts: 2,
-        outcome: 'recovered',
+        attempt: 2,
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'transport',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        attempt: 2,
+        outcome: 'response',
+        statusClass: '2xx',
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'procedure',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        outcome: 'completed',
       },
     ]);
   });
 
-  it('replays prepareSession only with autoInitiate and the original operationKey', async () => {
-    const created: string[] = [];
-    const fetchMock = jest.fn<typeof fetch>(async (_input, init) => {
-      const input = JSON.parse(String(init?.body)) as { operationKey: string };
-      if (!created.includes(input.operationKey)) created.push(input.operationKey);
-      return new Response(
-        JSON.stringify({ cloudAgentSessionId: 'workspace-1', kiloSessionId: 'kilo-1' }),
-        { status: 200 }
-      );
-    });
-    fetchMock.mockRejectedValueOnce(connectFailure());
+  it('records a 503 replay as a tRPC procedure error, not a recovery', async () => {
+    const scope = scopeWith();
+    const response = new Response('unavailable', { status: 503 });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(connectFailure())
+      .mockResolvedValueOnce(response);
     const wrapped = createConnectRetryFetch(fetchMock);
+    const trpcError = Object.assign(new TRPCClientError('upstream unavailable'), {
+      data: { httpStatus: 503, code: 'SERVICE_UNAVAILABLE' },
+    });
 
-    await wrapped(PREPARE_URL, { method: 'POST', body: PREPARE_BODY });
+    await expect(
+      withWorkerCallScope(scope, async () => {
+        await wrapped(READ_URL, { method: 'GET' });
+        throw trpcError;
+      })
+    ).rejects.toBe(trpcError);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    // The replay carries the same operationKey, so the Worker's operation
-    // ledger settles one create for this intent instead of starting a second.
-    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(PREPARE_BODY);
-    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(PREPARE_BODY);
-    expect(created).toEqual(['operation-1']);
+    expect(retryLines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        event: 'dispatch',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        attempt: 2,
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'transport',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        attempt: 2,
+        outcome: 'response',
+        statusClass: '5xx',
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'procedure',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        outcome: 'error',
+        errorKind: 'trpc',
+        trpcCode: 'SERVICE_UNAVAILABLE',
+        statusClass: '5xx',
+      },
+    ]);
+    expect(JSON.stringify(retryLines())).not.toContain('recovered');
   });
 
-  const ineligibleCalls: Array<[string, string, string | undefined]> = [
-    [
-      'prepareSession without an operationKey',
-      PREPARE_URL,
-      JSON.stringify({ autoInitiate: true, model: 'kilo/test-model' }),
-    ],
-    [
-      'prepareSession without autoInitiate',
-      PREPARE_URL,
-      JSON.stringify({ operationKey: 'operation-1', model: 'kilo/test-model' }),
-    ],
-    [
-      'a non-eligible mutation',
-      'http://cloud-agent-next.test/trpc/deleteSession',
-      JSON.stringify({ sessionId: 'session-1' }),
-    ],
-    ['a non-eligible read', 'http://cloud-agent-next.test/trpc/getSession', undefined],
-  ];
-
-  it.each(ineligibleCalls)('does not replay %s', async (_label, url, body) => {
-    const fetchMock = jest.fn<typeof fetch>().mockRejectedValueOnce(connectFailure());
+  it('does not replay after the caller cancelled before the replay', async () => {
+    const caller = new AbortController();
+    const scope = scopeWith({ budget: { signal: caller.signal } });
+    const fetchMock = jest.fn<typeof fetch>(() => {
+      caller.abort(new Error('caller cancelled'));
+      return Promise.reject(connectFailure());
+    });
     const wrapped = createConnectRetryFetch(fetchMock);
 
-    await expect(wrapped(url, { method: 'POST', body })).rejects.toMatchObject({
-      cause: { code: 'UND_ERR_CONNECT_TIMEOUT' },
-    });
+    await expect(
+      withWorkerCallScope(scope, () => wrapped(READ_URL, { method: 'GET' }))
+    ).rejects.toMatchObject({ cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } });
+
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(scope.retryDispatched).toBe(false);
     expect(retryLines()).toEqual([]);
   });
 
-  it('does not replay an ambiguous failure that may have reached the Worker', async () => {
+  it('records an expiry when the replay is cut by the caller deadline', async () => {
+    const scope = scopeWith({ budget: { deadlineAt: Date.now() + 900 } });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(connectFailure())
+      .mockImplementationOnce(
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+          })
+      );
+    const wrapped = createConnectRetryFetch(fetchMock);
+
+    const outcome = await withWorkerCallScope(scope, () =>
+      wrapped(READ_URL, { method: 'GET' })
+    ).catch((error: unknown) => error);
+
+    expect(outcome).toBeInstanceOf(DOMException);
+    expect(retryLines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        event: 'dispatch',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        attempt: 2,
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'transport',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        attempt: 2,
+        outcome: 'expiry',
+      },
+      {
+        type: 'worker_connect_retry',
+        event: 'procedure',
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        outcome: 'expiry',
+      },
+    ]);
+  }, 5_000);
+
+  describe('with a real local server', () => {
+    let server: Server;
+    let url: string;
+
+    beforeAll(async () => {
+      server = createServer((_request, response) => {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.write('{"wakeup":');
+        // Never finish the body: the response headers arrived, the body stalls.
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('no server port');
+      url = `http://127.0.0.1:${address.port}/trpc/getWakeup`;
+    });
+
+    afterAll(async () => {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    });
+
+    it('records a stalled response body as an expiry, never as recovered', async () => {
+      const scope = scopeWith({ budget: { deadlineAt: Date.now() + 900 } });
+      const realFetch: typeof fetch = (input, init) => fetch(input, init);
+      const fetchMock = jest
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(connectFailure())
+        .mockImplementationOnce(realFetch);
+      const wrapped = createConnectRetryFetch(fetchMock);
+
+      const outcome = await withWorkerCallScope(scope, async () => {
+        const response = await wrapped(url, { method: 'GET' });
+        return response.text();
+      }).catch((error: unknown) => error);
+
+      expect(outcome).toBeInstanceOf(DOMException);
+      expect((outcome as DOMException).name).toBe('TimeoutError');
+      const lines = retryLines();
+      expect(lines[0]).toMatchObject({ event: 'dispatch', attempt: 2 });
+      expect(lines[1]).toMatchObject({
+        event: 'transport',
+        outcome: 'response',
+        statusClass: '2xx',
+      });
+      expect(lines[2]).toMatchObject({ event: 'procedure', outcome: 'expiry' });
+      expect(JSON.stringify(lines)).not.toContain('recovered');
+    }, 5_000);
+  });
+
+  it('does not replay a post-send socket failure', async () => {
+    const scope = scopeWith();
     const socketFailure = connectFailure('UND_ERR_SOCKET');
     const fetchMock = jest.fn<typeof fetch>().mockRejectedValueOnce(socketFailure);
     const wrapped = createConnectRetryFetch(fetchMock);
 
-    await expect(wrapped(READ_URL, { method: 'GET' })).rejects.toBe(socketFailure);
+    await expect(
+      withWorkerCallScope(scope, () => wrapped(READ_URL, { method: 'GET' }))
+    ).rejects.toBe(socketFailure);
+
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(scope.retryDispatched).toBe(false);
     expect(retryLines()).toEqual([]);
   });
 
   it('does not replay a rejected redirect', async () => {
+    const scope = scopeWith();
     const redirectFailure = new TypeError('fetch failed');
     const fetchMock = jest.fn<typeof fetch>().mockRejectedValueOnce(redirectFailure);
     const wrapped = createConnectRetryFetch(fetchMock);
 
-    await expect(wrapped(READ_URL, { method: 'GET', redirect: 'error' })).rejects.toBe(
-      redirectFailure
-    );
+    await expect(
+      withWorkerCallScope(scope, () => wrapped(READ_URL, { method: 'GET', redirect: 'error' }))
+    ).rejects.toBe(redirectFailure);
+
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(retryLines()).toEqual([]);
   });
 
-  it('leaves an ineligible call untouched, without a connect-limited dispatcher', async () => {
+  it('leaves a call without a scope single-attempt and without the dispatcher', async () => {
     const response = new Response('{}', { status: 200 });
     const fetchMock = jest.fn<typeof fetch>().mockResolvedValueOnce(response);
     const wrapped = createConnectRetryFetch(fetchMock);
 
-    await expect(
-      wrapped('http://cloud-agent-next.test/trpc/deleteSession', { method: 'POST' })
-    ).resolves.toBe(response);
+    await expect(wrapped(READ_URL, { method: 'GET' })).resolves.toBe(response);
+
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1] ?? {}).not.toHaveProperty('dispatcher');
     expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBeUndefined();
+    expect(retryLines()).toEqual([]);
   });
 });

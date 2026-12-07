@@ -1,100 +1,125 @@
 import 'server-only';
-import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import {
   connectFailureCode,
   connectRetryDecision,
   isConnectPhaseFailure,
   localWorkerConnectFault,
-  logWorkerConnectRetry,
+  logWorkerConnectDispatch,
+  logWorkerConnectTransport,
+  statusClassOf,
   workerConnectRequestInit,
 } from '@kilocode/web-shared/lib/worker-connect-retry';
-
-const DESTINATION = 'cloud-agent-next' as const;
-
-/** Read-only procedures whose replay cannot create or change Worker state. */
-const RETRYABLE_READ_PROCEDURES: Record<string, true> = {
-  getWakeup: true,
-  getAgentBoard: true,
-  getBackgroundActivity: true,
-};
+import {
+  currentWorkerCallScope,
+  WORKER_CALL_EXPIRY_TOLERANCE_MS,
+  type WorkerCallBudget,
+  type WorkerCallScope,
+} from './worker-call-scope';
 
 /**
- * The tRPC procedure path of one `httpLink` URL. `httpLink` builds
- * `<base>/trpc/<procedure>` (the input of a query rides in the query string),
- * so the path is the only part this module needs; the URL is never logged.
+ * The absolute deadline that governs one attempt: the whole-call deadline for
+ * both attempts, or, when the caller has none, the replay cutoff for the
+ * second attempt only. The first attempt then keeps the response wait it had.
  */
-function procedureOf(url: string): string {
-  try {
-    const pathname = new URL(url).pathname;
-    const marker = '/trpc/';
-    const at = pathname.indexOf(marker);
-    if (at === -1) return '';
-    return pathname.slice(at + marker.length).replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
+function deadlineForAttempt(budget: WorkerCallBudget, attempt: 1 | 2): number | undefined {
+  if (attempt === 1) return budget.deadlineAt;
+  return budget.deadlineAt ?? budget.replayDeadlineAt;
 }
 
 /**
- * `prepareSession` is a mutation, but it is replay-safe only under the Worker's
- * ledger rule (`session-prepare.ts`): the request must carry `autoInitiate:
- * true` and a stable `operationKey`. Without both, a second request could
- * create a second session, so the call stays single-attempt. The body is the
- * plain JSON `httpLink` sends; it is inspected, never logged.
+ * The signal for one attempt. Both attempts derive from the same absolute
+ * deadline, so the second never resets it. The caller's own signal is always
+ * included.
  */
-function prepareSessionIsReplaySafe(init: RequestInit | undefined): boolean {
-  if (typeof init?.body !== 'string') return false;
-  try {
-    const input = JSON.parse(init.body) as { autoInitiate?: unknown; operationKey?: unknown };
-    return (
-      input.autoInitiate === true &&
-      typeof input.operationKey === 'string' &&
-      input.operationKey.length > 0
-    );
-  } catch {
-    return false;
+function attemptSignal(
+  budget: WorkerCallBudget,
+  attempt: 1 | 2,
+  operationSignal: AbortSignal | undefined
+): AbortSignal | undefined {
+  const deadlineAt = deadlineForAttempt(budget, attempt);
+  const signals: AbortSignal[] = [];
+  if (operationSignal !== undefined) signals.push(operationSignal);
+  if (budget.signal !== undefined) signals.push(budget.signal);
+  if (deadlineAt !== undefined) {
+    signals.push(AbortSignal.timeout(Math.max(0, deadlineAt - Date.now())));
   }
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return AbortSignal.any(signals);
 }
 
-function retryableProcedure(url: string, init: RequestInit | undefined): string | undefined {
-  const procedure = procedureOf(url);
-  if (RETRYABLE_READ_PROCEDURES[procedure] === true) return procedure;
-  if (procedure === 'prepareSession' && prepareSessionIsReplaySafe(init)) return procedure;
-  return undefined;
+function logTransportFailure(scope: WorkerCallScope, error: unknown): void {
+  if (scope.budget.signal?.aborted === true) {
+    logWorkerConnectTransport({
+      destination: scope.destination,
+      procedure: scope.procedure,
+      outcome: 'cancellation',
+    });
+    return;
+  }
+
+  const deadlineAt = deadlineForAttempt(scope.budget, 2);
+  if (deadlineAt !== undefined && Date.now() + WORKER_CALL_EXPIRY_TOLERANCE_MS >= deadlineAt) {
+    logWorkerConnectTransport({
+      destination: scope.destination,
+      procedure: scope.procedure,
+      outcome: 'expiry',
+    });
+    return;
+  }
+
+  logWorkerConnectTransport({
+    destination: scope.destination,
+    procedure: scope.procedure,
+    outcome: 'error',
+    ...(isConnectPhaseFailure(error) ? { failureCode: connectFailureCode(error) } : {}),
+  });
 }
 
 /**
  * Wrap one outbound transport so an eligible call is retried once when the
  * connection proved it delivered nothing.
  *
+ * Eligibility and the budget come from {@link currentWorkerCallScope}, which
+ * only an eligible client method creates. The transport itself starts no
+ * clock: it derives each attempt's signal from the scope's absolute deadline,
+ * so a replay can never extend or reset the caller's window. The scope's
+ * `httpLink` operation signal is composed in as well.
+ *
  * The retry lives at the transport, not in a router: `httpLink` hands this
  * function the URL string and the init it would have fetched, and the wrapped
  * `fetch` sees the raw rejection before `httpLink` turns it into a
  * `TRPCClientError`.
- *
- * Both attempts live inside the control plane's 15-second deadline, which is
- * the only deadline this client has. The first attempt's connect is bounded by
- * the shared connect limit, so the retry starts early; the deadline check only
- * refuses a retry that could not be useful. An abort on the caller's signal
- * refuses it too.
  */
 export function createConnectRetryFetch(fetchImpl: typeof fetch): typeof fetch {
   return async (input, init) => {
-    const url =
-      typeof input === 'string' ? input : input instanceof URL ? input.toString() : undefined;
-    // `httpLink` passes a URL string and a replayable string body. A `Request`
-    // input could carry a consumed stream, so it stays single-attempt.
-    const procedure = url === undefined ? undefined : retryableProcedure(url, init);
-    if (procedure === undefined) return fetchImpl(input, init);
+    const scope = currentWorkerCallScope();
+    if (
+      scope === undefined ||
+      (scope.budget.deadlineAt === undefined && scope.budget.replayDeadlineAt === undefined)
+    ) {
+      return fetchImpl(input, init);
+    }
 
-    const deadlineAt = Date.now() + CONTROL_PLANE_DEADLINE_MS;
-    const requestInit = workerConnectRequestInit(init ?? {});
+    const operationSignal = init?.signal ?? undefined;
 
     const attempt = async (which: 1 | 2): Promise<Response> => {
+      if (which === 2) {
+        scope.retryDispatched = true;
+        logWorkerConnectDispatch({
+          destination: scope.destination,
+          procedure: scope.procedure,
+        });
+      }
       if (which === 1) {
         const fault = localWorkerConnectFault();
         if (fault !== undefined) throw fault;
       }
+      const signal = attemptSignal(scope.budget, which, operationSignal);
+      const requestInit = workerConnectRequestInit({
+        ...init,
+        ...(signal === undefined ? {} : { signal }),
+      });
       return fetchImpl(input, requestInit);
     };
 
@@ -103,42 +128,22 @@ export function createConnectRetryFetch(fetchImpl: typeof fetch): typeof fetch {
     } catch (error) {
       const decision = connectRetryDecision({
         error,
-        deadlineAt,
-        signal: requestInit.signal ?? undefined,
+        deadlineAt: scope.budget.deadlineAt ?? scope.budget.replayDeadlineAt,
+        signal: scope.budget.signal,
       });
-      if (decision !== 'retry') {
-        if (decision === 'cancelled' || decision === 'deadline') {
-          logWorkerConnectRetry({
-            destination: DESTINATION,
-            procedure,
-            attempts: 1,
-            outcome: 'skipped',
-            skippedReason: decision,
-            failureCode: connectFailureCode(error),
-          });
-        }
-        throw error;
-      }
+      if (decision !== 'retry') throw error;
 
       try {
         const response = await attempt(2);
-        logWorkerConnectRetry({
-          destination: DESTINATION,
-          procedure,
-          attempts: 2,
-          outcome: 'recovered',
+        logWorkerConnectTransport({
+          destination: scope.destination,
+          procedure: scope.procedure,
+          outcome: 'response',
+          statusClass: statusClassOf(response.status),
         });
         return response;
       } catch (retryError) {
-        logWorkerConnectRetry({
-          destination: DESTINATION,
-          procedure,
-          attempts: 2,
-          outcome: 'failed',
-          ...(isConnectPhaseFailure(retryError)
-            ? { failureCode: connectFailureCode(retryError) }
-            : {}),
-        });
+        logTransportFailure(scope, retryError);
         throw retryError;
       }
     }

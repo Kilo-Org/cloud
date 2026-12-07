@@ -2095,10 +2095,22 @@ describe('CloudAgentNextClient.getSessionIfPresent', () => {
 });
 
 describe('CloudAgentNextClient transport', () => {
-  it('retries a connect failure once for an eligible procedure', async () => {
-    mockCreateTRPCClient.mockReturnValueOnce({});
-    new CloudAgentNextClient('auth-token');
-    const linkOptions = mockHttpLink.mock.calls[0]?.[0];
+  it('retries a connect failure once through the client call path', async () => {
+    const link: { fetch: typeof fetch | undefined } = { fetch: undefined };
+    const query = jest.fn(
+      async (_input: unknown, options?: { signal?: AbortSignal }): Promise<null> => {
+        if (link.fetch === undefined) throw new Error('httpLink fetch was not captured');
+        await link.fetch(
+          'http://cloud-agent-next/trpc/getWakeup?input=%7B%22sessionId%22%3A%22session-1%22%7D',
+          { method: 'GET', signal: options?.signal }
+        );
+        return null;
+      }
+    );
+    mockCreateTRPCClient.mockReturnValueOnce({ getWakeup: { query } });
+
+    const client = new CloudAgentNextClient('auth-token');
+    link.fetch = mockHttpLink.mock.calls[0]?.[0]?.fetch;
 
     const response = new Response('{"wakeup":null}', { status: 200 });
     const fetchMock = jest
@@ -2116,13 +2128,24 @@ describe('CloudAgentNextClient transport', () => {
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
 
     try {
-      const result = await linkOptions?.fetch(
-        'http://cloud-agent-next/trpc/getWakeup?input=%7B%22sessionId%22%3A%22session-1%22%7D',
-        { method: 'GET' }
-      );
-
-      expect(result).toBe(response);
+      await expect(
+        client.getWakeup('session-1', { replayDeadlineAt: Date.now() + 15_000 })
+      ).resolves.toBeNull();
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      const dispatch = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .find(line => line?.type === 'worker_connect_retry' && line.event === 'dispatch');
+      expect(dispatch).toMatchObject({
+        destination: 'cloud-agent-next',
+        procedure: 'getWakeup',
+        attempt: 2,
+      });
     } finally {
       globalThis.fetch = originalFetch;
       log.mockRestore();

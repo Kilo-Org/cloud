@@ -1,25 +1,32 @@
-/* eslint-disable max-lines -- the harness shares one mock block with the real hook under test */
+/* eslint-disable max-lines -- one suite shares the provider, keychain and issuer-adapter mocks across the landing, code and refusal cases */
+/**
+ * The idle screen's email sign-in, driven through the issuer adapter the hook calls.
+ *
+ * Every case states one adapter answer and then the screen the person sees: the
+ * code step it opens, the refusal it keeps, and the control that clears it. The
+ * adapter is the module boundary the hook owns (`uts-native-signin`), so a case
+ * here pins the screen's behaviour without restating the issuer's wire format.
+ */
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, TestRenderer } from '@/test/renderer';
-
-import { getAdmission } from '@/lib/auth/admission';
-import type * as AdmissionTypes from '@/lib/auth/admission';
-import { type PostAuthFailure } from '@/lib/auth/auth-fetch';
-import type * as AuthFetchTypes from '@/lib/auth/auth-fetch';
-import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as UtsSessionTypes from '@/lib/auth/uts-session';
+import { act, TestRenderer } from '@/test/renderer';
 
-const authMock = vi.hoisted(() => ({ signIn: vi.fn() }));
+const adapters = vi.hoisted(() => ({
+  startEmail: vi.fn<(email: string) => Promise<{ withCode: boolean }>>(),
+  complete: vi.fn<() => Promise<UtsSessionTypes.MobileUtsSession>>(),
+}));
+const authMock = vi.hoisted(() => ({ signInWithUtsSession: vi.fn() }));
 
-// Mock @/lib/config to avoid pulling in react-native at module import time.
+// The screen reads the platform, the keychain and the provider SDKs; none of them exist in a Node
+// project, and this suite's subject is the email step, so each is a stand-in.
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'http://localhost:3000',
   GOOGLE_IOS_CLIENT_ID: 'ios-client-id',
   GOOGLE_WEB_CLIENT_ID: 'web-client-id',
 }));
-
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: 'ios' },
@@ -28,26 +35,12 @@ vi.mock('react-native', () => ({
   View: 'View',
   ActivityIndicator: 'ActivityIndicator',
 }));
-
-vi.mock('expo-application', () => ({
-  nativeApplicationVersion: '1.0.4',
-}));
-
-vi.mock('@expo/app-integrity', () => ({
-  isSupported: false,
-  generateKeyAsync: vi.fn(),
-  attestKeyAsync: vi.fn(),
-  generateAssertionAsync: vi.fn(),
-  prepareIntegrityTokenProviderAsync: vi.fn(),
-  requestIntegrityCheckAsync: vi.fn(),
-}));
-
+vi.mock('expo-application', () => ({ nativeApplicationVersion: '1.0.4' }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
   deleteItemAsync: vi.fn(),
 }));
-
 vi.mock('expo-apple-authentication', () => ({
   AppleAuthenticationButton: 'AppleAuthenticationButton',
   AppleAuthenticationButtonStyle: { WHITE: 0, BLACK: 1 },
@@ -57,51 +50,41 @@ vi.mock('expo-apple-authentication', () => ({
   signInAsync: vi.fn(),
   isAvailableAsync: vi.fn().mockResolvedValue(false),
 }));
-
 vi.mock('@react-native-google-signin/google-signin', () => ({
   GoogleSignin: { configure: vi.fn(), hasPlayServices: vi.fn(), signIn: vi.fn() },
 }));
-
-vi.mock('sonner-native', () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
+vi.mock('@expo/app-integrity', () => ({
+  isSupported: false,
+  generateKeyAsync: vi.fn(),
+  attestKeyAsync: vi.fn(),
+  generateAssertionAsync: vi.fn(),
+  prepareIntegrityTokenProviderAsync: vi.fn(),
+  requestIntegrityCheckAsync: vi.fn(),
 }));
-
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
-
 vi.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 1 },
   digestStringAsync: vi.fn(),
   getRandomBytesAsync: vi.fn(),
 }));
-
-vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signIn: authMock.signIn }),
-}));
-
 vi.mock('@sentry/react-native', () => ({ addBreadcrumb: vi.fn() }));
-
-vi.mock('@/lib/auth/auth-fetch', async importOriginal => {
-  const mod = await importOriginal<typeof AuthFetchTypes>();
-  return { ...mod, postAuth: vi.fn() };
-});
-
-vi.mock('@/lib/auth/admission', async importOriginal => {
-  const mod = await importOriginal<typeof AdmissionTypes>();
-  return { ...mod, getAdmission: vi.fn() };
-});
-
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => authMock }));
+// The issuer adapter: each case answers `startEmail`/`complete` and the screen reacts.
+vi.mock('@/lib/auth/uts-native-signin', () => ({
+  startNativeEmailSignIn: adapters.startEmail,
+  completeNativeSignIn: adapters.complete,
+  requestNativeChallenge: vi.fn(),
+  exchangeNativeCode: vi.fn(),
+}));
 vi.mock('@/lib/login-draft', () => ({
   beginLoginEmail: vi.fn(),
   holdLoginEmail: vi.fn(),
   holdSsoRecovery: vi.fn(),
 }));
-
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
-}));
-
 // UI primitives render as host strings so the test can drive their props.
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -111,28 +94,35 @@ vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpFor
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
 vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
-
-// The idle screen reads the foreground ink for the Apple mark; the real hook
-// pulls expo-router, which the mounted project cannot load.
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#14130f', mutedForeground: '#6f6a61' }),
 }));
 
 const { IdleAuth } = await import('@/components/login/idle-auth');
-const { postAuth } = await import('@/lib/auth/auth-fetch');
-const mockPostAuth = vi.mocked(postAuth);
-const mockGetAdmission = vi.mocked(getAdmission);
+// Loaded after the mocks so the class the hook catches is the one these cases throw.
+const { MobileUtsError } = await import('@/lib/auth/uts-error');
 
 type R = TestRenderer.ReactTestRenderer;
 type I = TestRenderer.ReactTestInstance;
-type StartFn = (mode: 'signin' | 'sso', ssoEmail?: string) => Promise<void>;
+type StartFn = (mode: 'signin' | 'sso', ssoEmail?: string, linkToken?: string) => Promise<void>;
 
-/** The code step's wrong-code copy, which names both ways out of the refusal. */
-const INVALID_CODE_MESSAGE =
-  "That code is incorrect or expired. Use 'Resend code' or 'More sign-in options'.";
+const SESSION: UtsSessionTypes.MobileUtsSession = {
+  key: 'synthetic-key',
+  refreshToken: 'synthetic-refresh',
+  subject: { userId: 'user-1', grantId: 'grant-1' },
+  tokens: new Map(),
+};
 
 function findAll(root: I, type: string): I[] {
   return root.findAll(n => typeof n.type === 'string' && (n.type as string) === type);
+}
+
+function field(root: I): I {
+  const found = findAll(root, 'FormField')[0];
+  if (!found) {
+    throw new Error('FormField not found');
+  }
+  return found;
 }
 
 function continueButton(root: I): I {
@@ -145,23 +135,6 @@ function continueButton(root: I): I {
   return button;
 }
 
-async function mountIdleAuth(
-  props: Partial<React.ComponentProps<typeof IdleAuth>> = {}
-): Promise<R> {
-  const ref: { current: R | undefined } = { current: undefined };
-  await act(async () => {
-    ref.current = TestRenderer.create(
-      React.createElement(IdleAuth, { start: vi.fn<StartFn>(), ...props })
-    );
-    await Promise.resolve();
-  });
-  const renderer = ref.current;
-  if (!renderer) {
-    throw new Error('renderer was not created');
-  }
-  return renderer;
-}
-
 /** The code step's form, re-read after every update: its props carry the refusal. */
 function codeStep(root: I): I {
   const form = findAll(root, 'EmailOtpForm')[0];
@@ -171,22 +144,26 @@ function codeStep(root: I): I {
   return form;
 }
 
-/** Mounts the idle screen and lands on the code step, with the OTP route accepting the request. */
-async function mountCodeStep(
-  email: string,
+async function mount(
   props: Partial<React.ComponentProps<typeof IdleAuth>> = {}
-): Promise<R> {
-  mockPostAuth.mockResolvedValue({
-    ok: true,
-    data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
+): Promise<{ renderer: R; start: Mock<StartFn> }> {
+  const start = vi.fn<StartFn>();
+  const ref: { current: R | undefined } = { current: undefined };
+  await act(async () => {
+    ref.current = TestRenderer.create(React.createElement(IdleAuth, { start, ...props }));
+    await Promise.resolve();
   });
-  const renderer = await mountIdleAuth(props);
-  const field = findAll(renderer.root, 'FormField')[0];
-  if (!field) {
-    throw new Error('FormField not found');
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
   }
+  return { renderer, start };
+}
+
+/** Types the address and settles the Continue press the person would make. */
+async function submit(renderer: R, email: string): Promise<void> {
   act(() => {
-    (field.props.onChangeText as (value: string) => void)(email);
+    (field(renderer.root).props.onChangeText as (value: string) => void)(email);
   });
   await act(async () => {
     (continueButton(renderer.root).props.onPress as () => void)();
@@ -194,51 +171,32 @@ async function mountCodeStep(
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+
+/** Mounts the screen and lands on the code step with the adapter accepting the address. */
+async function mountCodeStep(email = 'user@example.com'): Promise<R> {
+  const { renderer } = await mount();
+  await submit(renderer, email);
   return renderer;
 }
 
-/** Answers the next verify with `failure`, then settles the step's update. */
-async function refuseVerify(renderer: R, failure: PostAuthFailure): Promise<void> {
-  mockPostAuth.mockResolvedValue(failure);
-  await act(async () => {
-    (codeStep(renderer.root).props.onVerify as (code: string) => void)('000000');
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
+beforeEach(() => {
+  vi.clearAllMocks();
+  adapters.startEmail.mockResolvedValue({ withCode: true });
+  adapters.complete.mockResolvedValue(SESSION);
+});
 
-describe('IdleAuth email sign-in flow (real useNativeAuth)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetAdmission.mockResolvedValue({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'server-challenge',
-      payload: 'device-proof',
-    });
-  });
+afterEach(() => {
+  vi.clearAllMocks();
+});
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
+describe('IdleAuth email sign-in', () => {
+  it('posts the typed address and opens the code step', async () => {
+    const { renderer } = await mount();
 
-  it('types an email, taps Continue, posts the code request, and shows the code screen', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
-    });
-
-    const renderer = await mountIdleAuth();
-
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
     act(() => {
-      (field.props.onChangeText as (value: string) => void)('User@Example.com ');
+      (field(renderer.root).props.onChangeText as (value: string) => void)('User@Example.com ');
     });
-
     await act(async () => {
       (continueButton(renderer.root).props.onPress as () => void)();
       await Promise.resolve();
@@ -246,770 +204,108 @@ describe('IdleAuth email sign-in flow (real useNativeAuth)', () => {
       await Promise.resolve();
     });
 
-    expect(mockPostAuth).toHaveBeenCalledWith('/api/auth/native/otp', {
-      email: 'user@example.com',
-    });
+    expect(adapters.startEmail).toHaveBeenCalledExactlyOnceWith('user@example.com');
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(1);
-
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('presses the keyboard Go key and shows the code screen', async () => {
-    mockPostAuth.mockResolvedValue({ ok: true, data: { success: true } });
+  it('submits the address from the keyboard Go key', async () => {
+    const { renderer } = await mount();
 
-    const renderer = await mountIdleAuth();
-
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
     act(() => {
-      (field.props.onChangeText as (value: string) => void)('go@example.com');
+      (field(renderer.root).props.onChangeText as (value: string) => void)('go@example.com');
     });
-
     await act(async () => {
-      (field.props.onSubmitEditing as () => void)();
+      (field(renderer.root).props.onSubmitEditing as () => void)();
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
 
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(1);
-
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('shows the empty-email error under the field and never posts', async () => {
-    const renderer = await mountIdleAuth();
+  it('shows the empty-address error under the field and never calls the adapter', async () => {
+    const { renderer } = await mount();
 
-    // The field starts empty: tapping Continue is the scenario under test.
     await act(async () => {
       (continueButton(renderer.root).props.onPress as () => void)();
       await Promise.resolve();
     });
 
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    // The message is rendered through FormField's error slot (a visible,
-    // announced status), never as a toast that leaves the landing silent.
-    expect(field.props.error).toBe('Please enter your email address.');
-    expect(mockPostAuth).not.toHaveBeenCalled();
+    // The message renders through FormField's error slot, never as a toast.
+    expect(field(renderer.root).props.error).toBe(i18n.t('login.pleaseEnterEmail'));
+    expect(adapters.startEmail).not.toHaveBeenCalled();
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
     const { toast } = await import('sonner-native');
     expect(toast.error).not.toHaveBeenCalled();
 
-    // Typing clears the message so the control is not left in an error state.
     act(() => {
-      (field.props.onChangeText as (value: string) => void)('user@example.com');
+      (field(renderer.root).props.onChangeText as (value: string) => void)('user@example.com');
     });
-    expect(findAll(renderer.root, 'FormField')[0]?.props.error).toBeUndefined();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('shows an error and stays on the landing when the request fails', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: undefined,
-      ssoOrganizationId: undefined,
-    });
-
-    const renderer = await mountIdleAuth();
-
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('fail@example.com');
-    });
-
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const { toast } = await import('sonner-native');
-    expect(toast.error).toHaveBeenCalled();
-    expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
+    expect(field(renderer.root).props.error).toBeUndefined();
 
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('shows the timeout toast, keeps the landing, then advances on retry', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'TIMEOUT',
-      ssoOrganizationId: undefined,
-    });
-
-    const renderer = await mountIdleAuth();
-
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('timeout@example.com');
-    });
-
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
+  it('keeps the landing and reports a generic start refusal, then advances on retry', async () => {
+    adapters.startEmail.mockRejectedValueOnce(new MobileUtsError('temporarily_unavailable'));
+    const { renderer } = await mount();
     const { toast } = await import('sonner-native');
-    expect(toast.error).toHaveBeenCalledWith('Sign-in timed out. Please try again.');
+
+    await submit(renderer, 'fail@example.com');
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
-    // The landing is intact with the Continue control back in its slot.
     expect(findAll(renderer.root, 'FormField')).toHaveLength(1);
-    expect(continueButton(renderer.root)).toBeTruthy();
 
-    // Recovery: the next submit is accepted and reaches the code screen.
-    mockPostAuth.mockResolvedValue({ ok: true, data: { success: true } });
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
+    await submit(renderer, 'fail@example.com');
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(1);
-
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('drops a refusal that settles after the user edited the code', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
-    });
+  it('names the browser sign-in page when codes are stopped for the address', async () => {
+    adapters.startEmail.mockResolvedValueOnce({ withCode: false });
+    const { renderer } = await mount();
 
-    const renderer = await mountIdleAuth();
+    await submit(renderer, 'stopped@example.com');
 
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('late@example.com');
-    });
-
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-
-    // The refusal resolves only after the user has edited the code.
-    const verifyGate = Promise.withResolvers<unknown>();
-    mockPostAuth.mockReturnValue(verifyGate.promise as never);
-
-    await act(async () => {
-      (otpForm.props.onVerify as (code: string) => void)('000000');
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    // The user edits the code while the attempt is in flight.
-    act(() => {
-      (otpForm.props.onCodeChange as () => void)();
-    });
-
-    await act(async () => {
-      verifyGate.resolve({
-        ok: false,
-        errorCode: 'INVALID_CODE',
-        ssoOrganizationId: undefined,
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(findAll(renderer.root, 'EmailOtpForm')[0]?.props.error).toBeUndefined();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('keeps a wrong-code refusal and its options control while the person edits the code', async () => {
-    const renderer = await mountCodeStep('wrong@example.com');
-    expect(codeStep(renderer.root).props.error).toBeUndefined();
-
-    await refuseVerify(renderer, {
-      ok: false,
-      errorCode: 'INVALID_CODE',
-      ssoOrganizationId: undefined,
-    });
-
-    expect(codeStep(renderer.root).props.error).toBe(INVALID_CODE_MESSAGE);
-    // The server answers INVALID_CODE for an address it silently refused, so a
-    // resent code never arrives either: the step offers the other methods.
-    expect(codeStep(renderer.root).props.recovery).toBe('options');
-
-    // Typing is not a way out of that dead end, so the message and the control
-    // that names the real exit stay exactly where they are.
-    act(() => {
-      (codeStep(renderer.root).props.onCodeChange as () => void)();
-    });
-    expect(codeStep(renderer.root).props.error).toBe(INVALID_CODE_MESSAGE);
-    expect(codeStep(renderer.root).props.recovery).toBe('options');
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('keeps a wrong-code refusal and its options control when the resend is rate limited', async () => {
-    const renderer = await mountCodeStep('wrong-resend-rate-limited@example.com');
-    await refuseVerify(renderer, {
-      ok: false,
-      errorCode: 'INVALID_CODE',
-      ssoOrganizationId: undefined,
-    });
-    expect(codeStep(renderer.root).props.recovery).toBe('options');
-
-    // A refused resend delivers no code either, so clearing the refusal on the
-    // tap would drop the only control that can finish a sign-in for this address.
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'RATE_LIMITED',
-      ssoOrganizationId: undefined,
-    });
-    await act(async () => {
-      await (codeStep(renderer.root).props.onResend as () => Promise<boolean>)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(codeStep(renderer.root).props.error).toBe(INVALID_CODE_MESSAGE);
-    expect(codeStep(renderer.root).props.recovery).toBe('options');
-    expect(codeStep(renderer.root).props.busy).toBeUndefined();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('keeps a wrong-code refusal and its options control when the resend succeeds', async () => {
-    const renderer = await mountCodeStep('wrong-resend-sent@example.com');
-    await refuseVerify(renderer, {
-      ok: false,
-      errorCode: 'INVALID_CODE',
-      ssoOrganizationId: undefined,
-    });
-    expect(codeStep(renderer.root).props.recovery).toBe('options');
-
-    // The resend the person tapped did deliver a challenge, but the field clears
-    // its code and the address stays one the code route cannot take: the refusal
-    // and its exit outlive the resend rather than vanishing with the field.
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000002' },
-    });
-    await act(async () => {
-      await (codeStep(renderer.root).props.onResend as () => Promise<boolean>)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(codeStep(renderer.root).props.error).toBe(INVALID_CODE_MESSAGE);
-    expect(codeStep(renderer.root).props.recovery).toBe('options');
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('clears a retryable verify refusal on edit and never offers the options control', async () => {
-    const renderer = await mountCodeStep('retryable@example.com');
-    await refuseVerify(renderer, {
-      ok: false,
-      errorCode: 'RATE_LIMITED',
-      ssoOrganizationId: undefined,
-    });
-
-    expect(codeStep(renderer.root).props.error).toBe(
-      'Too many sign-in attempts. Please wait and try again.'
-    );
-    // A code can still clear this one, so the browser action stays off.
-    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
-
-    act(() => {
-      (codeStep(renderer.root).props.onCodeChange as () => void)();
-    });
-    expect(codeStep(renderer.root).props.error).toBeUndefined();
-    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('retires a terminal refusal on Back, so the step the person returns to is fresh', async () => {
-    const renderer = await mountCodeStep('back-out@example.com');
-    await refuseVerify(renderer, {
-      ok: false,
-      errorCode: 'INVALID_CODE',
-      ssoOrganizationId: undefined,
-    });
-    expect(codeStep(renderer.root).props.error).toBe(INVALID_CODE_MESSAGE);
-
-    act(() => {
-      (codeStep(renderer.root).props.onBack as () => void)();
-    });
+    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.signupStepUp'));
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
-
-    // Back is the person leaving the step, so the step they open next starts clean.
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000003' },
-    });
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(codeStep(renderer.root).props.error).toBeUndefined();
-    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
-
     act(() => {
       renderer.unmount();
     });
   });
 
-  // The reported dead end: the signup rules or the domain blacklist silently
-  // refuse an address, so the OTP route answers 200 with a challenge but issues
-  // no code, and the token route answers INVALID_CODE. Resending never delivers,
-  // so the step must offer the other sign-in methods its copy names — and that
-  // control must start the browser flow.
-  it('offers the other sign-in methods when the server silently refused the address', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
-    });
-    const start = vi.fn<StartFn>().mockResolvedValue(undefined);
+  it('keeps the landing when the organization requires SSO', async () => {
+    adapters.startEmail.mockRejectedValueOnce(new MobileUtsError('sso_required'));
+    const { renderer } = await mount();
+    const { toast } = await import('sonner-native');
 
-    const renderer = await mountIdleAuth({ start });
+    await submit(renderer, 'person@corp.example');
 
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('refused-domain@example.com');
-    });
-
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'INVALID_CODE',
-      ssoOrganizationId: undefined,
-      httpStatus: 401,
-    });
-    await act(async () => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const refused = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!refused) {
-      throw new Error('EmailOtpForm not found');
-    }
-    expect(refused.props.error).toBe(
-      "That code is incorrect or expired. Use 'Resend code' or 'More sign-in options'."
-    );
-    expect(refused.props.recovery).toBe('options');
-    expect(authMock.signIn).not.toHaveBeenCalled();
-
-    const onAlternativeSignIn = refused.props.onAlternativeSignIn as (() => void) | undefined;
-    if (!onAlternativeSignIn) {
-      throw new Error('alternative sign-in action not rendered');
-    }
-    await act(async () => {
-      onAlternativeSignIn();
-      await Promise.resolve();
-    });
-    expect(start).toHaveBeenCalledWith('signin', undefined, undefined);
-
+    // The recovery block owns the landing: no code step, and no generic toast over it.
+    expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('signs in when the correct code verifies and stays silent on success', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
-    });
+  it('signs in through the session when the correct code verifies, and stays silent', async () => {
+    const renderer = await mountCodeStep();
+    const { announcingToast } = await import('@/lib/a11y/announcing-toast');
+    const { toast } = await import('sonner-native');
 
-    const renderer = await mountIdleAuth();
-
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('correct@example.com');
-    });
-
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { token: 'at', refreshToken: 'rt', expiresIn: 3600 },
-    });
-    await act(async () => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(findAll(renderer.root, 'EmailOtpForm')[0]?.props.error).toBeUndefined();
-    expect(authMock.signIn).toHaveBeenCalledExactlyOnceWith('at', 'rt', 3600);
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('keeps admission failures inline on the code step and allows verification to retry', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
-    });
-    const renderer = await mountIdleAuth();
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('admission@example.com');
-    });
-    await act(() => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-    });
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-
-    mockGetAdmission.mockRejectedValueOnce(new Error('Device proof unavailable'));
-    mockPostAuth.mockClear();
-    await act(() => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
-    });
-
-    expect(findAll(renderer.root, 'EmailOtpForm')[0]?.props.error).toBe(
-      i18n.t('authErrors.retryableAdmission')
-    );
-    expect(mockPostAuth).not.toHaveBeenCalled();
-    expect(authMock.signIn).not.toHaveBeenCalled();
-
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { token: 'at', refreshToken: 'rt', expiresIn: 3600 },
-    });
-    await act(() => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
-    });
-    expect(authMock.signIn).toHaveBeenCalledExactlyOnceWith('at', 'rt', 3600);
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('offers the browser sign-in the admission refusal names and starts that flow', async () => {
-    mockPostAuth.mockResolvedValue({
-      ok: true,
-      data: { success: true, challengeId: 'c0000000-0000-4000-8000-000000000001' },
-    });
-    const start = vi.fn<StartFn>().mockResolvedValue(undefined);
-    const renderer = await mountIdleAuth({ start });
-    const field = findAll(renderer.root, 'FormField')[0];
-    if (!field) {
-      throw new Error('FormField not found');
-    }
-    act(() => {
-      (field.props.onChangeText as (value: string) => void)('blocked@example.com');
-    });
-    await act(async () => {
-      (continueButton(renderer.root).props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'ADMISSION_REQUIRED',
-      ssoOrganizationId: undefined,
-      httpStatus: 403,
-    });
-    await act(async () => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const refused = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!refused) {
-      throw new Error('EmailOtpForm not found');
-    }
-    expect(refused.props.error).toBe(
-      "Your device can't be verified. Use 'More sign-in options' to sign in on another device or through the web."
-    );
-    expect(refused.props.recovery).toBe('options');
-    const onAlternativeSignIn = refused.props.onAlternativeSignIn as (() => void) | undefined;
-    if (!onAlternativeSignIn) {
-      throw new Error('alternative sign-in action not rendered');
-    }
-
-    await act(async () => {
-      onAlternativeSignIn();
-      await Promise.resolve();
-    });
-    expect(start).toHaveBeenCalledWith('signin', undefined, undefined);
-    expect(authMock.signIn).not.toHaveBeenCalled();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-});
-
-describe('IdleAuth pending-link code step (real useNativeAuth)', () => {
-  // The code goes to the account that owns the link, and the options screen is
-  // off screen once the code step opens, so a refused resend has to say so here.
-  const offer: PendingLinkOffer = {
-    token: 'link-token',
-    provider: 'github',
-    email: 'person@example.com',
-    methods: ['email'],
-    emailCode: true,
-    expiresAt: Date.now() + 15 * 60 * 1000,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetAdmission.mockResolvedValue({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'server-challenge',
-      payload: 'device-proof',
-    });
-  });
-
-  it('shows the refusal on the code step and leaves the resend control usable', async () => {
-    mockPostAuth.mockResolvedValue({ ok: true, data: { success: true } });
-
-    const renderer = await mountIdleAuth({
-      pendingLink: offer,
-      onPendingLink: vi.fn<(link: PendingLinkOffer) => void>(),
-    });
-
-    const send = findAll(renderer.root, 'Button').find(
-      b => b.props.accessibilityLabel === 'Email me a sign-in code'
-    );
-    if (!send) {
-      throw new Error('Email me a sign-in code button not found');
-    }
-    await act(async () => {
-      (send.props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(1);
-
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'RATE_LIMITED',
-      ssoOrganizationId: undefined,
-    });
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-    await act(async () => {
-      (otpForm.props.onResend as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const refused = findAll(renderer.root, 'EmailOtpForm')[0];
-    expect(refused?.props.error).toBe('Too many sign-in attempts. Please wait and try again.');
-    expect(refused?.props.busy).toBeUndefined();
-    // A retryable resend refusal never offers the terminal browser action.
-    expect(refused?.props.recovery).toBeUndefined();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('shows the newest refusal when a resend fails after a terminal verify refusal', async () => {
-    mockPostAuth.mockResolvedValue({ ok: true, data: { success: true } });
-    const renderer = await mountIdleAuth({
-      pendingLink: offer,
-      onPendingLink: vi.fn<(link: PendingLinkOffer) => void>(),
-    });
-
-    const send = findAll(renderer.root, 'Button').find(
-      b => b.props.accessibilityLabel === 'Email me a sign-in code'
-    );
-    if (!send) {
-      throw new Error('Email me a sign-in code button not found');
-    }
-    await act(async () => {
-      (send.props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    // A terminal refusal stays on the step, which is what this PR adds.
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'ADMISSION_REQUIRED',
-      ssoOrganizationId: undefined,
-      httpStatus: 403,
-    });
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
-    await act(async () => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(findAll(renderer.root, 'EmailOtpForm')[0]?.props.recovery).toBe('options');
-
-    // The resend then fails for its own, different reason. The slot must read
-    // the newest refusal: the sticky terminal message would hide the failure and
-    // the tap would look like it did nothing.
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'RATE_LIMITED',
-      ssoOrganizationId: undefined,
-    });
-    await act(async () => {
-      (codeStep(renderer.root).props.onResend as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const afterResend = findAll(renderer.root, 'EmailOtpForm')[0];
-    expect(afterResend?.props.error).toBe('Too many sign-in attempts. Please wait and try again.');
-    expect(afterResend?.props.busy).toBeUndefined();
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('shows the newest refusal when a verify refusal follows a resend failure', async () => {
-    mockPostAuth.mockResolvedValue({ ok: true, data: { success: true } });
-    const renderer = await mountIdleAuth({
-      pendingLink: offer,
-      onPendingLink: vi.fn<(link: PendingLinkOffer) => void>(),
-    });
-
-    const send = findAll(renderer.root, 'Button').find(
-      b => b.props.accessibilityLabel === 'Email me a sign-in code'
-    );
-    if (!send) {
-      throw new Error('Email me a sign-in code button not found');
-    }
-    await act(async () => {
-      (send.props.onPress as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'RATE_LIMITED',
-      ssoOrganizationId: undefined,
-    });
-    await act(async () => {
-      (codeStep(renderer.root).props.onResend as () => void)();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(codeStep(renderer.root).props.error).toBe(
-      'Too many sign-in attempts. Please wait and try again.'
-    );
-
-    // The code exchange then refuses for its own reason: its message is the
-    // newest one, so the older resend failure retires instead of shadowing it.
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'ADMISSION_REQUIRED',
-      ssoOrganizationId: undefined,
-      httpStatus: 403,
-    });
     await act(async () => {
       (codeStep(renderer.root).props.onVerify as (code: string) => void)('123456');
       await Promise.resolve();
@@ -1017,74 +313,113 @@ describe('IdleAuth pending-link code step (real useNativeAuth)', () => {
       await Promise.resolve();
     });
 
-    const afterVerify = findAll(renderer.root, 'EmailOtpForm')[0];
-    expect(afterVerify?.props.error).toBe(
-      "Your device can't be verified. Use 'More sign-in options' to sign in on another device or through the web."
+    expect(adapters.complete).toHaveBeenCalledTimes(1);
+    expect(authMock.signInWithUtsSession).toHaveBeenCalledExactlyOnceWith(
+      SESSION,
+      expect.any(AbortSignal)
     );
-    expect(afterVerify?.props.recovery).toBe('options');
-
+    // A returning sign-in is not announced as a created account.
+    expect(announcingToast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('signs in through the browser with the pending link token after an admission refusal', async () => {
-    mockPostAuth.mockResolvedValue({ ok: true, data: { success: true } });
-    const start = vi.fn<StartFn>().mockResolvedValue(undefined);
-    const renderer = await mountIdleAuth({
-      start,
-      pendingLink: offer,
-      onPendingLink: vi.fn<(link: PendingLinkOffer) => void>(),
-    });
+  it('keeps a generic verify refusal inline until the person edits the code', async () => {
+    const renderer = await mountCodeStep();
+    adapters.complete.mockRejectedValueOnce(new MobileUtsError('invalid_code'));
 
-    const send = findAll(renderer.root, 'Button').find(
-      b => b.props.accessibilityLabel === 'Email me a sign-in code'
-    );
-    if (!send) {
-      throw new Error('Email me a sign-in code button not found');
-    }
     await act(async () => {
-      (send.props.onPress as () => void)();
+      (codeStep(renderer.root).props.onVerify as (code: string) => void)('000000');
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
 
-    mockPostAuth.mockResolvedValue({
-      ok: false,
-      errorCode: 'ADMISSION_REQUIRED',
-      ssoOrganizationId: undefined,
-      httpStatus: 403,
+    expect(codeStep(renderer.root).props.error).toBe(i18n.t('login.couldNotCompleteSignIn'));
+    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
+
+    act(() => {
+      (codeStep(renderer.root).props.onCodeChange as () => void)();
     });
-    const otpForm = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!otpForm) {
-      throw new Error('EmailOtpForm not found');
-    }
+    expect(codeStep(renderer.root).props.error).toBeUndefined();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('offers the other sign-in methods for an unlinked identity and keeps the refusal', async () => {
+    adapters.complete.mockRejectedValueOnce(new MobileUtsError('link_required'));
+    const { renderer, start } = await mount();
+    await submit(renderer, 'unlinked@example.com');
+
     await act(async () => {
-      (otpForm.props.onVerify as (code: string) => void)('123456');
+      (codeStep(renderer.root).props.onVerify as (code: string) => void)('123456');
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
 
-    const refused = findAll(renderer.root, 'EmailOtpForm')[0];
-    if (!refused) {
-      throw new Error('EmailOtpForm not found');
-    }
-    expect(refused.props.error).toBe(
-      "Your device can't be verified. Use 'More sign-in options' to sign in on another device or through the web."
-    );
-    expect(refused.props.recovery).toBe('options');
-    const onAlternativeSignIn = refused.props.onAlternativeSignIn as (() => void) | undefined;
-    if (!onAlternativeSignIn) {
-      throw new Error('alternative sign-in action not rendered');
-    }
+    // The identity has no account to verify: only the browser page can link it.
+    expect(codeStep(renderer.root).props.error).toBe(i18n.t('authErrors.signupStepUpBack'));
+    expect(codeStep(renderer.root).props.recovery).toBe('options');
+    // Editing the code cannot clear a dead end this address cannot type its way out of.
+    act(() => {
+      (codeStep(renderer.root).props.onCodeChange as () => void)();
+    });
+    expect(codeStep(renderer.root).props.recovery).toBe('options');
+
     await act(async () => {
-      onAlternativeSignIn();
+      (codeStep(renderer.root).props.onAlternativeSignIn as () => void)();
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, 'link-token');
+    expect(start).toHaveBeenCalledWith('signin', undefined, undefined);
+    act(() => {
+      renderer.unmount();
+    });
+  });
 
+  it('resends through the adapter and keeps the code step', async () => {
+    const renderer = await mountCodeStep();
+    const { toast } = await import('sonner-native');
+
+    let sent: boolean | undefined = undefined;
+    await act(async () => {
+      sent = await (codeStep(renderer.root).props.onResend as () => Promise<boolean>)();
+    });
+
+    expect(sent).toBe(true);
+    expect(adapters.startEmail).toHaveBeenCalledTimes(2);
+    expect(toast.success).toHaveBeenCalledWith(i18n.t('login.codeSent'));
+    expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('returns to a fresh landing on Back', async () => {
+    const renderer = await mountCodeStep();
+
+    act(() => {
+      (codeStep(renderer.root).props.onBack as () => void)();
+    });
+
+    expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(1);
+    expect(field(renderer.root).props.error).toBeUndefined();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('does not submit an address the field cannot parse', async () => {
+    const { renderer } = await mount();
+
+    await submit(renderer, 'not-an-address');
+
+    expect(adapters.startEmail).not.toHaveBeenCalled();
+    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.invalidRequest'));
     act(() => {
       renderer.unmount();
     });

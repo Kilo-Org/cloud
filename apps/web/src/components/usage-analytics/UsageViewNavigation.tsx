@@ -75,7 +75,7 @@ export function UsageViewNavigation({
         {header}
         <TabsList
           aria-label="Usage reports"
-          className="w-full max-w-full justify-start overflow-x-auto sm:w-fit"
+          className="h-auto w-full max-w-full justify-start overflow-x-auto sm:w-fit"
         >
           {tabs.map(tab => (
             <TabsTrigger key={tab.value} value={tab.value}>

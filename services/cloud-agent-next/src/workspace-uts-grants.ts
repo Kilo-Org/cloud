@@ -71,7 +71,7 @@ function isSidebarParentCandidate(metadata: SessionMetadata | null | undefined) 
   );
 }
 
-type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS' | 'UTS_WORKSPACE_SIDEBAR_ACCEPT'>;
+type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS'>;
 
 export async function acceptSidebarParent(
   env: SidebarEnv,
@@ -81,11 +81,7 @@ export async function acceptSidebarParent(
   authorization: RuntimeAuthorization | undefined
 ): Promise<WorkspaceParentBinding | undefined> {
   if (admission === undefined || !isSidebarParentCandidate(metadata)) return undefined;
-  if (
-    env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
-    !metadata.workspace?.worktreeId ||
-    authorization?.state !== 'active'
-  ) {
+  if (!metadata.workspace?.worktreeId || authorization?.state !== 'active') {
     throw new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
   }
   const hex = await sha256Hex(`workspace-sidebar:${authorization.resourceId}:${authorization.id}`);
@@ -117,7 +113,6 @@ export async function replaySidebarParent(
   if (!isSidebarParentCandidate(metadata)) return;
   const parent = WorkspaceParentBindingSchema.safeParse(stored);
   if (
-    env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
     !parent.success ||
     authorization?.state !== 'active' ||
     parent.data.authorizationId !== authorization.id

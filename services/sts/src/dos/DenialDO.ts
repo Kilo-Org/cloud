@@ -1,4 +1,3 @@
-import type { AuditEvent, StsEnvironment } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { and, asc, eq, lt, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -13,25 +12,19 @@ import {
   type Denial,
   type DenialCount,
 } from '../audit/denials';
-import {
-  bundleDeniedEvent,
-  deployTokenDeniedEvent,
-  leaseDeniedEvent,
-  migrationAttestDeniedEvent,
-  tokenDeniedEvent,
-} from '../audit/events';
-import { AuditLog } from '../audit/log';
-import { RELAY_DELAY_MS, RELAY_RETRY_MS } from '../constants';
+import { deniedEvent } from '../audit/events';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /**
  * Distinct denials kept per minute. Further distinct ones in that minute only add to one overflow
- * row per kind and reason (3 bundle reasons, 7 token reasons, 8 lease reasons, 11 deploy-token
- * reasons, 5 migration-attest reasons), so a flood of varied valid tokens writes at most
- * `MAX_DISTINCT_PER_MINUTE + 34` audit events per minute.
+ * row per channel, kind, operation and reason, so a flood of varied valid tokens writes at most
+ * `MAX_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS` audit events per minute.
  */
 export const MAX_DISTINCT_PER_MINUTE = 100;
 
@@ -52,38 +45,15 @@ function acceptedMinute(claimed: string, now: number): string {
   return claimed;
 }
 
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
-}
-
-/** The audit event for one merged denial row, by the denial's kind. */
-function deniedEvent(
-  window: { environment: StsEnvironment; count: number; windowStart: string; overflow: boolean },
-  denial: Denial
-): AuditEvent {
-  switch (denial.kind) {
-    case 'token':
-      return tokenDeniedEvent({ ...window, denial });
-    case 'lease':
-      return leaseDeniedEvent({ ...window, denial });
-    case 'deploy_token':
-      return deployTokenDeniedEvent({ ...window, denial });
-    case 'migration_attest':
-      return migrationAttestDeniedEvent({ ...window, denial });
-    default:
-      return bundleDeniedEvent({ ...window, denial });
-  }
-}
-
 /**
  * One object per environment: the `sts:<environment>:denials` audit stream. Refused bundle reads,
- * tokens, leases, deploy tokens and revokes from identified callers arrive here, at most one call
- * per request; identical denials merge per minute into one event with a count, written by the
- * alarm after the minute ends (`ai.kilo.sts.bundle.denied`, `ai.kilo.sts.token.denied`,
- * `ai.kilo.sts.lease.denied`, `ai.kilo.sts.deploy_token.denied` or
- * `ai.kilo.sts.migration_attest.denied`). A stub can call every prototype method, so everything
- * but `record` and `alarm` is ECMAScript-private: no caller writes a count past `record`'s
- * validation.
+ * tokens, deploy tokens, GitHub App tokens, DB migration leases and revokes from identified callers
+ * arrive here, at most one call per request; identical denials merge per minute into one event with
+ * a count, written by the alarm after the minute ends (`ai.kilo.sts.bundle.denied`,
+ * `ai.kilo.sts.token.denied`, `ai.kilo.sts.deploy_token.denied`,
+ * `ai.kilo.sts.github_app_token.denied`, `ai.kilo.sts.db_migration_lease.denied`). A stub can
+ * call every prototype method, so everything but `record` and `alarm` is ECMAScript-private: no
+ * caller writes a count past `record`'s validation.
  */
 export class DenialDO extends DurableObject<Env> {
   readonly #config: StsConfig;
@@ -157,7 +127,9 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   /**
-   * Writes one event per merged row of every minute that has ended. Returns false when an append
+   * Writes one event per merged row of every minute that has ended, at most
+   * `DENIAL_FLUSH_PER_ALARM` rows: a flood that closed thousands of windows leaves the rest for
+   * the next alarm instead of running this one past its budget. Returns false when an append
    * failed; that row stays for the next alarm.
    */
   async #flushClosedWindows(now: number): Promise<boolean> {
@@ -166,6 +138,8 @@ export class DenialDO extends DurableObject<Env> {
       .select()
       .from(schema.denialWindow)
       .where(lt(schema.denialWindow.minute, utcMinute(now)))
+      .orderBy(asc(schema.denialWindow.minute), asc(schema.denialWindow.key))
+      .limit(DENIAL_FLUSH_PER_ALARM)
       .all();
     for (const row of closed) {
       const window = {
@@ -238,20 +212,13 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
-    let target = Number.POSITIVE_INFINITY;
+    let target = this.#audit.nextAlarmAt(now, failed);
     const oldest = this.#oldestWindow();
     if (oldest !== null) {
       const windowEnd = Date.parse(`${oldest}:00.000Z`) + MINUTE_MS + 1_000;
-      target = windowEnd > now ? windowEnd : now + (failed ? RELAY_RETRY_MS : 1_000);
+      const windowTarget = windowEnd > now ? windowEnd : now + (failed ? RELAY_RETRY_MS : 1_000);
+      target = target === null ? windowTarget : Math.min(target, windowTarget);
     }
-    if (this.#audit.hasUnrelayed()) {
-      target = Math.min(target, now + (failed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
-    } else if (this.#audit.hasRows()) {
-      target = Math.min(target, Math.max(now + 1_000, this.#audit.nextPruneAt()));
-    }
-    if (target === Number.POSITIVE_INFINITY) return;
-    target = Math.max(target, now + 1_000);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    await scheduleAlarmAt(this.ctx.storage, target);
   }
 }

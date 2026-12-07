@@ -56,9 +56,7 @@ import {
   workspaceSpawnContextSchema,
   type WorkspaceSpawnConfiguration,
 } from '../../cloud-agent-authority.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
-import { observeCodeReviewBinding } from '../../internal-caller-auth.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
@@ -582,7 +580,6 @@ type SessionCreationContext = Pick<
   | 'cloudAgentAuthority'
   | 'executionCtx'
   | 'internalServiceWorkload'
-  | 'codeReviewBindingAction'
   | 'hostedTenant'
 > &
   Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
@@ -685,10 +682,10 @@ export async function preflightSessionCreation(
       // The workspace records the policy it was created with; the environment's
       // current settings do not apply to an existing workspace.
       const workspace = workspaceSpawnContextSchema.parse(
-        await withDORetry(
-          () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-          stub => stub.getSpawnContext(authority),
-          'getSpawnContext'
+        await Promise.resolve(
+          getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).getSpawnContext(
+            authority
+          )
         )
       );
       token = workspace.token;
@@ -708,30 +705,25 @@ export async function preflightSessionCreation(
     };
     let skipBalance = false;
     if (ctx.request?.headers.get(SKIP_BALANCE_CHECK_HEADER) === 'true') {
-      if (procedure === 'prepareSession' && ctx.codeReviewBindingAction === 'prepareSession') {
-        observeCodeReviewBinding('authority_balance_bypass');
-        skipBalance = true;
-      } else {
-        const bypass = await decideBalanceBypass({
-          site: 'authority_preflight',
-          request: ctx.request,
-          env: ctx.env,
-          executionCtx: ctx.executionCtx,
-          userId: ctx.userId,
-          authToken: ctx.authToken,
-          delegatedAuthority: true,
-          actionWorkload: ctx.internalServiceWorkload,
-        });
-        if (bypass.kind === 'sts') {
-          observeInternalAuth(
-            'cloud-agent-next',
-            'authority_balance_bypass',
-            'sts',
-            callerLabel(bypass.workload)
-          );
-        }
-        skipBalance = bypass.kind === 'sts' || (bypass.kind === 'legacy' && bypass.admitted);
+      const bypass = await decideBalanceBypass({
+        site: 'authority_preflight',
+        request: ctx.request,
+        env: ctx.env,
+        executionCtx: ctx.executionCtx,
+        userId: ctx.userId,
+        authToken: ctx.authToken,
+        delegatedAuthority: true,
+        actionWorkload: ctx.internalServiceWorkload,
+      });
+      if (bypass.kind === 'sts') {
+        observeInternalAuth(
+          'cloud-agent-next',
+          'authority_balance_bypass',
+          'sts',
+          callerLabel(bypass.workload)
+        );
       }
+      skipBalance = bypass.kind === 'sts' || (bypass.kind === 'legacy' && bypass.admitted);
     }
     if (!skipBalance) {
       const balance = await validateBalanceOnly(

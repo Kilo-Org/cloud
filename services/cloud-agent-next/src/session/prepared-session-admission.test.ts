@@ -33,13 +33,6 @@ vi.mock('../execution/attachment-prompt-parts.js', () => ({
   buildSignedPromptAttachments: vi.fn(async () => []),
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ) => operation(getStub()),
-}));
-
 import {
   admitPreparedInitialMessage,
   replayPreparedInitialMessageIfAlreadyAdmitted,

@@ -3,11 +3,6 @@ import {
   WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
-  type LeaseRequest,
-  type LeaseResult,
-  type LeaseRevokeResult,
-  type GithubRunAttestationRequest,
-  type GithubRunAttestationResult,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -15,13 +10,12 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from './constants';
+import { errorName } from './dos/common';
 import { getBundleStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
-import { recordLeaseDenial, serveLease, serveLeaseRevoke, type LeaseCaller } from './leases/serve';
 import { policyIndex } from './policy';
 import type { PolicyIndex } from './policy/load';
-import { serveAttestGithubRun } from './migration/attest';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -29,6 +23,9 @@ export type SecretsBrokerProps = { caller: string };
 
 /** Runs work after the response, as `ExecutionContext.waitUntil` does. */
 export type WaitUntil = (promise: Promise<unknown>) => void;
+
+/** How a bundle call reached STS: the HTTP route, or an in-account Worker binding. */
+export type BundleChannel = 'http' | 'worker_rpc';
 
 type DeniedReason = BundleDenial['reason'];
 
@@ -47,7 +44,18 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    */
   static readonly mintAuthority: MintAuthority = defaultMintAuthority;
 
-  async getBundle(request: BundleRequest): Promise<BundleResult> {
+  /**
+   * The policies and scope registry this instance was constructed with: the shipped one, or a
+   * test fixture subclass's own. Read once here, so no cast to `this.constructor` is needed.
+   */
+  readonly #authority: MintAuthority;
+
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, env);
+    this.#authority = new.target.mintAuthority;
+  }
+
+  async getBundle(request: unknown): Promise<BundleResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
@@ -55,13 +63,16 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
       return { status: 'denied', reason: 'identity_rejected' };
     }
+    // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
+    // refusal, so an unauthorized caller's malformed body is still a denial, audited as one.
     return await serveWorkerCall(
       this.env,
       config,
       props.data.caller,
       request,
       promise => this.ctx.waitUntil(promise),
-      (this.constructor as typeof SecretsBroker).mintAuthority.policies
+      'worker_rpc',
+      this.#authority.policies
     );
   }
 
@@ -82,80 +93,9 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       props.data.caller,
       request,
       promise => this.ctx.waitUntil(promise),
-      (this.constructor as typeof SecretsBroker).mintAuthority
+      this.#authority
     );
   }
-
-  /**
-   * A database lease for the caller named in props (design 6.1 job 3), checked against its own
-   * policy's `dynamic` grants. The answer holds the role's password: keep it in memory only.
-   */
-  async lease(request: LeaseRequest): Promise<LeaseResult> {
-    const policies = (this.constructor as typeof SecretsBroker).mintAuthority.policies;
-    const waitUntil: WaitUntil = promise => this.ctx.waitUntil(promise);
-    const entry = workerLeaseEntry(this.env, this.ctx.props, policies, waitUntil);
-    if (entry.status === 'denied') return entry;
-    const { config, caller } = entry;
-    return await serveLease(this.env, config, { caller, request, policies, waitUntil });
-  }
-
-  /** Revokes one of the caller's own leases; any other lease id answers `not_found`. */
-  async revokeLease(leaseId: string): Promise<LeaseRevokeResult> {
-    const policies = (this.constructor as typeof SecretsBroker).mintAuthority.policies;
-    const waitUntil: WaitUntil = promise => this.ctx.waitUntil(promise);
-    const entry = workerLeaseEntry(this.env, this.ctx.props, policies, waitUntil);
-    if (entry.status === 'denied') return entry;
-    const { config, caller } = entry;
-    return await serveLeaseRevoke(this.env, config, { caller, request: { leaseId }, waitUntil });
-  }
-
-  /**
-   * Attests a GitHub job's migration run for the migration proxy (README "Migration run
-   * attestation"): only the props caller `migration-proxy` is served. The token must carry
-   * `MIGRATION_PROXY_AUDIENCE` and match a policy with the `migration-run` grant.
-   */
-  async attestGithubRun(request: GithubRunAttestationRequest): Promise<GithubRunAttestationResult> {
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    return await serveAttestGithubRun(this.env, readConfig(this.env), {
-      caller: props.success ? props.data.caller : null,
-      request,
-      policies: (this.constructor as typeof SecretsBroker).mintAuthority.policies,
-      waitUntil: promise => this.ctx.waitUntil(promise),
-    });
-  }
-}
-
-/**
- * The props caller of a lease or revoke call, or why it is refused before its request is read
- * (audited, except a binding without valid props, which names no caller: a deploy error).
- */
-function workerLeaseEntry(
-  env: Env,
-  props: unknown,
-  policies: PolicyIndex,
-  waitUntil: WaitUntil
-):
-  | { status: 'ok'; config: StsConfig; caller: LeaseCaller }
-  | { status: 'denied'; reason: DeniedReason } {
-  const config = readConfig(env);
-  const parsed = CallerPropsSchema.safeParse(props);
-  if (!parsed.success) {
-    console.warn('sts: lease call refused: the binding carries no valid props.caller');
-    return { status: 'denied', reason: 'identity_rejected' };
-  }
-  const caller: LeaseCaller = {
-    workload: parsed.data.caller,
-    identity: 'worker-binding',
-    channel: 'worker-binding',
-    run: null,
-    claims: {},
-  };
-  const reason = workerRefusal(policies, config, caller.workload);
-  if (reason !== null) {
-    recordLeaseDenial(env, config, caller, waitUntil, reason);
-    return { status: 'denied', reason };
-  }
-  return { status: 'ok', config, caller };
 }
 
 /**
@@ -210,18 +150,24 @@ function workerRefusal(
   return policy.identity.kind === 'worker-binding' ? null : 'identity_rejected';
 }
 
-/** Refuses a caller without a worker-binding policy here, and audits the refusal. */
+/**
+ * Refuses a caller without a worker-binding policy here, and audits the refusal, before its
+ * request is read. `channel` is how the call reached STS: a Worker binding, or the local probe's
+ * HTTP route through this helper.
+ */
 export async function serveWorkerCall(
   env: Env,
   config: StsConfig,
   caller: string,
-  request: BundleRequest,
+  request: unknown,
   waitUntil: WaitUntil,
+  channel: BundleChannel,
   policies = policyIndex
 ): Promise<BundleResult> {
   const reason = workerRefusal(policies, config, caller);
   if (reason !== null) {
     const hop = recordDenial(env, config, {
+      kind: 'bundle',
       channel: 'worker-binding',
       reason,
       actor: caller,
@@ -230,7 +176,18 @@ export async function serveWorkerCall(
     if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
-  return await serveBundle(env, config, caller, request);
+  // A Worker binding's request crosses RPC unchecked: after the policy, so a refusal is a denial,
+  // and before the bundle hop, so a malformed body costs none.
+  const parsed = BundleRequestSchema.safeParse(request);
+  if (!parsed.success) {
+    console.warn('sts: bundle request refused: it is not a bundle request', { caller });
+    return {
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    };
+  }
+  return await serveBundle(env, config, caller, parsed.data, { channel });
 }
 
 /**
@@ -249,28 +206,45 @@ export async function serveBundle(
   config: StsConfig,
   workload: string,
   request: BundleRequest,
-  options: { deadlineMs?: number; run?: GithubRun | null; vercelTarget?: string } = {}
+  options: {
+    channel: BundleChannel;
+    deadlineMs?: number;
+    run?: GithubRun | null;
+    vercelTarget?: string;
+  }
 ): Promise<BundleResult> {
-  const parsed = BundleRequestSchema.parse(request);
+  const started = performance.now();
   const outcome = await callWithDeadline(
     async () =>
       await getBundleStub(env, config, workload).getBundle(
         workload,
         config.environment,
-        parsed,
+        request,
         options.run ?? null,
         options.vercelTarget
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );
   if (outcome.status === 'answered') return outcome.value;
+  const elapsedMs = Math.round(performance.now() - started);
   if (outcome.status === 'failed') {
     console.error('sts: bundle object call failed', {
       workload,
-      reason: outcome.error instanceof Error ? outcome.error.name : 'unknown',
+      channel: options.channel,
+      reason: errorName(outcome.error),
+      // One bounded line: an RPC failure must not print a token or a whole stack.
+      detail:
+        outcome.error instanceof Error
+          ? outcome.error.message.replace(/\s+/g, ' ').slice(0, 200)
+          : 'non-error',
+      elapsedMs,
     });
   } else {
-    console.error('sts: bundle object did not answer before the deadline', { workload });
+    console.error('sts: bundle object did not answer before the deadline', {
+      workload,
+      channel: options.channel,
+      elapsedMs,
+    });
   }
   return {
     status: 'unavailable',

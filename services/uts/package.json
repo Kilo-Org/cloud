@@ -20,6 +20,7 @@
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts/src services/uts/test services/uts/scripts services/uts/drizzle.config.ts"
   },
   "dependencies": {
+    "@kilocode/app-shared": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
@@ -35,7 +36,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "8.23.1",
@@ -44,7 +45,7 @@
     "playwright": "1.65.0",
     "tsx": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

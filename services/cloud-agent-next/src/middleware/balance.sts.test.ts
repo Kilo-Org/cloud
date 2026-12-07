@@ -10,7 +10,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { validateBalanceOnly } from '../balance-validation.js';
 import type * as BalanceValidationModule from '../balance-validation.js';
 import type { HonoContext } from '../hono-context.js';
-import { internalCallerMiddleware } from '../internal-caller-auth.js';
 import {
   serviceToken,
   stubKeySet,
@@ -83,7 +82,6 @@ const bypassToken = (overrides: TokenOverrides = {}, by?: TestSigner) =>
  */
 function buildApp(authenticated: boolean, delegated = false) {
   const app = new Hono<HonoContext>();
-  app.use('/trpc/*', internalCallerMiddleware);
   app.use('/trpc/*', async (c, next) => {
     if (authenticated) {
       c.set('userId', 'user-123');
@@ -128,7 +126,6 @@ function start(
     {
       INTERNAL_API_SECRET: SECRET,
       INTERNAL_CREDENTIAL_ACCEPT: mode,
-      INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding',
       STS_ENVIRONMENT: 'production',
     } as Env
   );

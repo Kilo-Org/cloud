@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { dangerousToolNames, mockKiloApi } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   setExtensionStorage,
@@ -138,7 +139,7 @@ test('a ref snapped before a turn and another caller still clicks after both tur
 
     // Conversation B: a workflow run on the same tab, with a caller and a lease of its own.
     await sidePanel.getByLabel('New conversation').click();
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
 
     const workflowRegion = sidePanel.getByRole('region', { name: 'Workflows' });
 

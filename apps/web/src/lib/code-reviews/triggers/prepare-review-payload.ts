@@ -24,6 +24,8 @@ import {
   fetchGitHubRepositorySize,
 } from '@/lib/integrations/platforms/github/adapter';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import type {
   ReviewAgentSelection,
   ReviewAgentsConfig,
@@ -48,6 +50,7 @@ import {
 import { buildGitLabMergeRequestUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 import type {
   ExistingReviewState,
   InlineComment,
@@ -55,6 +58,7 @@ import type {
   GitLabDiffContext,
 } from '../prompts/generate-prompt';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import { findGitHubRepositoryIdForReview } from '@/lib/integrations/github/review-repository-assignments';
 import { resolveReviewProviderIntegration } from '../provider-integration';
 import {
   getCodeReviewById,
@@ -91,6 +95,9 @@ import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/gi
 import { getManualCodeReviewConfig } from '../manual-config';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import type { PlatformIntegration } from '@kilocode/db/schema';
+import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
+import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
 const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
@@ -181,6 +188,12 @@ export type CodeReviewPayload = {
    * and in-flight compatibility.
    */
   reviewAgents: ReviewAgentsConfig;
+  /**
+   * Automatic follow-up only: the dispatch-time binding the completion callback
+   * may resolve fixed threads against. Absent when the setting is off, the run
+   * is manual, or the provider cannot prove ownership.
+   */
+  threadResolution?: CodeReviewThreadResolutionBinding;
 };
 
 /**
@@ -418,6 +431,7 @@ export async function prepareReviewPayload(
     let gitlabContext: GitLabDiffContext | undefined;
     let repositoryReviewInstructionsLookup = unusedRepositoryReviewInstructionsLookup();
     let repositorySize: string | null = null;
+    let providerIntegration: PlatformIntegration | null = null;
 
     if (outputMode === 'provider') {
       requireProviderIntegrationId(review.platform_integration_id, reviewId);
@@ -426,6 +440,7 @@ export async function prepareReviewPayload(
       if (!integration) {
         throw new Error(`Provider Code Reviewer job ${reviewId} integration is unavailable`);
       }
+      providerIntegration = integration;
 
       if (platform === 'github' && integration?.platform_installation_id) {
         const installationId = integration.platform_installation_id;
@@ -435,13 +450,21 @@ export async function prepareReviewPayload(
         // blocking, suspended/uninstalled app) are hard failures: without a token
         // we cannot clone private repos or post review comments. Let the error
         // propagate so the user sees a meaningful failure on the review.
-        const tokenData = await generateGitHubInstallationToken(
-          installationId,
-          appType,
-          integration.id
-        );
+        const tokenData =
+          integration.github_connection_role === 'agent_only'
+            ? await generateGitHubInstallationToken(
+                installationId,
+                appType,
+                integration.id,
+                'code_review',
+                undefined,
+                (await findGitHubRepositoryIdForReview(integration, review.repo_full_name)) ??
+                  undefined
+              )
+            : await generateGitHubInstallationToken(installationId, appType, integration.id);
         const installationToken = tokenData.token;
         githubToken = installationToken;
+        const egress = await gitHubEgressFetchForInstallation(installationId);
         const [repoOwner, repoName] = review.repo_full_name.split('/');
 
         try {
@@ -449,6 +472,7 @@ export async function prepareReviewPayload(
             token: installationToken,
             owner: repoOwner,
             repo: repoName,
+            egress,
           });
           logExceptInTest('[prepareReviewPayload] Repository size lookup complete', {
             platform,
@@ -472,6 +496,7 @@ export async function prepareReviewPayload(
                 baseRef: review.base_ref,
                 allowedRepositories: guidelineSources,
                 githubToken: installationToken,
+                githubEgress: egress,
                 fetchInstructions: () =>
                   fetchGitHubRootTextFileAtRef({
                     token: installationToken,
@@ -479,6 +504,7 @@ export async function prepareReviewPayload(
                     repo: repoName,
                     path: REVIEW_INSTRUCTIONS_FILE,
                     ref: review.base_ref,
+                    egress,
                   }),
               })
             : undefined;
@@ -585,10 +611,7 @@ export async function prepareReviewPayload(
           });
         } catch (pratError) {
           if (isGitLabReconnectRequiredError(pratError)) {
-            throw new Error(
-              `GitLab rejected the connected credential while preparing this review of ` +
-                `${review.repo_full_name}. Reconnect the GitLab integration, then retry.`
-            );
+            throw new GitLabReviewCredentialRejectedError(integration.id, review.repo_full_name);
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
             throw new Error(
@@ -795,6 +818,24 @@ export async function prepareReviewPayload(
       );
     }
 
+    // 4b. Bind fixed-thread resolution only for an opt-in automatic follow-up. The
+    // binding pins this attempt's head and the prior reviewed head; the completion
+    // callback can resolve only a thread from this shortlist.
+    const threadResolution =
+      manualConfig === null && providerIntegration && previousHeadSha
+        ? await buildThreadResolutionBinding({
+            review,
+            config,
+            isManualReview: false,
+            previousHeadSha,
+            integration: providerIntegration,
+            gitlab:
+              platform === PLATFORM.GITLAB && gitlabToken && gitlabInstanceUrl
+                ? { accessToken: gitlabToken, instanceUrl: gitlabInstanceUrl }
+                : undefined,
+          })
+        : null;
+
     await Promise.all([
       updatePreviousReviewSummary(reviewId, {
         body: summaryObservation
@@ -846,6 +887,7 @@ export async function prepareReviewPayload(
         outputMode,
         expectedHeadSha: review.head_sha,
         omitSubAgentGuidance: councilActive,
+        threadResolutionCandidates: threadResolution?.candidates ?? null,
       }
     );
 
@@ -991,6 +1033,7 @@ export async function prepareReviewPayload(
       previousCloudAgentSessionId,
       repositorySize,
       reviewAgents,
+      ...(threadResolution ? { threadResolution } : {}),
     };
 
     logExceptInTest('[prepareReviewPayload] Prepared payload', {
@@ -1012,6 +1055,22 @@ export async function prepareReviewPayload(
 
     return payload;
   } catch (error) {
+    if (error instanceof GitLabReviewCredentialRejectedError) {
+      // The connection's GitLab credential no longer works. The owner fixes this by
+      // reconnecting, so it is an expected customer-side outcome: log it once with
+      // its reason and keep it out of Sentry. Every other prepare failure stays
+      // reported below.
+      logExceptInTest('[prepareReviewPayload] GitLab credential rejected', {
+        reviewId,
+        platform,
+        ownerType: owner.type,
+        ownerId: owner.id,
+        integrationId: error.integrationId,
+        repoFullName: error.repoFullName,
+        reason: error.reason,
+      });
+      throw error;
+    }
     errorExceptInTest('[prepareReviewPayload] Error preparing payload:', error);
     captureException(error, {
       tags: {
@@ -1051,6 +1110,8 @@ async function fetchRepositoryReviewInstructions(params: {
   fetchInstructions: () => Promise<string | null>;
   allowedRepositories?: readonly string[];
   githubToken?: string;
+  /** Sends imported guideline reads through the shared egress; absent keeps the direct path. */
+  githubEgress?: GitHubEgressFetch | null;
 }): Promise<RepositoryReviewInstructionsLookup> {
   try {
     const rawInstructions = await params.fetchInstructions();
@@ -1061,6 +1122,7 @@ async function fetchRepositoryReviewInstructions(params: {
       baseRef: params.baseRef,
       allowedRepositories: params.allowedRepositories ?? [],
       githubToken: params.githubToken,
+      ...(params.githubEgress === undefined ? {} : { githubFetch: params.githubEgress }),
     });
 
     logExceptInTest('[prepareReviewPayload] REVIEW.md lookup complete', {

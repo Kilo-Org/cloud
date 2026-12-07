@@ -259,7 +259,6 @@ it('rejects a misspelled mode in the catalog before publication lookup', () => {
 
 it('keeps verified downloaded runtime selection in deployed E2E configuration', () => {
   const source = parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
-  source.vars.RUNTIME_TOKEN_AUDIENCE_MODE = 'per-destination';
   const prepared = renderRuntimeTarget({
     config: source,
     environment: 'production',
@@ -273,9 +272,7 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
     RUNTIME_STARTUP_MODE: 'downloaded',
     NATIVE_RUNTIME_IMAGE: 'runtime-free',
     RUNTIME_RELEASE_DESCRIPTOR: release.descriptorSha256,
-    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
   });
-  expect(prepared.vars).toHaveProperty('RUNTIME_TOKEN_AUDIENCE_MODE', 'per-destination');
   expect(prepared.vars).toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED', 'true');
   expect(output.vars).not.toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED');
   expect(output.containers[0].images).toEqual({

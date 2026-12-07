@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   retrieveSubscription,
   handleStopCancellation,
@@ -158,6 +159,7 @@ const ResubscribeDefaultsResponseSchema = z.object({
 
 export const organizationsSubscriptionRouter = createTRPCRouter({
   get: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationIdInputSchema)
     .output(OrganizationSubscriptionResponseSchema)
     .query(async ({ input }): Promise<OrganizationSubscriptionResponse> => {

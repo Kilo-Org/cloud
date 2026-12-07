@@ -275,17 +275,12 @@ check(
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
 check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
-const useUts = process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts';
 check(
-  useUts
-    ? Array.isArray(config.scheme) &&
-        config.scheme.length === 2 &&
-        config.scheme[0] === LEGACY_SCHEME &&
-        config.scheme[1] === UTS_CALLBACK_SCHEME
-    : config.scheme === LEGACY_SCHEME,
-  useUts
-    ? 'UTS builds must register both schemes, with Kilo links first'
-    : 'legacy builds must register only the Kilo link scheme'
+  Array.isArray(config.scheme) &&
+    config.scheme.length === 2 &&
+    config.scheme[0] === LEGACY_SCHEME &&
+    config.scheme[1] === UTS_CALLBACK_SCHEME,
+  'the scheme must register both schemes, with Kilo links first'
 );
 
 // Rotation and resizing contract: all device orientations enabled (portrait +

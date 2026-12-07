@@ -8,10 +8,18 @@ import { ORGANIZATION_ID_HEADER } from '../auth';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
-import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
+import { mcpAuthorizationRoute, readUtsRequest, utsChallenge, type McpUtsEnv } from './runtime';
 import { createUtsTokenExchange } from './exchange';
 import { createKiloApiAuthorizer } from './delegation';
 import { MCP_ORG_PENDING_INTERACTIONS_PATH } from './paths';
+
+// The worker's `/mcp` dispatch is under test, not bearer verification (which
+// needs a live issuer key set). The read is replaced, everything else in the
+// module stays real.
+vi.mock('./runtime', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, readUtsRequest: vi.fn() };
+});
 
 const subject = 'test-user';
 const resource = 'http://localhost:8815/mcp';
@@ -300,7 +308,7 @@ describe('authorization server switch', () => {
   it.each([false, true])(
     'preserves a provider invalid-token signal only when present (%s)',
     invalid => {
-      const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+      const env = { ...fixture };
       const previous = `Bearer realm="OAuth"${invalid ? ', error="invalid_token"' : ''}, scope="mcp"`;
       const response = utsChallenge(
         new Request(resource),
@@ -314,22 +322,8 @@ describe('authorization server switch', () => {
     }
   );
 
-  it('leaves legacy discovery, registration, consent and token exchange to the provider when the selector is off', () => {
-    const request = (path: string) => new Request(`http://localhost:8815${path}`);
-    for (const path of [
-      metadataPath,
-      '/register',
-      '/authorize',
-      '/authorize/status',
-      '/authorize/org',
-      '/token',
-    ]) {
-      expect(mcpAuthorizationRoute(request(path), fixture)).toBeNull();
-    }
-  });
-
-  it('refuses every legacy consent route in UTS mode, including status poll and org picker', () => {
-    const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+  it('refuses every legacy consent route, including status poll and org picker', () => {
+    const env = { ...fixture };
     const request = (path: string) => new Request(`http://localhost:8815${path}`);
     for (const path of [
       '/register',
@@ -350,16 +344,10 @@ describe('authorization server switch', () => {
       passThroughOnException: () => {},
     } as unknown as ExecutionContext;
 
-    function workerEnv(
-      store: { getPendingAuthorization: unknown },
-      authorizationServer: string | undefined
-    ): Env {
+    function workerEnv(store: { getPendingAuthorization: unknown }): Env {
       return {
         WORKER_ENV: 'development',
         WEB_BASE_URL: webBaseUrl,
-        ...(authorizationServer === undefined
-          ? {}
-          : { KILO_MCP_AUTHORIZATION_SERVER: authorizationServer }),
         KILO_MCP_OAUTH_STORE: { getByName: () => store },
       } as unknown as Env;
     }
@@ -377,7 +365,7 @@ describe('authorization server switch', () => {
       // legacy consent UI or its apps/web device pairing.
       ['GET', '/authorize/status/'],
       ['GET', '/authorize/organization'],
-    ])('UTS mode answers %s %s with 404 without the legacy store or Web', async (method, path) => {
+    ])('answers %s %s with 404 without the legacy store or Web', async (method, path) => {
       const web = vi.fn<typeof fetch>();
       vi.stubGlobal('fetch', web);
       const store = { getPendingAuthorization: vi.fn(async () => null) };
@@ -386,70 +374,17 @@ describe('authorization server switch', () => {
           method,
           headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
         }),
-        workerEnv(store, 'uts'),
+        workerEnv(store),
         ctx
       );
       expect(response.status).toBe(404);
       expect(store.getPendingAuthorization).not.toHaveBeenCalled();
       expect(web).not.toHaveBeenCalled();
     });
-
-    it('legacy mode still reaches the consent status handler for the same request', async () => {
-      const web = vi.fn<typeof fetch>();
-      vi.stubGlobal('fetch', web);
-      const store = { getPendingAuthorization: vi.fn(async () => null) };
-      const response = await worker.fetch(
-        new Request('http://localhost:8815/authorize/status?id=stored-legacy-flow', {
-          headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
-        }),
-        workerEnv(store, undefined),
-        ctx
-      );
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ status: 'unknown' });
-      expect(store.getPendingAuthorization).toHaveBeenCalledWith('stored-legacy-flow');
-      expect(web).not.toHaveBeenCalled();
-    });
-
-    it.each([undefined, 'legacy'])(
-      'with the selector %s, a UTS invoke bearer is only checked as a legacy session and is refused',
-      async authorizationServer => {
-        // Web's legacy-only `/api/user` refuses every UTS token; no STS, UTS or procedure call follows.
-        const web = vi.fn<typeof fetch>(async () =>
-          Response.json({ error: 'no' }, { status: 401 })
-        );
-        vi.stubGlobal('fetch', web);
-        const segment = (value: object) =>
-          btoa(JSON.stringify(value)).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
-        const bearer = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({
-          aud: 'kilo-mcp',
-          scope: 'kilo-mcp:catalog.invoke',
-          sub: subject,
-        })}.signature`;
-        const response = await worker.fetch(
-          new Request(resource, {
-            method: 'POST',
-            headers: { ...headers, Authorization: `Bearer ${bearer}` },
-            body: JSON.stringify({
-              jsonrpc: '2.0',
-              id: 1,
-              method: 'tools/call',
-              params: { name: 'call', arguments: { path: 'user.getMe' } },
-            }),
-          }),
-          workerEnv({ getPendingAuthorization: vi.fn() }, authorizationServer),
-          ctx
-        );
-        expect(response.status).toBe(401);
-        expect(response.headers.get('www-authenticate')).not.toContain('kilo-mcp:catalog');
-        expect(web).toHaveBeenCalledOnce();
-        expect(web.mock.calls[0]?.[0]).toBe(`${webBaseUrl}/api/user`);
-      }
-    );
   });
 
   it('advertises only UTS, does not alias registration, and uses no service calls for discovery', async () => {
-    const env: McpUtsEnv = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+    const env: McpUtsEnv = { ...fixture };
     const metadata = mcpAuthorizationRoute(
       new Request(`http://localhost:8815${metadataPath}`),
       env
@@ -469,16 +404,10 @@ describe('authorization server switch', () => {
     expect(unavailable).not.toHaveBeenCalled();
   });
 
-  it('offers the separate organization consent only with both selectors on', async () => {
+  it('offers the separate organization consent only with its selector on', async () => {
     const request = new Request(`http://localhost:8815${metadataPath}`);
     const env = { ...fixture, KILO_MCP_ORG_PENDING_INTERACTIONS: 'on' };
-    expect(
-      mcpAuthorizationRoute(request, { ...env, KILO_MCP_AUTHORIZATION_SERVER: 'legacy' })
-    ).toBe(null);
-    const response = mcpAuthorizationRoute(request, {
-      ...env,
-      KILO_MCP_AUTHORIZATION_SERVER: 'uts',
-    });
+    const response = mcpAuthorizationRoute(request, env);
     expect(await response?.json()).toMatchObject({
       scopes_supported: [
         KILO_MCP_CATALOG_READ_SCOPE,
@@ -576,4 +505,79 @@ it('refuses a malformed invoke target before calling UTS', async () => {
     })
   ).resolves.toEqual({ status: 'failed' });
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+describe('UTS /mcp handler wiring', () => {
+  const ctx = {
+    waitUntil: () => {},
+    passThroughOnException: () => {},
+  } as unknown as ExecutionContext;
+
+  function utsEnv(overrides: Record<string, unknown>): Env {
+    return {
+      WORKER_ENV: 'development',
+      WEB_BASE_URL: webBaseUrl,
+      ...overrides,
+    } as unknown as Env;
+  }
+
+  function searchRequest(query: string): Request {
+    return rpc('tools/call', { name: 'search', arguments: { query } });
+  }
+
+  afterEach(() => {
+    vi.mocked(readUtsRequest).mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it('runs the semantic stage behind the allowance and keeps only consent-catalog matches', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const query = vi.fn(async () => ({
+      matches: [
+        { id: 'models.preferred', score: 0.9 },
+        { id: 'user.getMe', score: 0.95 },
+      ],
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(vi.fn(async () => 'Bearer delegated')));
+
+    const response = await worker.fetch(
+      searchRequest('zzzz'),
+      utsEnv({
+        AI: { run: async () => ({ data: [[0.5, 0.25]] }) },
+        VECTORIZE: { query },
+        SEARCH_RATE_LIMITER: { limit },
+      }),
+      ctx
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    // The delegated read consent lists models.preferred; user.getMe is outside it.
+    expect(body).toContain('models.preferred');
+    expect(body).not.toContain('user.getMe');
+    expect(limit).toHaveBeenCalledWith({ key: subject });
+    expect(query).toHaveBeenCalledOnce();
+    expect(
+      log.mock.calls.some(([line]) => String(line).includes('analytics kilo_mcp_search_performed'))
+    ).toBe(true);
+  });
+
+  it('skips Workers AI and Vectorize when this account spent its search allowance', async () => {
+    const limit = vi.fn(async () => ({ success: false }));
+    const query = vi.fn(async () => ({ matches: [] }));
+    const run = vi.fn(async () => ({ data: [[0.5]] }));
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(vi.fn(async () => 'Bearer delegated')));
+
+    const response = await worker.fetch(
+      searchRequest('models'),
+      utsEnv({ AI: { run }, VECTORIZE: { query }, SEARCH_RATE_LIMITER: { limit } }),
+      ctx
+    );
+
+    expect(response.status).toBe(200);
+    expect(limit).toHaveBeenCalledWith({ key: subject });
+    expect(run).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
 });

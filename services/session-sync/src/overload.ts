@@ -49,17 +49,6 @@ export function failureCause(error: unknown): FailureCause {
   return isOverloaded(error) ? 'platform_unknown' : 'unknown';
 }
 
-/** Do not carry a retryable flag into the immediate RPC retry policy. */
-export class ServiceOverloaded extends Error {
-  constructor() {
-    super('Session synchronization is temporarily overloaded');
-  }
-}
-
-export function rpcError(error: unknown): unknown {
-  return isOverloaded(error) ? new ServiceOverloaded() : error;
-}
-
 export function overloaded() {
   return fail('service_overloaded', 'Session synchronization is temporarily overloaded', {
     retryAt: Date.now() + 3000,

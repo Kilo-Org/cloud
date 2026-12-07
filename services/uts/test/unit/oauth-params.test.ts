@@ -1,8 +1,12 @@
 import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
   audienceOfResource,
+  gatewayEndpointResource,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
   protectedResourceMetadataFor,
@@ -225,6 +229,28 @@ describe('request parameters', () => {
     }
   );
 
+  it('accept an AI gateway endpoint URL as the resource of its inference scope, exactly', () => {
+    for (const [environment, origin] of [
+      ['production', 'https://ai-gateway.kilo.ai'],
+      ['staging', 'https://staging-ai-gateway.kilo.ai'],
+      ['development', 'http://localhost:3010'],
+    ] as const) {
+      for (const path of KILO_GATEWAY_ENDPOINT_PATHS) {
+        const resource = `${origin}${path}`;
+        expect(gatewayEndpointResource(environment, path)).toBe(resource);
+        expect(audiencesOfResources([resource], environment)).toEqual([KILO_GATEWAY_AUDIENCE]);
+        expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [KILO_GATEWAY_AUDIENCE])).toBe(false);
+      }
+      for (const unregistered of [
+        `${origin}/api/v1/chat`,
+        `${origin}/api/v1/chat/completions/`,
+        `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}?stream=true`,
+      ]) {
+        expect(audiencesOfResources([unregistered], environment)).toBeNull();
+      }
+    }
+  });
+
   it('hold exactly the agreed origins, loopback in development only', () => {
     expect(UTS_RESOURCE_ORIGINS).toEqual({
       production: {
@@ -235,6 +261,7 @@ describe('request parameters', () => {
         'https://session-sync.kiloapps.io': 'session-sync',
         'https://notifications.kiloapps.io': 'notifications',
         'https://events.kiloapps.io': 'event-service',
+        'https://latency.kiloapps.io': 'latency-ingest',
         'https://chat.kiloapps.io': 'kilo-chat',
         'https://ingest.kilosessions.ai': 'session-ingest',
         'https://user-data-export.kilosessions.ai': 'user-data-export',
@@ -258,6 +285,7 @@ describe('request parameters', () => {
         'http://localhost:8817': 'session-sync',
         'http://localhost:8804': 'notifications',
         'http://localhost:8809': 'event-service',
+        'http://localhost:8816': 'latency-ingest',
         'http://localhost:8808': 'kilo-chat',
         'http://localhost:8821': 'session-ingest',
         'http://localhost:8818': 'user-data-export',
@@ -364,6 +392,18 @@ describe('clients', () => {
     expect(identifyClient('__proto__')).toEqual({ kind: 'unknown' });
   });
 
+  it('register kilo-pi as a desktop device-grant client on the CLI loopback callback', () => {
+    const identity = identifyClient('kilo-pi');
+    if (identity.kind !== 'first_party') throw new Error('kilo-pi is first-party');
+    expect(identity.client).toMatchObject({
+      clientClass: 'desktop',
+      deviceGrant: true,
+      attestation: 'none',
+    });
+    expect(isRegisteredRedirect(identity.client, 'http://127.0.0.1:4200/callback')).toBe(true);
+    expect(isRegisteredRedirect(identity.client, 'http://127.0.0.1:4200/other')).toBe(false);
+  });
+
   it('allow the CLI any loopback port on its callback path, and nothing else', () => {
     const identity = identifyClient('kilo-cli');
     if (identity.kind !== 'first_party') throw new Error('kilo-cli is first-party');
@@ -403,7 +443,6 @@ describe('clients', () => {
     const config = {
       environment: 'development' as const,
       extensionRedirectUris,
-      extensionReleaseClient: false,
     };
     expect(identity.client).toMatchObject({ clientClass: 'desktop', deviceGrant: false });
     for (const redirect of extensionRedirectUris) {
@@ -423,7 +462,7 @@ describe('clients', () => {
     );
   });
 
-  it('registers the released extension builds only in production, behind the default-off switch', () => {
+  it('registers the released extension builds in production without a switch', () => {
     const identity = identifyClient('kilo-extension');
     if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
     expect(KILO_EXTENSION_RELEASE_REDIRECT_URIS).toHaveLength(2);
@@ -435,23 +474,15 @@ describe('clients', () => {
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
-            extensionReleaseClient: false,
-          })
-        ).toBe(false);
-        expect(
-          isRegisteredRedirect(identity.client, redirect, {
-            environment,
-            extensionReleaseClient: true,
           })
         ).toBe(environment === 'production');
-        // The local identity is separate: enrolling the released callback never admits it.
+        // The local list never adds a released callback, and production admits it regardless.
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
-            extensionReleaseClient: false,
             extensionRedirectUris: KILO_EXTENSION_RELEASE_REDIRECT_URIS,
           })
-        ).toBe(false);
+        ).toBe(environment === 'production');
       }
     }
     const [release] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
@@ -461,7 +492,6 @@ describe('clients', () => {
       expect(
         isRegisteredRedirect(identity.client, near, {
           environment: 'production',
-          extensionReleaseClient: true,
         })
       ).toBe(false);
     }

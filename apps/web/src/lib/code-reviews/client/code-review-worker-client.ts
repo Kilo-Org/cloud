@@ -1,9 +1,6 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
-import { CODE_REVIEW_WORKER_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -115,10 +112,9 @@ async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>):
  * Code Review Worker API Client
  * Handles all communication with the Cloudflare Worker for code reviews.
  *
- * `CODE_REVIEW_WORKER_SENDER_AUTH` (`service-sender-auth.ts`) picks the credential outside Vercel
- * production: `legacy` sends `CODE_REVIEW_WORKER_AUTH_TOKEN` as the bearer, as before (also when
- * unset); explicit `sts` sends only a `code-review` STS service token scoped to the route's action.
- * Production always sends the STS token, whatever the switch says.
+ * The Worker admits only a `code-review` STS service token scoped to the route's action in every
+ * environment, so this client always resolves `sts`: production mints from production STS for its
+ * own origin only, and a local development run from the loopback STS to the loopback Worker.
  */
 class CodeReviewWorkerClient {
   private readonly baseUrl: string;
@@ -129,7 +125,7 @@ class CodeReviewWorkerClient {
       throw new Error('CODE_REVIEW_WORKER_URL not configured');
     }
     this.sender = resolveServiceSenderAuth({
-      auth: process.env.VERCEL_ENV === 'production' ? 'sts' : CODE_REVIEW_WORKER_SENDER_AUTH,
+      auth: 'sts',
       url: CODE_REVIEW_WORKER_URL,
       productionOrigin: CODE_REVIEW_PRODUCTION_ORIGIN,
       runtime: process.env,
@@ -150,30 +146,29 @@ class CodeReviewWorkerClient {
   ): Promise<Record<string, string>> {
     const credential = await serviceSenderHeaders({
       sender: this.sender,
-      variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
+      variable: 'code review worker sender',
       label: 'code review worker client',
       request: CODE_REVIEW_WORKER_SCOPES[action],
-      legacyHeaders: async () => {
-        const token = await readServerSecret('CODE_REVIEW_WORKER_AUTH_TOKEN');
-        if (!token) throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
-        return { Authorization: providerApiKeyHeaderValue(token, 'bearer') };
-      },
+      // Unreachable: the Worker's backend routes admit only STS and have no legacy arm.
+      legacyHeaders: async () => ({}),
     });
     return { ...credential, ...additionalHeaders };
   }
 
   /**
    * One call to the Worker under one `FETCH_TIMEOUT_MS` deadline that starts before the credential
-   * read, so a cold STS mint and the request share it rather than add up. Past the deadline the
-   * call fails with the same timeout error as before and the request, if sent, is aborted. An STS
-   * token is for this origin only, so a redirect is an error rather than a hop that would carry it
-   * elsewhere; the legacy credential keeps the default behaviour.
+   * read, so a cold STS mint, the request and reading its body share it rather than add up. Past
+   * the deadline the call fails with the same timeout error as before, the request is aborted and
+   * an unread body is cancelled. An STS token is for this origin only, so a redirect is an error
+   * rather than a hop that would carry it elsewhere; the legacy credential keeps the default
+   * behaviour.
    */
-  private async fetchWorker(
+  private async fetchWorker<T>(
     url: string,
     action: CodeReviewWorkerAction,
-    init: { method?: 'POST'; body?: string } = {}
-  ): Promise<Response> {
+    init: { method?: 'POST'; body?: string },
+    consume: (response: Response) => Promise<T>
+  ): Promise<T> {
     const controller = new AbortController();
     const deadline = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
@@ -181,23 +176,24 @@ class CodeReviewWorkerClient {
       controller.abort();
     }, FETCH_TIMEOUT_MS);
     try {
-      const headers = await Promise.race([
-        this.getHeaders(
-          action,
-          init.body === undefined ? undefined : { 'Content-Type': 'application/json' }
-        ),
-        deadline.promise,
-      ]);
+      const headersRead = this.getHeaders(
+        action,
+        init.body === undefined ? undefined : { 'Content-Type': 'application/json' }
+      );
+      // A credential read that rejects after the deadline won must not surface as unhandled.
+      void headersRead.catch(() => undefined);
+      const headers = await Promise.race([headersRead, deadline.promise]);
+      const request = fetch(url, {
+        ...init,
+        headers,
+        signal: controller.signal,
+        ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
+      });
+      // A fetch that rejects after the deadline won must not surface as unhandled.
+      void request.catch(() => undefined);
+      let response: Response;
       try {
-        return await Promise.race([
-          fetch(url, {
-            ...init,
-            headers,
-            signal: controller.signal,
-            ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
-          }),
-          deadline.promise,
-        ]);
+        response = await Promise.race([request, deadline.promise]);
       } catch (error) {
         if (controller.signal.aborted) {
           throw workerTimeoutError();
@@ -212,6 +208,15 @@ class CodeReviewWorkerClient {
           throw Object.assign(failure, { code: 'ECONNREFUSED' });
         }
         throw failure;
+      }
+      try {
+        return await Promise.race([consume(response), deadline.promise]);
+      } catch (error) {
+        if (isCodeReviewWorkerTimeout(error)) {
+          // The body this call was reading past the deadline is released rather than left open.
+          void response.body?.cancel().catch(() => undefined);
+        }
+        throw error;
       }
     } finally {
       clearTimeout(timer);
@@ -231,17 +236,22 @@ class CodeReviewWorkerClient {
    * Creates a CodeReviewOrchestrator Durable Object and starts the review
    */
   async dispatchReview(payload: CodeReviewPayload): Promise<DispatchReviewResponse> {
-    const response = await this.fetchWorker(`${this.baseUrl}/review`, 'dispatch', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const data = await this.fetchWorker(
+      `${this.baseUrl}/review`,
+      'dispatch',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, DispatchReviewResponseSchema);
+      }
+    );
 
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    const data = await parseWorkerResponse(response, DispatchReviewResponseSchema);
     if (data.status !== 'queued' && data.status !== 'running') {
       throw new Error('Dispatch returned a terminal status');
     }
@@ -257,18 +267,18 @@ class CodeReviewWorkerClient {
     reason?: string,
     attemptId?: string
   ): Promise<CancelReviewResponse> {
-    const response = await this.fetchWorker(
+    return await this.fetchWorker(
       this.buildReviewUrl(reviewId, 'cancel', attemptId),
       'cancel',
-      { method: 'POST', body: JSON.stringify({ reason, attemptId }) }
+      { method: 'POST', body: JSON.stringify({ reason, attemptId }) },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, ReviewActionResponseSchema);
+      }
     );
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async retryReviewFresh(
@@ -280,40 +290,40 @@ class CodeReviewWorkerClient {
       retryAttemptId?: string;
     }
   ): Promise<RetryReviewFreshResponse> {
-    const response = await this.fetchWorker(
+    return await this.fetchWorker(
       `${this.baseUrl}/reviews/${reviewId}/retry-fresh`,
       'retryFresh',
-      { method: 'POST', body: JSON.stringify(input) }
+      { method: 'POST', body: JSON.stringify(input) },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, ReviewActionResponseSchema);
+      }
     );
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async getReviewStatus(
     reviewId: string,
     attemptId?: string
   ): Promise<ReviewStatusResponse | null> {
-    const response = await this.fetchWorker(
+    return await this.fetchWorker(
       this.buildReviewUrl(reviewId, 'status', attemptId),
-      'statusRead'
+      'statusRead',
+      {},
+      async response => {
+        if (response.status === 404) {
+          void response.body?.cancel().catch(() => {});
+          return null;
+        }
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Failed to fetch review status: ${response.status}`);
+        }
+        return parseWorkerResponse(response, ReviewStatusResponseSchema);
+      }
     );
-
-    if (response.status === 404) {
-      void response.body?.cancel().catch(() => {});
-      return null;
-    }
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Failed to fetch review status: ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewStatusResponseSchema);
   }
 }
 

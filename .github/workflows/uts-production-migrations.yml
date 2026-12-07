@@ -6,8 +6,8 @@ name: UTS production migrations
 # success; the production deploy starts only from a successful main CI run and deploys the same
 # commit, so the UTS Worker it deploys cannot go live before that commit's migrations. A dispatch
 # on main reads the ledger, or applies everything pending for recovery. The migrate job runs in
-# the GitHub environment uts-production-migrations (deployments from main only) and reads the
-# admin login's password from STS (workload ci-uts-migrate).
+# the GitHub environment uts-production-migrations (deployments from main only) and issues a
+# short-lived migration login from STS (workload ci-uts-migrate).
 on:
   workflow_dispatch:
     inputs:
@@ -93,20 +93,20 @@ jobs:
           sudo install -d -m 0755 /usr/local/libexec/kilo
           sudo install -m 0755 "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
 
-      # Fails before the password is read when this runner cannot reach the session pooler.
-      - name: Check the identity-store session pooler
+      # Fails before the lease is issued when this runner cannot reach the direct database host.
+      - name: Check the identity-store database host
         run: |
-          pooler=$(jq -er .poolerHost services/uts/production-migration-target.json)
-          timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/5432"' _ "$pooler" ||
-            { echo "::error::$pooler:5432 is not reachable from this runner"; exit 1; }
+          ref=$(jq -er .projectRef services/uts/production-migration-target.json)
+          host="db.$ref.supabase.co"
+          timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/5432"' _ "$host" ||
+            { echo "::error::$host:5432 is not reachable from this runner"; exit 1; }
 
-      - name: Read the admin login from STS
-        id: sts
-        uses: $/.github/actions/sts-bundle
+      - name: Issue UTS migration lease from STS
+        id: db-lease
+        uses: ./.github/actions/sts-db-lease
         with:
-          workload: ci-uts-migrate
-          secrets: |
-            UTS_MIGRATION_DB_PASSWORD
+          target: uts
+          sts-url: https://sts.kiloapps.io
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -123,6 +123,14 @@ jobs:
           # The launcher refuses an apply unless main still carries this checkout's migrations.
           UTS_MIGRATION_MAIN_URL: https://github.com/Kilo-Org/cloud.git
           # The Supabase Root 2021 CA alone; the target pins its SHA-256.
-          UTS_MIGRATION_CA: services/migration-proxy/container/ca-bundle.pem
-          UTS_MIGRATION_DB_PASSWORD: ${{ steps.sts.outputs.UTS_MIGRATION_DB_PASSWORD }}
+          UTS_MIGRATION_CA: services/uts/scripts/ca-bundle.pem
+          UTS_MIGRATION_LEASE_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: services/uts/scripts/ci-migrate.sh "$MODE"
+
+      - name: Revoke UTS migration lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kiloapps.io

@@ -1,8 +1,9 @@
-import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatLookupRequestSchema,
+  type UtsBotKeyLookupResult,
   type UtsEnvironment,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
@@ -10,6 +11,7 @@ import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import { patRecordIsLive, patTouchFailure } from './last-used';
 
 const INFERENCE_TARGET = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
 
@@ -18,10 +20,30 @@ const MAX_AUTHORIZATION_LENGTH = 8192;
 // Leave time for the response before the verifier's own five-second lookup deadline.
 const DEADLINE_MS = 4500;
 
-type PatLookupDeps = {
+/**
+ * One lookup answer, whichever credential kind asked: a live record, a miss, or the two retryable
+ * statuses. `id` names the credential whose display-only `last_used_at` the route may touch, and
+ * `live` is evaluated on the record the store returned.
+ */
+type LookupAnswer =
+  | { status: 'found'; id: string; live: boolean; record: unknown }
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'unavailable'; retryAfterSeconds: number };
+
+type LookupDeps = {
   environment: UtsEnvironment;
   callers: ServiceTokenVerifier;
-  lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
+  /** The one STS scope a caller's service token must carry. */
+  scope: string;
+  /**
+   * A local run reaches its own UTS over plain loopback HTTP. Only the bot-key lookup sets it,
+   * and only in development; a deployed route keeps the HTTPS-only boundary.
+   */
+  allowLocalDevelopment?: boolean;
+  /** Schedules the display-only `last_used_at` touch; it must not delay or fail the answer. */
+  touch?: (id: string) => void;
+  lookup: (hash: string, target: PatLookupTarget) => Promise<LookupAnswer>;
 };
 
 async function readRequest(request: Request, signal: AbortSignal): Promise<unknown> {
@@ -36,10 +58,10 @@ async function readRequest(request: Request, signal: AbortSignal): Promise<unkno
 async function serve(
   request: Request,
   authorization: string,
-  deps: PatLookupDeps,
+  deps: LookupDeps,
   signal: AbortSignal
 ): Promise<Response> {
-  const caller = await deps.callers(authorization, STS_UTS_PAT_LOOKUP.scope);
+  const caller = await deps.callers(authorization, deps.scope);
   signal.throwIfAborted();
   switch (caller.status) {
     case 'missing':
@@ -51,7 +73,10 @@ async function serve(
     case 'unavailable':
       return lookupResponse(caller);
   }
-  if (deps.environment === 'development' || caller.workload !== 'ai-gateway') {
+  if (
+    (deps.environment === 'development' && deps.allowLocalDevelopment !== true) ||
+    caller.workload !== 'ai-gateway'
+  ) {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
 
@@ -60,13 +85,21 @@ async function serve(
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
 
   const result = await deps.lookup(body.data.hash, INFERENCE_TARGET);
-  if (result.status === 'found' && result.record.expiresAt <= Math.floor(Date.now() / 1000)) {
-    return lookupResponse({ status: 'not_found' });
+  if (result.status === 'found') {
+    if (!result.live) return lookupResponse({ status: 'not_found' });
+    // A request past its deadline answers 503 from the race above; it must not record a use.
+    if (!signal.aborted) {
+      try {
+        deps.touch?.(result.id);
+      } catch (error) {
+        patTouchFailure(error);
+      }
+    }
   }
   return lookupResponse(result);
 }
 
-function lookupResponse(result: UtsPatLookupResult): Response {
+function lookupResponse(result: LookupAnswer): Response {
   switch (result.status) {
     case 'rate_limited':
     case 'unavailable':
@@ -74,16 +107,34 @@ function lookupResponse(result: UtsPatLookupResult): Response {
         'Retry-After': String(result.retryAfterSeconds),
       });
     case 'found':
+      return jsonResponse({ status: 'found', record: result.record }, 200);
     case 'not_found':
-      return jsonResponse(result, 200);
+      return jsonResponse({ status: 'not_found' }, 200);
   }
 }
 
-export async function handlePatLookup(request: Request, deps: PatLookupDeps): Promise<Response> {
+/** A development-only loopback origin: 127.0.0.1, [::1] or localhost, over plain HTTP. */
+function isLoopbackUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'http:' &&
+      (url.hostname === '127.0.0.1' || url.hostname === '[::1]' || url.hostname === 'localhost')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function handleLookup(request: Request, deps: LookupDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  if (!request.url.startsWith('https://') || request.url.includes('?')) {
+  const loopback =
+    deps.allowLocalDevelopment === true &&
+    deps.environment === 'development' &&
+    isLoopbackUrl(request.url);
+  if ((!request.url.startsWith('https://') && !loopback) || request.url.includes('?')) {
     return jsonResponse({ error: 'invalid_request' }, 400);
   }
   const authorization = request.headers.get('authorization');
@@ -97,12 +148,70 @@ export async function handlePatLookup(request: Request, deps: PatLookupDeps): Pr
     timeout.resolve(lookupResponse({ status: 'unavailable', retryAfterSeconds: 2 }));
     controller.abort();
   }, DEADLINE_MS);
+  const work = serve(request, authorization, deps, controller.signal);
+  void work.catch(() => undefined);
   try {
-    return await Promise.race([
-      timeout.promise,
-      serve(request, authorization, deps, controller.signal),
-    ]);
+    return await Promise.race([timeout.promise, work]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The PAT lookup route: STS `ai-gateway` only, one inference target. */
+export async function handlePatLookup(
+  request: Request,
+  deps: {
+    environment: UtsEnvironment;
+    callers: ServiceTokenVerifier;
+    lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
+    touch?: (patId: string) => void;
+  }
+): Promise<Response> {
+  return await handleLookup(request, {
+    environment: deps.environment,
+    callers: deps.callers,
+    scope: STS_UTS_PAT_LOOKUP.scope,
+    ...(deps.touch === undefined ? {} : { touch: deps.touch }),
+    lookup: async (hash, target) => {
+      const result = await deps.lookup(hash, target);
+      return result.status === 'found'
+        ? {
+            status: 'found',
+            id: result.record.patId,
+            live: patRecordIsLive(result.record, Date.now()),
+            record: result.record,
+          }
+        : result;
+    },
+  });
+}
+
+/** The org bot key lookup route: the same caller and target rules as the PAT lookup. */
+export async function handleBotKeyLookup(
+  request: Request,
+  deps: {
+    environment: UtsEnvironment;
+    callers: ServiceTokenVerifier;
+    lookup: (hash: string, target: PatLookupTarget) => Promise<UtsBotKeyLookupResult>;
+    touch?: (botKeyId: string) => void;
+  }
+): Promise<Response> {
+  return await handleLookup(request, {
+    environment: deps.environment,
+    callers: deps.callers,
+    scope: STS_UTS_BOT_KEY_LOOKUP.scope,
+    allowLocalDevelopment: deps.environment === 'development',
+    ...(deps.touch === undefined ? {} : { touch: deps.touch }),
+    lookup: async (hash, target) => {
+      const result = await deps.lookup(hash, target);
+      return result.status === 'found'
+        ? {
+            status: 'found',
+            id: result.record.botKeyId,
+            live: result.record.validUntil > Math.floor(Date.now() / 1000),
+            record: result.record,
+          }
+        : result;
+    },
+  });
 }

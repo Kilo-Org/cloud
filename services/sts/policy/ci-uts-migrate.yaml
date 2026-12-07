@@ -1,8 +1,8 @@
 # The UTS production migration run: the migrate job of uts-production-migrations.yml, which ci.yml
 # runs on every push to main (and which is dispatchable by hand on main), in GitHub environment
 # uts-production-migrations, which admits main only (services/uts/README.md, "Production
-# migrations from CI"). Its one secret is the password of the identity store's admin login, kept
-# only in /ci/ci-uts-migrate, never /shared.
+# migrations from CI"). It reads no secret: the run issues a short-lived migration login through
+# the db-migration-lease grant below.
 workload: ci-uts-migrate
 environments: [production]
 identity:
@@ -14,5 +14,10 @@ identity:
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/uts-production-migrations.yml@refs/heads/main]
   events: [push, workflow_dispatch]
-secrets: [UTS_MIGRATION_DB_PASSWORD]
-localOnlySecrets: [UTS_MIGRATION_DB_PASSWORD]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: uts
+    ttlSeconds: 900
+    maxPerRun: 2
+    maxPerHour: 60

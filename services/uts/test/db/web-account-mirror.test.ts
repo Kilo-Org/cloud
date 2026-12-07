@@ -131,7 +131,6 @@ it('does not let a delayed mailbox move replace a newer unchanged snapshot', asy
       actor: 'system:web',
       sourceVersion: 101,
       primaryEmail: `older-${first.primary_email}`,
-      revokeEmailAccess: true,
       move: 'unconfirmed',
     })
   ).toMatchObject({ outcome: 'already_applied' });
@@ -151,7 +150,6 @@ it('reconciles an unchanged mailbox after a committed hold and a changed mailbox
       actor: 'system:web',
       sourceVersion: predecessor + 1,
       primaryEmail,
-      revokeEmailAccess: true,
     };
     const prepared = await authority.authorityHold({
       ...caller,
@@ -561,6 +559,8 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
       binderHash,
       intent: { kind: 'sign_in' },
       ssoDomain: 'company.example.test',
+      ssoConnectionId: null,
+      ssoConfirmed: null,
       returnTo: '/signin/done',
     })
   ).resolves.toMatchObject({ outcome: 'started' });
@@ -954,6 +954,8 @@ it.each([
         binderHash,
         intent: { kind: 'sign_in' },
         ssoDomain: null,
+        ssoConnectionId: null,
+        ssoConfirmed: null,
         returnTo: '/signin/done',
       })
     ).resolves.toMatchObject({ outcome: 'started' });
@@ -1099,6 +1101,8 @@ it('keeps a native passkey through an exact lazy replay', async () => {
       binderHash,
       intent: { kind: 'sign_in' },
       ssoDomain: null,
+      ssoConnectionId: null,
+      ssoConfirmed: null,
       returnTo: '/signin/done',
     })
   ).resolves.toMatchObject({ outcome: 'started' });

@@ -1,15 +1,20 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
-/** Canonical shared bundle names mapped to the original Worker bindings for rollback. */
+/**
+ * Canonical shared bundle names mapped to the original Worker bindings. Production reads the
+ * bundle; the bindings serve the `secrets-store` selector outside it. `INTERNAL_API_SECRET` has no
+ * production read: `ENVIRONMENT=production` pins the Cloud Agent Next caller to `sts`, so no
+ * request reads it, and the policy grants nothing. A rollback that re-admits the shared key in
+ * production must restore that grant first, because production reads every secret over STS and
+ * the retained plain binding does not serve it there.
+ */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
-  CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
 } as const;
 
 export type CodeReviewInfraSecretName = keyof typeof BINDINGS;
@@ -49,9 +54,6 @@ export function secretsSource(
   return source;
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * Reads one secret from the selected source and returns it as stored, empty included, so every
  * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
@@ -64,11 +66,7 @@ export async function readCodeReviewInfraSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (secretsSource(env) === 'sts') {
-    const binding = env.STS;
-    if (binding === undefined) {
-      throw new Error('the STS source is selected but the STS service binding is missing');
-    }
-    return readBundleSecret(binding, name, ctx);
+    return workerSecretsFor(env.STS).get(name, ctx);
   }
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
@@ -76,21 +74,4 @@ export async function readCodeReviewInfraSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
-}
-
-/**
- * Reads one secret from the STS bundle over `binding`, through the isolate's one client for that
- * binding.
- */
-export async function readBundleSecret(
-  binding: BundleBinding,
-  name: CodeReviewInfraSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
 }

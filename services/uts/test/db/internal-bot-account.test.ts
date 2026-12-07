@@ -12,7 +12,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase } from './harness';
 
 /**
  * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
@@ -23,12 +23,10 @@ import { TestDatabase, sqlStateOf } from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
-let app: pg.Client;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  app = await db.connect('uts_app_a');
 });
 afterAll(() => db.drop());
 
@@ -52,7 +50,7 @@ const BOTS: ReadonlyArray<{
   })),
 ];
 
-async function ensure(bot: EnsurableInternalBot, mode = 'on') {
+async function ensure(bot: EnsurableInternalBot) {
   const pending: Promise<unknown>[] = [];
   const context = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
   const response = await handleInternalBotAccount(
@@ -60,7 +58,6 @@ async function ensure(bot: EnsurableInternalBot, mode = 'on') {
       method: 'POST',
       body: JSON.stringify({ bot }),
     }),
-    mode,
     async () => ({ status: 'verified', workload: 'web' }),
     key => ensureInternalBotAccount(db.url('uts_app_a'), context, 'development', key)
   );
@@ -101,7 +98,6 @@ describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
   it.each(BOTS)('creates $bot once as a direct member and retries safely', async bot => {
-    expect((await ensure(bot.bot, 'off')).status).toBe(404);
     expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([]);
     const first = await ensure(bot.bot);
@@ -125,21 +121,6 @@ describe('uts.ensure_internal_bot_account', () => {
       'ai.kilo.uts.internal_bot_account.ensured',
       'ai.kilo.uts.internal_bot_account.ensured',
     ]);
-  });
-
-  it('refuses any third selector or raw account id before touching a row', async () => {
-    const third = 'bot-internal-other';
-    for (const key of [third, `bot-ci-${randomUUID()}`, WATCH.userId, 'user-1']) {
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.ensure_internal_bot_account($1, $2)', ['development', key])
-        )
-      ).toBe('22023');
-    }
-    expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [third])).rows).toEqual(
-      []
-    );
-    expect(await auditTypes(third)).toEqual([]);
   });
 
   it('preserves an existing membership in another organization without copying it', async () => {
@@ -220,5 +201,44 @@ describe('uts.ensure_internal_bot_account', () => {
       (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
     ).toEqual([]);
     expect(await memberships(BENCHMARK.userId)).toEqual([]);
+  });
+});
+
+describe('reserved bot identities', () => {
+  it('restrict provisioning to the fixed identities and their matching membership', async () => {
+    const app = await db.connect('uts_app_a');
+    const kilo = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+    const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
+    const bot = ciBot.accountId;
+    const ensure = (id: string, email: string) =>
+      app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
+    const membership = (orgId: string, role: string, eventVersion: number) =>
+      app.query(
+        `insert into uts.org_memberships (org_id,account_id,role,event_version)
+        values ($1,$2,$3,$4)`,
+        [orgId, bot, role, eventVersion]
+      );
+    // The same app role registers ordinary accounts through the sign-in flow.
+    await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
+      rowCount: 1,
+    });
+    await expect(
+      ensure('bot-ci-unknown', 'ci-bot-unknown@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-unknown', 'unknown-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure(
+        'bot-internal-ci-kilo-bench-unknown',
+        'ci-kilo-bench-unknown-internal-bot@kilocode.internal'
+      )
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
+    await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
+    await expect(membership(randomUUID(), 'member', 0)).rejects.toMatchObject({ code: '42501' });
+    await expect(membership(kilo, 'owner', 0)).rejects.toMatchObject({ code: '42501' });
+    await expect(membership(kilo, 'member', 1)).rejects.toMatchObject({ code: '42501' });
+    await expect(membership(kilo, 'member', 0)).resolves.toMatchObject({ rowCount: 1 });
   });
 });

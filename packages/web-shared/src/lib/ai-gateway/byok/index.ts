@@ -177,7 +177,8 @@ function ownerColumn(owner: ByokOwner): ByokOwnerColumn {
   return owner.type === 'organization' ? byok_api_keys.organization_id : byok_api_keys.kilo_user_id;
 }
 
-const PrivateProviderSettingsSchema = z.object({ private_provider: z.unknown() });
+/** The private provider definition as stored, unparsed. */
+export const StoredPrivateProviderSettingsSchema = z.object({ private_provider: z.unknown() });
 
 /**
  * The stored settings other than the private provider definition, which
@@ -229,7 +230,7 @@ export function readByokPrivateProviderDefinition(row: {
 }): ByokPrivateProviderDefinition | null {
   if (!isByokPrivateProviderId(row.provider_id) || !row.organization_id) return null;
   const parsed = ByokPrivateProviderDefinitionSchema.safeParse(
-    PrivateProviderSettingsSchema.safeParse(row.settings).data?.private_provider
+    StoredPrivateProviderSettingsSchema.safeParse(row.settings).data?.private_provider
   );
   if (!parsed.success) {
     console.error('[byok] Ignoring a private provider key with an invalid definition', {

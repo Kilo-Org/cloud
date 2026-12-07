@@ -202,17 +202,22 @@ export function oauthDeps(
   return {
     config,
     grants,
+    // A refusal's denied row is written by the store; the runtime tests record none by default.
+    refusals: {
+      write: async () => undefined,
+      background: () => undefined,
+      windows: new Map(),
+      now: Date.now,
+    },
     sign: signerAccess(env, config),
     scopes: testScopes,
     publish: recordingPublisher().publish,
-    homeWidget: { status: 'off' },
     tickets: { config, tickets: unexpectedStore },
     clients: async () => {
       throw new Error('unexpected client lookup');
     },
     thirdParty: unexpectedStore,
     exchange: null,
-    ci: { status: 'off' },
     secretDeps: async () => secretDeps,
     web: {
       config,
@@ -221,7 +226,6 @@ export function oauthDeps(
       sign: signerAccess(env, config),
       scopes: testScopes,
       publish: recordingPublisher().publish,
-      bridge: { status: 'off' },
       windows: new Map(),
       now: Date.now,
     },

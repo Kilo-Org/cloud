@@ -93,6 +93,7 @@ import {
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
   deniedAutoRoutingCandidates,
+  policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import {
   enabledStoredByokKeys,
@@ -102,6 +103,9 @@ import {
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import {
   extractUsageContextInfo,
   logMicrodollarUsage,
@@ -113,6 +117,7 @@ import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type * as AutoRoutingDecisionModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import type * as AutoRoutingSenderModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -156,7 +161,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { handleLlmProxyRequest } from './llm-proxy';
-import { handleFimCompletionsRequest } from './fim-completions';
 import {
   createEmptyEnkryptOutputDetectors,
   createKiloDefaultEnkryptInputDetectors,
@@ -201,7 +205,10 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import type * as DomainGatesModule from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as UserLookupModule from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import {
+  utsEnvironmentTransport,
+  utsEnvironmentTransportFor,
+} from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import {
   createUtsFixture,
   emptyRevocationList,
@@ -230,7 +237,8 @@ jest.mock('@sentry/nextjs', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
-  utsEnvironmentTransport: jest.fn(),
+  ...jest.requireActual('@kilocode/web-shared/lib/user/uts-environment-transport'),
+  utsEnvironmentTransport: jest.fn(() => ({ status: 'unconfigured', reason: 'test' })),
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   const actual = jest.requireActual<typeof UserLookupModule>(
@@ -300,6 +308,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-orde
     ],
   })),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, resolveByokOnlyProviders } = jest.requireActual<
+    typeof ByokOnlyProvidersModule
+  >('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers');
+  const getByokOnlyProvidersConfig = jest.fn(async () => DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG);
+  return {
+    getByokOnlyProvidersConfig,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(await getByokOnlyProvidersConfig(), modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -445,6 +464,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
   candidateModelIdsFromTable: jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'
   ).candidateModelIdsFromTable,
+  // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
+  policyNeedsCandidateEvaluation: jest.fn(() => false),
   collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
   collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
   deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
@@ -507,6 +528,7 @@ beforeEach(() => {
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+  jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue(DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG);
 });
 afterEach(() => {
   if (originalEnkryptApiKey === undefined) delete process.env.ENKRYPT_API_KEY;
@@ -613,6 +635,28 @@ function makeBody(model = 'openai/gpt-4o') {
     model,
     messages: [{ role: 'user', content: 'hello' }],
   };
+}
+
+/**
+ * A request to the staging gateway's canonical endpoint: the URL and both host signals name the
+ * deployed host, as a request that arrived on it does.
+ */
+function makeDiscoveryRequest(
+  body: unknown,
+  endpoint = 'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions',
+  headers: Record<string, string> = {}
+) {
+  return new NextRequest(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-forwarded-for': '127.0.0.1',
+      host: 'staging-ai-gateway.kilo.ai',
+      'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
 }
 
 function setUserAuth() {
@@ -880,12 +924,14 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     afterAll(() => {
       jest.useRealTimers();
       jest.mocked(utsEnvironmentTransport).mockReset();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValue({ status: 'unconfigured', reason: 'test' });
     });
 
     async function runWithDualMode(check: () => Promise<void>, env: Record<string, string> = {}) {
       const mode = jest.replaceProperty(process, 'env', {
         ...process.env,
-        KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts',
         ...env,
       });
       jest.setSystemTime(renewAt - 1);
@@ -953,6 +999,118 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         }
       });
     });
+
+    it('serves inference to an authorized CIMD client, but not one whose grant ended', async () => {
+      await runWithDualMode(async () => {
+        const client_id = 'https://client.example.com/oauth/client.json';
+        const send = async (sid: string) => {
+          const bearer = await fixture.token({ ...target, sub: user.id, client_id, sid });
+          return handleLlmProxyRequest(
+            makeRequest(makeBody(model), { authorization: `Bearer ${bearer}` })
+          );
+        };
+        expect((await send(randomUUID())).status).toBe(200);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId: undefined,
+        });
+        expect((await send(revokedGrantId)).status).toBe(401);
+      });
+    });
+
+    it.each([false, true])('uses the signed CIMD org (header: %s)', async withHeader => {
+      await runWithDualMode(async () => {
+        const organizationId = randomUUID();
+        const pick = 'openai/gpt-4o';
+        const router: CustomRouterDefinition = {
+          id: randomUUID(),
+          ownerType: 'org',
+          ownerId: organizationId,
+          slug: 'fixture-private',
+          name: 'Private fixture',
+          baseRouter: 'efficient',
+          mode: 'best_accuracy',
+          entries: [{ kind: 'gateway', model: pick }],
+          defaultEntryKey: `gateway:${pick}`,
+        };
+        const autoModel = 'kilo-auto/org';
+        const customTarget = 'kilo-auto/custom/org/fixture-private';
+        mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({
+          balance: 1000,
+          plan: 'enterprise',
+          settings: {
+            default_model: autoModel,
+            org_auto_model: {
+              routes: { code: customTarget },
+              fallback_model: 'kilo-auto/balanced',
+            },
+          },
+        });
+        mockedFindCustomRouter.mockResolvedValueOnce(router);
+        mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
+        mockedFetchCustomRouterDecision.mockResolvedValueOnce({
+          kind: 'ok',
+          decision: {
+            model: pick,
+            entry: { kind: 'gateway', model: pick },
+            taskType: 'implementation',
+            subtaskType: 'feature_development',
+            source: 'benchmark',
+            tableVersion: 'fixture',
+            sticky: false,
+          },
+          costUsd: 0,
+        });
+        const { applyResolvedAutoModel: resolveAuto } = jest.requireActual<
+          typeof AutoModelResolution
+        >('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
+        await mockedApplyResolvedAutoModel.withImplementation(resolveAuto, async () => {
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+            org: organizationId,
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(makeBody(autoModel), {
+              authorization: `Bearer ${bearer}`,
+              ...(withHeader && { 'x-kilocode-organizationid': organizationId.toUpperCase() }),
+              'x-kilocode-mode': 'code',
+            })
+          );
+          expect(response.status).toBe(200);
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            organizationId,
+            kiloUserId: user.id,
+          });
+          expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
+        });
+      });
+    });
+
+    it.each([false, true])(
+      'refuses a CIMD request that names another payer (org-bound token: %s)',
+      async orgBound => {
+        await runWithDualMode(async () => {
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+            ...(orgBound && { org: randomUUID() }),
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(makeBody(model), {
+              authorization: `Bearer ${bearer}`,
+              'x-kilocode-organizationid': randomUUID(),
+            })
+          );
+          expect(response.status).toBe(403);
+          await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+        });
+      }
+    );
 
     it('checks the balance and charges personal delegated inference to the subject', async () => {
       await runWithDualMode(async () => {
@@ -1142,61 +1300,50 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             )
           );
 
-        await runWithDualMode(
-          async () => {
-            expect((await infer()).status).toBe(403);
-            expect(live).not.toHaveBeenCalled();
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
-        );
-
-        await runWithDualMode(
-          async () => {
-            mockedGetProvider.mockResolvedValue(
-              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        await runWithDualMode(async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          expect((await infer({}, randomUUID())).status).toBe(403);
+          expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
+          expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
+          expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
+          expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
+          expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
+          expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
+          expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
+          expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+          expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
+          expect((await infer({ sid: revokedGrantId })).status).toBe(401);
+          expect(
+            (await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken))
+              .status
+          ).toBe(401);
+          expect(live).not.toHaveBeenCalled();
+          expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+          expect((await infer({ sid: randomUUID() })).status).toBe(403);
+          expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
+          if (orgOwned) {
+            await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+              async () => false,
+              async () => {
+                expect((await infer()).status).toBe(403);
+              }
             );
-            expect((await infer({}, randomUUID())).status).toBe(403);
-            expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
-            expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
-            expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
-            expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
-            expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
-            expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
-            expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
-            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
-            expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
-            expect((await infer({ sid: revokedGrantId })).status).toBe(401);
-            expect(
-              (await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken))
-                .status
-            ).toBe(401);
-            expect(live).not.toHaveBeenCalled();
-            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
-            expect((await infer({ sid: randomUUID() })).status).toBe(403);
-            expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
-            if (orgOwned) {
-              await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
-                async () => false,
-                async () => {
-                  expect((await infer()).status).toBe(403);
-                }
-              );
-            }
-            expect(mockedGetProvider).not.toHaveBeenCalled();
-            expect((await infer()).status).toBe(200);
-            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-              kiloUserId: user.id,
-              organizationId: organizationId ?? undefined,
-              is_free: false,
-            });
-            active = false;
-            expect((await infer()).status).toBe(403);
-            live.mockResolvedValue(null);
-            expect((await infer()).status).toBe(503);
-            expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
-        );
+          }
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+          expect((await infer()).status).toBe(200);
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            organizationId: organizationId ?? undefined,
+            is_free: false,
+          });
+          active = false;
+          expect((await infer()).status).toBe(403);
+          live.mockResolvedValue(null);
+          expect((await infer()).status).toBe(503);
+          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+        });
       }
     );
 
@@ -1261,45 +1408,35 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           );
         };
 
-        await runWithDualMode(
-          async () => {
-            expect((await infer()).status).toBe(403);
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
-        );
-
-        await runWithDualMode(
-          async () => {
-            mockedGetProvider.mockResolvedValue(
-              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-            );
-            expect((await infer({}, randomUUID())).status).toBe(403);
-            if (orgOwned) expect((await infer({}, null)).status).toBe(403);
-            expect((await infer({}, organizationId, '/chat/completions', 'none')).status).toBe(403);
-            expect(
-              (await infer({}, organizationId, '/chat/completions', 'wrong-workspace')).status
-            ).toBe(403);
-            expect(
-              (await infer({}, organizationId, '/chat/completions', 'wrong-bearer')).status
-            ).toBe(403);
-            expect((await infer({ target: `workspace_${randomUUID()}` })).status).toBe(403);
-            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
-            expect((await infer({ workflow_root: leaseId })).status).not.toBe(200);
-            expect((await infer({ act: { sub: 'web' } })).status).toBe(403);
-            expect((await infer({ req: 'web' })).status).toBe(403);
-            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
-            expect(mockedGetProvider).not.toHaveBeenCalled();
-            expect((await infer()).status).toBe(200);
-            expect((await infer({}, organizationId, '/messages')).status).toBe(200);
-            expect((await infer({}, organizationId, '/responses')).status).toBe(200);
-            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-              kiloUserId: user.id,
-              organizationId: organizationId ?? undefined,
-              is_free: false,
-            });
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
-        );
+        await runWithDualMode(async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          expect((await infer({}, randomUUID())).status).toBe(403);
+          if (orgOwned) expect((await infer({}, null)).status).toBe(403);
+          expect((await infer({}, organizationId, '/chat/completions', 'none')).status).toBe(403);
+          expect(
+            (await infer({}, organizationId, '/chat/completions', 'wrong-workspace')).status
+          ).toBe(403);
+          expect(
+            (await infer({}, organizationId, '/chat/completions', 'wrong-bearer')).status
+          ).toBe(403);
+          expect((await infer({ target: `workspace_${randomUUID()}` })).status).toBe(403);
+          expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+          expect((await infer({ workflow_root: leaseId })).status).not.toBe(200);
+          expect((await infer({ act: { sub: 'web' } })).status).toBe(403);
+          expect((await infer({ req: 'web' })).status).toBe(403);
+          expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+          expect((await infer()).status).toBe(200);
+          expect((await infer({}, organizationId, '/messages')).status).toBe(200);
+          expect((await infer({}, organizationId, '/responses')).status).toBe(200);
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            organizationId: organizationId ?? undefined,
+            is_free: false,
+          });
+        });
       }
     );
 
@@ -1307,288 +1444,199 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       const live = jest.mocked(validateGatewayBotLink);
       live.mockClear();
       live.mockResolvedValue(false);
-      await runWithDualMode(
-        async () => {
-          jest.mocked(isGatewayAccountRateLimited).mockClear();
-          const token = await fixture.token({
-            ...target,
-            sub: user.id,
-            scope: 'kilo-gateway:github-bot.inference',
-            client_id: 'kilo-web',
-            req: 'web',
-            act: { sub: 'web' },
-            workflow_grant: true,
-            target: `installation:${randomUUID()}`,
-            sid: randomUUID(),
-            exp: Math.floor(Date.now() / 1000) + 300,
-          });
-          const request = makeRequest(makeBody(), {
-            authorization: `Bearer ${token}`,
-            [FEATURE_HEADER]: 'bot',
-          });
-          expect((await handleLlmProxyRequest(request)).status).toBe(403);
-          expect(live).toHaveBeenCalledTimes(1);
-          const chargedKeys = jest
-            .mocked(isGatewayAccountRateLimited)
-            .mock.calls.map(([, key]) => key);
-          expect(chargedKeys).toEqual(['anon:127.0.0.1']);
-          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
-      );
+      await runWithDualMode(async () => {
+        jest.mocked(isGatewayAccountRateLimited).mockClear();
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          scope: 'kilo-gateway:github-bot.inference',
+          client_id: 'kilo-web',
+          req: 'web',
+          act: { sub: 'web' },
+          workflow_grant: true,
+          target: `installation:${randomUUID()}`,
+          sid: randomUUID(),
+          exp: Math.floor(Date.now() / 1000) + 300,
+        });
+        const request = makeRequest(makeBody(), {
+          authorization: `Bearer ${token}`,
+          [FEATURE_HEADER]: 'bot',
+        });
+        expect((await handleLlmProxyRequest(request)).status).toBe(403);
+        expect(live).toHaveBeenCalledTimes(1);
+        const chargedKeys = jest
+          .mocked(isGatewayAccountRateLimited)
+          .mock.calls.map(([, key]) => key);
+        expect(chargedKeys).toEqual(['anon:127.0.0.1']);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
     });
 
     it('refuses an over-cap bot lease before funding or guardrail work', async () => {
-      await runWithDualMode(
-        async () => {
-          mockedGetProvider.mockResolvedValue(
-            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-          );
-          const capped = jest.mocked(isGatewayAccountRateLimited);
-          const leaseId = randomUUID();
-          const token = await fixture.token({
-            ...target,
-            sub: user.id,
-            client_id: 'kilo-web',
-            req: 'cloud-agent-next',
-            act: { sub: 'cloud-agent-next' },
-            workflow_grant: true,
-            workflow_root: randomUUID(),
-            sid: leaseId,
-            target: `workspace_${leaseId}`,
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const capped = jest.mocked(isGatewayAccountRateLimited);
+        const leaseId = randomUUID();
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          req: 'cloud-agent-next',
+          act: { sub: 'cloud-agent-next' },
+          workflow_grant: true,
+          workflow_root: randomUUID(),
+          sid: leaseId,
+          target: `workspace_${leaseId}`,
+        });
+        const proof = await issueRuntimeProxyAttestation({
+          secret: getEnvVariable('NEXTAUTH_SECRET'),
+          audience: 'kilo-gateway',
+          userId: user.id,
+          authorizationId: leaseId,
+          resourceId: `workspace_${leaseId}`,
+          bearer: token,
+        });
+        capped.mockReset().mockImplementation(async (_request, key) => key === user.id);
+        mockedGetBalanceAndOrgSettings.mockClear();
+        jest.mocked(recordEnkryptUsage).mockClear();
+        try {
+          const request = makeRequest(makeBody(), {
+            authorization: `Bearer ${token}`,
+            [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
           });
-          const proof = await issueRuntimeProxyAttestation({
-            secret: getEnvVariable('NEXTAUTH_SECRET'),
-            audience: 'kilo-gateway',
-            userId: user.id,
-            authorizationId: leaseId,
-            resourceId: `workspace_${leaseId}`,
-            bearer: token,
-          });
-          capped.mockReset().mockImplementation(async (_request, key) => key === user.id);
-          mockedGetBalanceAndOrgSettings.mockClear();
-          jest.mocked(recordEnkryptUsage).mockClear();
-          try {
-            const request = makeRequest(makeBody(), {
-              authorization: `Bearer ${token}`,
-              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
-            });
-            expect((await handleLlmProxyRequest(request)).status).toBe(429);
-            expect(capped.mock.calls.map(([, key]) => key)).toEqual(['anon:127.0.0.1', user.id]);
-            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
-            expect(recordEnkryptUsage).not.toHaveBeenCalled();
-            expect(mockedGetProvider).not.toHaveBeenCalled();
-            expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-          } finally {
-            capped.mockReset().mockResolvedValue(false);
-          }
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
-      );
+          expect((await handleLlmProxyRequest(request)).status).toBe(429);
+          expect(capped.mock.calls.map(([, key]) => key)).toEqual(['anon:127.0.0.1', user.id]);
+          expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+          expect(recordEnkryptUsage).not.toHaveBeenCalled();
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        } finally {
+          capped.mockReset().mockResolvedValue(false);
+        }
+      });
     });
 
     it('gives an attested lease stream the runtime proxy first-byte behavior against a stalled upstream', async () => {
-      await runWithDualMode(
-        async () => {
-          mockedGetProvider.mockResolvedValue(
-            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-          );
-          const leaseId = randomUUID();
-          const token = await fixture.token({
-            ...target,
-            sub: user.id,
-            client_id: 'kilo-web',
-            req: 'cloud-agent-next',
-            act: { sub: 'cloud-agent-next' },
-            workflow_grant: true,
-            workflow_root: randomUUID(),
-            sid: leaseId,
-            target: `workspace_${leaseId}`,
-          });
-          const proof = await issueRuntimeProxyAttestation({
-            secret: getEnvVariable('NEXTAUTH_SECRET'),
-            audience: 'kilo-gateway',
-            userId: user.id,
-            authorizationId: leaseId,
-            resourceId: `workspace_${leaseId}`,
-            bearer: token,
-          });
-          const streamed = { ...makeBody(model), stream: true };
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const leaseId = randomUUID();
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          req: 'cloud-agent-next',
+          act: { sub: 'cloud-agent-next' },
+          workflow_grant: true,
+          workflow_root: randomUUID(),
+          sid: leaseId,
+          target: `workspace_${leaseId}`,
+        });
+        const proof = await issueRuntimeProxyAttestation({
+          secret: getEnvVariable('NEXTAUTH_SECRET'),
+          audience: 'kilo-gateway',
+          userId: user.id,
+          authorizationId: leaseId,
+          resourceId: `workspace_${leaseId}`,
+          bearer: token,
+        });
+        const streamed = { ...makeBody(model), stream: true };
 
-          const bare = await handleLlmProxyRequest(
-            makeRequest(streamed, { authorization: `Bearer ${token}` })
-          );
-          expect(bare.status).toBe(403);
-          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-          expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
+        const bare = await handleLlmProxyRequest(
+          makeRequest(streamed, { authorization: `Bearer ${token}` })
+        );
+        expect(bare.status).toBe(403);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
 
-          // The upstream accepts the request and then never sends a first byte.
-          mockedUpstreamRequest.mockImplementation(async () => ({
-            type: 'success',
-            response: new Response(new ReadableStream({ start: () => {} }), {
-              headers: { 'content-type': 'text/event-stream' },
-            }),
-          }));
-          const response = await handleLlmProxyRequest(
-            makeRequest(streamed, {
-              authorization: `Bearer ${token}`,
-              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
-            })
-          );
-          expect(response.status).toBe(200);
-          expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
-            expect.objectContaining({ keepAliveUntilFirstByte: true })
-          );
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
-      );
+        // The upstream accepts the request and then never sends a first byte.
+        mockedUpstreamRequest.mockImplementation(async () => ({
+          type: 'success',
+          response: new Response(new ReadableStream({ start: () => {} }), {
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        }));
+        const response = await handleLlmProxyRequest(
+          makeRequest(streamed, {
+            authorization: `Bearer ${token}`,
+            [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+          })
+        );
+        expect(response.status).toBe(200);
+        expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+          expect.objectContaining({ keepAliveUntilFirstByte: true })
+        );
+      });
     });
 
     it('projects the Discord service identity only from an attested signed discord lease', async () => {
       const organizationId = randomUUID();
-      await runWithDualMode(
-        async () => {
-          mockedGetProvider.mockResolvedValue(
-            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-          );
-          const infer = async (pair?: { bot_purpose: string; bot_provider: string }) => {
-            const leaseId = randomUUID();
-            const token = await fixture.token({
-              ...target,
-              sub: user.id,
-              client_id: 'kilo-web',
-              req: 'cloud-agent-next',
-              act: { sub: 'cloud-agent-next' },
-              workflow_grant: true,
-              workflow_root: randomUUID(),
-              sid: leaseId,
-              target: `workspace_${leaseId}`,
-              org: organizationId,
-              ...pair,
-            });
-            const proof = await issueRuntimeProxyAttestation({
-              secret: getEnvVariable('NEXTAUTH_SECRET'),
-              audience: 'kilo-gateway',
-              userId: user.id,
-              authorizationId: leaseId,
-              resourceId: `workspace_${leaseId}`,
-              bearer: token,
-            });
-            mockedGetProvider.mockClear();
-            return handleLlmProxyRequest(
-              makeRequest(makeBody(), {
-                authorization: `Bearer ${token}`,
-                [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
-                'x-kilocode-organizationid': organizationId,
-              })
-            );
-          };
-
-          expect((await infer({ bot_purpose: 'discord-bot', bot_provider: 'slack' })).status).toBe(
-            403
-          );
-          expect(mockedGetProvider).not.toHaveBeenCalled();
-
-          expect((await infer({ bot_purpose: 'slack-bot', bot_provider: 'slack' })).status).toBe(
-            200
-          );
-          expect(mockedGetProvider).toHaveBeenCalledWith(
-            expect.objectContaining({ organizationId, botId: undefined })
-          );
-
-          expect((await infer()).status).toBe(200);
-          expect(mockedGetProvider).toHaveBeenCalledWith(
-            expect.objectContaining({ organizationId, botId: undefined })
-          );
-
-          expect(
-            (await infer({ bot_purpose: 'discord-bot', bot_provider: 'discord' })).status
-          ).toBe(200);
-          expect(mockedGetProvider).toHaveBeenCalledWith(
-            expect.objectContaining({ organizationId, botId: 'discord-bot' })
-          );
-          expect(mockedAccountForMicrodollarUsage.mock.calls.at(-1)?.[1]).toMatchObject({
-            kiloUserId: user.id,
-            organizationId,
-          });
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
-      );
-    });
-
-    it('bills a signed CI grant to its configured organization and refuses any other', async () => {
-      const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-      const payer = JSON.stringify({
-        organizationId,
-        subjects: { 'ci-kilocode-docs-sync': user.id },
-      });
-      await runWithDualMode(
-        async () => {
-          mockedGetProvider.mockResolvedValue(
-            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-          );
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const infer = async (pair?: { bot_purpose: string; bot_provider: string }) => {
+          const leaseId = randomUUID();
           const token = await fixture.token({
             ...target,
-            client_id: 'ci-kilocode-docs-sync',
             sub: user.id,
+            client_id: 'kilo-web',
+            req: 'cloud-agent-next',
+            act: { sub: 'cloud-agent-next' },
+            workflow_grant: true,
+            workflow_root: randomUUID(),
+            sid: leaseId,
+            target: `workspace_${leaseId}`,
+            org: organizationId,
+            ...pair,
           });
-          const response = await handleLlmProxyRequest(
+          const proof = await issueRuntimeProxyAttestation({
+            secret: getEnvVariable('NEXTAUTH_SECRET'),
+            audience: 'kilo-gateway',
+            userId: user.id,
+            authorizationId: leaseId,
+            resourceId: `workspace_${leaseId}`,
+            bearer: token,
+          });
+          mockedGetProvider.mockClear();
+          return handleLlmProxyRequest(
             makeRequest(makeBody(), {
               authorization: `Bearer ${token}`,
-              'x-kilocode-organizationid': organizationId.toUpperCase(),
+              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+              'x-kilocode-organizationid': organizationId,
             })
           );
-          expect(response.status).toBe(200);
-          expect(mockedGetProvider).toHaveBeenCalledWith(
-            expect.objectContaining({
-              organizationId,
-              user: expect.objectContaining({ id: user.id }),
-            })
-          );
-          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-            kiloUserId: user.id,
-            organizationId,
-            is_free: false,
-          });
-          expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+        };
 
-          const other = makeRequest(makeBody(), {
-            authorization: `Bearer ${token}`,
-            'x-kilocode-organizationid': randomUUID(),
-          });
-          expect((await handleLlmProxyRequest(other)).status).toBe(403);
+        expect((await infer({ bot_purpose: 'discord-bot', bot_provider: 'slack' })).status).toBe(
+          403
+        );
+        expect(mockedGetProvider).not.toHaveBeenCalled();
 
-          // Chat without the header still bills the configured organization.
-          mockedAccountForMicrodollarUsage.mockClear();
-          const headerless = await handleLlmProxyRequest(
-            makeRequest(makeBody(), { authorization: `Bearer ${token}` })
-          );
-          expect(headerless.status).toBe(200);
-          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-            kiloUserId: user.id,
-            organizationId,
-          });
+        expect((await infer({ bot_purpose: 'slack-bot', bot_provider: 'slack' })).status).toBe(200);
+        expect(mockedGetProvider).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId, botId: undefined })
+        );
 
-          // The other inference routes refuse the same grant before any upstream work.
-          const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
-          const providerCalls = mockedGetProvider.mock.calls.length;
-          for (const [path, body] of [
-            ['/responses', { model: 'openai/gpt-4o', input: 'hello' }],
-            [
-              '/messages',
-              { model: 'openai/gpt-4o', messages: [{ role: 'user', content: 'hello' }] },
-            ],
-          ] as const) {
-            const refused = await handleLlmProxyRequest(
-              makeRequest(body, { authorization: `Bearer ${token}` }, path)
-            );
-            expect(refused.status).toBe(403);
-          }
-          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
-          expect(mockedGetProvider).toHaveBeenCalledTimes(providerCalls);
-        },
-        { KILO_GATEWAY_CI_INFERENCE: payer }
-      );
+        expect((await infer()).status).toBe(200);
+        expect(mockedGetProvider).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId, botId: undefined })
+        );
+
+        expect((await infer({ bot_purpose: 'discord-bot', bot_provider: 'discord' })).status).toBe(
+          200
+        );
+        expect(mockedGetProvider).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId, botId: 'discord-bot' })
+        );
+        expect(mockedAccountForMicrodollarUsage.mock.calls.at(-1)?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId,
+        });
+      });
     });
 
     it('uses the signed per-job CI bot and live membership on every inference route', async () => {
@@ -1683,42 +1731,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           ).status
         ).toBe(200);
         expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls + 2);
-      });
-    });
-
-    it('refuses a signed CI grant on chat when the mapping is unset', async () => {
-      await runWithDualMode(async () => {
-        const token = await fixture.token({
-          ...target,
-          client_id: 'ci-kilocode-docs-sync',
-          sub: user.id,
-        });
-        const response = await handleLlmProxyRequest(
-          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
-        );
-        expect(response.status).toBe(403);
-        await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
-        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-        expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
-      });
-    });
-
-    it('refuses a signed CI grant on a non-chat gateway route', async () => {
-      await runWithDualMode(async () => {
-        const token = await fixture.token({
-          ...target,
-          client_id: 'ci-kilocode-docs-sync',
-          sub: user.id,
-        });
-        const response = await handleFimCompletionsRequest(
-          makeRequest(
-            { model: 'codestral-latest', prompt: 'hello' },
-            { authorization: `Bearer ${token}` },
-            '/fim/completions'
-          ) as never
-        );
-        expect(response.status).toBe(403);
-        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
       });
     });
   });
@@ -2915,6 +2927,35 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedIsNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
     });
 
+    it('ignores the providers of the configured rules', async () => {
+      jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue({
+        rules: [
+          {
+            includes: ['claude'],
+            providers: ['google-vertex', 'azure'],
+            includePaidEnterprise: true,
+          },
+          { includes: ['sonnet'], providers: ['amazon-bedrock'], includePaidEnterprise: false },
+        ],
+      });
+      setOrganizationAuth('enterprise');
+      mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
+
+      const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(CLAUDE_MODEL);
+
+      expect(kiloIgnoredProviders).toEqual(['google-vertex', 'azure']);
+      expect(upstreamProvider?.ignore).toEqual(['google-vertex', 'azure']);
+    });
+
+    it('ignores nothing when no rule is configured', async () => {
+      jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue({ rules: [] });
+
+      const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(OPENAI_MODEL);
+
+      expect(kiloIgnoredProviders).toEqual([]);
+      expect(upstreamProvider).toEqual({ order: ['openai'] });
+    });
+
     it('ignores Amazon Bedrock for OpenAI models of non-trial enterprise organizations too', async () => {
       setOrganizationAuth('enterprise');
       mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
@@ -2990,6 +3031,64 @@ describe('POST /api/v1/chat/completions request handling', () => {
         const response = await send(CLAUDE_MODEL);
 
         expect(response.status).toBe(200);
+      });
+
+      it('refuses a request whose own ignore list leaves only providers Kilo ignores', async () => {
+        mockedGetProviderSlugsForModel.mockResolvedValueOnce(
+          new Set(['openai', 'amazon-bedrock', 'azure'])
+        );
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['amazon-bedrock', 'openai'], ignore: ['openai'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toMatchObject({
+          message:
+            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+        });
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it('does not read an ignored endpoint as the whole provider', async () => {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['amazon-bedrock', 'azure'], ignore: ['azure/eu'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+      });
+
+      it('leaves a request whose own ignore list leaves no provider to the upstream', async () => {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['openai'], ignore: ['openai'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
       });
 
       it('serves the model on the caller’s own key', async () => {
@@ -3854,6 +3953,156 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     }
   );
+
+  it('advertises OAuth for paid inference without interrupting anonymous free inference', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const paid = await handleLlmProxyRequest(makeDiscoveryRequest(makeBody()));
+      expect(paid.status).toBe(401);
+      expect(paid.headers.get('www-authenticate')).toBe(
+        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+      );
+      const free = await handleLlmProxyRequest(makeRequest(makeBody('test/free-model:free')));
+      expect(free.status).toBe(200);
+      expect(free.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('advertises the endpoint document when a custom router refuses an anonymous caller', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const response = await handleLlmProxyRequest(
+        makeDiscoveryRequest(makeBody('kilo-auto/custom/my-router'))
+      );
+      // The refusal happens while resolving the router, before the caller is admitted.
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(
+        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('does not advertise discovery for a query-bearing endpoint URL', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      const response = await handleLlmProxyRequest(
+        makeDiscoveryRequest(
+          makeBody(),
+          'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?stream=true'
+        )
+      );
+      // RFC 9728 section 3.3 wants the exact URL the client used, and UTS accepts no query-bearing
+      // resource indicator: this 401 gets no discovery pointer.
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('does not advertise discovery for an endpoint URL with an empty query delimiter', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      // `NextRequest` normalizes the empty delimiter away, so this raw request carries the URL the
+      // handler must refuse: `URL.search` is empty for an explicit `?`, but it is not the resource.
+      const request = new Request('https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': '127.0.0.1',
+          host: 'staging-ai-gateway.kilo.ai',
+          'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+        },
+        body: JSON.stringify(makeBody()),
+      });
+      const response = await handleLlmProxyRequest(request as never);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('does not advertise discovery for a request relayed from a web alias', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'))
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      // The client used an alias origin, so the canonical document is not its resource.
+      const aliasedOrigin = await handleLlmProxyRequest(
+        makeDiscoveryRequest(makeBody(), 'https://app.kilo.ai/api/v1/chat/completions', {
+          host: 'app.kilo.ai',
+          'x-forwarded-host': 'app.kilo.ai',
+        })
+      );
+      expect(aliasedOrigin.status).toBe(401);
+      expect(aliasedOrigin.headers.get('www-authenticate')).toBeNull();
+      // A rewrite to this app keeps the client's host in `x-forwarded-host`.
+      const relayed = await handleLlmProxyRequest(
+        makeDiscoveryRequest(makeBody(), undefined, { 'x-forwarded-host': 'app.kilo.ai' })
+      );
+      expect(relayed.status).toBe(401);
+      expect(relayed.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('does not advertise discovery for a URL on another origin', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+    });
+    try {
+      setAnonymousAuth();
+      jest
+        .mocked(utsEnvironmentTransport)
+        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+      // Even with canonical host signals, a URL on another origin is not this resource.
+      const response = await handleLlmProxyRequest(
+        makeDiscoveryRequest(
+          makeBody(),
+          'https://gateway-alias.example.test/api/v1/chat/completions'
+        )
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    } finally {
+      env.restore();
+    }
+  });
 
   it('applies free-model rate limiting to a latest alias by the free model it serves', async () => {
     setAnonymousAuth();
@@ -5741,6 +5990,140 @@ describe('kilo-auto/efficient classifier billing', () => {
     );
   });
 
+  it('serves the fallback when the policy denies a pick missing from the gateway routing table', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([]);
+    mockedDeniedAutoRoutingCandidates.mockImplementationOnce(async (_policy, candidateIds) =>
+      candidateIds.filter(id => id === 'anthropic/claude-haiku-4')
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(
+      jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      ).applyResolvedAutoModel
+    );
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v2',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
+      'anthropic/claude-haiku-4',
+    ]);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+  });
+
+  it('does not recheck a pick the denials already evaluated', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    jest.mocked(policyNeedsCandidateEvaluation).mockReturnValueOnce(true);
+    jest.mocked(getCachedRoutingTable).mockResolvedValueOnce({
+      routes: { 'implementation/feature_development': [{ model: 'anthropic/claude-haiku-4' }] },
+    } as never);
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v1',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedDeniedAutoRoutingCandidates).not.toHaveBeenCalled();
+  });
+
+  it('serves an admitted pick although the organization deny list names other models', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['openai/gpt-4o']);
+    mockedDeniedAutoRoutingCandidates.mockResolvedValueOnce(['openai/gpt-4o']);
+    mockedApplyResolvedAutoModel.mockImplementation(
+      jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      ).applyResolvedAutoModel
+    );
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v1',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe('anthropic/claude-haiku-4');
+  });
+
   it('passes models forbidden by provider access policy to the efficient decision worker', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: {
@@ -6023,10 +6406,17 @@ describe('kilo-auto/efficient classifier billing', () => {
       const actual = jest.requireActual<typeof AutoRoutingDecisionModule>(
         '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision'
       );
+      const sender = jest.requireActual<typeof AutoRoutingSenderModule>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender'
+      );
+      // Both receivers admit only their scoped token, so the shared client needs a sender.
+      sender.installAutoRoutingSender(async () => ({
+        kind: 'sts',
+        authorization: 'Bearer worker-token',
+      }));
       mockedFetchEfficientAutoDecision.mockImplementation(params =>
         actual.fetchEfficientAutoDecision(params, {
           workerUrl: WORKER_URL,
-          authToken: 'worker-token',
           onError: () => {},
         })
       );
@@ -6056,6 +6446,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     afterEach(() => {
       workerFetch?.mockRestore();
       workerFetch = undefined;
+      globalThis.__kilocodeAutoRoutingSender = undefined;
     });
 
     it.each([
@@ -7525,7 +7916,8 @@ describe('auto routing with organization gateway settings', () => {
     it('reads them once when the region check runs several times', async () => {
       regionEnabled();
       const { keysSeenByRegionCheck } = consultKeysLikeRouting();
-      // The classifier picks a model outside the region after the denials were computed.
+      // The classifier picks a model outside the region from a newer table than the gateway's.
+      mockedGetCachedRoutingTable.mockResolvedValue(routingTable(inRegionModel, 'openai/gpt-5'));
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: {
           model: outOfRegionModel,
@@ -8914,6 +9306,52 @@ describe('Enkrypt output guardrail', () => {
       .reduce((sum, [, value]) => sum + Number(value), 0);
     expect(callCounts).toBe(fetchSpy.mock.calls.length);
     expect(callCounts).toBe(2);
+  });
+
+  it('gives the input and output guardrail scans the lowercased requested model and the normalized project', async () => {
+    mockRedisValues.clear();
+    const settings = outputGuardrailSettings('block');
+    setOrganization({
+      ...settings,
+      enkrypt: { ...settings.enkrypt, input_guardrail: { enabled: true } },
+    });
+    enkryptAnswers(nothingDetected);
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(
+        { ...requests.chat_completions.body, model: 'OpenAI/GPT-4o', stream: false },
+        { 'X-KiloCode-ProjectId': 'https://github.com/Kilo-Org/cloud.git' }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await response.text();
+    await runAfterTasks();
+
+    const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+    expect(mockedRecordEnkryptUsage.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          expect.objectContaining({
+            microdollarUsageId: usageId,
+            requestedModel: 'openai/gpt-4o',
+            projectId: 'cloud',
+          }),
+        ],
+      ])
+    );
+    expect(
+      mockedRecordEnkryptUsage.mock.calls.map(([record]) => [
+        record.guardrail ?? 'input',
+        record.requestedModel,
+        record.projectId,
+      ])
+    ).toEqual(
+      expect.arrayContaining([
+        ['input', 'openai/gpt-4o', 'cloud'],
+        ['output', 'openai/gpt-4o', 'cloud'],
+      ])
+    );
   });
 
   it.each(cases)(

@@ -1,7 +1,9 @@
 import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { Hono } from 'hono';
+import type * as SecretsModule from '../secrets';
 import type { AuthContext } from '../auth';
 import { botAuthMiddleware } from '../auth-bot';
 import { registerBotRoutes } from '../routes/bot-messages';
@@ -9,6 +11,19 @@ import { registerConversationRoutes } from '../routes/conversations';
 import { handleAttachmentInit } from '../routes/handler';
 import { deriveGatewayToken } from '../lib/gateway-token';
 import { makeApp, withTestExecutionCtx } from './helpers';
+
+let secretsUnavailable = false;
+
+vi.mock('../secrets', async importOriginal => {
+  const actual = await importOriginal<typeof SecretsModule>();
+  return {
+    ...actual,
+    readKiloChatSecrets: (...args: Parameters<typeof actual.readKiloChatSecrets>) =>
+      secretsUnavailable
+        ? Promise.reject(new SecretUnavailableError('unavailable'))
+        : actual.readKiloChatSecrets(...args),
+  };
+});
 
 const ownershipMap = new Map<string, Set<string>>();
 const sandboxOwnerMap = new Map<string, string>();
@@ -192,6 +207,39 @@ describe('POST /v1/attachments/init (user)', () => {
     const body = await res.json<{ attachmentId: string; putUrl: string }>();
     expect(body.attachmentId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(body.putUrl).toContain('.r2.cloudflarestorage.com/');
+  });
+
+  it('answers 503 with retry-after when the bundle is temporarily unavailable', async () => {
+    const { userId, conversationId, testEnv } =
+      await createConversationAsUser('att-init-r2-outage');
+    const userApp = makeUserApp(userId);
+
+    secretsUnavailable = true;
+    try {
+      const res = await userApp.request(
+        '/v1/attachments/init',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            conversationId,
+            mimeType: 'image/png',
+            size: 100,
+            filename: 'a.png',
+          }),
+        },
+        testEnv
+      );
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('retry-after')).toBe('5');
+      await expect(res.json()).resolves.toEqual({
+        error: 'R2 credentials temporarily unavailable',
+      });
+    } finally {
+      secretsUnavailable = false;
+    }
   });
 
   it('rejects non-member with 403', async () => {

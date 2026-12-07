@@ -211,6 +211,55 @@ describe('usage daily rollup', () => {
     expect(await recordedDays()).toEqual([{ day, rows: 4, hoursBuiltAt: LATER_BUILT_AT }]);
   });
 
+  test("stores a day's rows clustered by organization, then user", async () => {
+    const day = '2026-11-10';
+    await recordDay(day);
+    // Inserted out of order, across several hours.
+    const scopes: [number | null, number | null][] = [
+      [2, 5],
+      [null, 9],
+      [1, 3],
+      [null, null],
+      [1, 2],
+      [null, 4],
+      [2, 1],
+      [null, 7],
+    ];
+    for (const [index, [organizationNumericId, userNumericId]] of scopes.entries()) {
+      for (const model of ['acme/model', 'other/model']) {
+        await insertUsageHourly({
+          hour: hourOf(day, index * 3),
+          organizationNumericId,
+          userNumericId,
+          model,
+          requestedModel: model,
+        });
+      }
+    }
+
+    await rebuildUsageDailyDay(day, { db });
+
+    const result = await db.execute<{
+      organization_numeric_id: number | null;
+      user_numeric_id: number | null;
+    }>(sql`
+      SELECT organization_numeric_id, user_numeric_id FROM usage_daily ORDER BY ctid
+    `);
+    const stored = result.rows.map(row => [row.organization_numeric_id, row.user_numeric_id]);
+    expect(stored).toHaveLength(16);
+    expect(stored.filter((_, index) => index % 2 === 0)).toEqual([
+      [null, 4],
+      [null, 7],
+      [null, 9],
+      [null, null],
+      [1, 2],
+      [1, 3],
+      [2, 1],
+      [2, 5],
+    ]);
+    expect(stored[0]).toEqual(stored[1]);
+  });
+
   test('records a complete day without usage with no rows', async () => {
     await recordDay('2026-11-10');
 
@@ -484,6 +533,22 @@ describe('usage daily rollup', () => {
     expect(summary.stoppedBy).toBeNull();
     expect((await recordedDays()).map(row => row.day)).toEqual(['2026-11-08', '2026-11-09']);
     expect(await usageDailyDaysToBuild(db)).toEqual(['2026-11-10']);
+  });
+
+  test('rebuilding a day whose usage_daily_days row was deleted does not duplicate its rows', async () => {
+    const day = '2026-11-10';
+    await recordDay(day);
+    await insertUsageHourly({ hour: hourOf(day, 3), userNumericId: 1, inputTokens: 5 });
+    await insertUsageHourly({ hour: hourOf(day, 4), userNumericId: 2, inputTokens: 7 });
+    await rebuildUsageDailyDay(day, { db });
+    const built = await dailyRows();
+    expect(built).toHaveLength(2);
+
+    await db.delete(usage_daily_days).where(eq(usage_daily_days.day, day));
+    await rebuildUsageDailyDay(day, { db });
+
+    expect(await dailyRows()).toEqual(built);
+    expect(await recordedDays()).toEqual([{ day, rows: 2, hoursBuiltAt: BUILT_AT }]);
   });
 
   test('concurrent rebuilds of the same day leave one copy of its rows', async () => {

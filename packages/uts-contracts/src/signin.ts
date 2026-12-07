@@ -29,15 +29,26 @@ export const UTS_APPS_PAGE_PATH = '/signin/apps';
 export const UTS_SIGNIN_SCRIPT_PATH = '/signin/assets/signin.js';
 
 /**
+ * A WorkOS Connection id (`conn_…`): the selector WorkOS appends as `connection_id` when an
+ * employee clicks the app's tile in their identity provider (the Initiate Login URI). Only the
+ * shape is checked here; the issuer decides whether the connection is one its synced SSO
+ * authority serves.
+ */
+export const WorkosConnectionIdSchema = z.string().regex(/^conn_[A-Za-z0-9]{6,64}$/);
+
+/**
+ * The sign-in page's "Use another sign-in method" signal on an authorization URL: the page must
+ * show the method picker, never reuse the issuer session the browser already holds. The signal
+ * grants nothing; it only suppresses the silent reuse of a live session.
+ */
+export const UTS_SIGNIN_CHOICE_PARAM = 'choose_method';
+
+/**
  * One-time tickets: minted from a first-party grant at this path, redeemed once by their audience
  * through the mint Worker's `TicketRedeemer` entrypoint.
  */
 export const UTS_TICKETS_PATH = '/tickets';
-export const UTS_TICKET_REDEEMER_ENTRYPOINT = 'TicketRedeemer';
 
-/** Design 5.3: a device code lives 10 minutes; RFC 8628 section 3.2 polls every 5 seconds. */
-export const UTS_DEVICE_CODE_LIFETIME_SECONDS = 600;
-export const UTS_DEVICE_POLL_INTERVAL_SECONDS = 5;
 /** Design 5.3: a one-time ticket lives 60 seconds and is consumed by its first redemption. */
 export const UTS_TICKET_LIFETIME_SECONDS = 60;
 

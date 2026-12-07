@@ -1,14 +1,10 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration - stripped down for vitest-pool-workers
+  // Test configuration - stripped down for @cloudflare/vitest-plugin
   "name": "session-ingest-test",
   "main": "test/test-worker.ts",
-  "compatibility_date": "2026-01-27",
-  "compatibility_flags": [
-    "nodejs_compat",
-    "service_binding_extra_handlers",
-    "unhandled_rejection_after_microtask_checkpoint",
-  ],
+  "compatibility_date": "2026-06-03",
+  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
 
   "rules": [
     {

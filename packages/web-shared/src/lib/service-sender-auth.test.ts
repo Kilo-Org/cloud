@@ -1,8 +1,12 @@
 import { describe, expect, test } from '@jest/globals';
 
-jest.mock('./service-sender-sts', () => ({ serviceSenderToken: jest.fn() }));
+jest.mock('./sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('./sts-service-tokens');
+  return { ...actual, stsCallerToken: jest.fn() };
+});
 
-import { serviceSenderToken } from './service-sender-sts';
+import { ServiceTokenError } from '@kilocode/service-token-client';
+import { stsCallerToken } from './sts-service-tokens';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -23,7 +27,6 @@ const resolve = (auth: string | undefined, runtime: VercelRuntime, url = HTTPS_U
 
 describe('resolveServiceSenderAuth', () => {
   test.each([
-    ['Vercel production', PRODUCTION],
     ['staging', STAGING],
     ['a preview', PREVIEW],
     ['Vercel development', VERCEL_DEVELOPMENT],
@@ -34,10 +37,17 @@ describe('resolveServiceSenderAuth', () => {
     expect(resolve('legacy', runtime)).toEqual({ kind: 'legacy' });
   });
 
-  test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'off', 'binding'])(
-    'refuses %j',
+  test.each([undefined, '', 'legacy', 'dual', 'STS', 'dual', 'true', 'off'])(
+    'confirmed production forces sts whatever the switch says (%j)',
     auth => {
-      expect(resolve(auth, PRODUCTION)).toEqual({ kind: 'refused', reason: 'invalid_auth' });
+      expect(resolve(auth, PRODUCTION)).toEqual({ kind: 'sts', environment: 'production' });
+    }
+  );
+
+  test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'off', 'binding'])(
+    'refuses %j outside production',
+    auth => {
+      expect(resolve(auth, PREVIEW)).toEqual({ kind: 'refused', reason: 'invalid_auth' });
     }
   );
 
@@ -56,6 +66,42 @@ describe('resolveServiceSenderAuth', () => {
     }
   });
 
+  test('webOnly refuses sts outside the web build, and only there', () => {
+    const previous = process.env.KILO_STS_WORKLOAD;
+    try {
+      process.env.KILO_STS_WORKLOAD = 'ai-gateway';
+      expect(
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url: HTTPS_URL,
+          runtime: PRODUCTION,
+          webOnly: true,
+        })
+      ).toEqual({ kind: 'refused', reason: 'not_web_workload' });
+      // A legacy switch outside production keeps its rollback.
+      expect(
+        resolveServiceSenderAuth({
+          auth: undefined,
+          url: HTTPS_URL,
+          runtime: PREVIEW,
+          webOnly: true,
+        })
+      ).toEqual({ kind: 'legacy' });
+      delete process.env.KILO_STS_WORKLOAD;
+      expect(
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url: HTTPS_URL,
+          runtime: PRODUCTION,
+          webOnly: true,
+        })
+      ).toEqual({ kind: 'sts', environment: 'production' });
+    } finally {
+      if (previous === undefined) delete process.env.KILO_STS_WORKLOAD;
+      else process.env.KILO_STS_WORKLOAD = previous;
+    }
+  });
+
   test('local development sends a development token only to a loopback address', () => {
     for (const url of [LOCAL_URL, 'http://127.0.0.1:8800', 'http://[::1]:8800']) {
       expect(resolve('sts', LOCAL, url)).toEqual({ kind: 'sts', environment: 'development' });
@@ -64,10 +110,40 @@ describe('resolveServiceSenderAuth', () => {
       expect(resolve('sts', LOCAL, url)).toEqual({ kind: 'refused', reason: 'insecure_url' });
     }
   });
+
+  test('productionOrigin allows trailing slash and explicit :443, and rejects bare query or fragment', () => {
+    for (const url of [HTTPS_URL, `${HTTPS_URL}/`, `${HTTPS_URL}:443`, `${HTTPS_URL}:443/`]) {
+      expect(
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url,
+          productionOrigin: HTTPS_URL,
+          runtime: PRODUCTION,
+        })
+      ).toEqual({ kind: 'sts', environment: 'production' });
+    }
+    for (const url of [
+      `${HTTPS_URL}?`,
+      `${HTTPS_URL}/?`,
+      `${HTTPS_URL}#`,
+      `${HTTPS_URL}/#`,
+      `${HTTPS_URL}/path`,
+      `https://user@receiver.example.test`,
+    ]) {
+      expect(
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url,
+          productionOrigin: HTTPS_URL,
+          runtime: PRODUCTION,
+        })
+      ).toEqual({ kind: 'refused', reason: 'insecure_url' });
+    }
+  });
 });
 
 describe('serviceSenderHeaders', () => {
-  const mint = serviceSenderToken as jest.Mock;
+  const mint = jest.mocked(stsCallerToken);
   const request = { audience: 'notifications', scope: 'notifications:internal.call' };
   const legacyHeaders = async () => ({ 'X-Internal-Secret': 'legacy-secret' });
 
@@ -101,10 +177,15 @@ describe('serviceSenderHeaders', () => {
 
   test('a failed mint is a typed retryable failure', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    mint.mockResolvedValueOnce({
-      kind: 'failed',
-      failure: { errorName: 'ServiceTokenError', reason: 'unavailable' },
-    });
+    mint.mockRejectedValueOnce(
+      new ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5 },
+        {
+          audience: 'notifications',
+          scope: 'notifications:internal.call',
+        }
+      )
+    );
     const error = await caught({ kind: 'sts', environment: 'production' });
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'unavailable',
@@ -114,14 +195,19 @@ describe('serviceSenderHeaders', () => {
 
   test('an STS denial is a typed non-retryable failure', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    mint.mockResolvedValueOnce({
-      kind: 'failed',
-      failure: { errorName: 'ServiceTokenError', reason: 'denied', deniedReason: 'not_entitled' },
-    });
+    mint.mockRejectedValueOnce(
+      new ServiceTokenError(
+        { reason: 'denied', deniedReason: 'identity_rejected' },
+        {
+          audience: 'notifications',
+          scope: 'notifications:internal.call',
+        }
+      )
+    );
     const error = await caught({ kind: 'sts', environment: 'production' });
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'refused',
-      reason: 'not_entitled',
+      reason: 'identity_rejected',
     });
   });
 
@@ -132,7 +218,7 @@ describe('serviceSenderHeaders', () => {
   });
 
   test('an STS token is presented as the bearer', async () => {
-    mint.mockResolvedValueOnce({ kind: 'token', token: 'service-token' });
+    mint.mockResolvedValueOnce('service-token');
     await expect(read({ kind: 'sts', environment: 'production' })).resolves.toEqual({
       Authorization: 'Bearer service-token',
     });

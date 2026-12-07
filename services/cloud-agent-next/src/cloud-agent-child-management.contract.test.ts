@@ -23,11 +23,6 @@ vi.mock('./session-access.js', () => ({
   requireCurrentSessionAccess: requireCurrentSessionAccessMock,
 }));
 
-vi.mock('./utils/do-retry.js', () => ({
-  withDORetry: async (getStub: () => unknown, operation: (stub: unknown) => unknown) =>
-    operation(getStub()),
-}));
-
 const USER_ID = 'user_contract';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const PARENT_ID = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

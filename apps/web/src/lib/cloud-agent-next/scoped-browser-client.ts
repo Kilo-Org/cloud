@@ -19,7 +19,7 @@ import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-brows
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 import { getResourceDelegationAuthority } from '@/lib/auth/resource-delegation';
-import { lookupSso } from '@/lib/organizations/workos-authority';
+import { lookupRequiredSso } from '@/lib/organizations/workos-authority';
 
 export type ScopedBrowserContext = Pick<
   TRPCContext,
@@ -106,17 +106,19 @@ export async function createScopedCloudAgentClient(
       throw staleBrowserSession();
     }
     const sso = await untilAborted(
-      lookupSso(org).catch(() => {
+      lookupRequiredSso(org).catch(() => {
         throw unavailable();
       }),
       signal,
       unavailable
     );
+    // Only an organization whose effective policy requires SSO is held to it; an organization that
+    // merely holds an optional WorkOS connection keeps reading its own organization-bound data.
     if (
-      sso === null ||
-      session.value.sso_organization !== sso.id ||
-      session.value.sso_connection === undefined ||
-      !sso.connectionIds.includes(session.value.sso_connection)
+      sso !== null &&
+      (session.value.sso_organization !== sso.id ||
+        session.value.sso_connection === undefined ||
+        !sso.connectionIds.includes(session.value.sso_connection))
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Sign in with this organization’s SSO' });
     }

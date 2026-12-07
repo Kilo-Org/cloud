@@ -40,7 +40,6 @@ const sts = {
 const env = {
   ENVIRONMENT: 'development',
   STS: sts,
-  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN: 'on',
 };
 
 function answer(status: number, token = 'runtime-1', expiresIn = 300) {
@@ -57,20 +56,12 @@ function answer(status: number, token = 'runtime-1', expiresIn = 300) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('sessionIngestRuntimeToken', () => {
-  it('keeps the existing token path when the selector is off or no parent is recorded', async () => {
+  it('keeps the existing token path when no parent is recorded', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     const storage = memoryStorage();
     const held = { current: null as HeldRuntimeToken };
     expect(await sessionIngestRuntimeToken({ env, storage, held })).toBeUndefined();
-    await recordSessionIngestRuntimeParent(storage, PARENT);
-    expect(
-      await sessionIngestRuntimeToken({
-        env: { ...env, CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN: undefined },
-        storage,
-        held,
-      })
-    ).toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
   });
 

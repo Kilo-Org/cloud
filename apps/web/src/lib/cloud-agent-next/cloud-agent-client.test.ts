@@ -15,6 +15,8 @@ import type {
   SendMessageInput,
 } from './cloud-agent-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
+import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
   WorktreeChangesSnapshot,
@@ -1189,6 +1191,288 @@ describe('CloudAgentNextClient sensitive error reporting', () => {
   });
 });
 
+describe('CloudAgentNextClient prepareSession model validation', () => {
+  it.each(['Auto Free', 'model high', 'model@2026', ''])(
+    'refuses %j with a clear message before the worker call',
+    async model => {
+      const input = {
+        prompt: 'Initial prompt',
+        mode: 'code',
+        model,
+      } satisfies PrepareSessionInput;
+      const mutate = jest.fn();
+      mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+      const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
+      let lines: string[] = [];
+
+      try {
+        await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toEqual(
+          expect.objectContaining({
+            code: 'BAD_REQUEST',
+            httpStatus: 400,
+            message: 'That model is not valid. Choose a model from the list.',
+          })
+        );
+      } finally {
+        lines = consoleLog.mock.calls.map(([line]) => String(line));
+        consoleLog.mockRestore();
+      }
+
+      expect(mutate).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      const refusalLine = lines.find(line => line.includes('cloud_agent_prepare_refused'));
+      expect(refusalLine).toBeDefined();
+      expect(JSON.parse(refusalLine ?? '{}')).toEqual({
+        type: 'cloud_agent_prepare_refused',
+        endpoint: 'prepareSession',
+        reason: 'invalid_model_id',
+      });
+      if (model.length > 0) {
+        expect(refusalLine).not.toContain(model);
+      }
+    }
+  );
+
+  it('forwards every character the worker allows in a model ID', async () => {
+    const input = {
+      prompt: 'Initial prompt',
+      mode: 'code',
+      model: '~x-ai/grok-latest:free',
+    } satisfies PrepareSessionInput;
+    const output = {
+      kiloSessionId: 'ses_12345678901234567890123456',
+      cloudAgentSessionId: 'workspace_test',
+    };
+    const mutate = jest
+      .fn<CloudAgentClientModule.CloudAgentNextClient['prepareSession']>()
+      .mockResolvedValue(output);
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).resolves.toEqual(
+      output
+    );
+    expect(mutate).toHaveBeenCalledWith(input);
+  });
+});
+
+describe('CloudAgentNextClient send credential failures', () => {
+  const input = {
+    cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+    messageId: 'msg_12345678901212345678901234',
+    payload: {
+      type: 'prompt',
+      prompt: 'fixture prompt',
+      mode: 'code',
+      model: 'kilo/test-model',
+    },
+  } satisfies SendMessageInput;
+
+  function credentialError(kind: 'refused' | 'unavailable'): Error {
+    return new TRPCClientError(`Service credential ${kind}: fixture`, {
+      cause: new ServiceSenderCredentialError({
+        kind,
+        reason: kind === 'unavailable' ? 'unavailable' : 'invalid_auth',
+      }),
+    });
+  }
+
+  function rejectSend(error: Error): void {
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ sendMessageV2: { mutate } });
+  }
+
+  it('does not report a send whose credential mint is temporarily unavailable', async () => {
+    const error = credentialError('unavailable');
+    rejectSend(error);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(new CloudAgentNextClient('auth-token').sendMessage(input)).rejects.toMatchObject(
+        {
+          code: 'SERVICE_UNAVAILABLE',
+          cause: error,
+        }
+      );
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        '[cloud-agent] Send could not mint its service credential',
+        {
+          event: 'cloud_agent_send_credential_unavailable',
+          endpoint: 'sendMessage',
+          reason: 'unavailable',
+        }
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('answers a temporarily unavailable send credential with a retryable error', async () => {
+    const error = credentialError('unavailable');
+    rejectSend(error);
+
+    await expect(new CloudAgentNextClient('auth-token').sendMessage(input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cloud Agent is temporarily unavailable. Try again.',
+      cause: error,
+    });
+  });
+
+  it('leaves the shared mapper unchanged for other procedures', () => {
+    const error = credentialError('unavailable');
+    let thrown: unknown;
+    try {
+      realCloudAgentClientModule.rethrowCloudAgentError(error);
+    } catch (caught) {
+      thrown = caught;
+    }
+
+    expect(thrown).toBe(error);
+  });
+
+  it('still captures and rethrows a temporarily unavailable prepare credential', async () => {
+    const error = credentialError('unavailable');
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+    await expect(
+      new CloudAgentNextClient('auth-token').prepareSession({
+        prompt: 'fixture prompt',
+        mode: 'code',
+        model: 'kilo/test-model',
+      })
+    ).rejects.toBe(error);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+      extra: {
+        kilocodeOrganizationId: undefined,
+        cloneFromKiloSessionId: undefined,
+        operationKey: undefined,
+        createdOnPlatform: undefined,
+        clientProvenance: undefined,
+        model: 'kilo/test-model',
+        mode: 'code',
+      },
+    });
+  });
+
+  it('still reports and keeps a refused sender configuration', async () => {
+    const error = credentialError('refused');
+    rejectSend(error);
+    await expect(new CloudAgentNextClient('auth-token').sendMessage(input)).rejects.toBe(error);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'sendMessage' },
+      extra: {
+        cloudAgentSessionId: input.cloudAgentSessionId,
+        messageId: input.messageId,
+        payloadType: 'prompt',
+      },
+    });
+    let thrown: unknown;
+    try {
+      realCloudAgentClientModule.rethrowCloudAgentError(error);
+    } catch (caught) {
+      thrown = caught;
+    }
+    expect(thrown).toBe(error);
+  });
+});
+
+describe('CloudAgentNextClient prepareSession rejections', () => {
+  const input = {
+    prompt: 'Initial prompt',
+    mode: 'code',
+    model: 'kilo/test-model',
+  } satisfies PrepareSessionInput;
+
+  function prepareSessionError(code: 'BAD_REQUEST' | 'INTERNAL_SERVER_ERROR', message: string) {
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: code === 'BAD_REQUEST' ? -32600 : -32603,
+          message,
+          data: { code, httpStatus: code === 'BAD_REQUEST' ? 400 : 500 },
+        },
+      },
+    });
+  }
+
+  function rejectPrepareSession(error: Error): void {
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+  }
+
+  it.each(Object.values(NETWORK_SECRET_STORE_REJECTION_MESSAGES))(
+    'shows the stored-secret refusal without reporting it: %s',
+    async message => {
+      const error = prepareSessionError('BAD_REQUEST', message);
+      rejectPrepareSession(error);
+
+      await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(
+        error
+      );
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still reports an unexpected client refusal', async () => {
+    const error = prepareSessionError('BAD_REQUEST', 'Session not found');
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+      extra: {
+        kilocodeOrganizationId: undefined,
+        cloneFromKiloSessionId: undefined,
+        operationKey: undefined,
+        createdOnPlatform: undefined,
+        clientProvenance: undefined,
+        model: input.model,
+        mode: input.mode,
+      },
+    });
+  });
+
+  it('still reports a longer message that contains a stored-secret refusal', async () => {
+    const error = prepareSessionError(
+      'BAD_REQUEST',
+      `${NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo} Retry later.`
+    );
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.anything());
+  });
+
+  it('still reports a server failure that carries the same message', async () => {
+    const error = prepareSessionError(
+      'INTERNAL_SERVER_ERROR',
+      NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo
+    );
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.anything());
+  });
+
+  it('still reports a transport failure that carries the same message', async () => {
+    const error = new Error(NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo);
+    rejectPrepareSession(error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, expect.anything());
+  });
+});
+
 describe('CloudAgentNextClient.deleteSession', () => {
   const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
 
@@ -1237,6 +1521,21 @@ describe('CloudAgentNextClient.deleteSession', () => {
     await expect(new CloudAgentNextClient('auth-token').deleteSession(sessionId)).resolves.toEqual({
       success: false,
     });
+  });
+
+  it('forwards the Kilo session id a forwarded personal grant must name', async () => {
+    const kiloSessionId = 'ses_12345678901234567890123456';
+    const mutate =
+      jest.fn<
+        (input: { sessionId: string; kiloSessionId?: string }) => Promise<{ success: boolean }>
+      >();
+    mutate.mockResolvedValue({ success: true });
+    mockCreateTRPCClient.mockReturnValueOnce({ deleteSession: { mutate } });
+
+    await expect(
+      new CloudAgentNextClient('auth-token').deleteSession(sessionId, kiloSessionId)
+    ).resolves.toEqual({ success: true });
+    expect(mutate).toHaveBeenCalledWith({ sessionId, kiloSessionId });
   });
 });
 
@@ -1738,6 +2037,58 @@ describe('CloudAgentNextClient endpoint capture', () => {
     expect(createTerminal).toHaveBeenCalledWith({ cloudAgentSessionId });
     expect(captureException).toHaveBeenCalledWith(error, {
       tags: { source: 'cloud-agent-next-client', endpoint: 'createTerminal' },
+      extra: { cloudAgentSessionId },
+    });
+  });
+});
+
+describe('CloudAgentNextClient.getSessionIfPresent', () => {
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const query = jest.fn<(input: object, options?: object) => Promise<unknown>>();
+
+  function workerError(code: 'NOT_FOUND' | 'FORBIDDEN' | 'INTERNAL_SERVER_ERROR', message: string) {
+    const httpStatus = code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : 500;
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: code === 'NOT_FOUND' ? -32004 : code === 'FORBIDDEN' ? -32003 : -32603,
+          message,
+          data: { code, httpStatus },
+        },
+      },
+    });
+  }
+
+  beforeEach(() => {
+    query.mockReset();
+    mockCreateTRPCClient.mockReturnValueOnce({ getSession: { query } });
+  });
+
+  it("treats the Worker's missing-session answer as an absent session without reporting it", async () => {
+    query.mockRejectedValueOnce(workerError('NOT_FOUND', 'Session not found'));
+
+    await expect(
+      new CloudAgentNextClient('auth-token').getSessionIfPresent(cloudAgentSessionId)
+    ).resolves.toBeNull();
+
+    expect(query).toHaveBeenCalledWith({ cloudAgentSessionId }, undefined);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['NOT_FOUND', 'Session access denied'],
+    ['FORBIDDEN', 'Session not found'],
+    ['INTERNAL_SERVER_ERROR', 'Session not found'],
+  ] as const)('reports %s (%s) instead of an absent session', async (code, message) => {
+    const error = workerError(code, message);
+    query.mockRejectedValueOnce(error);
+
+    await expect(
+      new CloudAgentNextClient('auth-token').getSessionIfPresent(cloudAgentSessionId)
+    ).rejects.toBe(error);
+
+    expect(captureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'getSession' },
       extra: { cloudAgentSessionId },
     });
   });

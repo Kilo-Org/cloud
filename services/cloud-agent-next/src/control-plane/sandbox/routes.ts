@@ -15,6 +15,7 @@ import {
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
@@ -46,6 +47,7 @@ import {
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -366,6 +368,9 @@ export async function failRoute(
     subtype,
     ...(diagnostic === undefined ? {} : pickGrantDiagnosticFields(diagnostic)),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(spec.sessionId, attemptId, reason, stage);
+  }
   await ctx.notify(spec.sessionId, {
     state: 'failed',
     attemptId,
@@ -427,6 +432,14 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
+  if (
+    error instanceof ScmCapabilityIssueError &&
+    error.githubCapabilityDenialReason !== undefined
+  ) {
+    // GitHub answered and refused the installation token. The attempt fails and
+    // a later attempt may succeed once the organization's access policy changes.
+    return { reason: error.githubCapabilityDenialReason, stage: fallbackStage };
+  }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
       reason: 'network_secret_configuration_invalid',
@@ -447,7 +460,16 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    return { reason: 'repository_access_failed', stage: memberCredentialFailureStage(error) };
+    // A member's bounded denial keeps the member stage; every other member
+    // failure keeps the existing repository-access reason.
+    const deniedReason =
+      error.cause instanceof ScmCapabilityIssueError
+        ? error.cause.githubCapabilityDenialReason
+        : undefined;
+    return {
+      reason: deniedReason ?? 'repository_access_failed',
+      stage: memberCredentialFailureStage(error),
+    };
   }
   if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
@@ -764,16 +786,37 @@ export async function notifyPreparingRoutes(
   }
 }
 
+const GIT_IP_ALLOW_LIST_BLOCKED_EVENT = 'git_ip_allow_list_blocked';
+
+/** One countable event when a clone is refused by the organization's GitHub IP allow list. */
+function logGitHubIpAllowListBlocked(
+  sessionId: string,
+  attemptId: string,
+  reason: ControlPlaneFailureReason,
+  stage: string
+): void {
+  logControlDiagnostic(
+    GIT_IP_ALLOW_LIST_BLOCKED_EVENT,
+    { sessionId, attemptId, reason, stage, subtype: 'git_ip_allow_list_blocked' },
+    'warn'
+  );
+}
+
 export async function onRouteReady(
   ctx: RouteContext,
   sessionId: string,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
-  logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
+  logControlDiagnostic('route_ready', {
+    sessionId,
+    attemptId: route.attemptId,
+    ...(reviewCheckout ?? {}),
+  });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
   if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
@@ -783,7 +826,8 @@ export async function onRouteFailed(
   sessionId: string,
   reason: ControlPlaneFailureReason,
   subtype: ControlPlaneWorkspaceFailureSubtype | undefined,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
@@ -795,7 +839,11 @@ export async function onRouteFailed(
     reason,
     stage: 'wrapper_reported',
     subtype,
+    ...(reviewCheckout ?? {}),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');
+  }
   await ctx.notify(sessionId, {
     state: 'failed',
     attemptId: route.attemptId,

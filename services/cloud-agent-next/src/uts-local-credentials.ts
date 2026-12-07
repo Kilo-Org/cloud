@@ -8,10 +8,16 @@ import type { CloudAgentNextSecretsEnv } from './secrets.js';
 
 export type UtsLocalCredentialsEnv = CloudAgentNextSecretsEnv & {
   STS?: CloudAgentNextSecretsEnv['STS'] & Partial<MintBinding>;
+  /** Selects UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
   RUNTIME_HANDLE_ISSUER?: string;
-  PREVIEW_SESSION_ISSUER?: string;
+  /** Selects the C5 sandbox grant; unset or `legacy` keeps the backing session token. */
+  SANDBOX_GRANT_ISSUER?: string;
 };
 
+/**
+ * The one issuer a local-credential route may use. `legacy` keeps every existing route on the
+ * Worker-signed path; an unknown value selects nothing rather than falling back.
+ */
 export function localCredentialIssuer(value: string | undefined): 'legacy' | 'uts' | null {
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'uts' ? 'uts' : null;

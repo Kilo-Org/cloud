@@ -1,9 +1,11 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   adminProcedure,
   baseProcedure,
   createTRPCRouter,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
+import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
 import {
   organizationMemberProcedure,
@@ -46,6 +48,7 @@ import {
   type CodeReviewCouncilConfig,
 } from '@kilocode/db/schema-types';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import {
@@ -79,7 +82,6 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
 import {
-  bitbucketCodeReviewIssuer,
   enrollBitbucketCodeReviewGrant,
   revokeBitbucketCodeReviewGrants,
 } from '@/lib/integrations/platforms/bitbucket/code-review-grant';
@@ -168,6 +170,8 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // Feature-level guardrail: skip automated reviews of bot-authored PRs. Defaults to true.
   skipBotPullRequests: z.boolean().optional(),
+  // Default off. Offered only on a platform whose adapter can prove ownership.
+  autoResolveFixedThreads: z.boolean().optional(),
   gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   // Org-level council config (specialists + governance), shared by every council-enabled repo.
   // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
@@ -218,6 +222,8 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
   // the stored value (field-merge); mobile exposes this toggle.
   skipBotPullRequests: z.boolean().optional(),
+  // Default off. Omission preserves the stored value (field-merge).
+  autoResolveFixedThreads: z.boolean().optional(),
   gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
@@ -385,7 +391,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
   workspace: BitbucketCodeReviewWebhookWorkspace;
   grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
 }): Promise<void> {
-  if (bitbucketCodeReviewIssuer() !== 'legacy') {
+  {
     const enrollment = await enrollBitbucketCodeReviewGrant({
       headers: input.grant.headers ?? new Headers(),
       userId: input.grant.userId,
@@ -431,6 +437,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
 
 export const organizationReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(CreateManualReviewJobInputSchema)
     .mutation(async ({ input }) => {
       const botUser = await ensureBotUserForOrg(input.organizationId, 'code-review');
@@ -450,6 +457,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   getCouncilEntitlement: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
@@ -457,6 +465,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   getBitbucketReadiness: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
@@ -514,17 +523,20 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitHub App installation status
    */
-  getGitHubStatus: organizationMemberProcedure.query(async ({ input }) => {
-    return await getGitHubConnectionStatusForOwner({
-      type: 'org',
-      id: input.organizationId,
-    });
-  }),
+  getGitHubStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ input }) => {
+      return await getGitHubConnectionStatusForOwner({
+        type: 'org',
+        id: input.organizationId,
+      });
+    }),
 
   /**
    * List GitHub repositories accessible by the organization's GitHub integration
    */
   listGitHubRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       OrganizationIdInputSchema.extend({
         forceRefresh: z.boolean().optional().default(false),
@@ -533,85 +545,92 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .query(async ({ input }) => {
       return await fetchAllGitHubRepositoriesForOrganization(
         input.organizationId,
-        input.forceRefresh
+        input.forceRefresh,
+        'code_review'
       );
     }),
 
   /**
    * Gets the GitLab OAuth integration status for organization
    */
-  getGitLabStatus: organizationMemberProcedure.query(async ({ input, ctx }) => {
-    const integration = await getIntegrationForOrganization(input.organizationId, PLATFORM.GITLAB);
+  getGitLabStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ input, ctx }) => {
+      const integration = await getIntegrationForOrganization(
+        input.organizationId,
+        PLATFORM.GITLAB
+      );
 
-    // An existing row that cannot serve a review is a different state from
-    // "never connected": the organization already authorized this integration,
-    // so the connect gate must explain that the connection has to be
-    // re-authorized instead of asking for a first-time connect that was
-    // already completed. Mirrors the personal read.
-    if (!integration) {
+      // An existing row that cannot serve a review is a different state from
+      // "never connected": the organization already authorized this integration,
+      // so the connect gate must explain that the connection has to be
+      // re-authorized instead of asking for a first-time connect that was
+      // already completed. Mirrors the personal read.
+      if (!integration) {
+        return {
+          connected: false,
+          reconnectRequired: false,
+          integration: null,
+        };
+      }
+
+      if (!isPlatformIntegrationHealthy(integration)) {
+        return {
+          connected: false,
+          reconnectRequired: true,
+          integration: null,
+        };
+      }
+
+      // The row being healthy says nothing about the stored credential. Ask the
+      // token service to resolve it, exactly as a review read would, so an
+      // expired or revoked credential reports as not connected instead of
+      // sending the settings surface into review-only content.
+      //
+      // The broker authorizes only a direct member of the integration's
+      // organization, so this consult runs for direct members only. Kilo admins
+      // and parent-organization role holders (no membership row) keep the
+      // row-based answer — the broker would refuse them as not_connected and
+      // fake a broken connection for a healthy organization.
+      const isDirectMember = await isOrganizationMember(db, input.organizationId, ctx.user.id);
+      if (
+        isDirectMember &&
+        !(await isGitLabCredentialConnected(integration, {
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+        }))
+      ) {
+        return {
+          connected: false,
+          reconnectRequired: true,
+          integration: null,
+        };
+      }
+
+      // NOTE: The webhook secret is intentionally NOT returned here. The
+      // previous shape leaked it to every org member. The secret is now
+      // surfaced only via the billing-gated `rotateGitLabWebhookSecret`
+      // mutation (returned once, on demand) and the manual webhook setup
+      // instructions in the UI. See P1-D-32.
+      const metadata = integration.metadata as Record<string, unknown> | null;
+
       return {
-        connected: false,
+        connected: true,
         reconnectRequired: false,
-        integration: null,
+        integration: {
+          accountLogin: integration.platform_account_login,
+          repositorySelection: integration.repository_access,
+          installedAt: integration.installed_at,
+          instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
+        },
       };
-    }
-
-    if (!isPlatformIntegrationHealthy(integration)) {
-      return {
-        connected: false,
-        reconnectRequired: true,
-        integration: null,
-      };
-    }
-
-    // The row being healthy says nothing about the stored credential. Ask the
-    // token service to resolve it, exactly as a review read would, so an
-    // expired or revoked credential reports as not connected instead of
-    // sending the settings surface into review-only content.
-    //
-    // The broker authorizes only a direct member of the integration's
-    // organization, so this consult runs for direct members only. Kilo admins
-    // and parent-organization role holders (no membership row) keep the
-    // row-based answer — the broker would refuse them as not_connected and
-    // fake a broken connection for a healthy organization.
-    const isDirectMember = await isOrganizationMember(db, input.organizationId, ctx.user.id);
-    if (
-      isDirectMember &&
-      !(await isGitLabCredentialConnected(integration, {
-        userId: ctx.user.id,
-        organizationId: input.organizationId,
-      }))
-    ) {
-      return {
-        connected: false,
-        reconnectRequired: true,
-        integration: null,
-      };
-    }
-
-    // NOTE: The webhook secret is intentionally NOT returned here. The
-    // previous shape leaked it to every org member. The secret is now
-    // surfaced only via the billing-gated `rotateGitLabWebhookSecret`
-    // mutation (returned once, on demand) and the manual webhook setup
-    // instructions in the UI. See P1-D-32.
-    const metadata = integration.metadata as Record<string, unknown> | null;
-
-    return {
-      connected: true,
-      reconnectRequired: false,
-      integration: {
-        accountLogin: integration.platform_account_login,
-        repositorySelection: integration.repository_access,
-        installedAt: integration.installed_at,
-        instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
-      },
-    };
-  }),
+    }),
 
   /**
    * List GitLab repositories accessible by the organization's GitLab integration
    */
   listGitLabRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       OrganizationIdInputSchema.extend({
         forceRefresh: z.boolean().optional().default(false),
@@ -629,6 +648,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Gets the review agent configuration
    */
   getReviewConfig: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema.extend({ platform: PlatformSchema }))
     .query(async ({ input }) => {
       const platform = input.platform ?? 'github';
@@ -661,6 +681,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           disableReviewMd: true,
           reviewGuidelineSourceRepositories: [],
           skipBotPullRequests: true,
+          autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
           actionRequired: null,
         };
@@ -705,6 +726,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         disableReviewMd: isBitbucket ? true : (cfg.disable_review_md ?? true),
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
+        autoResolveFixedThreads: isBitbucket
+          ? false
+          : typeof cfg.auto_resolve_fixed_threads === 'boolean'
+            ? cfg.auto_resolve_fixed_threads
+            : false,
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
@@ -789,10 +815,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        await upsertAgentConfig({
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(
                 ctx,
@@ -819,6 +846,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             disable_review_md: isBitbucket ? true : (input.disableReviewMd ?? true),
             review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
             skip_bot_pull_requests: input.skipBotPullRequests ?? true,
+            // A client that does not know this setting must not reset it. The
+            // upsert preserves the stored value when the key is absent.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: input.autoResolveFixedThreads }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },
@@ -827,10 +859,63 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          await enrollSelectedGitLabProjects(
-            { type: 'org', id: input.organizationId },
-            ctx.user.id
-          );
+          // Run the reviewer work-grant settlement inside enrolment's final fenced
+          // transaction, so the `runtime_state` swap and outbox retirements commit
+          // atomically with the forge binding; the previous reviewer grants stay active
+          // until the staged retirements publish after that commit. When enrolment never
+          // reaches its binding write (not eligible), settle standalone instead. Any
+          // failure before the atomic commit leaves the previous config, binding and
+          // grants in step: roll this write back and fail retryably — a repeat save of a
+          // half-settled selection would short-circuit consent and never recompute it.
+          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+          const settleAndThrow = async (error: unknown): Promise<never> => {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          };
+          try {
+            await enrollSelectedGitLabProjects(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id,
+              async tx => {
+                settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                return settlement.outcome !== 'superseded';
+              },
+              {
+                id: writtenConfigRow.id,
+                configRevision: writtenConfigRow.config_revision,
+                updatedAt: writtenConfigRow.updated_at,
+              }
+            );
+          } catch (error) {
+            await settleAndThrow(error);
+          }
+          if (settlement.outcome === 'none') {
+            try {
+              settlement = await writtenConfigRow.runDeferredSettlement();
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'superseded') {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Code review settings were changed by a newer save. Reload and try again.',
+            });
+          }
+          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -977,6 +1062,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * `getReviewConfig` returns and creates the row (disabled).
    */
   patchReviewConfig: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -1032,6 +1118,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           disableReviewMd: isBitbucket ? true : (prevCfg.disable_review_md ?? true),
           reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
           skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
+          autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
           manuallyAddedRepositories: isBitbucket ? [] : prevCfg.manually_added_repositories || [],
           // Council is org-only and Bitbucket never carries one; preserve as-is
           // otherwise. The patch input accepts `null` to clear and an object
@@ -1160,10 +1247,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.repositorySelectionMode !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        await upsertAgentConfig({
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(
                 ctx,
@@ -1193,17 +1281,77 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             // patch schema now accepts it; a patch that omits it keeps the
             // stored value (field-merge), never the bare default.
             skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
+            // Omission preserves the stored value atomically in the upsert, so a
+            // PATCH built from an earlier read cannot turn the setting back on.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });
-        if (isGitLab && patchesSelection) {
-          await enrollSelectedGitLabProjects(
-            { type: 'org', id: input.organizationId },
-            ctx.user.id
-          );
+        if (isGitLab) {
+          // Run the reviewer work-grant settlement inside enrolment's final fenced
+          // transaction, so the `runtime_state` swap and outbox retirements commit
+          // atomically with the forge binding; publish the retirements only after that
+          // commit. When enrolment never runs or never reaches its binding write, settle
+          // standalone instead. Any failure before the atomic commit leaves the previous
+          // config, binding and grants in step: roll this write back under its fence and
+          // fail retryably — a repeat save of a half-settled selection would
+          // short-circuit consent and never recompute it.
+          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+          const settleAndThrow = async (error: unknown): Promise<never> => {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          };
+          if (patchesSelection || input.manuallyAddedRepositories !== undefined) {
+            try {
+              await enrollSelectedGitLabProjects(
+                { type: 'org', id: input.organizationId },
+                ctx.user.id,
+                async tx => {
+                  settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                  return settlement.outcome !== 'superseded';
+                },
+                {
+                  id: writtenConfigRow.id,
+                  configRevision: writtenConfigRow.config_revision,
+                  updatedAt: writtenConfigRow.updated_at,
+                }
+              );
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'none') {
+            try {
+              settlement = await writtenConfigRow.runDeferredSettlement();
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'superseded') {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Code review settings were changed by a newer save. Reload and try again.',
+            });
+          }
+          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
@@ -1378,6 +1526,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Toggles the review agent on/off
    */
   toggleReviewAgent: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       OrganizationIdInputSchema.extend({
         platform: PlatformSchema,
@@ -1482,9 +1631,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           } else if (existingConfig) {
             await setAgentEnabled(input.organizationId, 'code_review', platform, false);
-            if (bitbucketCodeReviewIssuer() !== 'legacy') {
-              await revokeBitbucketCodeReviewGrants(input.organizationId);
-            }
+            await revokeBitbucketCodeReviewGrants(input.organizationId);
           } else {
             didChange = false;
           }

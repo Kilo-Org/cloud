@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
+
 import {
   device_refresh_tokens,
   device_sessions,
@@ -94,7 +95,6 @@ async function assertCurrentPrincipal(
   }
 }
 
-/** Only native device sessions receive this long-lived read credential; each read rechecks that session. */
 export async function issueHomeWidgetCredential(
   user: User,
   organizationId: string | null,
@@ -143,17 +143,10 @@ export async function authenticateHomeWidget(
   const authorization = requestHeaders.get('authorization');
   const bearer = authorization?.match(/^Bearer (\S+)$/i)?.[1];
   if (!authorization || !bearer) unauthorized();
-  if (process.env.UTS_HOME_WIDGET_RECEIVER === 'on') {
+  if (kiloApiBearerFamily(bearer) === 'uts') {
     const principal = await authenticateUtsHomeWidget(authorization, bearer);
     if (principal !== null) return principal;
-  } else if (kiloApiBearerFamily(bearer) === 'uts') {
-    // The UTS receiver is off: a UTS credential is retryable, not refused, so a
-    // widget that already holds one keeps its snapshot and retries after the
-    // receiver is activated.
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Home widget UTS receiver is not enabled',
-    });
+    unauthorized();
   }
   let claims: WidgetClaims;
   try {

@@ -184,3 +184,51 @@ export function verifyGitLabReviewSummaryPublication(params: {
 
   return { kind: 'missing' };
 }
+
+/**
+ * Why a Bitbucket summary observation could not be attributed. A broker read
+ * failure is reported separately by the caller; these are the cases the completions
+ * callback can classify from a successful, complete read.
+ */
+export type BitbucketReviewSummaryUnknownReason =
+  | 'attempt_time_unavailable'
+  | 'summary_time_unavailable';
+
+/** The newest durable summary comment the broker found for this pull request. */
+export type BitbucketReviewSummaryObservation = {
+  commentId: number;
+  updatedAt: string;
+};
+
+/** Verdict for the Bitbucket publication record. */
+export type BitbucketReviewSummaryVerification =
+  | { kind: 'published'; commentId: number }
+  | { kind: 'missing' }
+  | { kind: 'unknown'; reason: BitbucketReviewSummaryUnknownReason };
+
+/**
+ * Decide whether a Bitbucket completion published its summary. The broker has
+ * already proven the comment is the CLI's durable summary (top-level, non-inline,
+ * authored by the workspace access token) and that the read was complete. A
+ * comment updated before the attempt started is a previous attempt's summary, so
+ * it proves no publication for this attempt; a missing attempt time cannot
+ * attribute a present comment either way.
+ */
+export function verifyBitbucketReviewSummaryPublication(params: {
+  summary: BitbucketReviewSummaryObservation | null;
+  attemptStartedAt: string | null;
+}): BitbucketReviewSummaryVerification {
+  const { summary } = params;
+  if (summary === null) return { kind: 'missing' };
+
+  const startedAt = Date.parse(params.attemptStartedAt ?? '');
+  if (!Number.isFinite(startedAt)) {
+    return { kind: 'unknown', reason: 'attempt_time_unavailable' };
+  }
+  const updatedAt = Date.parse(summary.updatedAt);
+  if (!Number.isFinite(updatedAt)) {
+    return { kind: 'unknown', reason: 'summary_time_unavailable' };
+  }
+  if (updatedAt < startedAt) return { kind: 'missing' };
+  return { kind: 'published', commentId: summary.commentId };
+}

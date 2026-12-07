@@ -8,7 +8,7 @@ const ETAG_2 = '"fedcba9876543210"';
 const ETAG_3 = '"0011223344556677"';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
 
-function ok(etag = ETAG_1, value = 'ae-token'): BundleResult {
+function ok(etag = ETAG_1, value = 'ae-token'): Extract<BundleResult, { status: 'ok' }> {
   return {
     status: 'ok',
     workload: 'o11y',
@@ -21,8 +21,12 @@ function ok(etag = ETAG_1, value = 'ae-token'): BundleResult {
   };
 }
 
-function notModified(etag: string, stale = false): BundleResult {
-  return { status: 'not_modified', etag, stale, fetchedAt: '2026-11-25T00:05:00.000Z' };
+function notModified(
+  etag: string,
+  stale = false,
+  fetchedAt = '2026-11-25T00:05:00.000Z'
+): BundleResult {
+  return { status: 'not_modified', etag, stale, fetchedAt };
 }
 
 function denied(
@@ -616,5 +620,193 @@ describe('createSecrets', () => {
     const error = await failureWithin(secrets.get(SECRET), 25);
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ retryable: true });
+  });
+
+  it('does not let an older timed-out denial discard a newer success', async () => {
+    const first = Promise.withResolvers<BundleResult>();
+    const second = Promise.withResolvers<BundleResult>();
+    const transport = vi.fn<Transport>();
+    transport.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const secrets = createSecrets(transport);
+
+    const read = track(secrets.get(SECRET));
+    await advance(10.1);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    // The first attempt times out and answers denied after the second, newer attempt started;
+    // that newer attempt's success is the answer the cache keeps.
+    first.resolve(denied());
+    second.resolve(ok(ETAG_2, 'new-token'));
+    await advance(0.1);
+
+    expect(await read.promise).toBe('new-token');
+    expect((await secrets.snapshot()).etag).toBe(ETAG_2);
+  });
+
+  it('ages a stale not_modified confirmation from fetchedAt, not its receipt', async () => {
+    const fetchedAt = new Date(Date.now() - (24 * 60 * 60 * 1000 - 5 * 60 * 1000)).toISOString();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce({ ...ok(), stale: true, fetchedAt })
+      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt))
+      .mockResolvedValueOnce(unavailable(30));
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(241);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(0);
+    expect((await secrets.snapshot()).stale).toBe(true);
+
+    // The confirmation reset receivedAt; fetchedAt is what keeps the 24 hour limit. The expired
+    // bundle refreshes, and that refresh fails, so the stale copy still never serves.
+    await advance(60);
+    const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][0]).toEqual({ ifNoneMatch: ETAG_1 });
+  });
+
+  it('refreshes a stale bundle past the 24 hour limit instead of fast-pathing to its refusal', async () => {
+    const fetchedAt = new Date(Date.now() - (24 * 60 * 60 * 1000 - 5 * 60 * 1000)).toISOString();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce({ ...ok(), stale: true, fetchedAt })
+      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt))
+      .mockResolvedValueOnce(ok(ETAG_2, 'recovered-token'));
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(241);
+    // The 304 resets the receipt age, so the bundle would fast-path for another 4 minutes.
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(60);
+    // Past the 24 hour limit the read refreshes at once and takes the fresh bundle STS sends.
+    expect(await secrets.get(SECRET)).toBe('recovered-token');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails fast without refreshing per read while STS keeps serving an expired stale 304', async () => {
+    const fetchedAt = new Date(Date.now() - (24 * 60 * 60 * 1000 - 5 * 60 * 1000)).toISOString();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce({ ...ok(), stale: true, fetchedAt })
+      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt))
+      .mockResolvedValue(notModified(ETAG_1, true, fetchedAt));
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(241);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(60);
+
+    // Crossing the limit forces exactly one refresh; STS answers with the same expired copy.
+    const first = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(first).toBeInstanceOf(SecretUnavailableError);
+    expect(transport).toHaveBeenCalledTimes(3);
+
+    // That receipt is younger than the limit, so later reads fail fast without a refresh each.
+    for (let read = 0; read < 3; read += 1) {
+      const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(SecretUnavailableError);
+    }
+    await advance(100);
+    const later = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(later).toBeInstanceOf(SecretUnavailableError);
+    expect(transport).toHaveBeenCalledTimes(3);
+
+    // The normal 240 s cadence still revalidates.
+    await advance(140);
+    await secrets.get(SECRET).catch(() => undefined);
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it('waits for the recovery attempt when a non-stale bundle crosses the 24 hour limit', async () => {
+    const recovery = Promise.withResolvers<BundleResult>();
+    const transport = vi.fn<Transport>();
+    transport.mockResolvedValueOnce(ok()).mockReturnValueOnce(recovery.promise);
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(24 * 60 * 60);
+
+    const read = track(secrets.get(SECRET));
+    await advance(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(read.state.settled).toBe(false);
+
+    recovery.resolve(ok(ETAG_2, 'recovered-token'));
+    await advance(0.1);
+    expect(await read.promise).toBe('recovered-token');
+  });
+
+  it('refuses a cold-start stale bundle older than the 24 hour limit', async () => {
+    const fetchedAt = new Date(Date.now() - 24 * 60 * 60 * 1000 - 1_000).toISOString();
+    const transport = vi.fn<Transport>(async () => ({ ...ok(), stale: true, fetchedAt }));
+    const secrets = createSecrets(transport);
+
+    const read = track(secrets.get(SECRET));
+    await advance(0.1);
+    expect(read.state.settled).toBe(true);
+    const error = await read.promise.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+  });
+
+  it('extends a backoff with a late Retry-After from the attempt that timed out', async () => {
+    const first = Promise.withResolvers<BundleResult>();
+    const transport = vi.fn<Transport>();
+    transport.mockReturnValueOnce(first.promise).mockResolvedValue(ok(ETAG_2, 'recovered-token'));
+    const secrets = createSecrets(transport);
+
+    const read = track(secrets.get(SECRET));
+    await advance(6);
+    // The attempt timed out at 5 s and its backoff would retry at 10 s; its late answer raises
+    // STS's Retry-After, which moves the next attempt to 36 s.
+    first.resolve(unavailable(30));
+    await advance(0);
+    await advance(18);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await advance(1.1);
+    expect(read.state.settled).toBe(true);
+    await advance(11);
+    const next = track(secrets.get(SECRET));
+    await advance(1);
+    expect(await next.promise).toBe('recovered-token');
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not read Object.prototype keys as secrets', async () => {
+    const transport = vi.fn<Transport>(async () => ({ ...ok(), secrets: {} }));
+    const secrets = createSecrets(transport);
+
+    const error = await secrets.get('constructor').catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'not_granted' });
+  });
+
+  it('reads several names and their metadata from one bundle version', async () => {
+    const transport = vi.fn<Transport>(async () => ({
+      ...ok(),
+      secrets: {
+        [SECRET]: { value: 'ae-token', version: 3 },
+        O11Y_OTHER_TOKEN: { value: 'other-token', version: 1 },
+      },
+      missing: ['O11Y_MISSING_TOKEN'],
+    }));
+    const secrets = createSecrets(transport);
+
+    expect(
+      await secrets.getMany([SECRET, 'O11Y_OTHER_TOKEN', 'O11Y_MISSING_TOKEN', 'constructor'])
+    ).toEqual({
+      etag: ETAG_1,
+      fetchedAt: '2026-11-25T00:00:00.000Z',
+      stale: false,
+      values: { [SECRET]: 'ae-token', O11Y_OTHER_TOKEN: 'other-token' },
+      missing: new Set(['O11Y_MISSING_TOKEN']),
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
   });
 });

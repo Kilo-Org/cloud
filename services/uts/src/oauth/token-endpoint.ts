@@ -1,7 +1,6 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
-  UTS_ID_TOKEN_TYPE_URN,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
@@ -9,7 +8,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
-import { type CiExchangeService, handleCiTokenExchange } from '../ci/exchange';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
@@ -37,14 +35,15 @@ import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { type Params, audiencesOfResources, parseScopes, readForm, targetMismatch } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
+import { type TokenRefusals, auditTokenRefusal } from './refusals';
 
 /**
  * POST /token (design 5.3 and 5.4). Grants: `authorization_code` (DPoP-bound for a first-party
  * client), `refresh_token` (DPoP-bound first-party grant, or third-party rotation with reuse
  * detection), the RFC 8628 device grant through its hook, and the RFC 8693 token exchange, told
- * apart by `subject_token_type`: a GitHub OIDC token goes to the CI exchange (src/ci/exchange.ts),
- * a refresh token to the home-widget exchange (src/home-widget/exchange.ts), and anything else to
- * the broker exchange (src/exchange/endpoint.ts). `client_credentials` is not offered.
+ * apart by `subject_token_type`: a refresh token goes to the home-widget exchange
+ * (src/home-widget/exchange.ts), and anything else to the broker exchange
+ * (src/exchange/endpoint.ts). `client_credentials` is not offered.
  *
  * Each call verifies at most one DPoP proof, before the grant read, runs one SQL statement, which
  * also records the proof's `jti` under the proof's key, and signs one token per scope (up to 8)
@@ -100,6 +99,8 @@ export type RecordMintCompletion = (observation: MintObservation) => Promise<voi
 export type TokenDeps = {
   config: UtsConfig;
   grants: GrantsAccess;
+  /** The denied rows of refused grants (src/oauth/refusals.ts). */
+  refusals: TokenRefusals;
   sign: SignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
@@ -116,16 +117,8 @@ export type TokenDeps = {
    * wired, and the grant is then not offered.
    */
   exchange: ExchangeService | null;
-  /**
-   * The home-widget exchange (a `subject_token_type` of refresh token); null where
-   * `HOME_WIDGET_GRANT_ENABLED` is not `true`, and the exchange is then not offered.
-   */
-  homeWidgetGrant: HomeWidgetGrant | null;
-  /**
-   * The CI token exchange (src/ci/exchange.ts): a token exchange whose subject is a GitHub OIDC
-   * token. Off unless the environment configures trust policies.
-   */
-  ci: CiExchangeService;
+  /** The home-widget exchange (a `subject_token_type` of refresh token). */
+  homeWidgetGrant: HomeWidgetGrant;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -153,18 +146,91 @@ const GRANT_ERRORS = {
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
 } as const;
 
+/** The outcomes a grant statement refuses. */
+type GrantErrorOutcome =
+  | keyof typeof GRANT_ERRORS
+  | 'dpop_mismatch'
+  | 'reuse_detected'
+  | 'dpop_replay';
+
+/** The grant errors a refusal answers with; `dpop_replay` answers a refused proof instead. */
+type GrantErrorCode = keyof typeof GRANT_ERRORS;
+
+/** The OAuth error the client sees for an outcome other than a refused proof. */
+function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
+  return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
+}
+
+/** The wire error of any outcome, as a refusal line names it. */
+function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpop_proof' {
+  return outcome === 'dpop_replay' ? 'invalid_dpop_proof' : grantErrorCode(outcome);
+}
+
 /**
  * Every refused grant answers 400. A DPoP key that is not the grant's and a reused third-party
  * token answer like any invalid grant, so the response tells an attacker nothing more. A proof
  * whose `jti` the grant recorded before answers `invalid_dpop_proof`, as a refused proof does.
  */
-export function grantError(
-  outcome: keyof typeof GRANT_ERRORS | 'dpop_mismatch' | 'reuse_detected' | 'dpop_replay'
-): Response {
+export function grantError(outcome: GrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
-  const error =
-    outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
+  const error = grantErrorCode(outcome);
   return oauthError(error, 400, GRANT_ERRORS[error]);
+}
+
+/**
+ * The outcomes whose statement already wrote the denial: a refresh grant's `dpop_mismatch` writes
+ * `ai.kilo.uts.token.denied` (migration 0004), and a third-party `reuse_detected` writes
+ * `ai.kilo.uts.refresh_token.reuse_detected`. Every other refusal is audited here, once.
+ */
+const AUDITED_BY_STATEMENT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
+  dpop_mismatch: true,
+  reuse_detected: true,
+};
+
+/**
+ * One line for a refused grant: outcomes only, never a token, a code or a subject. A first-party
+ * client id is a registered public id; a third-party one is a URL a caller supplied unverified,
+ * so it stays out of the line.
+ */
+function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantErrorOutcome): void {
+  console.error(
+    JSON.stringify({
+      event: 'uts.token.refused',
+      error: refusalError(outcome),
+      reason: outcome,
+      grantType,
+      clientKind: client.kind,
+      ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
+    })
+  );
+}
+
+/** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
+function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorOutcome): Response {
+  logGrantRefusal(grantType, client, outcome);
+  return grantError(outcome);
+}
+
+/**
+ * A refusal of a stored grant: logged, and audited in the background unless its statement already
+ * wrote the denial. The 400 answer never waits on the audit store.
+ */
+function refuseStoredGrant(
+  deps: Pick<TokenDeps, 'config' | 'refusals'>,
+  grantType: string,
+  client: MintClient,
+  outcome: GrantErrorOutcome,
+  auditedByStatement = false
+): Response {
+  logGrantRefusal(grantType, client, outcome);
+  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) return grantError(outcome);
+  auditTokenRefusal(deps.refusals, deps.config.environment, {
+    grantType,
+    clientKind: client.kind,
+    reason: outcome,
+    clientId: client.clientId,
+  });
+  return grantError(outcome);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };
@@ -334,8 +400,10 @@ async function observeMint(
 ): Promise<void> {
   const deadline = Promise.withResolvers<never>();
   const timer = setTimeout(() => deadline.reject(new Error('receipt deadline')), 500);
+  const work = record(observation);
+  void work.catch(() => undefined);
   try {
-    await Promise.race([record(observation), deadline.promise]);
+    await Promise.race([work, deadline.promise]);
   } catch {
     console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow: observation.flow }));
   } finally {
@@ -414,7 +482,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   const client = mintClient(identity);
   const selection = tokenSelection(params, deps, client);
   if (selection instanceof Response) return selection;
-  if (!isRandomCredential(code)) return grantError('invalid_grant');
+  if (!isRandomCredential(code)) return refuseGrant('authorization_code', client, 'invalid_grant');
 
   const grantId = await grantIdOfCode(code);
   const codeHash = await sha256(code);
@@ -483,7 +551,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   );
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
-    return grantError(result.outcome);
+    const audited = result.deniedAudited === true;
+    return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
   }
   return await completeMint(
     deps,
@@ -506,7 +575,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
 
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
-    if (grantId === null) return grantError('invalid_grant');
+    if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
     const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>
@@ -519,13 +588,14 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
         ...selection,
       })
     );
-    if (result.outcome !== 'issued') return grantError(result.outcome);
+    if (result.outcome !== 'issued')
+      return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
     return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 
   const refused = refuseThirdPartyProof(request);
   if (refused !== null) return refused;
-  if (!isRandomCredential(token)) return grantError('invalid_grant');
+  if (!isRandomCredential(token)) return refuseGrant('refresh_token', client, 'invalid_grant');
   const rotated = randomCredential();
   const result = await deps.grants(async grants =>
     grants.refreshThirdParty({
@@ -539,7 +609,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   );
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
-    return grantError(result.outcome);
+    return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
   return await completeMint(
     deps,
@@ -578,16 +648,10 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         return oauthError('unsupported_grant_type', 400);
       }
       case UTS_GRANT_TYPES.tokenExchange: {
-        // A GitHub OIDC token is the CI exchange's subject, the mobile app's refresh token the
-        // home-widget exchange's, and a UTS access token the broker's.
+        // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
+        // token the broker's.
         const subjectType = form.params.one('subject_token_type');
-        if (subjectType.status === 'present' && subjectType.value === UTS_ID_TOKEN_TYPE_URN) {
-          return await handleCiTokenExchange(form.params, deps);
-        }
         if (subjectType.status === 'present' && subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN) {
-          if (deps.homeWidgetGrant === null) {
-            return oauthError('invalid_request', 400, 'a refresh token is not exchanged here');
-          }
           return await deps.homeWidgetGrant(request, form.params);
         }
         if (deps.exchange === null) return oauthError('unsupported_grant_type', 400);

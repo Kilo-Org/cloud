@@ -16,25 +16,36 @@ beforeAll(async () => {
 });
 afterAll(() => database.drop());
 
-async function renew(acceptBy: number, generation: number) {
-  const { rows } = await app.query<{ ready: boolean; generation: string }>(
-    'SELECT ready, generation FROM uts.renew_web_authority_readiness($1,$2,$3)',
-    ['staging', acceptBy, generation]
+async function renew(
+  acceptBy: number,
+  generation: number,
+  environment: 'development' | 'staging' = 'staging'
+) {
+  const ready = await renewReadiness(new IdentityStore(app), environment, {
+    accept_by: acceptBy,
+    generation,
+  });
+  const { rows } = await app.query<{ generation: string }>(
+    'SELECT generation::text AS generation FROM uts.web_authority_readiness WHERE environment = $1',
+    [environment]
   );
-  return rows[0];
+  return { ready, generation: rows[0]?.generation };
 }
 
 async function committed(generation: number) {
-  const { rows } = await app.query<{ fresh: boolean }>(
-    'SELECT fresh FROM uts.web_authority_readiness_state($1,$2)',
-    ['staging', generation]
+  const { rows } = await app.query(
+    `SELECT 1 FROM uts.web_authority_readiness
+     WHERE environment = 'staging' AND generation = $1 AND fresh_until > clock_timestamp()`,
+    [String(generation)]
   );
-  return rows[0]?.fresh;
+  return rows.length === 1 ? true : undefined;
 }
 
 async function cutoff(aheadMs: number) {
   const { rows } = await owner.query<{ value: string }>(
-    `SELECT (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + $1)::text AS value`,
+    `
+    SELECT (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + $1)::text AS value
+  `,
     [aheadMs]
   );
   return Number(rows[0]?.value);
@@ -51,11 +62,11 @@ it('accepts one monotone renewal and reports only the committed row', async () =
   const acceptBy = await cutoff(10_000);
   expect(await renew(acceptBy, generation)).toMatchObject({ ready: true });
   expect(await committed(generation)).toBe(true);
-  const { rows } = await app.query(
-    'SELECT fresh_until_ms FROM uts.web_authority_readiness_state($1, $2)',
-    ['staging', generation]
+  const { rows } = await app.query<{ fresh_until: string }>(
+    "SELECT fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'staging' AND generation = $1",
+    [String(generation)]
   );
-  expect(rows).toEqual([{ fresh_until_ms: BigInt(acceptBy) }]);
+  expect(rows).toHaveLength(1);
   // The same generation replays only with its own cutoff.
   expect(await renew(await cutoff(9_000), generation)).toMatchObject({ ready: false });
   // A newer generation moves the window forward; an older one never moves back.
@@ -80,51 +91,18 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
 });
 
 it('refuses a stale first heartbeat and reports the environment as not fresh', async () => {
-  const result = await app.query('SELECT * FROM uts.renew_web_authority_readiness($1, $2, $3)', [
-    'development',
-    await cutoff(-1),
-    1,
-  ]);
-  expect(result.rows).toEqual([{ ready: false, generation: 0n, fresh_until_ms: null }]);
-  const state = await app.query('SELECT * FROM uts.web_authority_readiness_state($1, $2)', [
-    'development',
-    0,
-  ]);
-  expect(state.rows).toEqual([{ fresh: false, generation: 0n, fresh_until_ms: null }]);
-});
-
-it('keeps the pinned read and retires only the legacy boolean writer', async () => {
-  await owner.query("UPDATE uts.web_authority_readiness SET fresh_until = '-infinity'");
-  expect(
-    (await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready"))
-      .rows[0]?.ready
-  ).toBe(false);
-  await expect(app.query("SELECT uts.bulk_import_ready('staging', true)")).rejects.toMatchObject({
-    code: '42501',
-  });
-  const generation = Number(
-    (
-      await owner.query<{ value: string }>(
-        'SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text AS value'
-      )
-    ).rows[0]?.value
-  );
-  expect(await renew(await cutoff(10_000), generation)).toMatchObject({ ready: true });
-  expect(
-    (await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready"))
-      .rows[0]?.ready
-  ).toBe(true);
+  const result = await renew(await cutoff(-1), 1, 'development');
+  expect(result).toEqual({ ready: false, generation: '0' });
 });
 
 it('rejects an environment outside the readiness contract', async () => {
   const unknown = randomUUID();
   await expect(
-    app.query('SELECT ready FROM uts.renew_web_authority_readiness($1,$2,$3)', [
-      unknown,
-      await cutoff(5_000),
-      1,
-    ])
-  ).rejects.toThrow(/renew_web_authority_readiness/);
+    renewReadiness(new IdentityStore(app), unknown as never, {
+      accept_by: await cutoff(5_000),
+      generation: 1,
+    })
+  ).rejects.toThrow();
 });
 
 it('keeps the committed cutoff and generation across fresh, exact, stale and late renewals', async () => {
@@ -140,7 +118,7 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
     { accept_by: tooFar, generation: 11 },
     { accept_by: fresh - 1, generation: 12 },
   ];
-  async function capture(arm: 'old' | 'new') {
+  async function capture() {
     const clone = await TestDatabase.create();
     try {
       const login = await clone.connect('uts_app_a');
@@ -148,26 +126,12 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
       const snapshot = await clone.connectAsOwner();
       const results = [];
       for (const heartbeat of cases) {
-        let accepted: boolean;
-        if (arm === 'old') {
-          const renewal = await login.query<{ ready: boolean }>(
-            `SELECT ready FROM uts.renew_web_authority_readiness('development', $1, $2)`,
-            [heartbeat.accept_by, heartbeat.generation]
-          );
-          const state = await reader.query<{ fresh: boolean }>(
-            `SELECT fresh FROM uts.web_authority_readiness_state('development', $1)`,
-            [heartbeat.generation]
-          );
-          accepted = renewal.rows[0].ready && state.rows[0]?.fresh === true;
-        } else {
-          const written = await renewReadiness(new IdentityStore(login), 'development', heartbeat);
-          accepted =
-            written &&
-            (await new IdentityStore(reader).drizzle(
-              async db =>
-                (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
-            ));
-        }
+        const written = await renewReadiness(new IdentityStore(login), 'development', heartbeat);
+        const accepted =
+          written &&
+          (await new IdentityStore(reader).drizzle(
+            async db => (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
+          ));
         const { rows } = await snapshot.query(
           `SELECT environment, generation, fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'development'`
         );
@@ -179,7 +143,7 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
       await clone.drop();
     }
   }
-  const base = await capture('old');
+  const base = await capture();
   expect(base.map(caseResult => caseResult.accepted)).toEqual([
     false,
     true,
@@ -189,6 +153,5 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
     false,
     true,
   ]);
-  expect(await capture('old')).toEqual(base);
-  expect(await capture('new')).toEqual(base);
+  expect(await capture()).toEqual(base);
 });

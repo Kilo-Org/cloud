@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -31,12 +32,12 @@ import {
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import {
-  ensureOrganizationAccess,
   observeMembershipRole,
   OrganizationIdInputSchema,
   organizationAdminMutationProcedure,
   organizationBillingMutationProcedure,
   organizationMemberProcedure,
+  organizationAccessRole,
   requireLiveOrganization,
   requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
@@ -60,6 +61,9 @@ import {
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   addAdminAuditMetadata,
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
@@ -115,6 +119,55 @@ const SetChildMembershipsSchema = OrganizationIdInputSchema.extend({
 
 const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 
+type OwnerAuthority = { elevated: boolean; staffAdmitted: boolean };
+
+const OWNER_AUTHORITY_AUDIT_ACTION = 'organization.owner_authority.elevate' as const;
+
+/**
+ * Records one resolver-level staff admission observed after the middleware
+ * admitted the caller as a real organization member. Owner-target writes record
+ * `organization.owner_authority.elevate`; non-owner writes that elevated via
+ * late staff admission record `organization.elevated_write`. The write goes
+ * through `recordAdminAction`, which marks the enclosing organization audit
+ * scope, so a staff admission the middleware already audited is never written
+ * twice. Real owners and org admins acting within their role write nothing.
+ */
+async function withOwnerAuthorityAudit<T>(
+  ctx: OrganizationAccessContext,
+  organizationId: string,
+  procedure: string,
+  authority: OwnerAuthority,
+  metadata: Record<string, unknown>,
+  run: () => Promise<T>
+): Promise<T> {
+  if (!authority.staffAdmitted) return run();
+  const entry = authority.elevated
+    ? ({
+        action: OWNER_AUTHORITY_AUDIT_ACTION,
+        target: organizationActionTarget(organizationId),
+        message: `Used platform-admin owner authority for ${procedure}`,
+        metadata: { procedure, ...metadata },
+      } as const)
+    : ({
+        action: 'organization.elevated_write',
+        target: organizationActionTarget(organizationId),
+        message: `Elevated organization write: ${procedure}`,
+        metadata: { procedure, ...metadata },
+      } as const);
+  try {
+    const result = await run();
+    await recordAdminAction(ctx, entry);
+    return result;
+  } catch (error) {
+    await recordAdminAction(ctx, {
+      ...entry,
+      outcome: 'failure',
+      errorCode: adminAuditErrorCode(error),
+    });
+    throw error;
+  }
+}
+
 /**
  * Reserves owner authority for owners. Admins match owners everywhere else, but
  * may not grant the owner role nor act on an existing owner's membership. Both
@@ -125,29 +178,59 @@ const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
  * where the legacy staff policy grants it (support access off), through the
  * staff admission for this organization. With support access on, a grant
  * never stands in over a membership, so they are refused like any admin.
+ *
+ * The returned flag says the owner authority came from a staff or support
+ * admission, so a caller that acts on it can record the elevation.
  */
 async function requireOwnerAuthority(
   ctx: OrganizationAccessContext,
   organizationId: string,
   target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null },
   actorRoles?: { role: OrganizationRole }[]
-): Promise<void> {
-  const actorRole = await ensureOrganizationAccess(
-    ctx,
-    organizationId,
-    ORGANIZATION_MANAGE_ROLES,
-    actorRoles
-  );
-  if (actorRole === 'owner') return;
-  if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return;
-  if (
-    ctx.user.is_admin &&
-    !isSupportAccessEnabled() &&
-    (await ensureOrganizationAccess(ctx, organizationId, ['owner'], actorRoles)) === 'owner'
-  ) {
-    return;
+): Promise<OwnerAuthority> {
+  const targetOwner = target.currentRole === 'owner' || target.nextRole === 'owner';
+
+  // One admission decides both halves: a locked transaction passes its
+  // `actorRoles` snapshot so the membership table is never read again, while
+  // a lost manage role still passes the full staff guard.
+  const access = await resolveOrganizationAccess(ctx, organizationId, {
+    roles: ORGANIZATION_MANAGE_ROLES,
+    ...(actorRoles !== undefined ? { membershipRows: actorRoles } : {}),
+  });
+  if (access.kind === 'member') {
+    if (access.role === 'owner') return { elevated: false, staffAdmitted: false };
+    if (!targetOwner) return { elevated: false, staffAdmitted: false };
+    return requirePlatformAdminOwnerBypass(ctx, organizationId);
   }
-  throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
+  if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
+    throw ownerRoleDenied();
+  }
+  return { elevated: targetOwner, staffAdmitted: true };
+}
+
+function ownerRoleDenied(): TRPCError {
+  return new TRPCError({
+    code: 'UNAUTHORIZED',
+    message: 'You do not have the required organizational role to access this feature',
+  });
+}
+
+/**
+ * The platform-admin escape hatch for an organization admin acting on an
+ * owner. Reuses the staff admission, so the caller's owner authority is the
+ * one this request measured.
+ */
+async function requirePlatformAdminOwnerBypass(
+  ctx: OrganizationAccessContext,
+  organizationId: string
+): Promise<OwnerAuthority> {
+  if (!ctx.user.is_admin || isSupportAccessEnabled()) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
+  }
+  await requireOrganizationStaffAuthority(ctx, organizationId, undefined, async () => {
+    await requireLiveOrganization(organizationId);
+  });
+  return { elevated: true, staffAdmitted: true };
 }
 
 async function getDirectOrganizationRole(
@@ -344,6 +427,7 @@ export const organizationsMembersRouter = createTRPCRouter({
     }),
 
   update: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(UpdateMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -393,6 +477,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       // membership and rechecks the same authority against the locked role, so
       // a target promoted to owner before the plan cannot be demoted by an
       // admin who was cleared only for the former role.
+      let lockedHeldRoles: OrganizationRole[] | undefined;
       const authorizeLockedRole = async (
         lockedRole: OrganizationRole,
         actorRoles: { role: OrganizationRole }[]
@@ -403,7 +488,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             message: 'Member role changed; retry the operation',
           });
         }
-        await requireOwnerAuthority(
+        const lockedAuthority = await requireOwnerAuthority(
           ctx,
           organizationId,
           {
@@ -412,6 +497,9 @@ export const organizationsMembersRouter = createTRPCRouter({
           },
           actorRoles
         );
+        if (lockedAuthority.staffAdmitted) {
+          lockedHeldRoles = [...new Set(actorRoles.map(row => row.role))];
+        }
       };
 
       return runElevatedOrganizationWrite(
@@ -425,6 +513,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           action: 'organization.member.role.update',
           message: `Changed member role from ${targetMember.role} to ${role}`,
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role, role },
+          lateHeldRoles: () => lockedHeldRoles,
         },
         async () => {
           const updatedUser = await findUserById(memberId);
@@ -672,6 +761,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   remove: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(RemoveMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -755,6 +845,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   invite: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(InviteMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -903,6 +994,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   deleteInvite: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(DeleteInviteSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
@@ -928,45 +1020,57 @@ export const organizationsMembersRouter = createTRPCRouter({
 
       // Owners can revoke any invitation; admins cannot revoke an owner invite,
       // which is a pending grant of owner authority.
-      await requireOwnerAuthority(ctx, organizationId, { currentRole: invitation.role });
-
-      // Expire the invitation by setting expires_at to NOW, atomically with the audit.
-      await db.transaction(async tx => {
-        await tx
-          .update(organization_invitations)
-          .set({ expires_at: sql`NOW()` })
-          .where(eq(organization_invitations.id, inviteId));
-
-        // A revoked invitation must never produce a later invite email. Mark the
-        // outbox row terminal so the cron drain skips it; the invitation row
-        // stays expired.
-        await tx
-          .update(external_side_effect_outbox)
-          .set({
-            status: 'failed',
-            claimed_at: null,
-            next_attempt_at: null,
-            last_error: 'revoked',
-          })
-          .where(eq(external_side_effect_outbox.invitation_id, inviteId));
-
-        await createAuditLog({
-          action: 'organization.user.revoke_invite',
-          actor_email: ctx.user.google_user_email,
-          actor_id: ctx.user.id,
-          actor_name: ctx.user.google_user_name,
-          details: { id: 'invite.revoked', email: invitation.email },
-          message: `Revoked invitation for ${invitation.email}`,
-          organization_id: organizationId,
-          tx,
-        });
+      const ownerAuthority = await requireOwnerAuthority(ctx, organizationId, {
+        currentRole: invitation.role,
       });
 
-      return successResult({
-        updated: inviteId,
-      });
+      return withOwnerAuthorityAudit(
+        ctx,
+        organizationId,
+        'members.deleteInvite',
+        ownerAuthority,
+        { inviteRole: invitation.role },
+        async () => {
+          // Expire the invitation by setting expires_at to NOW, atomically with the audit.
+          await db.transaction(async tx => {
+            await tx
+              .update(organization_invitations)
+              .set({ expires_at: sql`NOW()` })
+              .where(eq(organization_invitations.id, inviteId));
+
+            // A revoked invitation must never produce a later invite email. Mark the
+            // outbox row terminal so the cron drain skips it; the invitation row
+            // stays expired.
+            await tx
+              .update(external_side_effect_outbox)
+              .set({
+                status: 'failed',
+                claimed_at: null,
+                next_attempt_at: null,
+                last_error: 'revoked',
+              })
+              .where(eq(external_side_effect_outbox.invitation_id, inviteId));
+
+            await createAuditLog({
+              action: 'organization.user.revoke_invite',
+              actor_email: ctx.user.google_user_email,
+              actor_id: ctx.user.id,
+              actor_name: ctx.user.google_user_name,
+              details: { id: 'invite.revoked', email: invitation.email },
+              message: `Revoked invitation for ${invitation.email}`,
+              organization_id: organizationId,
+              tx,
+            });
+          });
+
+          return successResult({
+            updated: inviteId,
+          });
+        }
+      );
     }),
   resendInvite: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(ResendInviteSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
@@ -1009,22 +1113,33 @@ export const organizationsMembersRouter = createTRPCRouter({
 
       // Owners can resend any invitation; admins cannot resend an owner invite,
       // which is a pending grant of owner authority.
-      await requireOwnerAuthority(ctx, organizationId, { currentRole: invitation.role });
-
-      // Reset the existing outbox row rather than inserting a second one. The
-      // reset fences on the invitation still being valid, so a concurrent
-      // revoke (or a missing row) matches zero rows — refuse rather than
-      // report a queued resend that never happened.
-      const reset = await resetInviteEmailForResend(db, inviteId);
-      if (reset === null) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'This invitation can no longer be resent',
-        });
-      }
-
-      return successResult({
-        updated: inviteId,
+      const ownerAuthority = await requireOwnerAuthority(ctx, organizationId, {
+        currentRole: invitation.role,
       });
+
+      return withOwnerAuthorityAudit(
+        ctx,
+        organizationId,
+        'members.resendInvite',
+        ownerAuthority,
+        { inviteRole: invitation.role },
+        async () => {
+          // Reset the existing outbox row rather than inserting a second one. The
+          // reset fences on the invitation still being valid, so a concurrent
+          // revoke (or a missing row) matches zero rows — refuse rather than
+          // report a queued resend that never happened.
+          const reset = await resetInviteEmailForResend(db, inviteId);
+          if (reset === null) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'This invitation can no longer be resent',
+            });
+          }
+
+          return successResult({
+            updated: inviteId,
+          });
+        }
+      );
     }),
 });

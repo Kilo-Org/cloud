@@ -5,6 +5,7 @@ import {
   emailCodes,
   networkEmailCodeFailures,
   signInFlows,
+  signInPendingSignups,
 } from '../../db/schema';
 
 export async function maintainProviderSignInRows(tx: UtsDb) {
@@ -64,10 +65,17 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
           .limit(batch)
       )
     );
+  const s = signInPendingSignups;
+  const pending = await tx
+    .delete(s)
+    .where(
+      inArray(s.id, tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch))
+    );
   return [
     { kind: 'sign_in_flows', deleted: flow.rowCount ?? 0 },
     { kind: 'sign_in_emails', deleted: email.rowCount ?? 0 },
     { kind: 'email_code_limits', deleted: limits.rowCount ?? 0 },
     { kind: 'network_email_code_failures', deleted: network.rowCount ?? 0 },
+    { kind: 'sign_in_pending_signups', deleted: pending.rowCount ?? 0 },
   ];
 }

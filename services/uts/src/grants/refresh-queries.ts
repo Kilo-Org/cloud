@@ -9,6 +9,7 @@ import {
   orgMemberships,
   orgSsoPolicies,
   refreshGrants as refreshGrantsTable,
+  ssoConnections,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
@@ -120,6 +121,9 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       jkt: refreshGrants.dpopJkt,
       scopes: refreshGrants.allowedScopes,
       orgId: refreshGrants.orgId,
+      selectedSsoConnection: refreshGrants.selectedSsoConnection,
+      selectedSsoOrganization: refreshGrants.selectedSsoOrganization,
+      selectedSsoActivation: refreshGrants.selectedSsoActivation,
       createdAt: refreshGrants.createdAt,
       expiresAt: refreshGrants.expiresAt,
       deadline: sql<string>`least(${refreshGrants.expiresAt}, ${refreshGrants.idleExpiresAt})::text`,
@@ -135,7 +139,14 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       )})`,
       orgAllowed: sql<boolean>`(${refreshGrants.orgId} IS NULL OR (
       ${orgMemberships.status} IS NOT DISTINCT FROM 'active'
-      AND (${orgSsoPolicies.enforcement} IS DISTINCT FROM 'required' OR 'sso' = ANY(${deviceSessions.amr}))
+      AND (${orgSsoPolicies.enforcement} IS DISTINCT FROM 'required' OR EXISTS (
+        SELECT 1 FROM ${ssoConnections}
+        WHERE ${ssoConnections.orgId} = ${refreshGrants.orgId}
+          AND ${ssoConnections.status} = 'active'
+          AND ${ssoConnections.workosConnectionId} = ${refreshGrants.selectedSsoConnection}
+          AND ${ssoConnections.workosOrganizationId} = ${refreshGrants.selectedSsoOrganization}
+          AND ${ssoConnections.selectedSsoActivation} = ${refreshGrants.selectedSsoActivation}
+      ))
     ))`,
       role: orgMemberships.role,
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
@@ -179,7 +190,13 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
         (SELECT membership.status FROM ${orgMemberships} AS membership
           WHERE membership.org_id = ${thirdPartyGrantFamilies.orgId} AND membership.account_id = ${thirdPartyGrantFamilies.accountId}) IS NOT DISTINCT FROM 'active'
         AND ((SELECT policy.enforcement FROM ${orgSsoPolicies} AS policy
-          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR 'sso' = ANY(${thirdPartyGrantFamilies.amr}))
+          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR EXISTS (
+          SELECT 1 FROM ${ssoConnections}
+          WHERE ${ssoConnections.orgId} = ${thirdPartyGrantFamilies.orgId}
+            AND ${ssoConnections.status} = 'active'
+            AND ${ssoConnections.workosConnectionId} = ${thirdPartyGrantFamilies.selectedSsoConnection}
+            AND ${ssoConnections.workosOrganizationId} = ${thirdPartyGrantFamilies.selectedSsoOrganization}
+        ))
       )))`,
     })
     .from(thirdPartyRefreshTokens)

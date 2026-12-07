@@ -8,7 +8,6 @@ import { sessionIdSchema } from './router/schemas.js';
 import { requireCurrentSessionAccess } from './session-access.js';
 import { isControlSession } from './session-identity.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
-import { withDORetry } from './utils/do-retry.js';
 import type { Env } from './types.js';
 
 /**
@@ -90,10 +89,12 @@ export async function readWidgetApprovalKey(
     expectedKiloSessionId: request.kiloSessionId,
   });
   const pending = pendingPermissionsSchema.parse(
-    await withDORetry(
-      () => getSandboxSessionStub(env, request.userId, request.cloudAgentSessionId),
-      session => session.getPendingInteractions(),
-      'getPendingInteractions'
+    await Promise.resolve(
+      getSandboxSessionStub(
+        env,
+        request.userId,
+        request.cloudAgentSessionId
+      ).getPendingInteractions()
     )
   );
   const permission = oldestPermission(pending.permissions);

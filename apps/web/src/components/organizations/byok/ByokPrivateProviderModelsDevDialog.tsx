@@ -54,7 +54,7 @@ export type AppliedModelsDevProposal = {
 };
 
 const DESCRIPTION =
-  'Fills the form once from models.dev, or refreshes it: models the form already has are updated, along with the provider settings. Nothing is synced afterwards, and models.dev has no credentials: you still enter them yourself.';
+  'Fills in the provider settings and models once; models already in the form are updated. Nothing syncs afterwards, and you still enter the credentials.';
 
 function matchesProvider(provider: ModelsDevProviderSummary, search: string) {
   const query = search.trim().toLowerCase();

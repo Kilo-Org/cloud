@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 interface WebSearchToolCall {
@@ -11,7 +11,7 @@ export interface WebSearchContext {
   readonly fetch: FetchLike;
   readonly organizationId?: string | undefined;
   readonly signal?: AbortSignal | undefined;
-  readonly token: string;
+  readonly getToken: () => Promise<string>;
 }
 
 const QUERY_REQUIRED_ERROR = 'Search query is required.';
@@ -38,6 +38,10 @@ type FetchOutcome =
   | { readonly ok: false; readonly reason: string };
 
 const postSearch = async (query: string, context: WebSearchContext): Promise<FetchOutcome> => {
+  const token = await context.getToken().catch(() => null);
+  if (token === null) {
+    return { ok: false, reason: 'your Kilo session could not authorize the search' };
+  }
   try {
     const response = await context.fetch(`${context.apiBaseUrl}/api/exa/search`, {
       body: JSON.stringify({
@@ -46,7 +50,7 @@ const postSearch = async (query: string, context: WebSearchContext): Promise<Fet
         query,
       }),
       headers: {
-        Authorization: `Bearer ${context.token}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
         ...(context.organizationId === undefined || context.organizationId === ''
           ? {}

@@ -125,6 +125,49 @@ export function cookieValues(header: string | null, name: string): string[] {
   return values;
 }
 
+/**
+ * Whether the request carries a UTS browser session cookie for this deployment. Presence only:
+ * the session read decides whether it is live. A browser that holds one stays on the UTS sign-in
+ * at every ramp stage, including `off`.
+ */
+export function hasUtsSessionCookie(header: string | null): boolean {
+  const environment = utsBrowserSessionEnvironment();
+  return (
+    environment !== null &&
+    cookieValues(header, browserSessionCookieNames(environment).session).length > 0
+  );
+}
+
+/** The generation-addressed authority cookie the callback publishes beside the session cookie. */
+const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
+
+function cookieNamePrefix(environment: UtsEnvironment): string {
+  return `${environment === 'development' ? '' : '__Host-'}${SCOPED_AUTHORITY_COOKIE_PREFIX}`;
+}
+
+/**
+ * Whether the request carries a scoped UTS browser authority cookie (`kilo-web-authority-<gen>`).
+ * A browser that holds one is a UTS browser even when its session cookie was cleared separately.
+ */
+export function hasScopedUtsBrowserCookie(header: string | null): boolean {
+  const environment = utsBrowserSessionEnvironment();
+  if (environment === null || header === null) return false;
+  const prefix = cookieNamePrefix(environment);
+  return header.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    return separator !== -1 && pair.slice(0, separator).trim().startsWith(prefix);
+  });
+}
+
+/**
+ * Whether the request carries any UTS browser cookie: the established session or a scoped
+ * authority. This is the precedence check the ramp, the pages and the admin proxy use; a new
+ * start still requires an established session (or the ramp decision), never just a marker.
+ */
+export function hasUtsBrowserCookie(header: string | null): boolean {
+  return hasUtsSessionCookie(header) || hasScopedUtsBrowserCookie(header);
+}
+
 const PEPPER_BINDING_LABEL = 'kilo-web session pepper v1:';
 const NO_PEPPER = 'none';
 

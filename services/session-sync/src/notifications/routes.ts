@@ -7,12 +7,12 @@ import { requireWebSocketUpgrade, socketTicket } from '../live/protocol';
 import { forwardLiveTicket, mintTicket, redeemLiveTicket, verifyTicket } from '../live/ticket';
 import { isOpaqueUtsTicket } from '../live/uts-ticket';
 import { rateLimit } from '../rate-limit';
-import { requestContext } from '../request-context';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 export const notifications = new Hono<{ Bindings: Env }>();
 
 notifications.post('/notifications/ticket', async c => {
-  const principal = await authorize(c.req.raw, c.env, requestContext(c));
+  const principal = await authorize(c.req.raw, c.env, honoExecutionCtx(c));
   if (principal instanceof Response) return principal;
   const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
   if (denied) return denied;
@@ -24,7 +24,7 @@ notifications.post('/notifications/ticket', async c => {
       'session-notifications',
       'viewer',
       undefined,
-      requestContext(c)
+      honoExecutionCtx(c)
     )
   );
 });
@@ -60,10 +60,10 @@ notifications.get('/notifications', async c => {
       (await authorizeUtsAccount(c.env, ticket));
     if (denied) return denied;
     return getSessionNotificationsDOStub(c.env, ticket.userID).fetch(
-      await forwardLiveTicket(c.req.raw, c.env, ticket, requestContext(c))
+      await forwardLiveTicket(c.req.raw, c.env, ticket, honoExecutionCtx(c))
     );
   }
-  const ticket = await verifyTicket(token, c.env, 'session-notifications', requestContext(c));
+  const ticket = await verifyTicket(token, c.env, 'session-notifications', honoExecutionCtx(c));
   if (!ticket) return invalid();
   return getSessionNotificationsDOStub(c.env, ticket.userID).fetch(c.req.raw);
 });

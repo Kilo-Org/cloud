@@ -2,7 +2,6 @@ import {
   SESSION_SYNC_LIVE_AUDIENCE,
   SESSION_SYNC_LIVE_PURPOSE,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -65,15 +64,10 @@ export type UtsTicketCheck =
  * is ever accepted without a redemption.
  */
 export async function redeemUtsTicket(
-  env: Pick<Env, 'USER_BEARER_ACCEPT' | 'UTS_SESSION_SYNC_ENABLED' | 'UTS_TICKETS'>,
+  env: Pick<Env, 'UTS_TICKETS'>,
   ticket: string,
   resource: string
 ): Promise<UtsTicketCheck> {
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  if (acceptance === null) return { ok: false, retryable: true };
-  if (!acceptance.uts || env.UTS_SESSION_SYNC_ENABLED !== 'true') {
-    return { ok: false, retryable: false };
-  }
   const binding = env.UTS_TICKETS;
   if (binding === undefined) return { ok: false, retryable: false };
   let result: { status: string; redemption?: unknown };

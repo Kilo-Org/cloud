@@ -1,7 +1,10 @@
 # Kilo-Org/community-contributions-dashboard's cron-sync.yml on main, in the
 # community-dashboard-cron GitHub environment. The repository issues the immutable subject, so
-# there is no legacySubject. Its one key is the value the dashboard's Vercel project reads too,
-# which lives in /shared (see community-contributions-dashboard.yaml), not in /ci.
+# there is no legacySubject. Kilo-Org's GitHub IP allow-list blocks Vercel's egress, so the GitHub
+# to Supabase sync runs on the allow-listed GitHub runner: its dedicated read-only GitHub App key
+# lives only in /ci/ci-community-dashboard-cron and never falls back to /shared. The Supabase key is
+# the same value the dashboard's Vercel runtime reads, and the cron secret is shared with that
+# project too, so both resolve from /shared.
 workload: ci-community-dashboard-cron
 environments: [production]
 identity:
@@ -15,4 +18,10 @@ identity:
     [Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml@refs/heads/main]
   events: [schedule, workflow_dispatch]
   directWorkflow: true
-secrets: [COMMUNITY_CONTRIBUTIONS_CRON_SECRET]
+secrets:
+  [
+    COMMUNITY_CONTRIBUTIONS_APP_KEY,
+    COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY,
+    COMMUNITY_CONTRIBUTIONS_CRON_SECRET,
+  ]
+localOnlySecrets: [COMMUNITY_CONTRIBUTIONS_APP_KEY]

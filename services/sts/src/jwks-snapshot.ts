@@ -1,5 +1,5 @@
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
-import { CompactSign, importPKCS8 } from 'jose';
+import { CompactSign } from 'jose';
 import type { TokenJwk } from './tokens/key-ring';
 
 /** The public, signed copy of the service-token key set. */
@@ -12,22 +12,6 @@ export const JWKS_SNAPSHOT_TYPE = 'sts-jwks-snapshot+jws';
 export const JWKS_SNAPSHOT_LIFETIME_MS = 280_000;
 
 const utf8 = new TextEncoder();
-
-let signingKeyCache: { source: string; key: CryptoKey | null } | undefined;
-
-export async function importSnapshotKey(source: string | undefined): Promise<CryptoKey | null> {
-  if (!source) return null;
-  if (signingKeyCache?.source === source) return signingKeyCache.key;
-  let key: CryptoKey | null = null;
-  try {
-    const imported = await importPKCS8(source, ACCESS_TOKEN_ALGORITHM);
-    if (imported instanceof CryptoKey) key = imported;
-  } catch {
-    // Parser diagnostics can contain key material.
-  }
-  signingKeyCache = { source, key };
-  return key;
-}
 
 /** The JSON payload of a snapshot, all times in Unix milliseconds. */
 export type JwksSnapshotPayload = {

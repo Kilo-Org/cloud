@@ -11,8 +11,9 @@ import {
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokenDeniedReason } from './errors';
 import type {
-  InvalidatableServiceTokens,
+  ServiceTokenReadOptions,
   ServiceTokenRequest,
+  ServiceTokens,
   ServiceTokensExecutionContext,
 } from './types';
 
@@ -38,7 +39,7 @@ export const OPEN_ATTEMPT_STALE_MS = 1_000;
  * 240 s and keeps serving until 270 s.
  *
  * A read that finds a usable held token answers within microtasks: no timer, no I/O, even when it
- * starts a renewal. `stsServiceTokenIfHeld` in `packages/web-shared/src/lib/sts-service-tokens.ts`
+ * starts a renewal. `stsServiceTokenIfHeldFrom` in `packages/web-shared/src/lib/sts-service-tokens.ts`
  * relies on that to tell a held token from a mint with a zero-delay timer; keep that path free of
  * awaits on timers or I/O (its test runs this client).
  */
@@ -107,10 +108,16 @@ type Held = { token: string; renewAt: number; usableUntil: number };
 /** The failures since the last answer; `count` sets the backoff. */
 type Failure = { count: number; retryAt: number; cause: unknown };
 
+/**
+ * `attempt` is the one whose failure set the delay. A late `unavailable` answer from it extends
+ * `retryAt` with STS's `retryAfterSeconds`, without counting another failure.
+ */
+type BackingOff = { state: 'backing_off'; attempt: Attempt; failure: Failure };
+
 type Fetch =
   | { state: 'idle' }
   | { state: 'running'; attempt: Attempt; failure: Failure | null }
-  | { state: 'backing_off'; failure: Failure };
+  | BackingOff;
 
 /**
  * One audience and scope. The four states: empty (`held` and `denied` null, idle), cold (no token,
@@ -152,7 +159,7 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
 export function createServiceTokens(
   transport: MintTransport,
   options: ServiceTokensOptions
-): InvalidatableServiceTokens {
+): ServiceTokens {
   const { attemptTimeoutMs } = options;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
   const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
@@ -180,15 +187,31 @@ export function createServiceTokens(
 
   function fail(entry: Entry, attempt: Attempt, at: number, retryAfterMs: number, cause: unknown) {
     const fetch = entry.fetch;
+    if (fetch.state === 'backing_off') {
+      if (fetch.attempt !== attempt) return;
+      // A late answer from the attempt whose failure set the delay: STS's Retry-After can push
+      // the next attempt out, but it is not a new failure and a newer attempt stays untouched.
+      const retryAt = Math.max(fetch.failure.retryAt, at + retryAfterMs);
+      if (retryAt === fetch.failure.retryAt) return;
+      entry.fetch = { ...fetch, failure: { ...fetch.failure, retryAt } };
+      return;
+    }
     if (fetch.state !== 'running' || fetch.attempt !== attempt) return;
     const count = (fetch.failure?.count ?? 0) + 1;
     const retryAt = at + Math.max(backoffMs(count), retryAfterMs);
-    entry.fetch = { state: 'backing_off', failure: { count, retryAt, cause } };
+    entry.fetch = { state: 'backing_off', attempt, failure: { count, retryAt, cause } };
   }
 
   function apply(entry: Entry, attempt: Attempt, outcome: CallOutcome, at: number): void {
     if (outcome.kind === 'failed') {
       fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause);
+      return;
+    }
+    if (outcome.kind === 'denied' && outcome.reason === 'attestation_expiring') {
+      // The identity aged out between the cache and STS; a fresh one can serve the next attempt.
+      // Transient: the held token keeps serving until its margin, and no policy denial cooldown
+      // starts, so a new attestation mints as soon as the backoff ends.
+      fail(entry, attempt, at, 0, new Error('STS answered attestation_expiring'));
       return;
     }
     if (attempt.id <= entry.appliedId) return;
@@ -235,7 +258,12 @@ export function createServiceTokens(
    * `OPEN_ATTEMPT_STALE_MS` is never joined; its own `send`, if it ever runs, mints only the entries
    * still running on it.
    */
-  function start(entry: Entry, at: number, owned: Owned[]): Attempt {
+  function start(
+    entry: Entry,
+    at: number,
+    owned: Owned[],
+    ctx: ServiceTokensExecutionContext | undefined
+  ): Attempt {
     const failure = entry.fetch.state === 'backing_off' ? entry.fetch.failure : null;
     if (open !== null && at >= open.startedAt + OPEN_ATTEMPT_STALE_MS) open = null;
     let attempt = open;
@@ -251,6 +279,9 @@ export function createServiceTokens(
         pending: true,
         wake: null,
       };
+      // Extended at launch, not when the read returns: an aborted or blocked read leaves the
+      // attempt running, and the runtime keeps it alive for `withinKeepAlive` alone.
+      if (ctx !== undefined) ctx.waitUntil(withinKeepAlive(own.settled));
       owned.push(own);
     }
     attempt.entries.push(entry);
@@ -270,15 +301,28 @@ export function createServiceTokens(
 
   /**
    * Sleeps `pollMs`, or less when `deadline` comes first; an answer to one of this read's own
-   * attempts wakes it sooner. Its timer is cleared or has fired before it returns.
+   * attempts, or the read's abort, wakes it sooner. Its timer and abort listener are cleared or
+   * have fired before it returns.
    */
-  async function waitFor(owned: Owned[], deadline: number, pollMs: number): Promise<void> {
+  async function waitFor(
+    owned: Owned[],
+    deadline: number,
+    pollMs: number,
+    signal: AbortSignal | undefined
+  ): Promise<void> {
     const timer = Promise.withResolvers<void>();
-    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(pollMs, deadline - Date.now())));
-    for (const own of owned) own.wake = timer.resolve;
-    await timer.promise;
-    clearTimeout(handle);
-    for (const own of owned) own.wake = null;
+    const wake = () => timer.resolve();
+    const handle = setTimeout(wake, Math.max(0, Math.min(pollMs, deadline - Date.now())));
+    if (signal?.aborted) wake();
+    else signal?.addEventListener('abort', wake, { once: true });
+    for (const own of owned) own.wake = wake;
+    try {
+      await timer.promise;
+    } finally {
+      clearTimeout(handle);
+      signal?.removeEventListener('abort', wake);
+      for (const own of owned) own.wake = null;
+    }
   }
 
   function withinKeepAlive(settled: Promise<void>): Promise<void> {
@@ -287,12 +331,21 @@ export function createServiceTokens(
     return Promise.race([settled, bound.promise]).finally(() => clearTimeout(handle));
   }
 
-  async function read(entry: Entry, owned: Owned[]): Promise<string> {
+  async function read(
+    entry: Entry,
+    owned: Owned[],
+    ctx: ServiceTokensExecutionContext | undefined,
+    signal: AbortSignal | undefined
+  ): Promise<string> {
     const arrivedAt = Date.now();
     /** The attempt this read started or joined; it waits for that one only. */
     let mine: Attempt | null = null;
     let pollMs = POLL_START_MS;
     for (;;) {
+      if (signal?.aborted) {
+        // Nothing this read starts now serves it: the caller stopped waiting.
+        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason);
+      }
       const at = Date.now();
       const { fetch, held } = entry;
       if (fetch.state === 'running' && at >= fetch.attempt.startedAt + attemptTimeoutMs) {
@@ -311,7 +364,7 @@ export function createServiceTokens(
           );
         }
         if (!waiting) {
-          mine = start(entry, at, owned);
+          mine = start(entry, at, owned, ctx);
           continue;
         }
       } else {
@@ -321,7 +374,7 @@ export function createServiceTokens(
           fetch.state === 'idle' ||
           (fetch.state === 'backing_off' && at >= fetch.failure.retryAt)
         ) {
-          mine = start(entry, at, owned);
+          mine = start(entry, at, owned, ctx);
           continue;
         }
         if (usable) return held.token;
@@ -340,13 +393,41 @@ export function createServiceTokens(
           new Error('no STS answer before this read gave up')
         );
       }
-      await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs);
+      await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs, signal);
       pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
     }
   }
 
+  /**
+   * The token to answer with once this read's blocking renewal settled. The read may have served a
+   * held token that its own renewal started before it crossed `usableUntil`; only a held token the
+   * entry still carries is usable, because a denial cleared it while a transient failure left it
+   * in place. A failed renewal must never serve a token past that window.
+   */
+  function afterRenewal(entry: Entry): string {
+    const now = Date.now();
+    const held = entry.held;
+    if (held !== null && now < held.usableUntil) return held.token;
+    if (entry.denied !== null) {
+      throw new ServiceTokenError(
+        { reason: 'denied', deniedReason: entry.denied.reason },
+        entry.target
+      );
+    }
+    const failure = entry.fetch.state === 'backing_off' ? entry.fetch.failure : null;
+    throw unavailable(
+      entry,
+      failure?.retryAt ?? now + BACKOFF_BASE_MS,
+      failure?.cause ?? new Error('renewal left no usable token')
+    );
+  }
+
   return {
-    async get(target, ctx?: ServiceTokensExecutionContext) {
+    async get(
+      target: ServiceTokenRequest,
+      ctx?: ServiceTokensExecutionContext,
+      options?: ServiceTokenReadOptions
+    ) {
       if (
         !AudienceSchema.safeParse(target.audience).success ||
         !ScopeSchema.safeParse(target.scope).success ||
@@ -354,30 +435,41 @@ export function createServiceTokens(
       ) {
         throw new ServiceTokenError({ reason: 'denied', deniedReason: 'invalid_request' }, target);
       }
+      const entry = entryFor(target);
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason);
+      }
+      const abort = signal === undefined ? null : Promise.withResolvers<never>();
+      const onAbort =
+        signal === undefined || abort === null
+          ? null
+          : () => abort.reject(unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason));
+      if (signal !== undefined && onAbort !== null) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       const owned: Owned[] = [];
       try {
-        const token = await read(entryFor(target), owned);
+        const reading = read(entry, owned, ctx, signal);
+        const token = abort === null ? await reading : await Promise.race([reading, abort.promise]);
         // A read that returns a held token can still own the renewal it started. Without a
         // lifetime extension the renewal runs before the read returns: a runtime that ends the
         // request, as workerd does, would cancel it, and only `waitUntil` lets it run on after.
         if (ctx === undefined) {
-          await Promise.all(
+          const renewals = Promise.all(
             owned.filter(own => own.pending).map(own => withinKeepAlive(own.settled))
           );
+          if (abort === null) await renewals;
+          else await Promise.race([renewals, abort.promise]);
+          if (owned.length > 0) return afterRenewal(entry);
         }
         return token;
       } finally {
-        // Every exit hands this read's unsent or unanswered attempts to its own `waitUntil`, each
-        // for a bounded time: a call whose request ends is cancelled. Another request's attempt is
-        // never handed over.
-        if (ctx !== undefined) {
-          for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
+        if (signal !== undefined && onAbort !== null) {
+          signal.removeEventListener('abort', onAbort);
         }
+        // `start` already handed every attempt this read owns to `ctx.waitUntil`, at launch.
       }
-    },
-    invalidate(target, rejectedToken) {
-      const entry = entries.get(`${target.audience} ${target.scope}`);
-      if (entry?.held?.token === rejectedToken) entry.held = null;
     },
   };
 }

@@ -43,7 +43,12 @@
     // Production pins the lifecycle push to STS; WEB_INTERNAL_AUTH governs the development
     // environment below only.
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
-    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-binding",
+    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "binding-only",
+    // New analysis and remediation targets travel over the SECURITY_AUTO_ANALYSIS service binding
+    // instead of the shared HMAC, and production pins this switch to `binding-only` in code:
+    // a stale value can never re-admit the legacy HTTP HMAC. Every restart claim is upgraded to a
+    // random attempt proof before it is launched. src/callback-credential.ts, src/db/queries.ts.
+    "SECURITY_CALLBACK_TARGET_AUTH": "binding",
     "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",
@@ -157,26 +162,6 @@
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "security-auto-analysis" },
-    },
-  ],
-  // Production no longer reads these bindings; they stay bound with their `_PROD` values so
-  // reverting this cleanup needs no Secrets Store or deployment change. `env.dev` reads its own
-  // `_DEV` bindings.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "CALLBACK_TOKEN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "CALLBACK_TOKEN_SECRET_PROD",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
     },
   ],
   "env": {

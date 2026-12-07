@@ -9,6 +9,7 @@ import { clearRoutingTableCache } from './routing-table';
 import { clearModelCapabilitiesCache } from './model-capabilities';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import { AutoRoutingDecisionCacheDO, clearClassificationHotCache } from './decision-cache';
+import { clearAutoRoutingModeCacheForTest } from './routing-mode';
 import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 
 import { app } from './index';
@@ -22,7 +23,10 @@ import type {
   NormalizedClassifierInput,
   RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
+import {
+  CLASSIFIER_WINNER_KV_KEY,
+  MAX_ROUTING_RECORD_CANDIDATES,
+} from '@kilocode/auto-routing-contracts';
 import { computeContentHashes } from './conversation-identity';
 import {
   toUsageRecordWireBody,
@@ -83,7 +87,7 @@ const env = {
   INTERNAL_API_SECRET_PROD: {
     get: async () => 'classifier-token',
   },
-  KILO_WEB_API_BASE_URL: 'https://web.example.test',
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   AUTO_ROUTING_CONFIG: {
     get: configGet,
     delete: configDelete,
@@ -336,6 +340,33 @@ function decideRequest(payload: unknown) {
   });
 }
 
+function previewRequest(payload: unknown, authorization = 'Bearer classifier-token') {
+  return request('/preview', {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+function previewPayload(router: 'efficient' | 'frontier') {
+  return {
+    input: {
+      apiKind: 'chat_completions',
+      requestedModel: `kilo-auto/${router}`,
+      systemPromptPrefix: null,
+      userPromptPrefix: 'Add a draft routing preview.',
+      latestUserPromptPrefix: null,
+      messageCount: 1,
+      hasTools: false,
+      stream: false,
+      providerHints: { provider: null, providerOptions: null },
+    },
+    router,
+    userId: 'user-1',
+    organizationId: null,
+  };
+}
+
 /** The counter's test seam; the Worker test pool shares `globalThis` with the module under test. */
 const OBSERVATION_SEAM = '__KILO_INTERNAL_AUTH_OBSERVATION__';
 const testGlobals = globalThis as unknown as Record<string, unknown>;
@@ -353,13 +384,14 @@ function decisionLogs(log: { mock: { calls: unknown[][] } }): Record<string, unk
 describe('auto routing worker', () => {
   beforeEach(async () => {
     // This suite asserts the exact decision log lines; the item-9 counter has its own suite
-    // (packages/worker-utils/src/backend-auth-middleware.test.ts).
+    // (packages/worker-utils/src/internal-auth-observation.test.ts).
     process.env.INTERNAL_AUTH_OBSERVATION_ENABLED = 'false';
     testGlobals[OBSERVATION_SEAM] = false;
     clearClassifierConfigCache();
     clearRoutingTableCache();
     clearModelCapabilitiesCache();
     clearClassificationHotCache();
+    clearAutoRoutingModeCacheForTest();
     backgroundTasks.length = 0;
     const actualCaps =
       await vi.importActual<typeof ModelCapabilitiesModule>('./model-capabilities');
@@ -442,6 +474,227 @@ describe('auto routing worker', () => {
     delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
     delete testGlobals[OBSERVATION_SEAM];
     vi.restoreAllMocks();
+  });
+
+  describe('draft routing preview', () => {
+    it('passes the organization data-collection policy to the classifier', async () => {
+      const payload = previewPayload('efficient');
+      const classifierProvider = { data_collection: 'deny' };
+      const response = await previewRequest({ ...payload, classifierProvider });
+
+      expect(response.status).toBe(200);
+      expect(classifyNormalizedInput).toHaveBeenCalledWith(
+        env,
+        payload.input,
+        expect.any(String),
+        executionCtx,
+        classifierProvider
+      );
+    });
+
+    it('adds the actual classifier cost to the durable Bouncer usage event', async () => {
+      const bouncerSpendWatch = {
+        requestId: '00000000-0000-4000-8000-000000000001',
+        occurredAt: '2026-12-01T00:00:00.000Z',
+        accountId: 'user:user-1',
+        apiKind: 'systemone',
+        inputTokens: 0,
+        outputTokens: 0,
+        clientAttributed: true,
+        hasTools: false,
+        requestedLogprobs: false,
+      };
+      const response = await previewRequest({ ...previewPayload('efficient'), bouncerSpendWatch });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).not.toHaveProperty('bouncerSpendWatch');
+      await drainBackgroundTasks();
+      expect(cacheRecordClassifierUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          bouncer_usage_event: {
+            request_id: bouncerSpendWatch.requestId,
+            payload: { ...bouncerSpendWatch, costMicrodollars: 1 },
+          },
+        })
+      );
+    });
+
+    it.each(['efficient', 'frontier'] as const)(
+      'uses the %s routing table without affecting the next live pick',
+      async router => {
+        const model = 'google/gemini-2.5-flash-lite';
+        const incumbent = 'anthropic/claude-sonnet-4.6';
+        const store = mockStoredConversation();
+        store.set('sticky', {
+          model: incumbent,
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        });
+
+        const response = await previewRequest(previewPayload(router));
+
+        expect(response.status).toBe(200);
+        expect(benchmarkFetch).toHaveBeenCalledWith(
+          `https://auto-routing-benchmark/admin/routing-table${router === 'frontier' ? '?router=frontier' : ''}`,
+          expect.anything()
+        );
+        expect(await response.json()).toEqual({
+          model,
+          predictedVariant: null,
+          taskType: 'implementation',
+          subtaskType: 'feature_development',
+          classifierAttributes: {
+            contextComplexity: 'medium',
+            reasoningComplexity: 'medium',
+            riskLevel: 'low',
+            executionMode: 'code_change',
+            requiresTools: true,
+          },
+          comparisonContext: {
+            tableVersion: benchmarkRoutingTable.version,
+            eligibleCandidates: [
+              { model, variant: null },
+              { model: 'google/gemini-2.5-flash', variant: null },
+              { model: incumbent, variant: null },
+            ],
+          },
+        });
+        await drainBackgroundTasks();
+        expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+        expect(cacheReadConversationState).not.toHaveBeenCalled();
+        expect(cachePutEntry).not.toHaveBeenCalled();
+        expect(cachePutStickyDecision).not.toHaveBeenCalled();
+        expect(cacheRecordClassifierUsage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            core: expect.objectContaining({
+              model: 'auto-routing/classifier',
+              requested_model: `kilo-auto/${router}`,
+              kilo_user_id: 'user-1',
+              cost: 1,
+            }),
+            metadata: expect.objectContaining({ session_id: null }),
+          })
+        );
+        expect(cacheIdFromName).toHaveBeenLastCalledWith(`${router}:preview:user-1`);
+        expect(mockedFetch).toHaveBeenCalledTimes(1);
+
+        const live = await decideRequest(mirrorPayload({ router }));
+        expect(live.status).toBe(200);
+        expect(await live.json()).toMatchObject({ decision: { model: incumbent } });
+      }
+    );
+
+    it('keeps available classification when there is no model for the draft', async () => {
+      classifyNormalizedInput.mockResolvedValueOnce({
+        ...mockClassifierResult,
+        classification: {
+          ...mockClassification,
+          taskType: 'planning_design',
+          subtaskType: 'technical_planning',
+        },
+      });
+
+      const response = await previewRequest(previewPayload('efficient'));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        model: null,
+        taskType: 'planning_design',
+        subtaskType: 'technical_planning',
+        comparisonContext: { tableVersion: benchmarkRoutingTable.version, eligibleCandidates: [] },
+      });
+    });
+
+    it('includes the chosen legacy variant in the capped list of eligible pairs', async () => {
+      const prefix = Array.from({ length: MAX_ROUTING_RECORD_CANDIDATES }, (_, index) => ({
+        model: `fixture/model-${index}`,
+        variant: 'fast',
+        accuracy: 0.8,
+        avgCostUsd: 0.002,
+        meetsThreshold: true,
+      }));
+      const winner = {
+        model: 'fixture/accurate',
+        reasoningEffort: 'high',
+        accuracy: 0.99,
+        avgCostUsd: 0.005,
+        meetsThreshold: true,
+      };
+      const denied = { ...winner, model: 'fixture/denied', accuracy: 1 };
+      const table = {
+        ...benchmarkRoutingTable,
+        routes: { 'implementation/feature_development': [denied, ...prefix, winner] },
+      };
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(table) : null
+      );
+      modeConfigGet.mockImplementation(() => ({ getMode: async () => 'best_accuracy' }));
+
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        routingPolicy: { deniedModelIds: [denied.model] },
+      });
+
+      expect(response.status).toBe(200);
+      const eligibleCandidates = prefix
+        .slice(0, -1)
+        .map(({ model, variant }) => ({ model, variant }));
+      expect(await response.json()).toMatchObject({
+        model: winner.model,
+        predictedVariant: 'high',
+        comparisonContext: {
+          tableVersion: table.version,
+          eligibleCandidates: [...eligibleCandidates, { model: winner.model, variant: 'high' }],
+        },
+      });
+    });
+
+    it('rejects a request with session state or an unselected strategy', async () => {
+      const { router: _router, ...missingRouter } = previewPayload('efficient');
+      for (const payload of [
+        { ...previewPayload('efficient'), sessionId: 'task-123' },
+        missingRouter,
+      ]) {
+        const response = await previewRequest(payload);
+        expect(response.status).toBe(400);
+      }
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('returns unavailable without running the classifier when the table is missing', async () => {
+      benchmarkFetch.mockImplementation(async (url: string) =>
+        Response.json(url.includes('/admin/classifier-winner') ? { winner: null } : { table: null })
+      );
+
+      const response = await previewRequest(previewPayload('efficient'));
+
+      expect(response.status).toBe(503);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('returns an unavailable error without including classifier failure details', async () => {
+      classifyNormalizedInput.mockRejectedValueOnce(new Error('classifier service failure'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const response = await previewRequest(previewPayload('efficient'));
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Routing preview unavailable' });
+      expect(warn).toHaveBeenCalledWith('auto_routing_preview_failed', {
+        reason: 'classifier_error:unexpected_error',
+      });
+      expect(cachePutEntry).not.toHaveBeenCalled();
+      expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unauthorized preview before running the classifier', async () => {
+      const response = await previewRequest(previewPayload('efficient'), 'Bearer invalid');
+
+      expect(response.status).toBe(401);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
   });
 
   describe.each([false, true])('shadow routing (cacheHit=%s)', cacheHit => {
@@ -926,10 +1179,8 @@ describe('auto routing worker', () => {
     });
   });
 
-  it('returns health without requiring classifier payload fields', async () => {
-    const response = await request('/health', {
-      headers: { authorization: 'Bearer classifier-token' },
-    });
+  it('returns health as public static liveness without requiring a credential', async () => {
+    const response = await request('/health');
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
@@ -1001,7 +1252,8 @@ describe('auto routing worker', () => {
       env,
       normalizedInput,
       'typesafe/jev-1.13',
-      executionCtx
+      executionCtx,
+      undefined
     );
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['google/gemini-2.5-flash-lite'],

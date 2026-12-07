@@ -19,11 +19,14 @@ import { createTrpcContext } from './trpc-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
-import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
-import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
-import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  serviceTokenRefusalHeaders,
+} from './internal-service-auth.js';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
+import { reportTrpcFailure } from './trpc-failure-report.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
 import {
@@ -49,12 +52,13 @@ import {
 } from './kilo-facade/user-kilo-facade.js';
 import type { HostedTenant } from './hosted-tenant.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
+import { streamFilterQueryError } from './websocket/filters.js';
 import { isControlSession } from './session-identity.js';
-import { redeemUtsEntryTicket, selectsUtsEntryTicket } from './uts-entry-ticket.js';
+import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
-import { withDORetry } from './utils/do-retry.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
 import type { DiscordStreamTarget } from '@kilocode/uts-contracts';
 import { parseBearerCredential } from './sandbox-control/credential.js';
@@ -122,11 +126,6 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
-import {
-  SECRET_EXPORT_PATH,
-  exportSecrets,
-} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
-
 const app = new Hono<HonoContext>();
 
 const SnapshotBuildOwnerSchema = byocVercelOwnerSchema;
@@ -228,7 +227,7 @@ async function handleTerminalWebSocket(
     return new Response('Missing ticket', { status: 401 });
   }
 
-  if (selectsUtsEntryTicket(env, ticket)) {
+  if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
     const redeemed = await redeemUtsEntryTicket(env, ticket, {
       purpose: 'terminal',
@@ -486,11 +485,7 @@ app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoCon
   }
 
   try {
-    await withDORetry(
-      () => getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)),
-      stub => stub.start(input.data),
-      'startVercelSnapshotBuild'
-    );
+    await getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)).start(input.data);
   } catch {
     return c.text('Snapshot build could not be started', 502);
   }
@@ -505,11 +500,7 @@ app.post('/internal/byoc/vercel-snapshot-build/cleanup', async (c: Context<HonoC
   if (!input.success) return c.text('Invalid request', 400);
 
   try {
-    await withDORetry(
-      () => getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)),
-      stub => stub.cleanup(input.data),
-      'cleanupVercelSnapshotBuild'
-    );
+    await getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)).cleanup(input.data);
   } catch {
     return c.text('Snapshot build resources could not be cleaned up', 502);
   }
@@ -751,16 +742,15 @@ async function forwardRuntimeCredentialProxy(
   }
   let credential: RuntimeProxyGrantResolution;
   try {
-    credential = await withDORetry(
-      () => getSandboxSessionStub(c.env, claims.userId, claims.sessionId),
-      async session =>
-        session.resolveRuntimeCredentialProxyGrant(
-          handle,
-          parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-          rootExport ? 'ingest-binding' : destination,
-          ...(inferencePath === null ? [] : ([true] as const))
-        ),
-      'resolveRuntimeCredentialProxyGrant'
+    credential = await getSandboxSessionStub(
+      c.env,
+      claims.userId,
+      claims.sessionId
+    ).resolveRuntimeCredentialProxyGrant(
+      handle,
+      parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
+      rootExport ? 'ingest-binding' : destination,
+      ...(inferencePath === null ? [] : ([true] as const))
     );
   } catch {
     return c.text('Credential unavailable', 503);
@@ -896,30 +886,20 @@ async function forwardRuntimeCredentialProxy(
     const request = createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText);
     const response =
       scopedV2Headers !== null
-        ? await forwardCloudAgentSessionScopeV2Request(
-            request,
-            c.env,
-            {
-              authorization: `Bearer ${credential.token}`,
-              scopeHeaders: scopedV2Headers,
-              runtimeProxyAttestation: proof,
-            },
-            requestContext(c)
-          )
+        ? await forwardCloudAgentSessionScopeV2Request(request, c.env, {
+            authorization: `Bearer ${credential.token}`,
+            scopeHeaders: scopedV2Headers,
+            runtimeProxyAttestation: proof,
+          })
         : scopedV1
-          ? await forwardCloudAgentSessionScopeRequest(
-              request,
-              c.env,
-              {
-                authorization: `Bearer ${credential.token}`,
-                sessionIngestScope: {
-                  cloudAgentSessionId: claims.sessionId,
-                  rootKiloSessionId: claims.kiloSessionId,
-                },
-                runtimeProxyAttestation: proof,
+          ? await forwardCloudAgentSessionScopeRequest(request, c.env, {
+              authorization: `Bearer ${credential.token}`,
+              sessionIngestScope: {
+                cloudAgentSessionId: claims.sessionId,
+                rootKiloSessionId: claims.kiloSessionId,
               },
-              requestContext(c)
-            )
+              runtimeProxyAttestation: proof,
+            })
           : await fetch(request, { redirect: 'manual' });
     if (!response.ok) {
       logRuntimeProxyRequestFailed({
@@ -969,11 +949,6 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
     const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
     return hosted.bindStream ? hosted.bindStream(response) : response;
   }
-  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-  if (!acceptance) {
-    return c.text('User bearer authentication is unavailable', 503);
-  }
-  if (!acceptance.legacy) return c.text('Invalid or expired token', 401);
   const nextAuthSecret = await readCloudAgentNextSecret(
     c.env,
     'NEXTAUTH_SECRET',
@@ -984,7 +959,7 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
     connectionString: c.env.HYPERDRIVE.connectionString,
   });
   if (!authResult.success) {
-    return c.text(authResult.error, 401);
+    return c.text(authResult.error, authResult.unavailable ? 503 : 401);
   }
   if (authResult.cloudAgentAuthority)
     return c.text('Cloud Agent authority only permits preparation', 403);
@@ -1013,13 +988,19 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     return c.text('Origin not allowed', 403);
   }
 
+  const filterError = streamFilterQueryError(url);
+  if (filterError !== null) {
+    logger.withFields({ cloudAgentSessionId }).warn('/stream: Invalid stream filters');
+    return c.text(filterError, 400);
+  }
+
   const ticket = url.searchParams.get('ticket');
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/stream: Missing ticket');
     return c.text('Missing ticket', 401);
   }
 
-  if (selectsUtsEntryTicket(c.env, ticket)) {
+  if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
     const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
       purpose: 'stream',
@@ -1049,7 +1030,6 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   }
 
   if (ticket.startsWith('ds1.')) {
-    if (c.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true') return c.text('Invalid ticket', 401);
     let target: DiscordStreamTarget | null;
     try {
       target = await redeemDiscordRunStream(c.env, requestContext(c), cloudAgentSessionId, ticket);
@@ -1252,7 +1232,6 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
-app.use('/trpc/*', internalCallerMiddleware);
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
 
@@ -1271,22 +1250,18 @@ app.use(
       path?: string;
       ctx?: Pick<TRPCContext, 'userId' | 'validatedSessionAccess'>;
     }) => {
-      const access = ctx?.validatedSessionAccess;
-      captureCloudAgentException(error, {
-        operation: path ?? 'trpc',
-        userId: ctx?.userId,
-        ...(access && {
-          sessionId: access.cloudAgentSessionId,
-          orgId: access.organizationId ?? '(personal)',
-        }),
-      });
-      logger.setTags({ path });
-      logger
-        .withFields({
-          error: error.message,
-          stack: error.stack,
-        })
-        .error('tRPC error');
+      reportTrpcFailure(error, path, ctx);
+    },
+    responseMeta: ({ errors }) => {
+      // A service-token refusal already built the challenge and retry hints the client needs;
+      // the tRPC envelope must not drop them.
+      const headers = new Headers();
+      for (const error of errors) {
+        const refusal = serviceTokenRefusalHeaders(error.cause);
+        if (refusal === null) continue;
+        for (const [name, value] of Object.entries(refusal)) headers.set(name, value);
+      }
+      return { headers };
     },
   })
 );
@@ -1327,12 +1302,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
 }
 
 const worker = {
-  fetch(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    if (!incoming.url.endsWith(SECRET_EXPORT_PATH)) return serve(incoming, env, ctx);
-    return exportSecrets(incoming, env, 'workers/cloud-agent-next').then(
-      response => response ?? serve(incoming, env, ctx)
-    );
-  },
+  fetch: serve,
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);

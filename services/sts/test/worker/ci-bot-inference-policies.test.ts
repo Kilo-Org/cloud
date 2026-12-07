@@ -25,7 +25,15 @@ type Case = {
   events: string[];
   /** Only Kilo-Org/kilocode still issues GitHub's default (name-only) subject. */
   legacySubject?: true;
+  secrets?: readonly string[];
+  /** A `github-app-token` grant this policy adds beside the bot mint. */
+  dynamic?: Record<string, unknown>[];
 };
+
+const BENCH_INGEST_SECRETS = [
+  'KILO_BENCH_CF_ACCESS_CLIENT_ID',
+  'KILO_BENCH_CF_ACCESS_CLIENT_SECRET',
+];
 
 const CASES: Case[] = [
   {
@@ -52,6 +60,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'eval.yml',
     events: ['workflow_dispatch'],
+    secrets: BENCH_INGEST_SECRETS,
   },
   {
     workload: 'ci-kilo-bench-deepswe',
@@ -60,6 +69,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'deepswe.yml',
     events: ['workflow_dispatch'],
+    secrets: BENCH_INGEST_SECRETS,
   },
   {
     workload: 'ci-kilo-bench-frontier',
@@ -68,6 +78,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'frontier-bench.yml',
     events: ['workflow_dispatch'],
+    secrets: BENCH_INGEST_SECRETS,
   },
   {
     workload: 'ci-kilo-bench-smoke',
@@ -76,6 +87,16 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'smoke-test.yml',
     events: ['workflow_dispatch'],
+    // The release tag and asset download live in Kilo-Org/kilocode.
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'read' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-handbook-weekly-digest',
@@ -84,6 +105,16 @@ const CASES: Case[] = [
     environment: 'Production',
     workflow: 'weekly-digest.yml',
     events: ['schedule', 'workflow_dispatch'],
+    // Reads the digest's pull requests, pushes its changelog branch and opens its pull request.
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/handbook'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-handbook-kilo-review',
@@ -151,14 +182,14 @@ function policyOf(c: Case) {
 }
 
 describe.each(CASES)('$workload', c => {
-  it('is a production-only UTS bot-mint identity that grants no secret', () => {
+  it('grants only the expected production secrets and UTS bot-mint scope', () => {
     const { policy, identity } = policyOf(c);
     expect(policy.environments).toEqual(['production']);
     expect(policy.audiences).toEqual(['uts']);
     expect(policy.scopes).toEqual(['uts:bot-token.mint']);
-    expect(policy.secrets).toEqual([]);
+    expect(policy.secrets).toEqual(c.secrets ?? []);
     expect(policy.localOnlySecrets).toBeUndefined();
-    expect(policy.dynamic).toEqual([]);
+    expect(policy.dynamic).toEqual(c.dynamic ?? []);
     expect(policy.environmentGrants).toEqual({});
     expect(policyFileProblems(policy)).toEqual([]);
     expect(identity).toMatchObject({
@@ -277,6 +308,62 @@ describe.each(CASES)('$workload', c => {
   });
 });
 
+describe('handbook Wauzers owner sync', () => {
+  const c: Case = {
+    workload: 'ci-handbook-sync-wauzers-owners',
+    repository: 'Kilo-Org/handbook',
+    repositoryId: '1070863450',
+    environment: 'Production',
+    workflow: 'sync-wauzers-owners.yml',
+    events: ['push', 'workflow_dispatch'],
+  };
+
+  it('can fetch only the webhook from its production bundle', () => {
+    const { policy } = policyOf(c);
+    expect(policy).toMatchObject({
+      environments: ['production'],
+      secrets: ['KILO_DBT_WEBHOOK_URL'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(bundleFolder(policy)).toEqual({
+      root: '/ci',
+      path: '/ci/ci-handbook-sync-wauzers-owners',
+    });
+  });
+
+  it.each(c.events)('authenticates a direct job on main for %s', async event => {
+    expect(await verify(production, claims(c, event))).toMatchObject({
+      status: 'verified',
+      workload: c.workload,
+    });
+  });
+
+  const rejectedClaims: Record<string, string>[] = [
+    { repository_id: '1' },
+    { repository_owner_id: '1' },
+    { environment: 'unlisted', sub: subject({ ...c, environment: 'unlisted' }) },
+    { event_name: 'schedule' },
+    { ref: 'refs/heads/feature' },
+    { job_workflow_ref: workflow({ ...c, workflow: 'other.yml' }) },
+    { workflow_ref: workflow({ ...c, workflow: 'other.yml' }) },
+  ];
+  it.each(rejectedClaims)('refuses changed claims %j', async changes => {
+    expect(await verify(production, { ...claims(c), ...changes })).toMatchObject({
+      status: 'denied',
+    });
+  });
+
+  it('does not authenticate on staging STS', async () => {
+    expect(await verify(staging, claims(c))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+  });
+});
+
 describe('cross-policy resolution', () => {
   it('resolves each kilo-bench workflow to its own workload on the bench environment', async () => {
     for (const c of CASES.filter(entry => entry.repository === 'Kilo-Org/kilo-bench')) {
@@ -317,22 +404,12 @@ describe('cross-policy resolution', () => {
     });
   });
 
-  it('keeps the Landing review-bot identity apart from the Landing review secret bundle', async () => {
+  it('admits the Landing review-bot identity alone', async () => {
     const bot = CASES.find(c => c.workload === 'ci-kilocode-landing-review-bot');
     if (bot === undefined) throw new Error('landing bot case missing');
     expect(await verify(production, claims(bot))).toMatchObject({
       status: 'verified',
       workload: 'ci-kilocode-landing-review-bot',
-    });
-    const [owner, name] = bot.repository.split('/');
-    const productionReview = {
-      ...claims(bot),
-      environment: 'production',
-      sub: `repo:${owner}@${OWNER_ID}/${name}@${bot.repositoryId}:environment:production`,
-    };
-    expect(await verify(production, productionReview)).toMatchObject({
-      status: 'verified',
-      workload: 'ci-kilocode-landing-review',
     });
   });
 });

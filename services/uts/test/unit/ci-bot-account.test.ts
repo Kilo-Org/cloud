@@ -26,7 +26,7 @@ describe('internal bot provisioning', () => {
   it('ensures every registered CI bot selector after exact Web STS admission', async () => {
     for (const bot of GATEWAY_CI_BOT_SLUGS) {
       const { verify, ensure } = fixture();
-      const response = await handleInternalBotAccount(request({ bot }), 'on', verify, ensure);
+      const response = await handleInternalBotAccount(request({ bot }), verify, ensure);
       expect(verify).toHaveBeenCalledOnce();
       expect(verify).toHaveBeenCalledWith('Bearer fixture', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE);
       expect(ensure).toHaveBeenCalledOnce();
@@ -39,7 +39,7 @@ describe('internal bot provisioning', () => {
   it('still ensures the two fixed internal bots', async () => {
     for (const bot of ['bouncer-watch', 'benchmark'] as const) {
       const { verify, ensure } = fixture();
-      const response = await handleInternalBotAccount(request({ bot }), 'on', verify, ensure);
+      const response = await handleInternalBotAccount(request({ bot }), verify, ensure);
       expect(response.status).toBe(200);
       expect(ensure).toHaveBeenCalledWith(bot);
     }
@@ -49,7 +49,6 @@ describe('internal bot provisioning', () => {
     const { verify, ensure } = fixture('ci-kilocode-docs-sync');
     const response = await handleInternalBotAccount(
       request({ bot: 'ci-kilocode-docs-sync' }),
-      'on',
       verify,
       ensure
     );
@@ -65,25 +64,9 @@ describe('internal bot provisioning', () => {
       { bot: 'ci-kilocode-docs-sync', organizationId: '1944703b-ea86-4f97-849a-64364a7f21e7' },
       { account: 'bot-internal-ci-kilocode-docs-sync' },
     ]) {
-      const response = await handleInternalBotAccount(request(body), 'on', verify, ensure);
+      const response = await handleInternalBotAccount(request(body), verify, ensure);
       expect(response.status).toBe(400);
     }
-    expect(ensure).not.toHaveBeenCalled();
-  });
-
-  it('answers 404 while off, before the token, body or store', async () => {
-    const verify = vi.fn<ServiceTokenVerifier>();
-    const ensure = vi.fn(async () => ensured);
-    for (const mode of [undefined, 'off', 'true', 'ON']) {
-      const response = await handleInternalBotAccount(
-        request({ bot: 'benchmark' }),
-        mode,
-        verify,
-        ensure
-      );
-      expect(response.status).toBe(404);
-    }
-    expect(verify).not.toHaveBeenCalled();
     expect(ensure).not.toHaveBeenCalled();
   });
 
@@ -91,18 +74,12 @@ describe('internal bot provisioning', () => {
     const { verify } = fixture();
     const conflict = await handleInternalBotAccount(
       request({ bot: 'ci-kilo-bench-smoke' }),
-      'on',
       verify,
       vi.fn(async () => null)
     );
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({ error: 'account_unusable' });
-    const unavailable = await handleInternalBotAccount(
-      request({ bot: 'benchmark' }),
-      'on',
-      verify,
-      null
-    );
+    const unavailable = await handleInternalBotAccount(request({ bot: 'benchmark' }), verify, null);
     expect(unavailable.status).toBe(503);
   });
 });

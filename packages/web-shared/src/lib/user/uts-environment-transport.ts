@@ -1,5 +1,5 @@
 import 'server-only';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -87,8 +87,11 @@ export function workloadFeedFetch(readToken: ReadToken): FeedFetch {
     const onAbort = () => aborted.reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     let token: string;
+    const reading = readToken();
+    // An abort leaves the read unfinished, so its rejection must stay handled.
+    void reading.catch(() => undefined);
     try {
-      token = await Promise.race([readToken(), aborted.promise]);
+      token = await Promise.race([reading, aborted.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -128,17 +131,19 @@ export function utsEnvironmentTransportFor(
   }
   // A local development run names the loopback issuer its own `sts-local` serves, so the local Web
   // and the local feed share one issuer; every other environment pins the STS issuer of its
-  // environment. All environments require an authenticated feed; only the public key set is
-  // readable without a workload token.
+  // environment. An unset STS_URL is the empty string, which must become that loopback issuer
+  // before the check below refuses it. All environments require an authenticated feed; only the
+  // public key set is readable without a workload token.
   const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
-  const local = environment !== 'production' && LOOPBACK_STS_URL.test(stsUrl);
-  if (!local && stsUrl !== STS_ISSUERS[stsEnvironment]) {
+  const resolvedStsUrl = environment === 'development' && stsUrl === '' ? LOCAL_STS_ISSUER : stsUrl;
+  const local = environment !== 'production' && LOOPBACK_STS_URL.test(resolvedStsUrl);
+  if (!local && resolvedStsUrl !== STS_ISSUERS[stsEnvironment]) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };
   }
   const endpoints = UTS_ENDPOINTS[environment];
   const readToken = async () =>
     local
-      ? stsServiceTokenFrom(stsUrl, FEED_READ_TOKEN)
+      ? stsServiceTokenFrom(resolvedStsUrl, FEED_READ_TOKEN)
       : stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
   return {

@@ -4,8 +4,7 @@ import {
   discordStreamTicket,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { StsCallerConfigError, stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -27,22 +26,13 @@ export async function issueDiscordRunStreamTicket(reference: string): Promise<st
   const unavailable = (retryable: boolean) => new DiscordRunStreamError(retryable);
   const environment = utsDeploymentEnvironment();
   if (!environment || environment === 'staging') throw unavailable(false);
-  const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
-  if (
-    environment === 'development' &&
-    !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts ?? '')
-  ) {
-    throw unavailable(false);
-  }
   const path = '/internal/discord-stream/issue';
   const request = { audience: 'uts', scope: DISCORD_RUN_STREAM_PATHS[path] } as const;
   const budget = CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const signal = AbortSignal.timeout(budget);
   try {
-    const caller = await untilAborted(
-      localSts ? stsServiceTokenFrom(localSts, request) : stsServiceToken('production', request),
-      signal,
-      () => unavailable(true)
+    const caller = await untilAborted(stsCallerToken(environment, request), signal, () =>
+      unavailable(true)
     );
     const response = await fetch(new URL(path, UTS_ENDPOINTS[environment].issuer), {
       method: 'POST',
@@ -60,6 +50,8 @@ export async function issueDiscordRunStreamTicket(reference: string): Promise<st
     return parsed.data.ticket;
   } catch (error) {
     if (error instanceof DiscordRunStreamError) throw error;
+    // A local run without its loopback STS is a configuration error, not a transient failure.
+    if (error instanceof StsCallerConfigError) throw unavailable(false);
     // A failed fetch, timeout or unreadable body is transient; a malformed ticket is not.
     throw unavailable(true);
   }

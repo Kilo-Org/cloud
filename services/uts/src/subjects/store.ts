@@ -1,19 +1,20 @@
 import {
   type AccountImportRequest,
-  type AppUserCreatedEvent,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
-  type ImportReplayMode,
+  type MembershipProjectionAnswer,
+  type MembershipProjectionRequest,
+  type MembershipRepair,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
-import { inArray } from 'drizzle-orm';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
-import { appAccountEvents } from '../db/schema';
+import { and, eq, inArray } from 'drizzle-orm';
+import type { IdentityStore } from '../db/client';
+import { accounts, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { abortedImport, importAccountRows } from './account-import';
@@ -48,11 +49,10 @@ export type ImportInput = Caller & {
   request: AccountImportRequest;
   rpId: string;
   enforceSsoPolicy?: boolean;
-  replayMode?: ImportReplayMode;
 };
 
 export type ImportRow =
-  | { outcome: 'imported' | 'already_imported' | 'replayed_exact' }
+  | { outcome: 'imported' | 'already_imported' }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' }
@@ -77,12 +77,12 @@ export type EmailSyncInput = SyncCommon & {
   subject: string;
   primaryEmail: string;
   move?: 'unconfirmed';
-  revokeEmailAccess?: boolean;
 };
 export type MembershipSyncInput = SyncCommon & {
   subject: string;
   orgId: string;
   role: 'owner' | 'admin' | 'member' | 'billing_manager' | null;
+  repair?: MembershipRepair;
 };
 export type SsoOrganizationSyncInput = SyncCommon & {
   orgId: string;
@@ -130,10 +130,11 @@ export type SubjectStore = {
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
+  readMembershipProjection(
+    request: MembershipProjectionRequest
+  ): Promise<MembershipProjectionAnswer>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
-  readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
-  ackAppEvents(eventIds: readonly string[]): Promise<number>;
 };
 
 /** Runs `work` with the subject store of one request's identity-store connection. */
@@ -185,11 +186,7 @@ export function identityStoreSubjects(
           if (bulk && (await freshReadiness(tx, environment)).length === 0)
             return { outcome: 'not_ready' };
           const result = await reconcileWebAccount(tx, request, environment, rpId);
-          if (
-            bulk &&
-            result.outcome === 'imported' &&
-            (await freshReadiness(tx, environment)).length === 0
-          )
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
             throw MIRROR_READINESS_EXPIRED;
           return result;
         });
@@ -199,7 +196,7 @@ export function identityStoreSubjects(
       }
     },
 
-    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy, replayMode }) {
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
       // The bulk import statement admits only its baseline providers plus the configured
       // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
       // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
@@ -229,7 +226,6 @@ export function identityStoreSubjects(
         request,
         rpId,
         ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
-        ...(replayMode === undefined ? {} : { replayMode }),
       };
       const bulk = additionalBulkProviders !== undefined;
       try {
@@ -280,46 +276,40 @@ export function identityStoreSubjects(
         return result;
       }),
 
-    syncSsoOrganization: input => syncSsoOrganization(store, input),
-
-    authorityHold: input => authorityHold(store, input, requireFreshHold),
-
-    async readAppEvents(limit) {
+    async readMembershipProjection({ subject, organization_ids }) {
       const rows = await store.drizzle(db =>
         db
           .select({
-            eventId: appAccountEvents.eventId,
-            accountId: appAccountEvents.accountId,
-            primaryEmail: appAccountEvents.primaryEmail,
-            occurredAt: appAccountEvents.occurredAt,
+            accountStatus: accounts.status,
+            membership: {
+              organization_id: orgMemberships.orgId,
+              role: orgMemberships.role,
+              status: orgMemberships.status,
+              source_version: orgMemberships.eventVersion,
+            },
           })
-          .from(appAccountEvents)
-          .orderBy(appAccountEvents.occurredAt, appAccountEvents.eventId)
-          .limit(Math.min(Math.max(limit, 1), 100))
+          .from(accounts)
+          .leftJoin(
+            orgMemberships,
+            and(
+              eq(orgMemberships.accountId, accounts.id),
+              inArray(orgMemberships.orgId, organization_ids)
+            )
+          )
+          .where(eq(accounts.id, subject))
       );
-      return rows.map((row): AppUserCreatedEvent => ({
-        event_id: row.eventId,
-        type: 'user.created',
-        occurred_at: new Date(row.occurredAt).toISOString(),
-        account: { id: row.accountId, primary_email: row.primaryEmail },
-      }));
+      if (!rows[0]) return { outcome: 'absent' };
+      if (rows[0].accountStatus !== 'active') return { outcome: 'inactive' };
+      return {
+        outcome: 'active',
+        memberships: rows.flatMap(({ membership }) =>
+          membership ? [{ ...membership, source_version: Number(membership.source_version) }] : []
+        ),
+      };
     },
 
-    async ackAppEvents(eventIds) {
-      if (eventIds.length > 100) {
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
-      }
-      return await store.transaction(async tx => {
-        const deleted = await tx
-          .delete(appAccountEvents)
-          .where(inArray(appAccountEvents.eventId, eventIds));
-        return deleted.rowCount ?? 0;
-      });
-    },
+    syncSsoOrganization: input => syncSsoOrganization(store, input),
+
+    authorityHold: input => authorityHold(store, input, requireFreshHold),
   };
 }

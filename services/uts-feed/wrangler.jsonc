@@ -36,7 +36,6 @@
   // The HTTPS feed (head, list, bootstrap) admits the production Gateway's STS read token.
   "vars": {
     "UTS_ENVIRONMENT": "production",
-    "FEED_HTTPS_ENABLED": "true",
     "STS_URL": "https://sts.kiloapps.io",
   },
   "ratelimits": [
@@ -94,7 +93,6 @@
       // domain on this zone, so the fetch reaches the STS Worker without a service binding.
       "vars": {
         "UTS_ENVIRONMENT": "staging",
-        "FEED_HTTPS_ENABLED": "true",
         "STS_URL": "https://sts-staging.kiloapps.io",
       },
       "services": [
@@ -128,7 +126,6 @@
       // `sts-local`: the staging environment on loopback, signing with its own keys.
       "vars": {
         "UTS_ENVIRONMENT": "development",
-        "FEED_HTTPS_ENABLED": "true",
         "STS_URL": "http://localhost:8825",
       },
       "services": [

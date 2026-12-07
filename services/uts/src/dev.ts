@@ -1,6 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
 import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
@@ -240,13 +239,7 @@ async function localStackRequest(
   }
   if (url.pathname.startsWith('/__dev/')) return new Response(null, { status: 404 });
   return await handleRequest(request, env, ctx, {
-    ...deployedStsCallers(
-      config,
-      ctx,
-      undefined,
-      env.UTS_WEB_AUTHORITY_CALLERS === 'on',
-      env.UTS_SANDBOX_GRANT_ROUTES === 'on'
-    ),
+    ...deployedStsCallers(config, ctx),
     scopes: developmentScopes,
     signer: null,
     recordingMailer,
@@ -303,10 +296,7 @@ export async function handleDevRequest(
   if (pathname === DEV_ISSUANCE_OUTBOX_PATH && request.method === 'GET') {
     const getOutbox = issuanceFixtureOutbox(env);
     if (getOutbox === null) return jsonResponse({ error: 'not_found' }, 404);
-    return jsonResponse(
-      await withDORetry(getOutbox, stub => stub.read(), 'uts.dev.issuance.read'),
-      200
-    );
+    return jsonResponse(await getOutbox().read(), 200);
   }
   const notices = await handleDevNoticeRequest(request, pathname, env, ctx);
   if (notices !== null) return notices;
@@ -321,11 +311,7 @@ export async function handleDevRequest(
     return await devManagerWrite(request, env, config);
   }
   if (pathname === DEV_ROTATION_PATH) {
-    const phase = await withDORetry(
-      () => getLoginRotationStub(env, config),
-      stub => stub.phase(),
-      'uts.dev.login_rotation.phase'
-    );
+    const phase = await getLoginRotationStub(env, config).phase();
     return jsonResponse(phase, 200);
   }
   if (pathname !== DEV_SIGN_PATH) {

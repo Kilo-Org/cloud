@@ -14,7 +14,6 @@ import {
 import type { AgentSandboxProvider, Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { isSafeSandboxId } from '../shared/control-plane-credential.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { configuredVercelForwardUrl } from './targets.js';
 import { admitScmRequest } from './admission.js';
 import {
@@ -60,11 +59,7 @@ export function admitVercelScmForwardAtLocator(
 ): Promise<ControlPlaneScmForwardAdmissionResult> {
   if (!isSafeSandboxId(logicalSandboxId))
     return Promise.resolve({ ok: false, status: 403, code: 'allocation_unavailable' });
-  return withDORetry(
-    () => env.SANDBOX_CONTROL.getByName(logicalSandboxId),
-    async stub => await stub.admitScmForward(input),
-    'admitScmForward'
-  );
+  return env.SANDBOX_CONTROL.getByName(logicalSandboxId).admitScmForward(input);
 }
 
 type VercelIdentityDependencies = {

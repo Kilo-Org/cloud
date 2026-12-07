@@ -116,6 +116,8 @@ Provide a markdown analysis with:
 type StartSecurityAnalysisParams = {
   db: WorkerDb;
   env: CloudflareEnv;
+  /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
+  ctx?: ExecutionContext;
   findingId: string;
   actorUser: {
     id: string;
@@ -406,7 +408,7 @@ export async function startSecurityAnalysis(
 
     let prepareHeaders: HeadersInit;
     try {
-      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken);
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken, params.ctx);
     } catch (error) {
       if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
       return {

@@ -1,8 +1,7 @@
 import {
   SecretUnavailableError,
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import type { BundleResult, OkBundle } from '@kilocode/sts-contracts';
@@ -66,17 +65,8 @@ export type SecretsEnv = {
   UTS_LOCAL_SECRETS?: string;
 };
 
-/** One bundle client per binding, so one bundle per isolate across requests and the rotation job. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
-export function stsSecrets(binding: BundleBinding): Secrets {
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client;
-}
+/** The bundle client other UTS modules read through; one per binding, shared with every reader. */
+export { workerSecretsFor as stsSecrets };
 
 /** A development-only stand-in with a separate namespace for each workload's fixture. */
 export function localSecretBundle(setting: string, workload: string, names: readonly string[]) {
@@ -156,23 +146,13 @@ function logUnavailable(reason: string): void {
 
 const NO_VALUES: UtsSecretValues = {};
 
-async function bundleValues(
-  client: Secrets,
-  ctx: SecretsExecutionContext
-): Promise<UtsSecretValues> {
-  const values: Partial<Record<UtsSecretName, string>> = {};
+/** Selects the runtime names from the values of one bundle version. */
+function utsValues(values: Readonly<Partial<Record<string, string>>>): UtsSecretValues {
+  const selected: Partial<Record<UtsSecretName, string>> = {};
   for (const name of UTS_SECRET_NAMES) {
-    try {
-      values[name] = await client.get(name, ctx);
-    } catch (error) {
-      // A name the policy does not grant or the manager holds no value for is an unset secret.
-      const unset =
-        error instanceof SecretUnavailableError &&
-        (error.reason === 'missing' || error.reason === 'not_granted');
-      if (!unset) throw error;
-    }
+    if (Object.hasOwn(values, name)) selected[name] = values[name];
   }
-  return values;
+  return selected;
 }
 
 /**
@@ -180,7 +160,8 @@ async function bundleValues(
  * bundle revalidation it starts runs under that invocation's `waitUntil`. The client's rules hold:
  * one bundle per isolate, a background revalidation after 4 minutes, a wait for the bundle only on
  * a cold isolate or past the 5 minute cache life, and the held copy served for up to 24 hours while
- * STS fails.
+ * STS fails. Metadata and values come from one bundle version, so a revalidation between them
+ * cannot mix two versions.
  */
 export async function readUtsSecrets(
   env: SecretsEnv,
@@ -192,16 +173,16 @@ export async function readUtsSecrets(
     logUnavailable('not_bound');
     return { status: 'read', values: NO_VALUES };
   }
-  const client = stsSecrets(binding);
+  const client = workerSecretsFor(binding);
   try {
-    const snapshot = await client.snapshot(ctx);
-    const values = await bundleValues(client, ctx);
-    const version = `${snapshot.etag}|${String(snapshot.stale)}`;
+    const read = await client.getMany(UTS_SECRET_NAMES, ctx);
+    const values = utsValues(read.values);
+    const version = `${read.etag}|${String(read.stale)}`;
     if (loggedBundle !== version) {
       loggedBundle = version;
-      logRead({ stale: snapshot.stale, fetched_at: snapshot.fetchedAt }, values);
+      logRead({ stale: read.stale, fetched_at: read.fetchedAt }, values);
     }
-    return { status: 'read', values, ...(snapshot.stale ? { stale: true } : {}) };
+    return { status: 'read', values, ...(read.stale ? { stale: true } : {}) };
   } catch (error) {
     if (!(error instanceof SecretUnavailableError)) throw error;
     logUnavailable(error.reason);

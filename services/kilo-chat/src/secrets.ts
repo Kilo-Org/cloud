@@ -1,22 +1,20 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding the raw local profile reads. `NEXTAUTH_SECRET` and
- * `INTERNAL_API_SECRET` resolve from `/shared`; the R2 media credentials resolve from
- * `/workloads/kilo-chat`. services/sts/policy/kilo-chat.yaml grants them all.
+ * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
+ * no environment suffix) mapped to the binding the raw local profile reads. `NEXTAUTH_SECRET`
+ * resolves from `/shared`; the R2 media credentials resolve from `/workloads/kilo-chat`.
+ * services/sts/policy/kilo-chat.yaml grants them all.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   GATEWAY_TOKEN_SECRET: 'GATEWAY_TOKEN_SECRET',
   R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
   R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
 } as const;
 
 export type KiloChatSecretName = keyof typeof BINDINGS;
@@ -24,12 +22,11 @@ export type KiloChatSecretName = keyof typeof BINDINGS;
 type LocalSecretBinding = string | { get(): Promise<string> };
 
 export type KiloChatSecretsEnv = Partial<Record<KiloChatSecretName, LocalSecretBinding>> & {
+  /** The pre-STS shared secret of the legacy internal profile; no STS bundle grants it. */
+  INTERNAL_API_SECRET?: LocalSecretBinding;
   KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
   STS?: BundleBinding;
 };
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
  * The raw local profile uses its existing bindings. Every other profile reads STS and never
@@ -48,13 +45,49 @@ export async function readKiloChatSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
+  return workerSecretsFor(binding).get(name, ctx);
+}
+
+/**
+ * Reads several secrets from one bundle version. Rotation must not pair one version's key ID with
+ * another's signing secret, so callers that use the values together read them in one call.
+ */
+export async function readKiloChatSecrets<T extends KiloChatSecretName>(
+  env: KiloChatSecretsEnv,
+  names: readonly T[],
+  ctx?: SecretsExecutionContext
+): Promise<Partial<Record<T, string>>> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true') {
+    const values: Partial<Record<T, string>> = {};
+    for (const name of names) {
+      const binding = BINDINGS[name];
+      const value = env[binding];
+      if (value === undefined) throw new Error(`${binding} is not configured`);
+      values[name] = typeof value === 'string' ? value : await value.get();
+    }
+    return values;
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
+
+  const binding = env.STS;
+  const { values } = await workerSecretsFor(binding).getMany(names, ctx);
+  const found: Partial<Record<T, string>> = {};
+  for (const name of names) {
+    const value = values[name];
+    if (value !== undefined) found[name] = value;
   }
-  return client.get(name, ctx);
+  return found;
+}
+
+/**
+ * The legacy shared secret of `POST /internal/v1/post-message-as-user`. Production pins the route
+ * to STS, so no STS bundle grants it (services/sts/policy/kilo-chat.yaml); only the raw local
+ * profile serves it, and every other profile refuses the read.
+ */
+export async function readKiloChatInternalApiSecret(env: KiloChatSecretsEnv): Promise<string> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS !== 'true') {
+    throw new Error('INTERNAL_API_SECRET is only served by the local secret profile');
+  }
+  const value = env.INTERNAL_API_SECRET;
+  if (value === undefined) throw new Error('INTERNAL_API_SECRET is not configured');
+  return typeof value === 'string' ? value : value.get();
 }

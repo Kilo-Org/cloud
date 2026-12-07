@@ -1,22 +1,18 @@
 import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
-import { auditClientId } from '../audit/write';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../db/client';
 import {
-  accounts,
   browserSessions,
   deviceSessions,
   emailCodes,
   gatePasses,
   passkeyCredentials,
-  refreshGrants,
   signInMethods,
   stepUps,
 } from '../db/schema';
 import { useTierACode } from './email/store';
 import { bytes, col, dbInputError, requireInputs } from './identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from './passkey/store';
-import { claimGrantDeniedAudit, claimSessionDeniedAudit } from './rate-store';
 import { writeSignInAudit } from './store-effects';
 
 const now = sql<string>`now()`;
@@ -45,10 +41,6 @@ type GateSession = {
   amr: typeof deviceSessions.$inferSelect.amr;
   recent: boolean;
 };
-type GateCaller = { session: GateSession } & (
-  | { kind: 'browser' }
-  | { kind: 'device'; grantId: string }
-);
 
 export async function tierBChecks(
   tx: UtsDb,
@@ -112,38 +104,6 @@ export async function tierBChecks(
   return checks;
 }
 
-export async function auditAccountGateRefusal(
-  tx: UtsDb,
-  environment: UtsEnvironment,
-  accountId: string,
-  grantId: string,
-  browserSessionId: string | null,
-  clientId: string,
-  action: Action
-) {
-  const claimed =
-    browserSessionId === null
-      ? await claimGrantDeniedAudit(tx, 'first_party', grantId)
-      : await claimSessionDeniedAudit(tx, browserSessionId);
-  if (!claimed) return;
-  await writeSignInAudit(
-    tx,
-    environment,
-    'ai.kilo.uts.gate.refused',
-    3001,
-    99,
-    'denied',
-    'fresh sign-in required',
-    accountId,
-    {
-      action,
-      tier: 'b',
-      clientId: await auditClientId(clientId),
-      ...(browserSessionId === null ? { grantId } : { sessionId: browserSessionId }),
-    }
-  );
-}
-
 function validateTierA(input: TierAInput) {
   if (
     !['passkey_add', 'passkey_remove', 'method_add', 'method_remove', 'email_change'].includes(
@@ -177,65 +137,18 @@ export async function openBrowserTierAGatePass(
   validateTierA(input);
   const session = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!session) return { outcome: 'no_session' };
-  return openTierA(tx, input, { session, kind: 'browser' });
+  return openTierA(tx, input, session);
 }
 
-export async function openDeviceTierAGatePass(
-  tx: UtsDb,
-  input: TierAInput & { accountId: string; grantId: string }
-): Promise<OpenResult | { outcome: 'invalid_session' }> {
-  validateTierA(input);
-  const r = refreshGrants;
-  const d = deviceSessions;
-  const [session] = await tx
-    .select({
-      id: d.id,
-      accountId: d.accountId,
-      amr: d.amr,
-      recent: sql<boolean>`${d.authTime} > ${recent} and ${d.authTime} <= ${now}`,
-    })
-    .from(r)
-    .innerJoin(d, eq(d.id, r.deviceSessionId))
-    .innerJoin(accounts, eq(accounts.id, r.accountId))
-    .where(
-      and(
-        eq(r.id, input.grantId),
-        eq(r.accountId, input.accountId),
-        eq(r.status, 'active'),
-        gt(r.expiresAt, now),
-        gt(r.idleExpiresAt, now),
-        eq(d.status, 'active'),
-        eq(accounts.status, 'active')
-      )
-    );
-  if (!session) return { outcome: 'invalid_session' };
-  return openTierA(tx, input, { session, kind: 'device', grantId: input.grantId });
-}
-
-async function openTierA(tx: UtsDb, input: TierAInput, caller: GateCaller): Promise<OpenResult> {
-  const { session } = caller;
+async function openTierA(tx: UtsDb, input: TierAInput, session: GateSession): Promise<OpenResult> {
   const { accountId } = session;
   const { environment, action } = input;
-  const actor = caller.kind === 'browser' ? { sessionId: session.id } : { grantId: caller.grantId };
+  const actor = { sessionId: session.id };
   const deny = async (
     outcome: 'gate_required' | 'cooling_off' | 'code_invalid',
     reason: string
   ) => {
-    if (caller.kind === 'browser')
-      await auditSessionGateRefusal(tx, environment, session, action, reason);
-    else if (await claimGrantDeniedAudit(tx, 'first_party', caller.grantId)) {
-      await writeSignInAudit(
-        tx,
-        environment,
-        'ai.kilo.uts.gate.refused',
-        3001,
-        99,
-        'denied',
-        reason,
-        accountId,
-        { action, tier: 'a', ...actor }
-      );
-    }
+    await auditSessionGateRefusal(tx, environment, session, action, reason);
     return { outcome };
   };
   const p = passkeyCredentials;
@@ -294,7 +207,7 @@ async function openTierA(tx: UtsDb, input: TierAInput, caller: GateCaller): Prom
   const gateChecks = changingEmail
     ? ['recent_sign_in', 'email_code', 'email_code_new']
     : ['recent_sign_in', 'email_code'];
-  const sessionColumn = caller.kind === 'browser' ? g.browserSessionId : g.deviceSessionId;
+  const sessionColumn = g.browserSessionId;
   const {
     rows: [pass],
   } = await tx.execute<{ id: string; expires_at: string }>(sql`

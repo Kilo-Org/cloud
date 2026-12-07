@@ -1,19 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { isPersonalRuntimeControlScope, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, lt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import { acceptClientAssertion, byteaParameter, liveWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
-import { browserSessions, orgMemberships, orgSsoPolicies } from '../db/schema';
+import { browserSessions, orgMemberships } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
 const session = browserSessions;
 const membership = orgMemberships;
-const policy = orgSsoPolicies;
 const now = sql`now()`;
 const touchBefore = sql`now() - interval '5 minutes'`;
 const trustedAmr = ['oauth', 'sso', 'email_link', 'email_code', 'passkey', 'access_code'];
@@ -31,7 +30,7 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
   }
 
   const hash = byteaParameter(input.handleHash);
-  let live = await liveWebSession(tx, hash);
+  const live = await liveWebSession(tx, hash);
   if (!live || !live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   if (isPersonalRuntimeControlScope(scope)) {
     if (orgId !== null) return { outcome: 'org_denied' };
@@ -42,23 +41,41 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
       return { outcome: 'invalid_session' };
     }
   }
+  const freshness = await tx.execute(sql`select
+    ${live.lastSeenAt}::timestamptz < ${touchBefore} as needs_touch,
+    ${live.handleAmr.includes('passkey')} and
+      ${live.handleAuthTime}::timestamptz > now() - interval '10 minutes' as fresh_passkey`);
+  const { needs_touch, fresh_passkey } = FreshnessRow.parse(freshness.rows[0]);
+  let touch = needs_touch;
+  let sessionDeadline: Date | undefined;
+  if (needs_touch) {
+    const [locked] = await tx
+      .select({
+        stale: sql<boolean>`${session.lastSeenAt}::timestamptz < ${touchBefore}`,
+        deadline,
+      })
+      .from(session)
+      .where(
+        and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
+      )
+      .for('update');
+    if (!locked) return { outcome: 'invalid_session' };
+    touch = locked.stale;
+    sessionDeadline = new Date(locked.deadline);
+  }
   let orgRole: UtsOrgRole | null = null;
   if (inheritedMembership !== undefined) {
     const { role } = inheritedMembership;
     if (orgId === null || (role !== 'admin' && role !== 'owner')) return { outcome: 'org_denied' };
-    const [rule] = await tx
-      .select({ enforcement: policy.enforcement })
-      .from(policy)
-      .where(eq(policy.orgId, orgId));
-    if (!orgRequirementMet(orgId, 'active', rule?.enforcement ?? null, live.handleAmr)) {
+    if (!(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))) {
       return { outcome: 'org_denied' };
     }
     orgRole = role;
   } else if (orgId !== null) {
+    await lockSelectedOrgAuthority(tx, live.accountId, orgId);
     const [member] = await tx
-      .select({ role: membership.role, enforcement: policy.enforcement })
+      .select({ role: membership.role })
       .from(membership)
-      .leftJoin(policy, eq(policy.orgId, membership.orgId))
       .where(
         and(
           eq(membership.orgId, orgId),
@@ -66,21 +83,15 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
           eq(membership.status, 'active')
         )
       );
-    if (!member || !orgRequirementMet(orgId, 'active', member.enforcement, live.handleAmr)) {
+    if (!member || !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))) {
       return { outcome: 'org_denied' };
     }
     orgRole = member.role;
   }
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
-  const freshness = await tx.execute(sql`select
-    ${live.lastSeenAt}::timestamptz < ${touchBefore} as needs_touch,
-    ${live.handleAmr.includes('passkey')} and
-      ${live.handleAuthTime}::timestamptz > now() - interval '10 minutes' as fresh_passkey`);
-  const { needs_touch, fresh_passkey } = FreshnessRow.parse(freshness.rows[0]);
   if (input.stepUp && !fresh_passkey) return { outcome: 'step_up_required' };
-  let sessionDeadline: Date | undefined;
-  if (needs_touch) {
+  if (touch) {
     const [touched] = await tx
       .update(session)
       .set({
@@ -88,19 +99,11 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
         idleExpiresAt: sql`least(${session.expiresAt}, now() + interval '14 days')`,
       })
       .where(
-        and(
-          eq(session.id, live.id),
-          lt(session.lastSeenAt, touchBefore),
-          eq(session.handleHash, hash),
-          eq(session.status, 'active')
-        )
+        and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
       )
       .returning({ deadline });
-    if (touched) sessionDeadline = new Date(touched.deadline);
-    else {
-      live = await liveWebSession(tx, hash);
-      if (!live || !live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
-    }
+    if (!touched) return { outcome: 'invalid_session' };
+    sessionDeadline = new Date(touched.deadline);
   }
   sessionDeadline ??= new Date(
     Math.min(Date.parse(live.idleExpiresAt), Date.parse(live.expiresAt))

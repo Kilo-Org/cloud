@@ -28,8 +28,7 @@ const PIN_RECEIPT = /^Record STS deployment ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9
 /** The workflows that deploy Workers, and the environment each deploys to (null: either). */
 export const DEPLOY_WORKFLOWS = {
   '.github/workflows/deploy-production.yml': 'production',
-  '.github/workflows/deploy-staging.yml': 'staging',
-  '.github/workflows/deploy-workers.yml': null,
+  '.github/workflows/deploy-workers.yml': 'production',
   [PIN_WORKFLOW]: 'production',
 };
 
@@ -40,8 +39,8 @@ const STS_DEPLOY_JOB = /(^|\/ )Deploy services\/sts$/;
  * The normal STS deploy and the authorized production pin path.
  */
 export const DEPLOY_OWNER =
-  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`) or ' +
-  '`deploy-staging.yml` (policy `ci-deploy-cloud-staging`), a `deploy-workers.yml` dispatch, ' +
+  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`), ' +
+  'a production `deploy-workers.yml` dispatch, ' +
   'or a production pin from `worker-version-deploy.yml` (policy `ci-deploy-cloud`)';
 
 /** The public runbook for each page, and the first action it opens with. */
@@ -201,9 +200,10 @@ const NOT_RUNNING_JOB_STATUSES = ['queued', 'waiting', 'pending', 'requested'];
 const RAN_JOB_CONCLUSIONS = ['success', 'failure'];
 
 /**
- * The STS deploy jobs of the given runs: their environment and a time span (ms). A normal manual
- * workflow can target either environment. A pin can only account for the exact deployment it
- * recorded; its job name and elapsed time alone do not establish that it changed STS.
+ * The STS deploy jobs of the given runs: their environment and a time span (ms). The production
+ * deploy and a manual `deploy-workers.yml` dispatch both target production. A pin can only
+ * account for the exact deployment it recorded; its job name and elapsed time alone do not
+ * establish that it changed STS.
  */
 export function deployJobSpans(runs, now) {
   const spans = [];

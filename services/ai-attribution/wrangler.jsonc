@@ -4,7 +4,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "workers_dev": false,
   "main": "src/ai-attribution.worker.ts",
-  "compatibility_date": "2024-12-01",
+  "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
   "ratelimits": [
     {
@@ -41,19 +41,19 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
-    // Contracted admin routes (/admin/attribution-events, /admin/debug-data, DELETE /admin/attribution/:id)
-    // accept the production STS `web` bearer alongside `X-Admin-Secret` (src/util/admin-credential.ts);
-    // /admin/health and /admin/attributions remain legacy-only. Wrangler inherits no vars into env.dev,
-    // so these settings apply to production only.
-    "AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // Every admin route (/admin/health, /admin/attributions, /admin/attribution-events,
+    // /admin/debug-data, DELETE /admin/attribution/:id) accepts only the production STS `web`
+    // bearer: ENVIRONMENT `production` pins the receiver to `sts-only`
+    // (src/util/admin-credential.ts) and X-Admin-Secret is never read.
+    // Wrangler inherits no vars into env.dev, so these settings apply to production only.
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",
   },
   "services": [
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and AI_ATTRIBUTION_ADMIN_SECRET. The Secrets
-    // Store bindings remain available for rollback.
+    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET. AI_ATTRIBUTION_ADMIN_SECRET has no
+    // production reader (the admin routes are STS-only), so the policy does not grant it.
     {
       "binding": "STS",
       "service": "sts",
@@ -61,8 +61,7 @@
       "props": { "caller": "kilo-ai-attribution" },
     },
     // The revocation feed of the user routes' UTS arm (src/util/auth.ts). The feed admits this
-    // deployed name in production (services/uts-feed/src/reader.ts). The binding stays unused
-    // while USER_BEARER_ACCEPT is unset, which is `legacy-only`.
+    // deployed name in production (services/uts-feed/src/reader.ts).
     {
       "binding": "UTS_FEED",
       "service": "uts-feed",
@@ -95,18 +94,6 @@
       "type": "Text",
       "globs": ["**/*.sql"],
       "fallthrough": true,
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "ADMIN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "AI_ATTRIBUTION_ADMIN_SECRET_PROD",
     },
   ],
   "env": {
@@ -149,7 +136,7 @@
       ],
       // Local development binds the local feed deployment only, under this block's own deployed
       // name (`<name>-dev`, the name Wrangler deploys an environment block as). The STS broker
-      // above stays out of it, because `SECRETS_SOURCE` selects where its reads go.
+      // above stays out of it, because `ENVIRONMENT=development` selects the Secrets Store reads.
       "services": [
         {
           "binding": "UTS_FEED",

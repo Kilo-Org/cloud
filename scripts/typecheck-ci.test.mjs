@@ -283,9 +283,6 @@ test('pnpm reset keeps every deletion inside the checkout', t => {
 // on another runner use setup-node's pnpm cache instead. Listed jobs install
 // cold on purpose.
 const UNCACHED_INSTALL_JOBS = new Set([
-  // Its node_modules trees run in a job that holds an STS bundle, so no shared
-  // cache another workflow can write feeds them.
-  'cloud-agent-e2e.yml:build',
   // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
   // without trusting dependency caches another workflow can write.
   'deploy-workers.yml:deploy-pinned-version',
@@ -1998,7 +1995,17 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     ["pnpm install --frozen-lockfile --filter 'cloudflare-uts...'"],
     'one install links the UTS closure'
   );
-  assert.equal(job.services.postgres.image, 'postgres:17.12', 'the local container release');
+  const utsPgImage =
+    'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
+  assert.equal(job.services.postgres.image, utsPgImage, 'the pinned local container release');
+  const localDbScript = readFileSync(
+    new URL('../services/uts/scripts/local-db.sh', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    localDbScript.includes(`pinned_image="${utsPgImage}"`),
+    'local-db.sh must accept the pinned CI service container digest'
+  );
   assert.equal(
     job.services.postgres.env.POSTGRES_INITDB_ARGS,
     '-c max_connections=200',
@@ -2016,6 +2023,23 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
   assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
+  const migrationGate = job.steps.find(
+    step => step.name === 'Exercise the UTS migration gate over local TLS'
+  );
+  assert.equal(
+    migrationGate.env.UTS_PG_CONTAINER,
+    '${{ job.services.postgres.id }}',
+    'migration-gate inspects the running CI service container for its pinned digest'
+  );
+  const migrationGateScript = readFileSync(
+    new URL('../services/uts/test/migration-gate.sh', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    migrationGateScript.includes('UTS_PG_CONTAINER') &&
+      migrationGateScript.includes('UTS_PG_IMAGE="$image" bash scripts/local-db.sh up'),
+    'migration-gate.sh must resolve the CI service container image and forward it to local-db.sh'
+  );
   assert.ok(
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'
@@ -2138,30 +2162,15 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   }
 });
 
-test('the joined Benchmark Web mint proof runs in the Benchmark matrix row', () => {
-  const job = ciJobs['workspace-tests'];
-  const install = job.steps.find(step => step.name === 'Install dependencies');
-  const joined = job.steps.find(step => step.name === 'Run joined Benchmark Web mint proof');
-  assert.equal(install?.run, 'pnpm install --frozen-lockfile');
-  assert.equal(joined?.if, "matrix.workspace.name == 'auto-routing-benchmark'");
-  assert.equal(
-    joined?.run.trim(),
-    [
-      'pnpm --filter web exec tsgo --project tsconfig.benchmark-mint.json',
-      'pnpm exec oxlint --config .oxlintrc.json apps/web/proof/benchmark-web-mint.test.ts apps/web/jest.benchmark-mint.config.ts',
-      'pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand',
-    ].join('\n')
-  );
-  assert.ok(job.steps.indexOf(install) < job.steps.indexOf(joined));
-  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
-});
-
-test('both STS suite partitions are in the required test fan-in', () => {
+test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  assert.match(
-    matrix.run,
-    /if \.name == "cloudflare-sts" then \. \+ \{suite:"mint"\}, \. \+ \{suite:"rest"\} else \. end/
-  );
+  // One row per mint file and two shards of the rest: every partition is a matrix row, so the
+  // parallel rows replace the single mint row that took about as long as all the others together.
+  const suites = ['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals', 'rest-1', 'rest-2'];
+  for (const suite of suites) {
+    assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
+  }
+  assert.doesNotMatch(matrix.run, /suite:"mint"/, 'the single mint partition must be gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
@@ -2173,18 +2182,31 @@ test('both STS suite partitions are in the required test fan-in', () => {
   );
   assert.equal(scripts.test, 'pnpm run test:workers && pnpm run test:node');
   const workerTest = 'pnpm --filter cloudflare-sts run test:workers';
-  const mint = 'test/worker/mint.test.ts';
-  for (const [suite, run] of [
-    ['mint', `${workerTest} ${mint}`],
-    ['rest', `${workerTest} --exclude ${mint}\npnpm --filter cloudflare-sts run test:node`],
-  ]) {
-    const step = workspace.steps.find(
-      step =>
-        step.if ===
-        `matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == '${suite}'`
-    );
-    assert.equal(step?.run?.trim(), run);
-  }
+  const mint = workspace.steps.find(step => step.name === 'Run STS mint tests');
+  assert.equal(
+    mint?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')"
+  );
+  assert.equal(mint?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.equal(mint?.run, `${workerTest} "test/worker/$SUITE.test.ts"`);
+
+  const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
+  assert.equal(
+    rest?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')"
+  );
+  assert.equal(rest?.env.SHARD, "${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}");
+  assert.equal(
+    rest?.run.trim(),
+    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"`
+  );
+
+  const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
+  assert.equal(
+    node?.if,
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest-1'"
+  );
+  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
 });
 
 // A selection document from scripts/affected-workspaces.mjs, as the root script
@@ -2742,4 +2764,80 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
     .filter(([, script]) => typecheckedWorkspaces(service.dir, script).includes(wrapper.dir))
     .map(([name]) => name);
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
+});
+
+test('every workflow service container image is pinned to a digest', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  const unpinned = [];
+  for (const file of readdirSync(directory)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const [serviceName, service] of Object.entries(job.services ?? {})) {
+        const image = String(service?.image ?? '');
+        if (!/@sha256:[0-9a-f]{64}/.test(image)) {
+          unpinned.push(`${file}:${jobName}:${serviceName} (${image})`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(unpinned, [], 'every CI service image must be pinned by @sha256 digest');
+});
+
+test('setup-smoke isolates issue commenting from PR-executing code', () => {
+  const setupSmoke = loadWorkflow(
+    readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(setupSmoke.permissions, { contents: 'read' });
+  assert.equal(setupSmoke.jobs['setup-smoke'].permissions, undefined);
+  const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>
+    String(step.uses ?? '').includes('checkout@')
+  );
+  assert.equal(checkout?.with?.['persist-credentials'], false);
+  const notify = setupSmoke.jobs['notify-failure'];
+  assert.ok(notify, 'notify-failure job must exist');
+  assert.deepEqual(notify.needs, ['setup-smoke']);
+  assert.match(notify.if ?? '', /failure\(\)/);
+  assert.match(notify.if ?? '', /github\.event_name != 'pull_request'/);
+  assert.deepEqual(notify.permissions, { issues: 'write' });
+  assert.equal(
+    notify.steps.some(step => String(step.uses ?? '').includes('checkout@')),
+    false,
+    'notify-failure must not check out repository code'
+  );
+});
+
+test('no workflow or composite action interpolates expressions directly into run scripts', () => {
+  const offenders = [];
+  const workflowDir = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDir)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
+    const workflow = loadWorkflow(readFileSync(new URL(file, workflowDir), 'utf8'));
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (typeof step?.run === 'string' && step.run.includes('${{')) {
+          offenders.push(`${file}:${jobName}:${step.name ?? step.id ?? 'unnamed'}`);
+        }
+      }
+    }
+  }
+  const actionsDir = new URL('../.github/actions/', import.meta.url);
+  for (const entry of readdirSync(actionsDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  )) {
+    if (!entry.isDirectory()) continue;
+    const actionUrl = new URL(`${entry.name}/action.yml`, actionsDir);
+    if (!existsSync(actionUrl)) continue;
+    const action = load(readFileSync(actionUrl, 'utf8'));
+    for (const step of action.runs?.steps ?? []) {
+      if (typeof step?.run === 'string' && step.run.includes('${{')) {
+        offenders.push(
+          `.github/actions/${entry.name}/action.yml:${step.name ?? step.id ?? 'unnamed'}`
+        );
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], 'expressions must reach run scripts through env, never ${{');
 });

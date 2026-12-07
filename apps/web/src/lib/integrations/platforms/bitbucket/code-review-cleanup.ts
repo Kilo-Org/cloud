@@ -5,7 +5,7 @@ import {
   disableBitbucketCodeReviewerForIntegration,
   type CancelledReviewRow,
 } from '@/lib/code-reviews/db/code-reviews';
-import { bitbucketCodeReviewIssuer, revokeBitbucketCodeReviewGrants } from './code-review-grant';
+import { revokeBitbucketCodeReviewGrants } from './code-review-grant';
 import { deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort } from './code-review-webhooks';
 
 type BitbucketCodeReviewerCleanupWorkspace = {
@@ -55,7 +55,5 @@ export async function cleanupBitbucketCodeReviewerForIntegration(
       },
     });
   }
-  if (bitbucketCodeReviewIssuer() !== 'legacy') {
-    await revokeBitbucketCodeReviewGrants(input.organizationId, input.integrationId);
-  }
+  await revokeBitbucketCodeReviewGrants(input.organizationId, input.integrationId);
 }

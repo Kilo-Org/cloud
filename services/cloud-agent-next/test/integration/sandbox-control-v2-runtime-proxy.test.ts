@@ -733,19 +733,21 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       wrapper,
       origin,
     } = await prepareSharedProxy();
-    expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
-    expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
+    expect(
+      await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
+    expect(
+      await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
 
-    // A revoked local grant under the split issuer mode: a caller without a
-    // destination is denied locally without asking the scope members, while an
-    // explicit destination still reaches the surviving sibling.
-    const saved = await runInDurableObject(creator, async (instance, state) => {
+    // A revoked local grant: a caller without a destination is denied locally
+    // without asking the scope members, while an explicit destination still
+    // reaches the surviving sibling.
+    const saved = await runInDurableObject(creator, async (_instance, state) => {
       const authorization =
         await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
-      const mode: unknown = Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
       await state.storage.put(RUNTIME_AUTHORIZATION_KEY, { ...authorization, state: 'revoked' });
-      Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
-      return { authorization, mode };
+      return { authorization };
     });
     const scopeResolution = vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle');
     try {
@@ -792,19 +794,20 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         const lookup = instance.issueRuntimeProxyBackingToken;
         if (vi.isMockFunction(lookup)) lookup.mockRestore();
       });
-      await runInDurableObject(creator, async (instance, state) => {
+      await runInDurableObject(creator, async (_instance, state) => {
         await state.storage.put(RUNTIME_AUTHORIZATION_KEY, saved.authorization);
-        if (saved.mode === undefined) {
-          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-        } else {
-          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: saved.mode });
-        }
       });
     }
-    expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
+    expect(
+      await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
     await creator.deleteSession();
     // The adopted handle survives the creator's deletion: the survivor serves it.
-    const afterRelease = await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin);
+    const afterRelease = await creator.resolveRuntimeCredentialProxyGrant(
+      sharedHandle,
+      origin,
+      'kilo-api'
+    );
     expect(afterRelease).not.toBeNull();
     expect(afterRelease).toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
     const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
@@ -816,7 +819,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       organizationID: ORG_ID,
       instanceID: `hosted-${allocationId}`,
     });
-    expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
+    expect(
+      await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
     expect((await sandbox.getAllocationState()).kind).toBe('connected');
     expect(provider.launchEnvs).toHaveLength(1);
     wrapper.send({ type: 'session.failed', sessionId: siblingId, reason: 'agent_unavailable' });
@@ -845,7 +850,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     await runInDurableObject(creator, async (instance, state) => {
       Object.assign(instance.env, {
         ENVIRONMENT: 'development',
-        CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN: 'on',
         STS: {
           mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
             status: 'ok',
@@ -1295,33 +1299,17 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(frame.credentials?.proxy?.targets.backendBaseUrl).toBe(FACADE_BASE);
     const fence = vi.spyOn(SandboxControlV2.prototype, 'getRuntimeCredentialProxyFence');
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin)
+      await sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin, 'kilo-api')
     ).not.toBeNull();
     expect(fence).toHaveBeenCalledOnce();
 
-    // A caller without a destination under the split issuer mode is a permanent
-    // denial (401) after the one fence read that admits the handle, not a
-    // retryable failure.
-    const configuredMode = await runInDurableObject(sessionStub, instance => {
-      const value: unknown = Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-      Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
-      return value;
-    });
+    // A caller without a destination is a permanent denial (401) after the one
+    // fence read that admits the handle, not a retryable failure.
     fence.mockClear();
-    try {
-      await expect(
-        sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin)
-      ).resolves.toBeNull();
-      expect(fence).toHaveBeenCalledOnce();
-    } finally {
-      await runInDurableObject(sessionStub, instance => {
-        if (configuredMode === undefined) {
-          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-        } else {
-          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: configuredMode });
-        }
-      });
-    }
+    await expect(
+      sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin)
+    ).resolves.toBeNull();
+    expect(fence).toHaveBeenCalledOnce();
 
     let tokenRead = false;
     const releaseToken = Promise.withResolvers<void>();
@@ -1422,7 +1410,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       // A copied handle used from outside, or through another sandbox's egress, is denied.
       expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
       expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, otherOrigin)).toBeNull();
-      expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin)).not.toBeNull();
+      expect(
+        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin, 'kilo-api')
+      ).not.toBeNull();
 
       const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
       const upload = { handle, sessionID: frame.spec.kiloSessionId };
@@ -1453,7 +1443,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       try {
         for (const ids of ['', 'user_other']) {
           await enforceFor(ids);
-          expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).not.toBeNull();
+          expect(
+            await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
+          ).not.toBeNull();
           expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
           expect(await sync.authorizePresenceRunner(runner)).toMatchObject({ userID: USER_ID });
           expect(
@@ -1474,7 +1466,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       await runInDurableObject(sandboxStub, instance => {
         instance.ctx.storage.kv.delete(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY);
       });
-      expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).not.toBeNull();
+      expect(
+        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
+      ).not.toBeNull();
       expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
       expect(await sync.authorizePresenceRunner(runner)).toBeNull();
     }
@@ -1508,7 +1502,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(instance.ctx.storage.kv.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY)).toBe(allocationId);
     });
     const handle = frame.credentials.proxy.handle;
-    await expect(session.resolveRuntimeCredentialProxyGrant(handle)).resolves.toMatchObject({
+    await expect(
+      session.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
+    ).resolves.toMatchObject({
       runtimeAuthorization: { userId: USER_ID, resourceId: sessionId },
     });
     const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
@@ -1642,7 +1638,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(
         await session.resolveRuntimeCredentialProxyGrant(
           frame.credentials.proxy?.handle ?? '',
-          origin
+          origin,
+          'kilo-api'
         )
       ).not.toBeNull();
       expect(await sandbox.status({ sessionId })).toMatchObject({ view: { state: 'preparing' } });
@@ -1754,7 +1751,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
       });
 
-      expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin)).not.toBeNull();
+      expect(
+        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin, 'kilo-api')
+      ).not.toBeNull();
       await runInDurableObject(sessionStub, async instance => {
         const grant = await instance.ctx.storage.get<{ grantId: string }>(RUNTIME_PROXY_GRANT_KEY);
         expect(grant?.grantId).toBe(runtimeProxyHandleGrantId(handle));
@@ -1806,7 +1805,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect((await sandboxStub.status({ sessionId })).view.state).toBe('ready');
     });
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin)
+      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin, 'kilo-api')
     ).not.toBeNull();
 
     // A new wrapperId is a different wrapper instance: the ready route is lost
@@ -1825,7 +1824,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const secondHandle = second.credentials?.proxy?.handle ?? '';
     expect(secondHandle).not.toBe(firstHandle);
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin)
+      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin, 'kilo-api')
     ).not.toBeNull();
     expect(await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin)).toBeNull();
   });
@@ -1855,7 +1854,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     // The route stays preparing (no `session.ready`), so the restart re-sends
     // `session.prepare` for the SAME attempt and grant.
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin)
+      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin, 'kilo-api')
     ).not.toBeNull();
 
     wrapper.close();
@@ -1874,7 +1873,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     // fence and must be replaced by a fresh, resolvable one.
     expect(secondHandle).not.toBe(firstHandle);
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin)
+      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin, 'kilo-api')
     ).not.toBeNull();
     expect(await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin)).toBeNull();
   });
@@ -1987,7 +1986,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const handle = frame.credentials?.proxy?.handle ?? '';
     // Only the restarted task's frame reached the wrapper: welcome + prepare.
     expect(restarted.receivedFrames()).toBe(2);
-    expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin)).not.toBeNull();
+    expect(
+      await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin, 'kilo-api')
+    ).not.toBeNull();
   });
 
   it.each([

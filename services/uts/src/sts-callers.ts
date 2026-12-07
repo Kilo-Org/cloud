@@ -1,6 +1,7 @@
 import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
+  STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -10,7 +11,6 @@ import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
@@ -45,6 +45,7 @@ import {
   type Verifier,
 } from '@kilocode/verify';
 import { z } from 'zod';
+import type { WaitUntil } from './db/client';
 import type { UtsConfig } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
@@ -75,7 +76,7 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
 ]);
 const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
-/** The sandbox grant and runtime handle route scopes: Cloud Agent only, and only while on. */
+/** The sandbox grant and runtime handle route scopes: Cloud Agent only. */
 const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
@@ -88,9 +89,7 @@ function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
   routeScope: string,
-  tokenScope: string,
-  webAuthorityEnabled: boolean,
-  sandboxGrantsEnabled: boolean
+  tokenScope: string
 ): boolean {
   if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
@@ -136,7 +135,7 @@ function internalAdmission(
     );
   }
   if (SANDBOX_SCOPES.has(routeScope)) {
-    return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
   if (
     routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
@@ -152,8 +151,7 @@ function internalAdmission(
     environment === 'production' &&
     workload === PRODUCTION_WEB_WORKLOAD &&
     tokenScope === routeScope &&
-    (PRODUCTION_WEB_SCOPES.has(routeScope) ||
-      (webAuthorityEnabled && WEB_AUTHORITY_SCOPES.has(routeScope)))
+    (PRODUCTION_WEB_SCOPES.has(routeScope) || WEB_AUTHORITY_SCOPES.has(routeScope))
   );
 }
 
@@ -171,7 +169,6 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
-    UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
     UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
@@ -189,6 +186,7 @@ const UTS_STS_SCOPES = [
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
     STS_UTS_PAT_LOOKUP.scope,
+    STS_UTS_BOT_KEY_LOOKUP.scope,
   ]),
 ];
 
@@ -230,7 +228,7 @@ export function resetStsCallerVerifier(): void {
 
 async function verifyBearer(
   config: UtsConfig,
-  ctx: ExecutionContext,
+  ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource,
   authorization: string,
   scope: string
@@ -266,10 +264,8 @@ function retryAfterOf(failure: VerifyFailure): number {
  */
 export function deployedStsCallers(
   config: UtsConfig,
-  ctx: ExecutionContext,
-  jwks: (issuer: string) => JwksSource = httpJwksSource,
-  webAuthorityEnabled = false,
-  sandboxGrantsEnabled = false
+  ctx: WaitUntil,
+  jwks: (issuer: string) => JwksSource = httpJwksSource
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
@@ -305,14 +301,7 @@ export function deployedStsCallers(
     };
   return {
     serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(
-        config.environment,
-        workload,
-        routeScope,
-        tokenScope,
-        webAuthorityEnabled,
-        sandboxGrantsEnabled
-      )
+      internalAdmission(config.environment, workload, routeScope, tokenScope)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
     patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),

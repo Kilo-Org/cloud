@@ -84,17 +84,6 @@ test('a successful ChatGPT confirmation offers a separate settings visit without
   });
 });
 
-test('a newly created account continues to normal sign-in without claiming a session', async () => {
-  const signIn = '/users/sign_in?callbackPath=%2Fprofile';
-  await mount(
-    Response.json({ outcome: 'account_created', location: signIn }, { status: 201 }),
-    (container, assign) => {
-      expect(assign).toHaveBeenCalledWith(new URL(`${origin}${signIn}`));
-      expect(container.textContent).not.toContain('Signed in');
-    }
-  );
-});
-
 test.each([
   {
     name: 'another provider',

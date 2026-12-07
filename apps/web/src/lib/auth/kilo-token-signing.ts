@@ -1,6 +1,7 @@
 import type { User } from '@kilocode/db/schema';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -33,6 +34,7 @@ const jwtSigningAlgorithm = 'HS256';
 export const BOUNDED_INTERNAL_SERVICE_AUDIENCES = [
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
@@ -72,7 +74,12 @@ export const TOKEN_EXPIRY = {
  */
 export async function generateInternalServiceToken(
   userId: string,
-  options?: { expiresIn?: number; audience?: string; organizationId?: string }
+  options?: {
+    expiresIn?: number;
+    audience?: string;
+    organizationId?: string;
+    deviceSessionId?: string;
+  }
 ): Promise<string> {
   const expiresIn = options?.expiresIn ?? ONE_HOUR_IN_SECONDS;
   assertKiloTokenLifetimeWithinCap(expiresIn);
@@ -84,6 +91,7 @@ export async function generateInternalServiceToken(
       kiloUserId: userId,
       version: KILO_TOKEN_VERSION,
       ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
+      ...(options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
     await readNextAuthSecret(),
     {
@@ -105,6 +113,7 @@ export async function generateBoundedInternalServiceToken(
      * records the grant on the ticket so redemption and the open socket recheck its revocation.
      */
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+    deviceSessionId?: string;
   }
 ): Promise<string> {
   if (!boundedInternalServiceAudienceSet.has(options.audience)) {
@@ -127,6 +136,7 @@ export async function generateBoundedInternalServiceToken(
     extra: {
       ...(options.organizationId ? { organizationId: options.organizationId } : {}),
       ...(options.relayGrant ? { relayGrant: options.relayGrant } : {}),
+      ...(options.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
   });
 
@@ -146,6 +156,7 @@ export async function generateBoundedInternalServiceToken(
         ? undefined
         : options.audience,
     organizationId: options.organizationId,
+    deviceSessionId: options.deviceSessionId,
   });
 }
 

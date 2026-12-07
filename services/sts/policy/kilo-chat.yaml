@@ -1,8 +1,10 @@
 # The kilo-chat Worker (services/kilo-chat/wrangler.jsonc). It reads its runtime secrets over the
-# `STS` SecretsBroker binding in production. NEXTAUTH_SECRET and INTERNAL_API_SECRET resolve from /shared; the R2
+# `STS` SecretsBroker binding in production. NEXTAUTH_SECRET resolves from /shared; the R2
 # media credentials resolve from /workloads/kilo-chat (R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY).
 # GATEWAY_TOKEN_SECRET is the cross-service bot HMAC key and also resolves from /workloads/kilo-chat;
 # a second workload that checks the same tokens must read this copy, not keep another one.
+# INTERNAL_API_SECRET is not granted: production pins the internal route to STS, and only the raw
+# local profile reads that secret from its own binding.
 workload: kilo-chat
 environments:
   - production
@@ -13,4 +15,3 @@ secrets:
   - GATEWAY_TOKEN_SECRET
   - R2_ACCESS_KEY_ID
   - R2_SECRET_ACCESS_KEY
-  - INTERNAL_API_SECRET

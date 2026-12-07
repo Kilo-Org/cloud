@@ -21,8 +21,7 @@
       "persist": true,
       "invocation_logs": false,
     },
-    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
-    // (services/sts/test/repo/worker-configs.ts).
+    // Traces stay off: the ingest routes make no outbound call a trace would explain.
     "traces": { "enabled": false },
   },
   "logpush": true,
@@ -41,18 +40,11 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // Keep the existing STS workload binding until its unused bundle grant is retired.
   "services": [
     {
       "binding": "BENCH_DASHBOARD",
       "service": "kilo-bench-dashboard",
       "entrypoint": "Dashboard",
-    },
-    {
-      "binding": "STS",
-      "service": "sts",
-      "entrypoint": "SecretsBroker",
-      "props": { "caller": "model-eval-ingest" },
     },
   ],
   "env": {

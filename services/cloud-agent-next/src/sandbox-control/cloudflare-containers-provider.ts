@@ -12,7 +12,6 @@ import type {
   ContainersObservation,
   SandboxContainers,
 } from '../sandbox-containers/SandboxContainers.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   decodeCloudflareProviderRef,
   encodeCloudflareProviderRef,
@@ -103,12 +102,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
     }
     let admission: SandboxBillingAdmissionResult;
     try {
-      admission = await withDORetry(
-        () => deps.getContainer(deps.logicalSandboxId),
-        async (stub): Promise<SandboxBillingAdmissionResult> =>
-          stub.ensureBillingAdmission(input, instance),
-        'ensureSandboxContainersBillingAdmission'
-      );
+      admission = await deps
+        .getContainer(deps.logicalSandboxId)
+        .ensureBillingAdmission(input, instance);
     } catch (error) {
       if (getContainerCapacityFailureReason(error)) throw error;
       admission = {
@@ -240,11 +236,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
       const providerRef = resolveProviderRef(ref, intent);
       if (providerRef === null) return { status: 'unknown' };
       try {
-        const observation = await withDORetry(
-          () => deps.getContainer(deps.logicalSandboxId),
-          stub => stub.observe(providerRef),
-          'observeSandboxContainers'
-        );
+        const observation = await deps.getContainer(deps.logicalSandboxId).observe(providerRef);
         return { status: mapObservation(observation, providerRef, intent), providerRef };
       } catch {
         return { status: 'unknown', providerRef };
@@ -295,11 +287,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
         });
         return;
       }
-      await withDORetry(
-        () => deps.getContainer(deps.logicalSandboxId),
-        stub => stub.ensureLeaseAtLeast(ref, ms),
-        'ensureSandboxContainersLease'
-      );
+      await deps.getContainer(deps.logicalSandboxId).ensureLeaseAtLeast(ref, ms);
       logControlDiagnostic('native_lease', {
         provider: 'cloudflare-containers',
         allocationName: deps.logicalSandboxId,

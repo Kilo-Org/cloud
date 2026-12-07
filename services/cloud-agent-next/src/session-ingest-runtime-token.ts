@@ -16,15 +16,14 @@ import { readStsToken } from '@kilocode/worker-utils/sts-sender';
  * The Session DO's runtime Session Ingest token (`@kilocode/uts-contracts`,
  * `session-ingest-runtime.ts`). A runtime lease (a worktree runtime grant, a bot or automation
  * lease, a runtime delegation) records its parent here once UTS has registered it; from then on,
- * with `CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN=on`, the `session-ingest` destination gets a
- * token minted from that parent, renewed before it expires, and never the backing session token
- * or the inference token. A session without a recorded parent keeps its existing token.
+ * the `session-ingest` destination gets a token minted from that parent, renewed before it
+ * expires, and never the backing session token or the inference token. A session without a
+ * recorded parent keeps its existing token.
  */
 
 export type SessionIngestRuntimeEnv = {
   ENVIRONMENT?: string;
   STS?: Partial<MintBinding>;
-  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
 };
 
 /** The parent lease: its id (the tokens' `sid`), its root session and its organization. */
@@ -48,10 +47,6 @@ type Storage = {
 
 /** The token minted last, held in the Session DO's memory only. */
 export type HeldRuntimeToken = { parentId: string; token: string; renewAt: number } | null;
-
-export function sessionIngestRuntimeTokenSelected(env: SessionIngestRuntimeEnv): boolean {
-  return env.CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN === 'on';
-}
 
 /**
  * Records the parent lease a runtime lease registered at UTS; a new parent replaces the old. It
@@ -152,10 +147,10 @@ async function mintFromParent(
 
 /**
  * The `session-ingest` token of a session whose runtime lease recorded a parent: the held token
- * while it has more than a minute left, else a new one from UTS. `undefined` when the selector is
- * off or no parent is recorded (the caller keeps its existing token). Throws
- * `SessionIngestRuntimeDeniedError` when UTS refuses the parent or `beforeMint` declines (no
- * fallback); a UTS or STS failure throws a plain error, so the caller answers a retryable error.
+ * while it has more than a minute left, else a new one from UTS. `undefined` when no parent is
+ * recorded (the caller keeps its existing token). Throws `SessionIngestRuntimeDeniedError` when
+ * UTS refuses the parent or `beforeMint` declines (no fallback); a UTS or STS failure throws a
+ * plain error, so the caller answers a retryable error.
  */
 export async function sessionIngestRuntimeToken(input: {
   env: SessionIngestRuntimeEnv;
@@ -166,7 +161,6 @@ export async function sessionIngestRuntimeToken(input: {
   beforeMint?: () => Promise<boolean>;
   now?: () => number;
 }): Promise<string | undefined> {
-  if (!sessionIngestRuntimeTokenSelected(input.env)) return undefined;
   const parent = await readParentRequest(input.storage);
   if (parent === null) return undefined;
   const now = input.now ?? Date.now;

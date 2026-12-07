@@ -1,10 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import {
-  PERSONAL_RUNTIME_CONTROL_SCOPES,
-  UTS_SCOPE_REGISTRY,
-  utsScopeEntry,
-} from '@kilocode/uts-contracts';
+import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -126,6 +122,7 @@ function exchange(
     redirect?: string;
     challenge?: string;
     recovery?: WebCodeInput['recovery'];
+    inspect?: true;
   } = {}
 ) {
   return sessions.exchangeCode({
@@ -139,6 +136,7 @@ function exchange(
     scopes: null,
     resources: null,
     ...(overrides.recovery === undefined ? {} : { recovery: overrides.recovery }),
+    ...(overrides.inspect === undefined ? {} : { inspect: overrides.inspect }),
   });
 }
 
@@ -239,6 +237,25 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
+  it('inspects a code without consuming it or rotating an active handle', async () => {
+    const prior = await webSession();
+    const code = await issueWebCode(prior.accountId, prior.sessionId);
+    const replacement = token();
+    expect(await exchange(code, replacement, { inspect: true, challenge: token() })).toEqual({
+      outcome: 'invalid_grant',
+    });
+    expect(await exchange(code, replacement, { inspect: true })).toEqual({
+      outcome: 'inspected',
+      subject: prior.accountId,
+    });
+    expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
+    expect(await sessions.read(handleInput(replacement))).toMatchObject({
+      outcome: 'invalid_session',
+    });
+    expect(await exchange(code, replacement)).toMatchObject({ outcome: 'issued' });
+    expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
+  });
+
   it('audits the scope lifetime separately from the cap on a code exchange near expiry', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);
@@ -786,37 +803,6 @@ describe('browser-session tickets', () => {
     });
     expect(await issue(token())).toEqual({ outcome: 'invalid_session' });
   });
-
-  it('keeps the organization rule: a member mints and redeems, a non-member is refused', async () => {
-    const { accountId, handle } = await webSession();
-    const other = await webSession();
-    const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
-    const memberTicket = token();
-    expect(await issue(handle, { ticket: memberTicket, orgId })).toMatchObject({
-      outcome: 'issued',
-    });
-    expect(
-      await tickets.redeem(environment, sha256(memberTicket), AUDIENCE, 'stream', RESOURCE)
-    ).toMatchObject({ outcome: 'redeemed', orgId });
-
-    expect(await issue(handle, { orgId: randomUUID() })).toEqual({ outcome: 'org_denied' });
-    expect(await issue(other.handle, { orgId })).toEqual({ outcome: 'org_denied' });
-
-    const removedTicket = token();
-    await issue(handle, { ticket: removedTicket, orgId });
-    await owner.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
-      environment,
-      orgId,
-      accountId,
-    ]);
-    expect(
-      await tickets.redeem(environment, sha256(removedTicket), AUDIENCE, 'stream', RESOURCE)
-    ).toEqual({ outcome: 'unknown' });
-  });
 });
 
 describe('an organization-bound token from the browser session', () => {
@@ -837,6 +823,31 @@ describe('an organization-bound token from the browser session', () => {
       );
     }
     return orgId;
+  }
+
+  /** A required-SSO organization and its active connection, with the proof a sign-in records. */
+  async function joinSsoOrg(accountId: string, role: string) {
+    const orgId = await joinOrg(accountId, role, 'required');
+    const connection = `conn_${randomUUID()}`;
+    const organization = `org_${randomUUID()}`;
+    const result = await owner.query<{ activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
+      [orgId, connection, organization]
+    );
+    return { orgId, proof: { connection, organization, activation: result.rows[0].activation } };
+  }
+
+  async function proveSso(
+    sessionId: string,
+    proof: { connection: string; organization: string; activation: string }
+  ) {
+    await owner.query(
+      `UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}',
+         sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4
+       WHERE id = $1`,
+      [sessionId, proof.connection, proof.organization, proof.activation]
+    );
   }
 
   const mint = (handle: string, scope: string, orgId: string | null) =>
@@ -905,32 +916,6 @@ describe('an organization-bound token from the browser session', () => {
     expect(await scopedMint('owner')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
-  it.each([
-    ['member', ROLE_SCOPE],
-    ['billing_manager', 'kilo-gateway:inference'],
-    ['billing_manager', 'kilo-api:organizations.write'],
-  ])('refuses role %s as an inherited assertion for %s', async (role, scope) => {
-    const { accountId, handle } = await webSession();
-    const { handleHash, assertion } = handleInput(handle);
-    const orgId = randomUUID();
-    const before = await auditRows(accountId);
-    const { rows } = await app.query<{ outcome: string }>(
-      'SELECT outcome FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, false, $7, $8)',
-      [
-        environment,
-        handleHash,
-        assertion.jkt,
-        assertion.jti,
-        assertion.expiresAt,
-        scope,
-        orgId,
-        role,
-      ]
-    );
-    expect(rows).toEqual([{ outcome: 'org_denied' }]);
-    expect(await auditRows(accountId)).toEqual(before);
-  });
-
   it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
     'issues %s to a target member only',
     async scope => {
@@ -958,30 +943,21 @@ describe('an organization-bound token from the browser session', () => {
     expect((await auditRows(accountId)).length).toBe(before);
   });
 
-  it('refuses a member on the next mint once uts.remove_org_member removed them', async () => {
-    const { accountId, handle } = await webSession();
-    const orgId = await joinOrg(accountId, 'member');
-    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
-    const removed = await owner.query('SELECT outcome FROM uts.remove_org_member($1, $2, $3, 2)', [
-      environment,
-      orgId,
-      accountId,
-    ]);
-    expect(removed.rows).toEqual([{ outcome: 'removed' }]);
+  it('keeps an organization’s SSO rule: only a handle whose sign-in proves its connection passes', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const { orgId, proof } = await joinSsoOrg(accountId, 'member');
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
-    // The same session still mints without the organization: removal ends no browser session.
-    expect((await mint(handle, SCOPE, null)).outcome).toBe('issued');
+    await proveSso(sessionId, proof);
+    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
   });
 
-  it('keeps an organization’s SSO rule: only a handle whose sign-in includes SSO passes', async () => {
+  it('refuses a session that proved SSO for another organization', async () => {
     const { accountId, sessionId, handle } = await webSession();
-    const orgId = await joinOrg(accountId, 'member', 'required');
-    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
-    await owner.query(
-      `UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}' WHERE id = $1`,
-      [sessionId]
-    );
-    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
+    const first = await joinSsoOrg(accountId, 'member');
+    const second = await joinSsoOrg(accountId, 'member');
+    await proveSso(sessionId, first.proof);
+    expect((await mint(handle, ORG_SCOPE, first.orgId)).outcome).toBe('issued');
+    expect((await mint(handle, ORG_SCOPE, second.orgId)).outcome).toBe('org_denied');
   });
 
   it('holds a role-limited scope to its roles, with or without an organization', async () => {
@@ -1192,147 +1168,5 @@ describe('a handle replaced by a step-up', () => {
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
-  });
-});
-
-describe('the step-up mirror', () => {
-  it('agrees with the scope registry for every registered scope and an unknown one', async () => {
-    const scopes = [...Object.keys(UTS_SCOPE_REGISTRY), 'gateway:unknown.read'];
-    const result = await owner.query<{ scope: string; step_up: boolean }>(
-      'SELECT scope, uts.scopes_need_step_up(ARRAY[scope]) AS step_up FROM unnest($1::text[]) AS scope',
-      [scopes]
-    );
-    expect(result.rows).toEqual(
-      scopes.map(scope => ({ scope, step_up: utsScopeEntry(scope)?.stepUp === true }))
-    );
-  });
-});
-
-describe('legacy bridge', () => {
-  const bridge = (
-    accountId: string,
-    overrides: Partial<Parameters<WebSessionStore['bridge']>[0]> = {}
-  ) =>
-    sessions.bridge({
-      environment,
-      accountId,
-      authTime: new Date(Date.now() - 86_400_000),
-      sso: null,
-      assertion: assertion(),
-      subjectToken: assertion(),
-      handleHash: sha256(token()),
-      scopes: [SCOPE],
-      ...overrides,
-    });
-
-  it('creates a session with the legacy sign-in, never a recorded sign-in', async () => {
-    const accountId = await insertAccount(owner);
-    const authTime = new Date(Math.floor((Date.now() - 86_400_000) / 1000) * 1000);
-    const result = await bridge(accountId, { authTime });
-    expect(result).toMatchObject({
-      outcome: 'issued',
-      subjectId: accountId,
-      amr: ['legacy_session'],
-      session: { subject: accountId, amr: ['legacy_session'], authTime, sso: null },
-    });
-    if (result.outcome !== 'issued') return;
-    const row = await sessionRow(result.session.sessionId);
-    expect(row).toMatchObject({ token_hash: null, status: 'active' });
-    const signIns = await owner.query(
-      'SELECT count(*)::int AS count FROM uts.sign_ins WHERE account_id = $1',
-      [accountId]
-    );
-    expect(signIns.rows[0].count).toBe(0);
-    expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
-      method: 'legacy_session',
-      ssoVerified: false,
-      tokenLifetimeSeconds: ['600'],
-      tokenLifetimeCapSeconds: ['600'],
-    });
-  });
-
-  it('carries SSO provenance only as the caller confirmed it', async () => {
-    const accountId = await insertAccount(owner);
-    const result = await bridge(accountId, {
-      sso: { connection: 'conn_bridge', organization: 'org_bridge' },
-    });
-    expect(result).toMatchObject({
-      outcome: 'issued',
-      amr: ['legacy_session', 'sso'],
-      session: { sso: { connection: 'conn_bridge', organization: 'org_bridge' } },
-    });
-  });
-
-  it('refuses a legacy SSO handle before recording a successful runtime control mint', async () => {
-    const accountId = await insertAccount(owner);
-    const handle = token();
-    const result = await bridge(accountId, {
-      handleHash: sha256(handle),
-      sso: { connection: 'conn_bridge', organization: 'org_bridge' },
-    });
-    expect(result).toMatchObject({ outcome: 'issued', amr: ['legacy_session', 'sso'] });
-    const before = await auditRows(accountId);
-    const answer = await sessions.mint({
-      ...handleInput(handle),
-      scope: PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission,
-      stepUp: false,
-      orgId: null,
-    });
-    expect(answer).toEqual({ outcome: 'invalid_session' });
-    expect(await auditRows(accountId)).toEqual(before);
-  });
-
-  it('refuses an unknown or blocked account, a replayed subject token and a revoked subject', async () => {
-    expect((await bridge(`missing-${randomUUID()}`)).outcome).toBe('invalid_grant');
-
-    const blocked = await insertAccount(owner);
-    await owner.query(
-      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
-      [blocked]
-    );
-    expect((await bridge(blocked)).outcome).toBe('invalid_grant');
-
-    const accountId = await insertAccount(owner);
-    const subjectToken = assertion();
-    expect((await bridge(accountId, { subjectToken })).outcome).toBe('issued');
-    expect((await bridge(accountId, { subjectToken })).outcome).toBe('invalid_grant');
-
-    await owner.query(
-      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
-       VALUES ('subject', $1, now(), now() + interval '20 minutes')`,
-      [accountId]
-    );
-    expect((await bridge(accountId)).outcome).toBe('invalid_grant');
-  });
-
-  it('refuses a replayed client assertion', async () => {
-    const accountId = await insertAccount(owner);
-    const used = assertion();
-    expect((await bridge(accountId, { assertion: used })).outcome).toBe('issued');
-    expect((await bridge(accountId, { assertion: used })).outcome).toBe('assertion_replay');
-  });
-
-  it('refuses a legacy session older than an account reset whose feed row has expired', async () => {
-    const accountId = await insertAccount(owner);
-    const reset = await subjects.applyOperation({
-      environment,
-      workload: 'web',
-      operation: 'revoke',
-      operationId: randomUUID(),
-      subject: accountId,
-      reason: 'account_reset',
-      actor: 'admin:staff-1',
-      sourceVersion: 1,
-    });
-    expect(reset.outcome).toBe('applied');
-    // The 70-minute feed row is gone; the account keeps `revoked_before` (migration 0014).
-    await owner.query("DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1", [
-      accountId,
-    ]);
-    expect((await bridge(accountId)).outcome).toBe('invalid_grant');
-    // A legacy session that signed in after the reset still bridges (its time is capped at now).
-    expect((await bridge(accountId, { authTime: new Date(Date.now() + 5_000) })).outcome).toBe(
-      'issued'
-    );
   });
 });

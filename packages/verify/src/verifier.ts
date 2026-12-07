@@ -32,7 +32,21 @@ import {
   type InspectedJws,
 } from './jws';
 import { MAX_AUTHORIZATION_LENGTH } from './limits';
-import { hashPat, hasPatPrefix, parsePat } from './pat-format';
+import {
+  hashPat,
+  hashSecret,
+  hasBotKeyPrefix,
+  hasPatPrefix,
+  parseBotKey,
+  parsePat,
+} from './pat-format';
+import {
+  BOT_KEY_LOOKUP_TIMEOUT_MS,
+  admitBotKeyLookup,
+  type BotKeyConfig,
+  type BotKeyLookupResult,
+  type BotKeyRecord,
+} from './bot-key';
 import {
   createPatResolver,
   type PatConfig,
@@ -113,8 +127,11 @@ export type VerifierConfig = {
    * UTS-only verifier of a local deployment names `development`.
    */
   environment: AcceptedEnvironment;
-  /** RFC 9728 protected-resource metadata URL, sent in every 401 challenge. */
-  resourceMetadataUrl: string;
+  /**
+   * RFC 9728 protected-resource metadata URL, sent in every 401 challenge. Omit it when this
+   * service publishes no such document; its challenges then name none.
+   */
+  resourceMetadataUrl?: string;
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
@@ -140,17 +157,23 @@ export type VerifierConfig = {
     bootstrap?: UtsBootstrapSource;
     /** Without it, a PAT is refused with 401. */
     pat?: PatConfig;
+    /** Without it, an org bot key is refused with 401. */
+    botKeys?: BotKeyConfig;
   };
 };
 
-/** Whether a verifier for config `C` may receive PATs, so each call must pass a client address. */
+/** Whether a verifier for config `C` may receive long-lived credentials, so each call passes an address. */
 export type AcceptsPats<C> = 'uts' extends keyof C
   ? NonNullable<C['uts' & keyof C]> extends infer U
     ? 'pat' extends keyof U
       ? U['pat' & keyof U] extends undefined
         ? false
         : true
-      : false
+      : 'botKeys' extends keyof U
+        ? U['botKeys' & keyof U] extends undefined
+          ? false
+          : true
+        : false
     : false
   : false;
 
@@ -197,7 +220,8 @@ export type Caller =
       sessionId: string | null;
       actor: Actor | null;
     }
-  | { kind: 'pat'; subject: string; patId: string; org: string | null };
+  | { kind: 'pat'; subject: string; patId: string; org: string | null }
+  | { kind: 'bot_key'; botKeyId: string; org: string };
 
 export type VerifySuccess =
   | {
@@ -207,7 +231,14 @@ export type VerifySuccess =
       claims: VerifiedAccessTokenClaims;
       caller: Caller;
     }
-  | { ok: true; credential: 'pat'; issuerKind: 'uts'; pat: PatRecord; caller: Caller };
+  | { ok: true; credential: 'pat'; issuerKind: 'uts'; pat: PatRecord; caller: Caller }
+  | {
+      ok: true;
+      credential: 'bot_key';
+      issuerKind: 'uts';
+      botKey: BotKeyRecord;
+      caller: Caller;
+    };
 
 export type VerifyResult = VerifySuccess | VerifyFailure;
 
@@ -294,7 +325,10 @@ const IssuerUrlSchema = z.url().refine(value => {
 const ConfigSchema = z.object({
   audience: AudienceSchema,
   environment: AcceptedEnvironmentSchema,
-  resourceMetadataUrl: z.url().refine(url => !/["\\]/.test(url), 'must not contain quotes'),
+  resourceMetadataUrl: z
+    .url()
+    .refine(url => !/["\\]/.test(url), 'must not contain quotes')
+    .optional(),
   sts: z.object({ issuer: IssuerUrlSchema }).optional(),
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
 });
@@ -389,12 +423,15 @@ type UtsIssuer = {
   feed: RevocationFeed;
   bootstrap: Bootstrap | null;
   pats: PatResolver | null;
+  botKeys: BotKeyConfig | null;
 };
 
 /**
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
+const BOT_KEY_TIMED_OUT = Symbol('bot key lookup timed out');
+
 export function createVerifier<C extends VerifierConfig>(config: C): Verifier<AcceptsPats<C>> {
   ConfigSchema.parse(config);
   const audience = config.audience;
@@ -426,6 +463,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
           ? null
           : createBootstrap(config.uts.bootstrap, keySet, feed),
       pats: config.uts.pat === undefined ? null : createPatResolver(config.uts.pat),
+      botKeys: config.uts.botKeys ?? null,
     };
   })();
 
@@ -723,6 +761,98 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     };
   }
 
+  async function verifyBotKey(
+    token: string,
+    route: Route,
+    issuer: UtsIssuer,
+    ctx: VerifyContext<boolean>,
+    scope: CallScope
+  ): Promise<VerifyResult> {
+    const botKeys = issuer.botKeys;
+    if (botKeys === null) return failures.invalidToken('bot_key_not_accepted');
+    // Offline prefix and checksum first; a malformed key touches no feed and no lookup.
+    const parsed = parseBotKey(token);
+    if (!parsed.ok) return failures.invalidToken('bot_key_malformed');
+    // An unauthenticated credential shape: bound uncached lookups per source address first.
+    const clientAddress = ctx.clientAddress;
+    if (typeof clientAddress !== 'string' || clientAddress === '') {
+      return failures.invalidRequest('bot_key_client_address_missing');
+    }
+    if (!admitBotKeyLookup(clientAddress)) return failures.rateLimited(1, 'bot_key_rate_limited');
+
+    const cold = await utsLoaded(issuer, scope);
+    if (cold !== null) return cold;
+    const keys = await issuer.keySet.ready(scope);
+    if (keys.status === 'unavailable') {
+      return failures.unavailable('jwks_unavailable', keys.retryAfterSeconds);
+    }
+    // A long-lived credential: the feed head must be at most 60 s old before any lookup.
+    const early = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    if (early.status === 'unavailable') {
+      return failures.unavailable('feed_unavailable', early.retryAfterSeconds);
+    }
+
+    const hash = await hashSecret(parsed.botKey);
+    // The port's own signal ends the transport; the race ends an answer that never settles.
+    const timeout = new Promise<typeof BOT_KEY_TIMED_OUT>(resolve => {
+      setTimeout(() => resolve(BOT_KEY_TIMED_OUT), BOT_KEY_LOOKUP_TIMEOUT_MS);
+    });
+    let resolved: BotKeyLookupResult | typeof BOT_KEY_TIMED_OUT;
+    try {
+      resolved = await Promise.race([
+        botKeys.lookup(hash, AbortSignal.timeout(BOT_KEY_LOOKUP_TIMEOUT_MS)),
+        timeout,
+      ]);
+    } catch {
+      return failures.unavailable('bot_key_lookup_unavailable', 2);
+    }
+    if (resolved === BOT_KEY_TIMED_OUT) {
+      return failures.unavailable('bot_key_lookup_unavailable', 2);
+    }
+    switch (resolved.status) {
+      case 'rate_limited':
+        return failures.rateLimited(resolved.retryAfterSeconds, 'bot_key_rate_limited');
+      case 'unavailable':
+        return failures.unavailable('bot_key_lookup_unavailable', resolved.retryAfterSeconds);
+      case 'not_found':
+        return failures.invalidToken('bot_key_not_found');
+      case 'found':
+        break;
+    }
+    const record = resolved.record;
+
+    // Decide on the feed as it is now, so a revocation installed during the lookup counts.
+    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    if (read.status === 'unavailable') {
+      return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
+    }
+    // Bot key revocations publish under the PAT id set (design 5.3, revocation entries).
+    if (read.list.revokedPatIds.has(record.botKeyId)) {
+      return failures.invalidToken('bot_key_revoked');
+    }
+    if (record.validUntil <= Math.floor(Date.now() / 1000)) {
+      return failures.invalidToken('bot_key_expired');
+    }
+
+    if (record.audience !== audience) return failures.insufficientScope('audience', route.scope);
+    const entry = issuer.scopeRegistry(audience, record.scope);
+    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+    if (!entry.patEligible) return failures.insufficientScope('bot_key_not_eligible', route.scope);
+    if (record.scope !== route.scope)
+      return failures.insufficientScope('scope_mismatch', route.scope);
+    if (!orgMatches(route, record.org)) return failures.orgMismatch();
+    if (route.requiresSession === true || entry.requiresSession) {
+      return failures.invalidToken('session_required');
+    }
+    return {
+      ok: true,
+      credential: 'bot_key',
+      issuerKind: 'uts',
+      botKey: record,
+      caller: { kind: 'bot_key', botKeyId: record.botKeyId, org: record.org },
+    };
+  }
+
   function recordIssuer(): UtsIssuer {
     if (uts === null)
       throw new Error('record checks read the UTS feed, but the verifier has no uts');
@@ -821,11 +951,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const signedToken = inspected === undefined ? token : inspected;
     if (route.issuer === 'sts') {
       if (sts === null) throw new Error('unreachable: assertRoute checked the STS issuer');
-      // Row 14: a PAT is a UTS credential.
-      if (hasPatPrefix(token)) return Promise.resolve(failures.invalidToken('issuer_per_route'));
+      // Row 14: a PAT and an org bot key are UTS credentials.
+      if (hasPatPrefix(token) || hasBotKeyPrefix(token))
+        return Promise.resolve(failures.invalidToken('issuer_per_route'));
       return verifyStsToken(signedToken, route, sts, scope);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
+    if (hasBotKeyPrefix(token)) return verifyBotKey(token, route, uts, ctx, scope);
     return hasPatPrefix(token)
       ? verifyPat(token, route, uts, ctx, scope)
       : verifyUtsToken(signedToken, route, uts, scope);

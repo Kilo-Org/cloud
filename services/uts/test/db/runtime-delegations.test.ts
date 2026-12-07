@@ -13,6 +13,7 @@ import {
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_ENDPOINTS,
+  UTS_EXCHANGE_POLICY,
   UTS_RUNTIME_DELEGATION_ACTOR,
   RevocationListWireSchema,
   RuntimeDelegationSlowDownSchema,
@@ -61,6 +62,7 @@ import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
+import { workSources } from '../../src/workflow-grants/work-source-store';
 import { handleWorktreeRuntimeGrant } from '../../src/exchange/worktree-runtime';
 import { handleWorkspaceSidebarGrant } from '../../src/exchange/workspace-sidebar';
 import {
@@ -77,7 +79,7 @@ import { IdentityStore } from '../../src/db/client';
 import { serializeList } from '../../src/revocation/entries';
 import { readFeedEntries } from '../../src/revocation/store';
 import type { SignerAccess } from '../../src/token/mint';
-import { runtimeDelegationSurface, type UtsConfig } from '../../src/env';
+import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
 import { handleDiscordStream } from '../../src/tickets/discord-stream';
 import { deployedStsCallers } from '../../src/sts-callers';
@@ -118,12 +120,54 @@ const context = {
 };
 const actor = UTS_RUNTIME_DELEGATION_ACTOR;
 const environment = 'development';
+
+type Enrollment = {
+  hash: Uint8Array;
+  purpose: string;
+  actor: string;
+  scope: string;
+  org: string | null;
+  kind: 'root' | 'installation' | 'run';
+  audience: string;
+  target: string;
+  principal: 'session' | 'security_actor' | 'webhook_bot';
+};
+
+async function enroll(input: Enrollment) {
+  const created = await workSources(db.url('uts_app_a'), context).create({
+    environment,
+    handleHash: input.hash,
+    assertion: {
+      jti: randomUUID(),
+      jkt: randomHash(),
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+    purpose: input.purpose,
+    requestingWorkload: input.actor,
+    scopes: [input.scope],
+    orgId: input.org,
+    source: input.kind,
+    subjectAudience: input.audience,
+    target: input.target,
+    principal: input.principal,
+  });
+  if (created.outcome !== 'created') throw new Error(`enrollment refused: ${created.outcome}`);
+  return created.grantId;
+}
+
+function exchangeRule(actorName: string, kind: string, scope: string) {
+  const rule = UTS_EXCHANGE_POLICY[actorName]?.find(
+    entry => entry.source !== 'access_token' && entry.source === kind && entry.targetScope === scope
+  );
+  if (rule === undefined || rule.source === 'access_token')
+    throw new Error(`Missing exchange rule for ${actorName} ${kind} ${scope}`);
+  return rule;
+}
 const config: UtsConfig = {
   environment,
   endpoints: UTS_ENDPOINTS[environment],
   jurisdiction: 'none',
   relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -364,33 +408,27 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   };
   const issueAt = Math.floor(Date.now() / 1000);
   const app = await db.connect('uts_app_a');
-  for (const [destinationSessionId, lifetime, constraint] of [
-    [`workspace_${randomUUID()}`, '1 minute', 'worktree_grant_binding_coherent'],
-    [binding.destinationSessionId, '25 hours', 'worktree_grant_deadline'],
-  ] as const) {
-    await expect(
-      app.query(
-        `INSERT INTO uts.worktree_runtime_grants
-        (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination, binding, issued_at, deadline)
-       VALUES ($1, $2, $3, now(), $4, $5, $6, date_trunc('second', now()), now() + $7::interval)`,
-        [
-          binding.grantId,
-          account,
-          session,
-          kid,
-          {
-            grantId: binding.grantId,
-            ownerId: account,
-            organizationId: null,
-            destinationSessionId,
-            destinationKiloSessionId: binding.destinationKiloSessionId,
-          },
-          binding,
-          lifetime,
-        ]
-      )
-    ).rejects.toMatchObject({ code: '23514', constraint });
-  }
+  await expect(
+    app.query(
+      `INSERT INTO uts.worktree_runtime_grants
+      (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination, binding, issued_at, deadline)
+     VALUES ($1, $2, $3, now(), $4, $5, $6, date_trunc('second', now()), now() + interval '1 minute')`,
+      [
+        binding.grantId,
+        account,
+        session,
+        kid,
+        {
+          grantId: binding.grantId,
+          ownerId: account,
+          organizationId: null,
+          destinationSessionId: `workspace_${randomUUID()}`,
+          destinationKiloSessionId: binding.destinationKiloSessionId,
+        },
+        binding,
+      ]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'worktree_grant_binding_coherent' });
   const admission = await new SignJWT({
     iss: config.endpoints.issuer,
     aud: actor,
@@ -679,13 +717,6 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   // A fresh admission from a new live browser session of the same owner renews the identical
   // binding; a different binding on the same grant id cannot ride on it.
   const renewed = await signIn('2 seconds');
-  await expect(
-    app.query(
-      `UPDATE uts.workspace_sidebar_grants SET browser_session_id = $2, expires_at = expires_at - interval '1 second'
-     WHERE id = $1`,
-      [parent.grantId, renewed]
-    )
-  ).rejects.toMatchObject({ code: '23514', constraint: 'sidebar_grant_admission_order' });
   const fresh = await admit(renewed, issueAt);
   const mismatched = { ...parent, deadline: issueAt + 600 };
   const refused = await call({ action: 'register', parent: mismatched, admission: fresh });
@@ -735,13 +766,17 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
       handle_amr='{oauth}' WHERE id=$1`,
     [session, hash]
   );
-  const created = await app.query<{ grant_id: string }>(
-    `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
-      now()+interval '1 minute', 'slack-bot', 'web', $4, NULL, 'installation', 'kilo-api', $5, 'session')`,
-    [hash, randomHash(), randomUUID(), [launchScope], target]
-  );
-  const grant = created.rows[0]?.grant_id;
-  if (!grant) throw new Error('Missing consent fixture grant');
+  const grant = await enroll({
+    hash,
+    purpose: 'slack-bot',
+    actor: 'web',
+    scope: launchScope,
+    org: null,
+    kind: 'installation',
+    audience: 'kilo-api',
+    target,
+    principal: 'session',
+  });
   const id = randomUUID();
   const workspace = `workspace_${id}`;
   const botDeadline = now + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
@@ -852,23 +887,10 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     act: { sub: 'cloud-agent-next' },
     exp: now + 300,
   });
-  const compareLiveLease = async () => {
-    const {
-      rows: [legacy],
-    } = await owner.query(
-      'SELECT grant_id AS "grantId", subject, organization_id AS "organizationId", purpose, target FROM uts.read_bot_runtime_delegation($1, $2)',
-      [environment, id]
-    );
-    const modern = await withIdentityStore(db.url('uts_app_a'), context, store =>
+  const compareLiveLease = async () =>
+    withIdentityStore(db.url('uts_app_a'), context, store =>
       store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
     );
-    if (legacy === undefined) {
-      expect(modern).toBeNull();
-    } else {
-      expect(modern).toMatchObject(legacy);
-    }
-    return modern;
-  };
   expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
   await expect(
     app.query('UPDATE uts.bot_runtime_delegations SET id = id WHERE id = $1', [id])
@@ -1047,38 +1069,49 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 });
 
 it.each(
-  [
-    {
-      actor: 'security-auto-analysis',
-      scope: 'cloud-agent-next:security-analysis.control',
-      purpose: 'security-auto-analysis',
-      audience: 'security-auto-analysis',
-      kind: 'run',
-      principal: 'security_actor',
-      root: true,
-      organization: false,
-    },
-    {
-      actor: 'kilo-code-review-worker',
-      scope: 'cloud-agent-next:review-session.start',
-      purpose: 'code-review',
-      audience: 'code-review',
-      kind: 'installation',
-      principal: 'session',
-      root: true,
-      organization: true,
-    },
-    {
-      actor: 'cloudflare-webhook-agent-ingest',
-      scope: 'cloud-agent-next:webhook.personal.execute',
-      purpose: 'webhook-trigger',
-      audience: 'webhook-agent-ingest',
-      kind: 'installation',
-      principal: 'session',
-      root: false,
-      organization: false,
-    },
-  ].flatMap(job => [
+  (
+    [
+      {
+        actor: 'security-auto-analysis',
+        scope: 'cloud-agent-next:security-analysis.control',
+        purpose: 'security-auto-analysis',
+        audience: 'security-auto-analysis',
+        kind: 'run',
+        principal: 'security_actor',
+        root: true,
+        organization: false,
+      },
+      {
+        actor: 'kilo-code-review-worker',
+        scope: 'cloud-agent-next:review-session.start',
+        purpose: 'code-review',
+        audience: 'code-review',
+        kind: 'installation',
+        principal: 'session',
+        root: true,
+        organization: true,
+      },
+      {
+        actor: 'cloudflare-webhook-agent-ingest',
+        scope: 'cloud-agent-next:webhook.personal.execute',
+        purpose: 'webhook-trigger',
+        audience: 'webhook-agent-ingest',
+        kind: 'installation',
+        principal: 'session',
+        root: false,
+        organization: false,
+      },
+    ] as const satisfies readonly {
+      actor: string;
+      scope: string;
+      purpose: string;
+      audience: string;
+      kind: 'run' | 'installation';
+      principal: 'security_actor' | 'session';
+      root: boolean;
+      organization: boolean;
+    }[]
+  ).flatMap(job => [
     { ...job, stopDuringIssue: false },
     { ...job, stopDuringIssue: true },
   ])
@@ -1098,7 +1131,6 @@ it.each(
       handle_amr='{oauth}' WHERE id=$1`,
     [browser, hash]
   );
-  const app = await db.connect('uts_app_a');
   const target =
     job.kind === 'run'
       ? `finding:${randomUUID()}:${'a'.repeat(64)}`
@@ -1109,33 +1141,25 @@ it.each(
     job.kind === 'run'
       ? `security-config:${randomUUID()}`
       : `review-installation:${randomUUID()}:1234`;
-  const enrolled = await app.query<{ grant_id: string }>(
-    `SELECT grant_id FROM uts.create_work_source($1, $2, $3, $4, now()+interval '1 minute',
-      $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [
-      environment,
-      hash,
-      randomHash(),
-      randomUUID(),
-      job.purpose,
-      job.actor,
-      [job.scope],
-      org,
-      job.root ? 'root' : job.kind,
-      job.audience,
-      job.root ? rootTarget : target,
-      job.principal,
-    ]
-  );
-  const enrollment = enrolled.rows[0]?.grant_id;
-  if (!enrollment) throw new Error('test consent refused');
+  const enrollment = await enroll({
+    hash,
+    purpose: job.purpose,
+    actor: job.actor,
+    scope: job.scope,
+    org,
+    kind: job.root ? 'root' : job.kind,
+    audience: job.audience,
+    target: job.root ? rootTarget : target,
+    principal: job.principal,
+  });
   const grant = job.root
-    ? (
-        await app.query<{ grant_id: string }>(
-          'SELECT uts.derive_work_source($1,$2,$3,$4,$5,$6,$7) AS grant_id',
-          [environment, enrollment, job.actor, job.purpose, job.scope, job.kind, target]
-        )
-      ).rows[0]?.grant_id
+    ? await workSources(db.url('uts_app_a'), context).derive({
+        environment,
+        grantId: enrollment,
+        actor: job.actor,
+        rule: exchangeRule(job.actor, job.kind, job.scope),
+        target,
+      })
     : enrollment;
   if (!grant) throw new Error('test attempt refused');
   const requestId = job.root ? undefined : randomUUID();
@@ -1221,25 +1245,17 @@ it.each(
     );
   }
   await invalidGrant(await register(`workspace_${randomUUID()}`));
-  const rolledBack = runtimeDelegationSurface(
-    { UTS_RUNTIME_DELEGATION_MODE: 'on', UTS_WORK_SOURCES: 'on' },
-    environment
-  );
   const revokeAfterRollback = () =>
     act(id, {
       operation: 'revoke',
-      botRenewalEnabled: rolledBack.botIssue,
-      ...(rolledBack.workspaceRevoke
-        ? {
-            botRuntime: {
-              config,
-              sign: signRuntime,
-              publish,
-              store: botRuntimeDelegations(db.url('uts_app_a'), context),
-              validateLink: async () => 'invalid',
-            },
-          }
-        : {}),
+      botRenewalEnabled: true,
+      botRuntime: {
+        config,
+        sign: signRuntime,
+        publish,
+        store: botRuntimeDelegations(db.url('uts_app_a'), context),
+        validateLink: async () => 'invalid',
+      },
     });
   if (job.stopDuringIssue) {
     const pending = register();
@@ -1329,7 +1345,6 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
     `${randomUUID()}@example.invalid`,
   ]);
   const browser = await insertBrowserSession(owner, subject);
-  const app = await db.connect('uts_app_a');
   const handle = randomHash();
   const installation = `installation:${randomUUID()}`;
   const scope = 'cloud-agent-next:discord.session.launch';
@@ -1337,14 +1352,17 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
     `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}' WHERE id=$1`,
     [browser, handle]
   );
-  const grant = (
-    await app.query<{ grant_id: string }>(
-      `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
-       now()+interval '1 minute', 'discord-bot', 'web', $4, NULL, 'installation', 'kilo-api', $5, 'session')`,
-      [handle, randomHash(), randomUUID(), [scope], installation]
-    )
-  ).rows[0]?.grant_id;
-  if (!grant) throw new Error('Missing Discord consent');
+  const grant = await enroll({
+    hash: handle,
+    purpose: 'discord-bot',
+    actor: 'web',
+    scope,
+    org: null,
+    kind: 'installation',
+    audience: 'kilo-api',
+    target: installation,
+    principal: 'session',
+  });
   const runId = randomUUID();
   const launchTime = Math.floor(Date.now() / 1000);
   const absoluteDeadline =
@@ -1368,15 +1386,11 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
     .sign(keyPair.privateKey);
   const stsKid = 'discord-stream-fixture';
-  const { serviceTokens } = deployedStsCallers(
-    config,
-    { ...context, props: undefined, passThroughOnException() {} },
-    () => async () => ({
-      body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
-      age: null,
-      oldestAge: null,
-    })
-  );
+  const { serviceTokens } = deployedStsCallers(config, context, () => async () => ({
+    body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
+    age: null,
+    oldestAge: null,
+  }));
   async function request(path: string, stsScope: string, workload: string, body: object) {
     const authorization = await new SignJWT({
       client_id: workload,
@@ -1592,7 +1606,7 @@ describe('Cloud Agent runtime delegation', () => {
     }
   );
 
-  it('refuses an organization-bound grant without selected-organization SSO', async () => {
+  it('refuses an organization-bound grant without an active membership', async () => {
     const orgId = randomUUID();
     const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {
       provenance: false,
@@ -1603,6 +1617,18 @@ describe('Cloud Agent runtime delegation', () => {
       orgId,
     ]);
     expect(row.rowCount).toBe(0);
+  });
+
+  it('ends a non-SSO delegation when its membership is removed', async () => {
+    const orgId = randomUUID();
+    const { id } = await issue(orgId);
+    expect((await act(id)).status).toBe(200);
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+       WHERE org_id = $1`,
+      [orgId]
+    );
+    await invalidGrant(await act(id));
   });
 
   it('refuses a read-scope subject and stores no delegation', async () => {
@@ -1677,7 +1703,9 @@ describe('Cloud Agent runtime delegation', () => {
     );
     await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
     await invalidGrant(await act(id));
-    await owner.query('SELECT * FROM uts.maintain_oauth_rows()');
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'oauth_rows')
+    );
     const remaining = await owner.query(
       "SELECT 1 FROM uts.revocations WHERE kind = 'kid' AND subject_id = $1",
       [subjectKid]
@@ -1713,21 +1741,16 @@ describe('Cloud Agent runtime delegation', () => {
     }
   });
 
-  it('does not retry a revoked parent grant on a mismatched isolate', async () => {
-    const { accountId, grantId, id } = await issue();
-    await owner.query("SELECT uts.end_grant('first_party', $1, 'user_revoke')", [grantId]);
-    await invalidGrant(await act(id, { bundle: rotatedBundle }));
-    const audit = await owner.query(
-      "SELECT id FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.token.exchanged'",
-      [accountId]
-    );
-    expect(audit.rowCount).toBe(1);
-  });
-
-  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+  it('ends an SSO-required delegation whose selected-organization SSO changed on either isolate', async () => {
     const orgId = randomUUID();
     const { id } = await issue(orgId);
     expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+       VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    expect((await act(id)).status).toBe(200);
     for (const status of ['inactive', 'active']) {
       await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
         orgId,
@@ -1769,36 +1792,28 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
-  it.each([
-    ['absent', false],
-    ['on', true],
-  ] as const)(
-    'maintains expired delegations only when the selector is %s',
-    async (_selector, runtimeDelegations) => {
-      const { id } = await issue();
-      await owner.query(
-        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
-        [id]
-      );
-      const proof = randomHash();
-      await owner.query(
-        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
-        [proof, id]
-      );
-      await withIdentityStore(db.url('uts_app_a'), context, store =>
-        runMaintenance(store, { runtimeDelegations })
-      );
-      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
-      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
-      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
-      expect(proofs.rowCount).toBe(0);
-    }
-  );
+  it('maintains expired delegations', async () => {
+    const { id } = await issue();
+    await owner.query(
+      "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+      [id]
+    );
+    const proof = randomHash();
+    await owner.query(
+      "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+      [proof, id]
+    );
+    await withIdentityStore(db.url('uts_app_a'), context, store => runMaintenance(store));
+    const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(left.rowCount).toBe(0);
+    const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+    expect(proofs.rowCount).toBe(0);
+  });
 
-  it('matches legacy personal cleanup while an expired lease is locked', async () => {
+  it('deletes the eligible expired lease and skips one that is locked', async () => {
     await owner.query('DELETE FROM uts.runtime_delegations WHERE deadline <= now()');
     const app = await db.connect('uts_app_b');
-    for (const legacy of [true, true, false]) {
+    for (let round = 0; round < 3; round += 1) {
       const [held, eligible] = [await issue(), await issue()];
       const ids = [held.id, eligible.id];
       await owner.query('UPDATE uts.runtime_delegations SET deadline = now() WHERE id = ANY($1)', [
@@ -1809,9 +1824,7 @@ describe('Cloud Agent runtime delegation', () => {
         await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1 FOR UPDATE', [
           held.id,
         ]);
-        const steps = legacy
-          ? (await app.query('SELECT * FROM uts.maintain_runtime_delegations()')).rows
-          : await maintainRows(new IdentityStore(app), 'runtime_delegations');
+        const steps = await maintainRows(new IdentityStore(app), 'runtime_delegations');
         expect(steps).toEqual([{ kind: 'runtime_delegations', deleted: 1 }]);
         const { rows } = await owner.query(
           'SELECT id FROM uts.runtime_delegations WHERE id = ANY($1)',

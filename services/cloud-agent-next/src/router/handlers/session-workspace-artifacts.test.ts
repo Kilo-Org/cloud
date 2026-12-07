@@ -19,7 +19,17 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
 }));
 vi.mock('@kilocode/worker-utils/r2-client', () => ({ createR2Client }));
 
+import { logger } from '../../logger.js';
 import { appRouter } from '../../router.js';
+import {
+  WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
+  type RetiredSharedArtifactReason,
+} from './session-workspace-artifacts.js';
+
+type EmittedLog = Record<string, unknown> & { tags?: Record<string, unknown> };
+
+const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+const setTags = vi.spyOn(logger, 'setTags');
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const legacySessionId = 'agent_12345678-1234-1234-1234-123456789abc';
@@ -97,6 +107,36 @@ describe('Worker workspace artifact procedures', () => {
     queryAccess.mockResolvedValue(access);
   });
 
+  function emittedArtifactLogs(): EmittedLog[] {
+    return consoleLog.mock.calls
+      .map(call => call[0])
+      .filter(
+        (entry): entry is EmittedLog =>
+          typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+      );
+  }
+
+  function retiredArtifactReads(): EmittedLog[] {
+    return emittedArtifactLogs().filter(
+      entry => entry.logTag === WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG
+    );
+  }
+
+  function expectRetiredReadEvent(reason: RetiredSharedArtifactReason) {
+    const events = retiredArtifactReads();
+    expect(events).toHaveLength(1);
+    const event = events[0]!;
+    expect(event).toMatchObject({
+      logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
+      reason,
+      level: 'info',
+    });
+    expect(event.tags).toMatchObject({ source: 'listWorkspaceArtifacts' });
+    for (const identityTag of ['userId', 'sessionId', 'sandboxId']) {
+      expect(event.tags).not.toHaveProperty(identityTag);
+    }
+  }
+
   describe('listWorkspaceArtifacts', () => {
     it('replays only the metadata lookup after a confirmed internal error', async () => {
       const harness = setup();
@@ -139,6 +179,12 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.session.idFromName).toHaveBeenCalledWith(`user_owner:${sessionId}`);
       expect(harness.control.getByName).toHaveBeenCalledWith(sandboxId);
       expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+      expect(retiredArtifactReads()).toEqual([]);
+      expect(setTags).toHaveBeenCalledWith({
+        userId: 'user_owner',
+        sessionId,
+        sandboxId,
+      });
     });
 
     it('derives the deterministic sandbox id when the session has no workspace sandbox yet', async () => {
@@ -156,9 +202,13 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).toHaveBeenCalledWith(expect.stringMatching(/^ses-/));
     });
 
-    it.each(['org-0123456789abcdef', 'usr-0123456789abcdef', 'legacy__shared'])(
-      'refuses the index of retired shared sandbox %s',
-      async sharedSandboxId => {
+    it.each([
+      ['org-0123456789abcdef', 'shared-sandbox-id'],
+      ['usr-0123456789abcdef', 'shared-sandbox-id'],
+      ['legacy__shared', 'legacy-shared-sandbox-id'],
+    ] as const)(
+      'answers an empty index for retired shared sandbox %s',
+      async (sharedSandboxId, reason) => {
         const harness = setup({
           metadata: {
             ...metadata,
@@ -167,8 +217,9 @@ describe('Worker workspace artifact procedures', () => {
         });
         await expect(
           harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
-        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        ).resolves.toEqual({ revision: 0, entries: [] });
         expect(harness.control.getByName).not.toHaveBeenCalled();
+        expectRetiredReadEvent(reason);
       }
     );
 
@@ -176,33 +227,37 @@ describe('Worker workspace artifact procedures', () => {
       { sandboxKind: 'shared' },
       { sandboxAllocation: 'cloudflare-shared' },
       { sandboxRoute: { kind: 'shared' } },
-    ])('refuses placed sandboxes with a retired shared marker %j', async marker => {
-      const harness = setup({
-        metadata: {
-          ...metadata,
-          workspace: { sandboxId: 'sbx-0123456789abcdef', ...marker },
-        } as unknown as SessionMetadata,
-      });
+    ])(
+      'answers an empty index for placed sandboxes with a retired shared marker %j',
+      async marker => {
+        const harness = setup({
+          metadata: {
+            ...metadata,
+            workspace: { sandboxId: 'sbx-0123456789abcdef', ...marker },
+          } as unknown as SessionMetadata,
+        });
 
-      await expect(
-        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      await expect(
-        harness.caller.getWorkspaceArtifactDownloadUrl({
-          cloudAgentSessionId: sessionId,
-          relativePath: entry.relativePath,
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      await expect(
-        harness.caller.deleteWorkspaceArtifact({
-          cloudAgentSessionId: sessionId,
-          relativePath: entry.relativePath,
-          expectedHash: entry.contentHash,
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      expect(harness.control.getByName).not.toHaveBeenCalled();
-      expect(getSignedURL).not.toHaveBeenCalled();
-    });
+        await expect(
+          harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+        ).resolves.toEqual({ revision: 0, entries: [] });
+        expectRetiredReadEvent('legacy-workspace');
+        await expect(
+          harness.caller.getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId: sessionId,
+            relativePath: entry.relativePath,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        await expect(
+          harness.caller.deleteWorkspaceArtifact({
+            cloudAgentSessionId: sessionId,
+            relativePath: entry.relativePath,
+            expectedHash: entry.contentHash,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        expect(harness.control.getByName).not.toHaveBeenCalled();
+        expect(getSignedURL).not.toHaveBeenCalled();
+      }
+    );
 
     it('rejects an unauthenticated request before access lookup or DO routing', async () => {
       const harness = setup({ userId: '' });
@@ -318,6 +373,65 @@ describe('Worker workspace artifact procedures', () => {
         300,
         { responseContentDisposition: "attachment; filename*=UTF-8''weekly.pdf" }
       );
+    });
+
+    it('signs with the key pair read for the request, so a rotated pair takes effect', async () => {
+      const getBundle = vi.fn(async () => ({
+        status: 'ok' as const,
+        workload: 'cloud-agent-next',
+        environment: 'production' as const,
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-07T00:00:00.000Z',
+        secrets: {
+          R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: { value: 'bundle-access-key', version: 1 },
+          R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: { value: 'bundle-secret-key', version: 1 },
+        },
+        missing: [],
+      }));
+      const harness = setup({
+        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+      });
+
+      await harness.caller.getWorkspaceArtifactDownloadUrl({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+      });
+
+      expect(createR2Client).toHaveBeenCalledWith({
+        accessKeyId: 'bundle-access-key',
+        secretAccessKey: 'bundle-secret-key',
+        endpoint: 'https://account.r2.cloudflarestorage.com',
+      });
+    });
+
+    it('signs with the phase-one key id while the bundle has not projected the grant', async () => {
+      const getBundle = vi.fn(async () => ({
+        status: 'ok' as const,
+        workload: 'cloud-agent-next',
+        environment: 'production' as const,
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-07T00:00:00.000Z',
+        secrets: {
+          R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: { value: 'bundle-secret-key', version: 1 },
+        },
+        missing: ['R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'],
+      }));
+      const harness = setup({
+        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+      });
+
+      await harness.caller.getWorkspaceArtifactDownloadUrl({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+      });
+
+      expect(createR2Client).toHaveBeenCalledWith({
+        accessKeyId: '0ebd35a0ab4771f6d230dd09364e0cc0',
+        secretAccessKey: 'bundle-secret-key',
+        endpoint: 'https://account.r2.cloudflarestorage.com',
+      });
     });
 
     it('rejects an unknown path without signing a URL', async () => {

@@ -151,14 +151,13 @@ describe('work source exchange', () => {
   const org = crypto.randomUUID();
   const resolved = 'exchange/resolved-owner';
 
-  function workExchange(securityEnabled: boolean): ExchangeService {
+  function workExchange(): ExchangeService {
     return exchangeService({
       callers: async () => ({
         status: 'verified',
         caller: { workload: actor, scope: 'uts:token-exchange' },
       }),
       work: {
-        securityEnabled,
         store: {
           create: async () => ({ outcome: 'invalid_session' }),
           findRoot: async () => null,
@@ -197,11 +196,7 @@ describe('work source exchange', () => {
     });
   }
 
-  async function exchangeBound(
-    subject: string,
-    fields: Record<string, string> = {},
-    securityEnabled = true
-  ) {
+  async function exchangeBound(subject: string, fields: Record<string, string> = {}) {
     return call(
       await exchangeRequest(subject, {
         resource: 'http://localhost:8794',
@@ -211,13 +206,9 @@ describe('work source exchange', () => {
         ...fields,
       }),
       issuedStore(),
-      workExchange(securityEnabled)
+      workExchange()
     );
   }
-
-  it('refuses a valid Security Analysis exchange when that issuer is disabled', async () => {
-    expect(await errorOf(await exchangeBound(grant, {}, false))).toBe('invalid_grant');
-  });
 
   it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
     const response = await exchangeBound(grant.toUpperCase());

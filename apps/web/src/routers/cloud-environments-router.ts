@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { cloudEnvironmentSetupRouter } from './cloud-environment-setup-router';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -243,6 +244,7 @@ function environmentNetworkSecretWrites(owner: ReturnType<typeof getOwner>) {
 export const cloudEnvironmentsRouter = createTRPCRouter({
   setupRuns: cloudEnvironmentSetupRouter,
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ organizationId: z.uuid().optional(), repository: listRepositorySchema }))
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
@@ -475,6 +477,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
 
   /** Snapshot build status. Members may read it; it carries no values or handles. */
   buildStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(environmentBuildScopeSchema)
     .output(environmentBuildStatusSchema)
     .query(async ({ ctx, input }) => {
@@ -499,6 +502,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
    * request after a lost response reuses its `requestId`.
    */
   build: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(
       environmentBuildScopeSchema.extend({
         expectedRevision: z.number().int().positive(),
@@ -524,6 +528,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   buildLogs: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(
       environmentBuildScopeSchema.extend({
         buildId: z.uuid(),
@@ -551,6 +556,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   cancelBuild: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(environmentBuildScopeSchema.extend({ buildId: z.uuid() }))
     .output(environmentBuildCancelResultSchema)
     .mutation(async ({ ctx, input }) => {

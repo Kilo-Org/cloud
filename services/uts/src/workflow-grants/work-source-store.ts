@@ -19,10 +19,10 @@ import {
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
+import { lockSubject } from '../subjects/authority-locks';
 import { organizationAuthorityUnheld } from '../subjects/selected-sso';
 import {
   createWorkflowGrant,
-  lockWorkflowAuthorizer,
   readWorkflowAuthorizer,
   revokeWorkflowGrant,
   type CreateWorkflowGrantResult,
@@ -188,7 +188,7 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
         store.transaction(async tx => {
           const live = await readWorkflowAuthorizer(tx, input.handleHash);
           if (live === undefined) return { outcome: 'invalid_session' };
-          await lockWorkflowAuthorizer(tx, live.accountId);
+          await lockSubject(tx, live.accountId);
           const { orgId, principal, source } = input;
           if (!(await organizationAuthorityUnheld(tx, orgId))) return { outcome: 'org_denied' };
           if (input.purpose === 'webhook-trigger') {

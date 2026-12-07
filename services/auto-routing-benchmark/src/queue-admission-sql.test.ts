@@ -1,7 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { stsBinding } from './test-support/sts-bundle';
-import { resolveEffectivePolicy, type AutoRouter } from '@kilocode/auto-routing-contracts';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  resolveEffectivePolicy,
+  type AutoRouter,
+} from '@kilocode/auto-routing-contracts';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  utsBotTokenAnswer,
+} from './test-support/uts-bot-token';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { saveBenchmarkConfig } from './config';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -24,8 +33,8 @@ import {
 } from './scheduler';
 
 const NOW = Date.parse('2026-11-20T12:00:00.000Z');
-const BENCHMARK_USER = 'bot-internal-queue-admission';
-const BENCHMARK_ORG = 'queue-admission-org';
+const BENCHMARK_USER = DEFAULT_BENCHMARK_USER_ID;
+const BENCHMARK_ORG = DEFAULT_BENCHMARK_ORG_ID;
 const NEW_MODEL = 'vendor/new-model';
 
 /** Holds a drain's run-insert batch, before or after it commits, until `hold` settles. */
@@ -60,15 +69,17 @@ describe('decider queue admission (production migrations and real SQLite)', () =
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (url.href === 'https://app.test/api/internal/bot-token') {
-        return Response.json({
-          token: 'queue-admission-token',
-          expiresAt: new Date(NOW + 3600_000).toISOString(),
-        });
+      if (url.href === UTS_TEST_MINT_URL) {
+        if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+        const body = JSON.parse(init.body) as {
+          audience: string;
+          scope: string;
+        };
+        return Response.json(utsBotTokenAnswer(body.audience, body.scope));
       }
-      if (url.href === `https://api.test/api/organizations/${BENCHMARK_ORG}/models`) {
+      if (url.href === `http://localhost:3000/api/organizations/${BENCHMARK_ORG}/models`) {
         const models = sqlite
           .prepare('SELECT model FROM run_models UNION SELECT model FROM benchmark_profiles')
           .all()
@@ -96,10 +107,8 @@ describe('decider queue admission (production migrations and real SQLite)', () =
         },
       },
       BENCHMARK_SCHEDULER_CONFIG: '{}',
-      KILO_WEB_API_BASE_URL: 'https://app.test',
-      KILO_CLI_API_URL: 'https://api.test',
-      BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-test-secret' },
-      STS: stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-test-secret' }),
+      KILO_CLI_API_URL: 'http://localhost:3000',
+      STS: mintingStsBinding({}),
     } as unknown as Env;
     for (const router of ['efficient', 'frontier'] as const) {
       const saved = await saveBenchmarkConfig(

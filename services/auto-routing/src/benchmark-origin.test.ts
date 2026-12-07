@@ -52,29 +52,37 @@ const executionCtx = {
 } as unknown as ExecutionContext;
 
 describe('forwardClientEval', () => {
-  it('passes the invocation context into the internal-authentication read', async () => {
+  it('mints the client-eval token instead of reading the shared secret', async () => {
     const { env, fetch } = benchmarkEnv();
     const res = await forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' }, executionCtx);
 
     expect(res.status).toBe(200);
-    expect(readSecret).toHaveBeenCalledWith(env, 'INTERNAL_API_SECRET', executionCtx);
+    expect(readSecret).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledWith(
       'https://auto-routing-benchmark/v1/eval/plan',
       expect.objectContaining({
         method: 'POST',
         headers: {
-          authorization: 'Bearer legacy-internal',
+          authorization: 'Bearer minted-token-1',
           'content-type': 'application/json',
         },
       })
     );
   });
 
-  it('reads with no context when the caller holds none', async () => {
-    const { env } = benchmarkEnv();
+  it('sends the same scoped token with no invocation context', async () => {
+    const { env, fetch } = benchmarkEnv();
     await forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
 
-    expect(readSecret).toHaveBeenCalledWith(env, 'INTERNAL_API_SECRET', undefined);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          authorization: 'Bearer minted-token-1',
+        }),
+      })
+    );
   });
 });
 
@@ -113,16 +121,12 @@ function stsBinding(answer?: () => MintResult) {
   };
 }
 
-function routingTablesEnv(auth: string | undefined, sts = stsBinding()) {
+function routingTablesEnv(sts = stsBinding()) {
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ table: null, publishedAt: null, winner: null, epoch: 3 })
   );
   return {
-    env: {
-      BENCHMARK_SERVICE: { fetch } as unknown as Fetcher,
-      BENCHMARK_ROUTING_TABLES_SENDER_AUTH: auth,
-      STS: sts,
-    },
+    env: { BENCHMARK_SERVICE: { fetch } as unknown as Fetcher, STS: sts },
     fetch,
     sts,
   };
@@ -152,21 +156,8 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     vi.restoreAllMocks();
   });
 
-  it.each([undefined, '', 'legacy'])(
-    'sends the internal secret and mints nothing while the switch is %j',
-    async auth => {
-      const { env, fetch, sts } = routingTablesEnv(auth);
-      await origin.fetchRoutingTableFromOrigin(env);
-
-      expect(sts.mintTokens).not.toHaveBeenCalled();
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch.mock.calls[0]?.[0]).toBe('https://auto-routing-benchmark/admin/routing-table');
-      expect(sentAuthorization(fetch)).toBe('Bearer legacy-internal');
-    }
-  );
-
-  it('sends exactly one routing-tables.read token, and no secret, under sts', async () => {
-    const { env, fetch, sts } = routingTablesEnv('sts');
+  it('sends exactly one routing-tables.read token, and no secret', async () => {
+    const { env, fetch, sts } = routingTablesEnv();
     await origin.fetchRoutingTableFromOrigin(env);
 
     expect(sts.mintTokens).toHaveBeenCalledTimes(1);
@@ -179,7 +170,7 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
   });
 
   it('holds the token across reads: two reads, one mint', async () => {
-    const { env, fetch, sts } = routingTablesEnv('sts');
+    const { env, fetch, sts } = routingTablesEnv();
     await origin.fetchRoutingTableFromOrigin(env);
     await origin.fetchClassifierWinnerFromOrigin(env);
 
@@ -188,19 +179,20 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
   });
 
-  it('keeps one token client per isolate when each request carries another STS object', async () => {
-    const first = routingTablesEnv('sts');
-    const second = routingTablesEnv('sts');
+  it("keeps a token per binding: two bindings never share one binding's mint", async () => {
+    const first = routingTablesEnv();
+    const second = routingTablesEnv();
     await origin.fetchRoutingTableFromOrigin(first.env);
     await origin.fetchRoutingTableFromOrigin(second.env);
 
     expect(first.sts.mintTokens).toHaveBeenCalledTimes(1);
-    expect(second.sts.mintTokens).not.toHaveBeenCalled();
+    expect(second.sts.mintTokens).toHaveBeenCalledTimes(1);
+    expect(sentAuthorization(first.fetch)).toBe('Bearer minted-token-1');
     expect(sentAuthorization(second.fetch)).toBe('Bearer minted-token-1');
   });
 
   it('does not hold a read made with ctx on a token renewal', async () => {
-    const { env, fetch, sts } = routingTablesEnv('sts');
+    const { env, fetch, sts } = routingTablesEnv();
     await origin.fetchRoutingTableFromOrigin(env);
     // Past the 80% renewal point (240 s of a 300 s token) with the token still usable, and an STS
     // that never answers the renewal.
@@ -220,27 +212,23 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
   });
 
   it('stops waiting for a cold mint at the deadline and sends nothing', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const { env, fetch, sts } = routingTablesEnv('sts');
+    const { env, fetch, sts } = routingTablesEnv();
     sts.mintTokens.mockImplementation(() => new Promise<MintResult>(() => {}));
     const ctx = invocation();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      expect(ms).toBe(INTERNAL_TOKEN_WAIT_MS);
+      return deadline.signal;
+    });
 
     const read = origin.fetchRoutingTableFromOrigin(env, 'efficient', ctx);
     const settled = expect(read).rejects.toThrow('token_deadline');
-    await vi.advanceTimersByTimeAsync(INTERNAL_TOKEN_WAIT_MS);
+    deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
     await settled;
 
+    expect(timeout).toHaveBeenCalledWith(INTERNAL_TOKEN_WAIT_MS);
     expect(ctx.waitUntil).toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    expect(readSecret).not.toHaveBeenCalled();
-  });
-
-  it.each(['STS', 'dual', 'true'])('sends nothing for the switch value %j', async auth => {
-    const { env, fetch, sts } = routingTablesEnv(auth);
-
-    await expect(origin.fetchRoutingTableFromOrigin(env)).rejects.toThrow('auth_misconfigured');
-    expect(fetch).not.toHaveBeenCalled();
-    expect(sts.mintTokens).not.toHaveBeenCalled();
     expect(readSecret).not.toHaveBeenCalled();
   });
 
@@ -255,7 +243,7 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
         },
       ],
     }));
-    const { env, fetch } = routingTablesEnv('sts', denied);
+    const { env, fetch } = routingTablesEnv(denied);
 
     await expect(origin.fetchRoutingTableFromOrigin(env)).rejects.toThrow('token_denied');
     // The epoch probe answers "unproven" rather than throw, still without a request.
@@ -264,20 +252,11 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(readSecret).not.toHaveBeenCalled();
   });
 
-  it('keeps the client eval sender on legacy when only routing-table reads select STS', async () => {
-    const { env, fetch, sts } = routingTablesEnv('sts');
+  it('sends each edge its own scoped STS token and never the shared secret', async () => {
+    const { env, fetch, sts } = routingTablesEnv();
+
+    await origin.fetchRoutingTableFromOrigin(env);
     await origin.forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
-
-    expect(sts.mintTokens).not.toHaveBeenCalled();
-    expect(sentAuthorization(fetch)).toBe('Bearer legacy-internal');
-  });
-
-  it('pins both edges to STS on a production deployment, ignoring the switches', async () => {
-    const { env, fetch, sts } = routingTablesEnv('invalid');
-    const production = { ...env, STS_ENVIRONMENT: 'production' };
-
-    await origin.fetchRoutingTableFromOrigin(production);
-    await origin.forwardClientEval(production, '/v1/eval/plan', { routerId: 'r' });
 
     expect(sts.mintTokens).toHaveBeenCalledTimes(2);
     expect(sts.mintTokens).toHaveBeenCalledWith({
@@ -291,26 +270,25 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(readSecret).not.toHaveBeenCalled();
   });
 
-  it('fails a production read at the deadline without falling back to the secret', async () => {
-    const { env, sts } = routingTablesEnv('legacy');
-    const production = { ...env, STS_ENVIRONMENT: 'production' };
+  it('fails a read at the deadline without falling back to the secret', async () => {
+    const { env, sts } = routingTablesEnv();
     sts.mintTokens.mockImplementation(() => new Promise<MintResult>(() => {}));
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => deadline.signal);
 
-    const read = origin.fetchRoutingTableFromOrigin(production);
+    const read = origin.fetchRoutingTableFromOrigin(env);
     const settled = expect(read).rejects.toThrow('token_deadline');
-    await vi.advanceTimersByTimeAsync(INTERNAL_TOKEN_WAIT_MS);
+    deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
     await settled;
 
     expect(readSecret).not.toHaveBeenCalled();
   });
 
   it('reuses the client eval token across requests without reading the legacy secret', async () => {
-    const { env, fetch, sts } = routingTablesEnv(undefined);
-    const selected = { ...env, BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts' };
-    const response = await origin.forwardClientEval(selected, '/v1/eval/plan', { routerId: 'r' });
+    const { env, fetch, sts } = routingTablesEnv();
+    const response = await origin.forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
     expect(response.status).toBe(200);
-    await origin.forwardClientEval(selected, '/v1/eval/case', { routerId: 'r' });
+    await origin.forwardClientEval(env, '/v1/eval/case', { routerId: 'r' });
     expect(sts.mintTokens).toHaveBeenCalledTimes(1);
     expect(sts.mintTokens).toHaveBeenCalledWith({
       tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
@@ -319,17 +297,6 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(fetch.mock.calls[1]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/case');
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
-    expect(readSecret).not.toHaveBeenCalled();
-  });
-
-  it('sends nothing for an invalid client eval sender setting', async () => {
-    const { env, fetch, sts } = routingTablesEnv('sts');
-    const selected = { ...env, BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'invalid' };
-    await expect(origin.forwardClientEval(selected, '/v1/eval/plan', {})).rejects.toThrow(
-      'auth_misconfigured'
-    );
-    expect(fetch).not.toHaveBeenCalled();
-    expect(sts.mintTokens).not.toHaveBeenCalled();
     expect(readSecret).not.toHaveBeenCalled();
   });
 });

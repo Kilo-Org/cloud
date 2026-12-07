@@ -5,6 +5,7 @@ import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createHash } from 'node:crypto';
 import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
@@ -25,7 +26,6 @@ import {
   fetchSharedSession,
   fetchSharedSessionMetadata,
   fetchSharedSessionSnapshot,
-  invalidateOrganizationSessionAccess,
 } from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -930,86 +930,6 @@ describe('fetchSharedSession', () => {
   });
 });
 
-describe('invalidateOrganizationSessionAccess', () => {
-  beforeEach(() => {
-    mockFetch.mockReset();
-    mockCaptureException.mockReset();
-  });
-
-  it('reports and throws invalidation failures', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 503,
-      statusText: 'Service Unavailable',
-      text: () => Promise.resolve('cache unavailable'),
-    });
-
-    await expect(
-      invalidateOrganizationSessionAccess('usr_removed', '11111111-1111-4111-8111-111111111111')
-    ).rejects.toThrow(
-      'Session access invalidation failed: 503 Service Unavailable - cache unavailable'
-    );
-    expect(mockCaptureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({
-        tags: { source: 'session-ingest-client', endpoint: 'invalidate-session-access' },
-        extra: {
-          kiloUserId: 'usr_removed',
-          organizationId: '11111111-1111-4111-8111-111111111111',
-          status: 503,
-        },
-      })
-    );
-  });
-
-  it('calls the secret-protected organization invalidation endpoint', async () => {
-    mockFetch.mockResolvedValue({ ok: true, status: 204 });
-
-    await invalidateOrganizationSessionAccess(
-      'usr_removed',
-      '11111111-1111-4111-8111-111111111111'
-    );
-
-    expect(mockFetch).toHaveBeenCalledWith(
-      'https://ingest.test.example.com/internal/session-access/invalidate',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
-        },
-        body: JSON.stringify({
-          kiloUserId: 'usr_removed',
-          organizationId: '11111111-1111-4111-8111-111111111111',
-        }),
-        signal: expect.any(AbortSignal),
-      }
-    );
-  });
-
-  it('keeps the 30-second caller deadline and composes it with the budget', async () => {
-    const signal = new AbortController().signal;
-    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
-    mockFetch.mockResolvedValue({ ok: true, status: 204 });
-
-    await invalidateOrganizationSessionAccess(
-      'usr_removed',
-      '11111111-1111-4111-8111-111111111111'
-    );
-
-    expect(timeout).toHaveBeenCalledWith(30_000);
-    expect(mockFetch).toHaveBeenCalledWith(
-      'https://ingest.test.example.com/internal/session-access/invalidate',
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    );
-    // The caller signal is composed into the budget controller rather than
-    // forwarded raw, so the shorter upstream budget still wins.
-    const [, init] = mockFetch.mock.calls[0];
-    expect(init.signal).not.toBe(signal);
-    timeout.mockRestore();
-  });
-});
-
 describe('fetchSessionMessages', () => {
   beforeEach(() => {
     mockFetch.mockReset();
@@ -1044,6 +964,7 @@ describe('fetchSessionMessages', () => {
 describe('fetchSessionMessagesPage', () => {
   beforeEach(() => {
     mockFetch.mockReset();
+    mockCaptureException.mockReset();
     mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
@@ -1261,6 +1182,25 @@ describe('UTS worker answers', () => {
 
     expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBeNull();
     expect(sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])).toEqual({});
+  });
+
+  it('forwards the Retry-After of a typed interactive-credential answer', () => {
+    const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+    expect(sessionIngestResponseHeaders([rateLimited])).toEqual({ 'Retry-After': '34' });
+
+    // The issuer's ambiguous 503 keeps its retry hint even though it reports.
+    const issuerUnavailable = new SessionIngestCredentialUnavailableError(
+      'mint',
+      'unavailable',
+      60
+    );
+    expect(sessionIngestResponseHeaders([issuerUnavailable])).toEqual({ 'Retry-After': '60' });
+
+    expect(
+      sessionIngestResponseHeaders([
+        new SessionIngestCredentialUnavailableError('browser_authority', 'authority_unavailable'),
+      ])
+    ).toEqual({});
   });
 });
 
@@ -1500,21 +1440,5 @@ describe('redacted route label', () => {
     expect(JSON.parse(line).route).toBe('/session/:shareToken');
     expect(line).not.toContain('secret.share.jwt.token');
     expect(line).not.toContain('/prefix');
-  });
-
-  it('falls back to a constant for an unmatched route instead of the raw path', async () => {
-    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-    mockFetch.mockImplementation(() => new Promise<Response>(() => {}));
-
-    const outcome = invalidateOrganizationSessionAccess(
-      'usr_removed',
-      '11111111-1111-4111-8111-111111111111'
-    ).catch((error: unknown) => error);
-    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-    await outcome;
-
-    const line = String(log.mock.calls[0]?.[0]);
-    expect(JSON.parse(line).route).toBe('unknown');
-    expect(line).not.toContain('session-access');
   });
 });

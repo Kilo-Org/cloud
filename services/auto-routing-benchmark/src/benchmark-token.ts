@@ -3,12 +3,11 @@ import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
-import { STS_WEB_BENCHMARK_BOT_TOKEN_MINT } from '@kilocode/sts-contracts';
 import {
   BotTokenResponseSchema,
+  KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
-  KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -18,19 +17,16 @@ import {
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
-import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
-import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
+import type { AutoRoutingBenchmarkSecretsEnv } from './secrets';
 
 /**
  * The Worker's full `STS` handle: the secret bundle and the web service-token mint. Declared
  * here without the Worker-global `Env` so this module also typechecks in the web proof program.
  */
 export type BenchmarkStsBinding = BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
-
-const TokenResponseSchema = z.object({ token: z.string().min(1), expiresAt: z.string() });
 
 /**
  * The one verifier a benchmark token is minted for. Each token goes only to routes that
@@ -40,20 +36,6 @@ const TokenResponseSchema = z.object({ token: z.string().min(1), expiresAt: z.st
  *   (`/api/openrouter/models`, `/api/gateway/v1/models`) and the CLI container.
  */
 export type BenchmarkTokenAudience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
-
-/**
- * The legacy debug CLI sends one key to every route. Its Web mint omits the audience
- * until BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts enables the scoped debug proxy.
- */
-export const UNSPLIT_CLI_TOKEN = 'unsplit-cli';
-
-/** The unsplit mint is retired and the caller must name one destination per token. */
-export class UnsplitCliTokenRetired extends Error {
-  constructor() {
-    super('the unsplit CLI token is retired; mint one credential per destination');
-    this.name = 'UnsplitCliTokenRetired';
-  }
-}
 
 /** One audience and one scope: a UTS bot token carries exactly one of each. */
 export type BenchmarkTokenDestination = {
@@ -74,18 +56,9 @@ export const DEBUG_CLI_API_DESTINATION = {
   scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
 } as const satisfies BenchmarkTokenDestination;
 
-export function benchmarkDebugCliTokenMode(env: BenchmarkBotTokenEnv) {
-  if (env.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER !== 'uts') return 'legacy';
-  return env.BENCHMARK_BOT_TOKEN_SOURCE === 'uts' ? 'split' : 'uts-source-required';
-}
-
 export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> & {
   STS?: BenchmarkStsBinding;
   KILO_CLI_API_URL: string;
-  KILO_WEB_API_BASE_URL: string;
-  BENCHMARK_BOT_TOKEN_SOURCE?: string;
-  BENCHMARK_BOT_MINT_SENDER_AUTH?: string;
-  BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER?: string;
 };
 
 const CATALOG_SCOPE = {
@@ -93,16 +66,24 @@ const CATALOG_SCOPE = {
   [KILO_GATEWAY_AUDIENCE]: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } as const;
 
+const LOCAL_BENCHMARK_HOSTS: Record<string, true> = {
+  localhost: true,
+  '127.0.0.1': true,
+  'host.docker.internal': true,
+};
+
 function utsIssuerForDestination(baseUrl: string): string {
-  switch (baseUrl) {
-    case 'https://api.kilo.ai':
-      return UTS_ENDPOINTS.production.issuer;
-    case 'http://localhost:3000':
-    case 'http://host.docker.internal:3000':
+  if (baseUrl === 'https://api.kilo.ai') return UTS_ENDPOINTS.production.issuer;
+  try {
+    // Local stacks offset every port by KILO_PORT_OFFSET, so only the loopback host is fixed.
+    const url = new URL(baseUrl);
+    if (url.protocol === 'http:' && Object.hasOwn(LOCAL_BENCHMARK_HOSTS, url.hostname)) {
       return UTS_ENDPOINTS.development.issuer;
-    default:
-      throw new Error('Benchmark UTS destination is not configured');
+    }
+  } catch {
+    // An unparseable destination falls through to the one refusal below.
   }
+  throw new Error('Benchmark UTS destination is not configured');
 }
 
 // This read of the issuer's response can only refuse; the receiver verifies the JWS.
@@ -186,92 +167,34 @@ async function mintBotToken(
   return parsed.data.access_token;
 }
 
-// The split catalog paths may mint directly at UTS. The legacy arm below calls apps/web.
-//
-// `userId` and `organizationId` name the account and organization to mint for,
-// and the endpoint checks that pair against its eligibility rule before it
-// issues anything. The rule lives in apps/web/src/lib/bot-users/eligibility.ts,
-// shared with the catalog mint:
-// - the user id starts with `bot-internal-`, the account is `is_bot`, it is not
-//   blocked, and it has a non-empty API-token pepper;
-// - the bot holds an `owner` or `member` role in the requested organization.
-// Humans and per-org product bots are refused, and a missing user, a missing
-// membership, or any other role fails the request.
+/**
+ * Mints the catalog token for one audience. `userId` and `organizationId` name the account and
+ * organization to mint for, and UTS checks that pair against its `BOT_TOKEN_POLICIES` entry
+ * before it issues anything: only the `bot-internal-benchmark` account in the default benchmark
+ * organization is allowed, so any other pair fails before a token exists.
+ */
 export async function fetchBenchmarkUserToken(
   env: BenchmarkBotTokenEnv,
   userId: string,
   organizationId: string,
-  audience: BenchmarkTokenAudience | typeof UNSPLIT_CLI_TOKEN,
+  audience: BenchmarkTokenAudience,
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (audience === UNSPLIT_CLI_TOKEN) {
-    // Retired before any credential is read or any host is called: the debug CLI must name
-    // one destination per token instead.
-    switch (env.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER) {
-      case 'uts':
-        throw new UnsplitCliTokenRetired();
-      case undefined:
-      case 'legacy':
-        break;
-      default:
-        throw new Error('Benchmark unsplit CLI token issuer is not configured');
-    }
-  } else {
-    switch (env.BENCHMARK_BOT_TOKEN_SOURCE) {
-      case 'uts':
-        return mintBotToken(
-          env,
-          userId,
-          organizationId,
-          { audience, scope: CATALOG_SCOPE[audience] },
-          fetchImpl,
-          ctx
-        );
-      case undefined:
-      case 'legacy':
-        break;
-      default:
-        throw new Error('Benchmark bot token source is not configured');
-    }
-  }
-  const mode = senderAuth(env.BENCHMARK_BOT_MINT_SENDER_AUTH);
-  if (!mode) throw new Error('Benchmark bot mint authentication is not configured');
-  const url = new URL('/api/internal/bot-token', env.KILO_WEB_API_BASE_URL);
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (mode === 'sts') {
-    if (url.origin !== 'https://app.kilo.ai' || url.username || url.password) {
-      throw new Error('Benchmark bot mint destination is not configured');
-    }
-    const proof = await readStsToken(env.STS, STS_WEB_BENCHMARK_BOT_TOKEN_MINT, ctx);
-    if (proof.kind !== 'token') throw new Error(`Benchmark bot mint unavailable: ${proof.reason}`);
-    headers.authorization = `Bearer ${proof.token}`;
-    headers[INTERNAL_CALLER_HEADER] = 'auto-routing-benchmark';
-  } else {
-    const secret = await readAutoRoutingBenchmarkSecret(env, 'BOT_TOKEN_MINT_SECRET', ctx);
-    headers.authorization = `Bearer ${secret}`;
-  }
-  const response = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    ...(mode === 'sts' ? { redirect: 'manual' } : {}),
-    body: JSON.stringify(
-      audience === UNSPLIT_CLI_TOKEN
-        ? { userId, organizationId }
-        : { userId, organizationId, audience }
-    ),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) throw new Error(`token mint failed: HTTP ${response.status}`);
-  const parsedToken = TokenResponseSchema.safeParse(await response.json());
-  if (!parsedToken.success) throw new Error('token mint returned unexpected response shape');
-  return parsedToken.data.token;
+  return mintBotToken(
+    env,
+    userId,
+    organizationId,
+    { audience, scope: CATALOG_SCOPE[audience] },
+    fetchImpl,
+    ctx
+  );
 }
 
 /**
  * Mints one credential for one destination of the split debug CLI. Unlike the catalog helper
- * this names the destination's scope, and it never falls back to the Web mint: a split run is
- * only meaningful on the UTS source, so a misconfigured environment fails before any host call.
+ * this names the destination's scope, so the inference and custom-router list grants stay
+ * separate from the catalog ones.
  */
 export async function fetchBenchmarkDestinationToken(
   env: BenchmarkBotTokenEnv,
@@ -281,8 +204,5 @@ export async function fetchBenchmarkDestinationToken(
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (env.BENCHMARK_BOT_TOKEN_SOURCE !== 'uts') {
-    throw new Error('Benchmark split token destination requires BENCHMARK_BOT_TOKEN_SOURCE=uts');
-  }
   return mintBotToken(env, userId, organizationId, destination, fetchImpl, ctx);
 }

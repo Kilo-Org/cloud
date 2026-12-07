@@ -28,13 +28,6 @@ import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 // The route runs the real check on the shared `STS_SCOPE_REGISTRY`; the wrapper only records calls,
 // so a test can prove the legacy paths never reach it.
 vi.mock('../util/callback-sts', async importOriginal => {
@@ -200,6 +193,28 @@ describe('execution callback credential accept mode', () => {
     expect(executionCallbackStsCheck).not.toHaveBeenCalled();
     expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    'legacy-only',
+    'legacy-and-sts',
+    'legacy-and-binding',
+    'binding-only',
+  ] as const)('pins production to STS when the switch is %j', async mode => {
+    const h = await harness({
+      ...STS_VARS,
+      ENVIRONMENT: 'production',
+      ...(mode === undefined ? {} : { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode }),
+    });
+    expect((await post(h.env, { callbackToken: await legacyToken() })).status).toBe(401);
+    expect(h.secretGet).not.toHaveBeenCalled();
+    const response = await post(h.env, {
+      bearer: await stsToken(),
+      capability: h.capability,
+    });
+    expect(response.status).toBe(200);
+    expect(h.updateRequest).toHaveBeenCalledOnce();
   });
 
   it('refuses a valid STS token and capability under legacy-only', async () => {
@@ -501,7 +516,10 @@ describe('execution callback STS check on the shared registry', () => {
     const check = createExecutionCallbackStsCheck();
     const response = await check({
       env: STS_VARS,
-      authorization: `Bearer ${await stsToken()}`,
+      request: new Request('https://hooks.kilosessions.ai/api/callbacks/execution', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken()}` },
+      }),
       waitUntil: () => {},
     });
     expect(response).toBeNull();

@@ -24,9 +24,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 }));
 
 // Mock module-level imports before importing the unit under test. These mocks
-// stand in for: DB lookup of sandbox id, the kilo-chat service binding cast
-// helper, and the durable-object retry wrapper. Logger and prompt-template
-// are left unmocked because they are pure and side-effect-free.
+// stand in for the DB lookup of the sandbox id and the kilo-chat service
+// binding cast helper. Logger and prompt-template are left unmocked because
+// they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
@@ -48,16 +48,6 @@ vi.mock('./kilo-chat-binding', () => ({
   getKiloChat: () => ({
     postMessageAsUser: (params: PostMessageAsUserParams) => mockPostMessageAsUser(params),
   }),
-}));
-
-// withDORetry: run the operation once with the stub. Tests do not exercise
-// retry behaviour for these branches; they verify status-flip invariants.
-vi.mock('./util/do-retry', () => ({
-  withDORetry: async <Stub, T>(
-    getStub: () => Stub,
-    op: (stub: Stub) => Promise<T>,
-    _label: string
-  ): Promise<T> => op(getStub()),
 }));
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
@@ -463,6 +453,31 @@ describe('creator Cloud Agent dispatch', () => {
           null
         );
       }
+    }
+  );
+
+  it.each([
+    ['120', 120],
+    ['0', 1],
+    ['900', 300],
+    ['soon', undefined],
+  ] as const)(
+    'honours the bounded Retry-After %s of a retryable prepare 503',
+    async (value, delaySeconds) => {
+      const h = harness();
+      h.fetch.mockResolvedValueOnce(
+        Response.json(
+          { error: { message: 'temporarily unavailable' } },
+          { status: 503, headers: { 'retry-after': value } }
+        )
+      );
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.ack).not.toHaveBeenCalled();
+      expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+      if (delaySeconds === undefined) expect(h.retry).toHaveBeenCalledWith();
+      else expect(h.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds });
     }
   );
 
@@ -1657,7 +1672,7 @@ describe('queue consumer secrets source', () => {
     expect(h.ack).toHaveBeenCalledOnce();
   });
 
-  it('uses separate service tokens and keeps the production callback proof', async () => {
+  it('uses separate service tokens and sends only the capability proof in production', async () => {
     const h = harness('cloud_agent', 'production');
 
     await h.deliver();
@@ -1680,12 +1695,16 @@ describe('queue consumer secrets source', () => {
       expect(call.headers.has('x-internal-api-key')).toBe(false);
       expect(call.redirect).toBe('manual');
     }
-    expect(await prepare?.json()).toMatchObject({
-      callbackTarget: {
-        headers: { 'X-Callback-Token': await expectedCallbackToken(BUNDLE_CALLBACK) },
-      },
-    });
-    expect(h.getBundle).toHaveBeenCalledOnce();
+    const prepareBody = (await prepare?.json()) as {
+      callbackTarget: { headers: Record<string, string> };
+    };
+    // Production's receiver proves the callback with the per-request capability: no HMAC, and no
+    // secret read at all, so a bundle STS cannot serve leaves the dispatch working.
+    expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
+    expect(prepareBody.callbackTarget.headers['x-webhook-callback-capability']).toMatch(
+      /^[A-Za-z0-9_-]{43}$/
+    );
+    expect(h.getBundle).not.toHaveBeenCalled();
     expect(h.internalGet).not.toHaveBeenCalled();
     expect(h.callbackGet).not.toHaveBeenCalled();
     expect(h.ack).toHaveBeenCalledOnce();
@@ -1707,7 +1726,7 @@ describe('queue consumer secrets source', () => {
     expect(h.ack).toHaveBeenCalledOnce();
   });
 
-  it('does not prepare, initiate, or claim when the action mint is refused', async () => {
+  it('fails the request without retrying when the action mint is denied', async () => {
     const h = harness('cloud_agent', 'production');
     h.mintTokens.mockResolvedValue({ status: 'identity_rejected' });
 
@@ -1715,11 +1734,13 @@ describe('queue consumer secrets source', () => {
     expect(h.calls).toHaveLength(0);
     expect(h.stub.claimDispatch).not.toHaveBeenCalled();
     expect(h.internalGet).not.toHaveBeenCalled();
-    expect(h.retry).toHaveBeenCalledOnce();
-    expect(h.ack).not.toHaveBeenCalled();
+    // A denial needs a policy or identity change: a retry only repeats it.
+    expect(h.retry).not.toHaveBeenCalled();
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledOnce();
+    expect(h.ack).toHaveBeenCalledOnce();
   });
 
-  it('leaves a prepared claim in place and retries when the separate bypass mint is refused', async () => {
+  it('fails a prepared claim without retrying when the separate bypass mint is denied', async () => {
     const h = harness('cloud_agent', 'production');
     h.mintTokens.mockImplementation(request =>
       request.tokens[0]?.scope === 'cloud-agent-next:balance.bypass'
@@ -1732,12 +1753,11 @@ describe('queue consumer secrets source', () => {
     expect(h.stub.claimDispatch).toHaveBeenCalledOnce();
     expect(h.stub.updateRequest).not.toHaveBeenCalled();
     expect(h.internalGet).not.toHaveBeenCalled();
-    expect(h.retry).toHaveBeenCalledOnce();
-    expect(h.ack).not.toHaveBeenCalled();
+    expect(h.retry).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
   });
 
   it.each([
-    ['a missing grant', 'production', stsBundle({})],
     ['a staging ENVIRONMENT', 'staging', FULL_BUNDLE],
     ['no ENVIRONMENT', undefined, FULL_BUNDLE],
   ] as const)(
@@ -1765,7 +1785,7 @@ describe('queue consumer secrets source', () => {
         expect(h.calls).toHaveLength(0);
         expect(h.internalGet).not.toHaveBeenCalled();
         expect(h.callbackGet).not.toHaveBeenCalled();
-        if (environment !== 'production') expect(h.getBundle).not.toHaveBeenCalled();
+        expect(h.getBundle).not.toHaveBeenCalled();
         expect(h.ack).toHaveBeenCalledOnce();
       } finally {
         log.mockRestore();

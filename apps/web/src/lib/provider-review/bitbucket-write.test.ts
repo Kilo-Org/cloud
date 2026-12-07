@@ -32,6 +32,40 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   TOKEN_EXPIRY: { fiveMinutes: 300 },
 }));
 
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-grants'),
+  mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-fixture-token' })),
+}));
+
+// The release sender carries the UTS browser bearer beside the Web workload proof; the wire
+// suite proves that assembly, so this suite stands in for it.
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(async () => ({
+    headers: { Authorization: 'Bearer svc-mock-token' },
+  })),
+}));
+
+// The workspace grant read is the authorization layer's one DB lookup; the fixture ids in
+// this suite are not UUIDs, so it resolves from a stub row instead of the test database.
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [
+            {
+              metadata: {
+                displayName: 'Fixture',
+                workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+              },
+            },
+          ],
+        }),
+      }),
+    }),
+  },
+}));
+
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: () => {},
   warnExceptInTest: () => {},

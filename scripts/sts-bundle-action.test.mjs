@@ -51,12 +51,12 @@ function bundle(overrides = {}) {
     fetchedAt: '2026-01-01T00:00:00Z',
     missing: [],
     secrets: {
-      E2E_ACCESS_CLIENT_ID: { value: CLIENT_ID, version: 1 },
-      E2E_ACCESS_CLIENT_SECRET: { value: CLIENT_SECRET, version: 1 },
+      SENTRY_AUTH_TOKEN: { value: CLIENT_ID, version: 1 },
+      AXIOM_ANNOTATION_TOKEN: { value: CLIENT_SECRET, version: 1 },
     },
     stale: false,
     status: 'ok',
-    workload: 'ci-cloud-agent-e2e',
+    workload: 'ci-vercel-promote',
     ...overrides,
   };
 }
@@ -90,8 +90,8 @@ function run({ sts = [{ status: 200, body: bundle() }], inputs = {} } = {}) {
         GITHUB_ACTION_PATH: actionPath,
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example.test/token?api-version=2.0',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
-        INPUT_WORKLOAD: 'ci-cloud-agent-e2e',
-        INPUT_SECRETS: 'E2E_ACCESS_CLIENT_ID\nE2E_ACCESS_CLIENT_SECRET\n',
+        INPUT_WORKLOAD: 'ci-vercel-promote',
+        INPUT_SECRETS: 'SENTRY_AUTH_TOKEN\nAXIOM_ANNOTATION_TOKEN\n',
         INPUT_STS_URL: 'https://sts.kiloapps.io',
         ...inputs,
       },
@@ -115,11 +115,11 @@ test('sets the requested keys as outputs and masks the token and every value', (
   assert.equal(result.status, 0, result.stdout);
   assert.match(
     result.output,
-    new RegExp(`E2E_ACCESS_CLIENT_ID<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_ID}\\n`)
+    new RegExp(`SENTRY_AUTH_TOKEN<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_ID}\\n`)
   );
   assert.match(
     result.output,
-    new RegExp(`E2E_ACCESS_CLIENT_SECRET<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`)
+    new RegExp(`AXIOM_ANNOTATION_TOKEN<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`)
   );
   for (const value of [OIDC_TOKEN, CLIENT_ID, CLIENT_SECRET]) {
     assert.ok(result.stdout.includes(`::add-mask::${value}`), `masks ${value}`);
@@ -131,11 +131,11 @@ test('sets the requested keys as outputs and masks the token and every value', (
 
 test('refuses a bundle of another workload, a stale bundle and a missing key', () => {
   for (const [body, message] of [
-    [bundle({ workload: 'ci-other' }), /bundle of workload ci-other, not ci-cloud-agent-e2e/],
+    [bundle({ workload: 'ci-other' }), /bundle of workload ci-other, not ci-vercel-promote/],
     [bundle({ stale: true }), /stale copy/],
     [
-      bundle({ secrets: { E2E_ACCESS_CLIENT_ID: { value: CLIENT_ID, version: 1 } } }),
-      /lacks requested keys: E2E_ACCESS_CLIENT_SECRET/,
+      bundle({ secrets: { AXIOM_ANNOTATION_TOKEN: { value: CLIENT_SECRET, version: 1 } } }),
+      /lacks requested keys: SENTRY_AUTH_TOKEN/,
     ],
     [{ status: 'ok' }, /does not have the expected shape/],
   ]) {
@@ -173,10 +173,40 @@ test('retries a 503 after its retryAfterSeconds and a transport error after 5 s'
   assert.deepEqual(result.sleeps, ['7', '5']);
 });
 
+test('retries a pre-operation 408 and succeeds on the next attempt', () => {
+  const result = run({
+    sts: [
+      { status: 408, body: { error: 'request_timeout' } },
+      { status: 200, body: bundle() },
+    ],
+  });
+  assert.equal(result.status, 0, result.stdout);
+  assert.deepEqual(result.sleeps, ['5']);
+  assert.match(result.output, /SENTRY_AUTH_TOKEN<<ghadelimiter_/);
+});
+
+test('fails after three pre-operation 408s without writing outputs or masking a value', () => {
+  const result = run({
+    sts: [408, 408, 408].map(status => ({ status, body: { error: 'request_timeout' } })),
+  });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.sleeps, ['5', '5']);
+  assert.match(result.stdout, /request_timeout/);
+  assert.match(result.stdout, /after 3 attempts/);
+  assert.equal(result.output, '');
+  assert.ok(!result.stdout.includes(CLIENT_ID), 'no bundle value reached the log');
+  assert.ok(!result.stdout.includes(CLIENT_SECRET), 'no bundle value reached the log');
+});
+
 test('refuses an undeclared key, another STS origin and a missing OIDC permission', () => {
   for (const [inputs, message] of [
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],
+    [{ INPUT_SECRETS: 'KILOCODE_MAINTAINER_APP_KEY' }, /not an output of action.yml/],
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
+    [
+      { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
+      /input sts-url must be https:\/\/sts\.kiloapps\.io/,
+    ],
     [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, /id-token: write/],
   ]) {
     const result = run({ inputs });
@@ -187,6 +217,8 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
 
 test('serves the external community dashboard keys declared in action.yml', () => {
   for (const [workload, key] of [
+    ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_APP_KEY'],
+    ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
     ['ci-deploy-community-dashboard', 'VERCEL_TOKEN_COMMUNITY_DASHBOARD'],
   ]) {
@@ -206,4 +238,31 @@ test('serves the external community dashboard keys declared in action.yml', () =
       workload
     );
   }
+});
+
+test('serves the community dashboard cron sync its three-key bundle', () => {
+  const keys = [
+    'COMMUNITY_CONTRIBUTIONS_APP_KEY',
+    'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY',
+    'COMMUNITY_CONTRIBUTIONS_CRON_SECRET',
+  ];
+  const secrets = Object.fromEntries(
+    keys.map((key, index) => [key, { value: `community-value-${index}`, version: 1 }])
+  );
+  const result = run({
+    sts: [{ status: 200, body: bundle({ workload: 'ci-community-dashboard-cron', secrets }) }],
+    inputs: {
+      INPUT_WORKLOAD: 'ci-community-dashboard-cron',
+      INPUT_SECRETS: `${keys.join('\n')}\n`,
+    },
+  });
+  assert.equal(result.status, 0, result.stdout);
+  keys.forEach((key, index) => {
+    assert.match(
+      result.output,
+      new RegExp(`${key}<<ghadelimiter_[0-9a-f]{32}\\ncommunity-value-${index}\\n`),
+      key
+    );
+    assert.ok(result.stdout.includes(`::add-mask::community-value-${index}`), `masks ${key}`);
+  });
 });

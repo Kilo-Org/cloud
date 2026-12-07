@@ -13,7 +13,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({ title }: { title: string }) => React.createElement('h1', null, title),
+  SignInForm: ({ title, error }: { title: string; error?: string }) =>
+    React.createElement(
+      'div',
+      null,
+      React.createElement('h1', null, title),
+      error === undefined ? null : React.createElement('p', null, `error:${error}`)
+    ),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -92,6 +98,71 @@ describe('SignInPage', () => {
       expect(mockRedirect).not.toHaveBeenCalled();
     }
   );
+
+  it('starts a UTS sign-up for ?signup=true', async () => {
+    await expect(SignInPage({ searchParams: Promise.resolve({ signup: 'true' }) })).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsignup%3Dtrue&mode=signup'
+    );
+  });
+
+  it('keeps attribution in the sign-up callback', async () => {
+    await expect(
+      SignInPage({
+        searchParams: Promise.resolve({
+          signup: 'true',
+          callbackPath: '/profile',
+          source: 'marketing',
+          utm_source: 'blog',
+        }),
+      })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsource%3Dmarketing%26utm_source%3Dblog%26callbackPath%3D%252Fprofile%26signup%3Dtrue&mode=signup'
+    );
+  });
+
+  it('keeps the specific error guidance in a sign-up error bounce', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({
+          signup: 'true',
+          error: 'SIGNUP-STEP-UP',
+          methods: 'google',
+          callbackPath: '/profile',
+        }),
+      })
+    );
+    expect(html).toContain('Finish Creating Your Account');
+    expect(html).toContain('continue with Google');
+    expect(html).toContain(
+      'href="/users/sign_up?signup=true&amp;methods=google&amp;callbackPath=%2Fprofile"'
+    );
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the NextAuth create form and its inline error on the rollback surface', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signup: 'true', error: 'DIFFERENT-OAUTH' }),
+      })
+    );
+    expect(html).toContain('<h1>Create your account</h1>');
+    expect(html).toContain('error:DIFFERENT-OAUTH');
+    expect(html).not.toContain('Your account is unchanged');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('serves the NextAuth create form for ?signup=true where UTS browser sessions are off', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signup: 'true', callbackPath: '/profile' }),
+      })
+    );
+    expect(html).toContain('<h1>Create your account</h1>');
+    expect(html).not.toContain('/api/auth/uts/start');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],

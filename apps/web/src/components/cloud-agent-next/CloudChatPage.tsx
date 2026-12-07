@@ -10,10 +10,11 @@ import {
   type MouseEvent,
 } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { ChatWakeup } from './ChatWakeup';
 import { toast } from 'sonner';
 import { ArrowDown, MessageSquare, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -258,6 +259,10 @@ export default function CloudChatPage({
     discardLocalChat,
   } = useWorktreeChatTabs();
   const searchParams = useSearchParams();
+  const pathname = usePathname();
+  // A re-authentication returns to the same chat, including its workspace query.
+  const search = searchParams?.toString() ?? '';
+  const signInCallbackPath = search ? `${pathname}?${search}` : pathname;
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
@@ -1665,6 +1670,7 @@ export default function CloudChatPage({
       gitUrl={headerGitUrl}
       model={workspaceControlSession?.model ?? displayModel}
       modelDisplayName={workspaceControlSession ? undefined : modelDisplayName}
+      signInCallbackPath={signInCallbackPath}
       getSessionCostBreakdown={
         !workspaceControlSession && isCurrentSession && fetchedSessionData
           ? getCurrentSessionCostBreakdown
@@ -2017,6 +2023,16 @@ export default function CloudChatPage({
                           </div>
 
                           <div hidden={!chatTabActive} className={chatTabActive ? '' : 'hidden'}>
+                            {chatTabActive &&
+                              isCurrentSession &&
+                              selectedWorktreeId &&
+                              fetchedSessionData?.cloudAgentSessionId && (
+                                <ChatWakeup
+                                  sessionId={fetchedSessionData.cloudAgentSessionId}
+                                  organizationId={organizationId}
+                                  readOnly={isReadOnly}
+                                />
+                              )}
                             {transcriptPhase !== 'opening' && (
                               <div className="flex min-w-0 items-center gap-3 px-[max(1rem,calc(50%_-_27rem))] has-[button]:mb-1">
                                 <CurrentTaskList

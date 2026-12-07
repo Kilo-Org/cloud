@@ -28,6 +28,7 @@ import {
   recordKiloAdminElevation,
   type KiloAdminElevationReason,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
+import { runOrganizationMutationAudit } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   findSupportAllowEntry,
   isSupportAccessEnabled,
@@ -667,6 +668,27 @@ export async function ensureOrganizationAccess(
 }
 
 /**
+ * {@link ensureOrganizationAccess} that also returns the observed admission, so
+ * a resolver-level write can tell a real membership from a staff or support
+ * admission without a second read.
+ */
+export async function resolveOrganizationAccessWithRoles(
+  ctx: OrganizationAccessContext,
+  organizationId: Organization['id'],
+  roles: readonly OrganizationRole[]
+): Promise<OrganizationAccess> {
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles });
+  const role = organizationAccessRole(ctx, access);
+  if (!roles.includes(role)) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    });
+  }
+  return access;
+}
+
+/**
  * Membership-only gate for surfaces where a support grant can never stand in
  * (the fake `is_admin: false` contexts and credential issuers).
  */
@@ -914,64 +936,125 @@ function assertSignedOrganizationTarget(
 
 export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type, path }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
     });
-    return next({ ctx: { organizationAccess } });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+    if (type === 'mutation' && organizationAccess.kind !== 'member') {
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        () => next({ ctx: nextCtx })
+      );
+    }
+    return next({ ctx: nextCtx });
   });
 
 // Member procedure that also enforces trial/subscription status on mutations
 export const organizationMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, path }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
-    await requireActiveSubscriptionOrTrial(input.organizationId);
-    return next({ ctx: { organizationAccess } });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+    if (organizationAccess.kind === 'member') {
+      await requireActiveSubscriptionOrTrial(input.organizationId);
+      return next({ ctx: nextCtx });
+    }
+    return runOrganizationMutationAudit(
+      ctx,
+      { organizationId: input.organizationId, path, access: organizationAccess },
+      async () => {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+        return next({ ctx: nextCtx });
+      }
+    );
   });
 
 // Ensures the caller can manage the organization (owner or admin).
 export const organizationAdminProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
-    return next({ ctx: { organizationAccess } });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+    if (type === 'mutation' && organizationAccess.kind !== 'member') {
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        () => next({ ctx: nextCtx })
+      );
+    }
+    return next({ ctx: nextCtx });
   });
 
 // Owner/admin procedure that also enforces trial/subscription status on mutations
 export const organizationAdminMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
-    await requireActiveSubscriptionOrTrial(input.organizationId);
-    return next({ ctx: { organizationAccess } });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+    if (organizationAccess.kind === 'member') {
+      await requireActiveSubscriptionOrTrial(input.organizationId);
+      return next({ ctx: nextCtx });
+    }
+    return runOrganizationMutationAudit(
+      ctx,
+      { organizationId: input.organizationId, path, access: organizationAccess },
+      async () => {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+        return next({ ctx: nextCtx });
+      }
+    );
   });
 
 // Custom procedure that ensures user has owner or billing_manager access to the organization
 export const organizationBillingProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
-    return next({ ctx: { organizationAccess } });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+    if (type === 'mutation' && organizationAccess.kind !== 'member') {
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        () => next({ ctx: nextCtx })
+      );
+    }
+    return next({ ctx: nextCtx });
   });
 
 // Owner or billing_manager procedure that also enforces trial/subscription status on mutations
 export const organizationBillingMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
-    await requireActiveSubscriptionOrTrial(input.organizationId);
-    return next({ ctx: { organizationAccess } });
+    const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+    if (organizationAccess.kind === 'member') {
+      await requireActiveSubscriptionOrTrial(input.organizationId);
+      return next({ ctx: nextCtx });
+    }
+    return runOrganizationMutationAudit(
+      ctx,
+      { organizationId: input.organizationId, path, access: organizationAccess },
+      async () => {
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+        return next({ ctx: nextCtx });
+      }
+    );
   });
 
 // Membership-only procedures for payment, credential, and OAuth surfaces on the
@@ -989,6 +1072,7 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
 export const organizationBillingMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,
@@ -1000,6 +1084,7 @@ export const organizationBillingMemberProcedure = baseProcedure
 export const organizationBillingMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,

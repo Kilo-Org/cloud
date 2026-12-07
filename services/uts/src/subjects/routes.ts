@@ -1,11 +1,10 @@
 import {
   type AccountImportContinuity,
   AccountImportRequestSchema,
-  AppEventsAckRequestSchema,
-  AppEventsReadRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
+  MembershipProjectionRequestSchema,
   SelectedOrganizationMobileCurrentRequestSchema,
   type SelectedOrganizationMobileCurrentRequest,
   type SubjectOperation,
@@ -20,19 +19,13 @@ import {
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_APP_EVENTS_ACK_PATH,
-  UTS_APP_EVENTS_READ_PATH,
-  UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
-  UTS_EXACT_PORTABLE_REPLAY,
-  canAttestPortableImport,
-  type ImportReplayMode,
-  UTS_IMPORT_REPLAY_HEADER,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
@@ -56,14 +49,11 @@ import {
   type BulkImportDeps,
 } from './bulk-readiness';
 import {
-  type AppEventsResult,
   type AuthorityResult,
   type AuthoritySyncKind,
   type ImportResult,
   SSO_SYNC_RETRY_SECONDS,
   type SubjectDeps,
-  ackAppEvents,
-  readAppEvents,
   runAccountImport,
   runAuthorityHold,
   runAuthoritySync,
@@ -80,12 +70,7 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  * `503 temporarily_unavailable` with `Retry-After`, never 500 and never a write.
  */
 export type InternalDeps = {
-  authoritySyncEnabled: boolean;
-  webAccountCopyEnabled?: boolean;
-  credentialRemovalEnabled?: boolean;
-  authorityHoldEnabled?: boolean;
   bulkRequested: boolean;
-  readinessRequested?: boolean;
   selectedOrganizationMcpCurrent?: (
     request: SelectedOrganizationMcpCurrentRequest
   ) => Promise<{ current: boolean }>;
@@ -98,7 +83,6 @@ export type InternalDeps = {
   ) => Promise<OrganizationAuthorityHoldAnswer>;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
-  exactReplayEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
@@ -113,13 +97,12 @@ type Route =
   | { kind: 'import' }
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
+  | { kind: 'membership_projection' }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'organization_hold' }
   | { kind: 'selected_org_mcp_current' }
   | { kind: 'selected_org_mobile_current' }
-  | { kind: 'readiness'; heartbeat: boolean }
-  | { kind: 'events_read' }
-  | { kind: 'events_ack' };
+  | { kind: 'readiness'; heartbeat: boolean };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
@@ -148,6 +131,7 @@ function routeOf(pathname: string): Route | null {
   if (pathname === UTS_UNCONFIRMED_MAILBOX_PATH) {
     return { kind: 'authority', authority: 'email-unconfirmed' };
   }
+  if (pathname === UTS_MEMBERSHIP_PROJECTION_PATH) return { kind: 'membership_projection' };
   if (pathname.startsWith(UTS_AUTHORITY_PATH_PREFIX)) {
     const name = pathname.slice(UTS_AUTHORITY_PATH_PREFIX.length);
     const authority = AuthorityKindSchema.safeParse(name);
@@ -155,8 +139,6 @@ function routeOf(pathname: string): Route | null {
   }
   if (pathname === UTS_ACCOUNT_IMPORT_PATH) return { kind: 'import' };
   if (pathname === UTS_ACCOUNT_IMPORT_CONTINUITY_PATH) return { kind: 'import_continuity' };
-  if (pathname === UTS_APP_EVENTS_READ_PATH) return { kind: 'events_read' };
-  if (pathname === UTS_APP_EVENTS_ACK_PATH) return { kind: 'events_ack' };
   return null;
 }
 
@@ -168,6 +150,7 @@ function scopeOf(route: Route): string {
     case 'import_continuity':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
+    case 'membership_projection':
     case 'hold':
     case 'organization_hold':
     case 'readiness':
@@ -175,9 +158,6 @@ function scopeOf(route: Route): string {
     case 'selected_org_mcp_current':
     case 'selected_org_mobile_current':
       return UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE;
-    case 'events_read':
-    case 'events_ack':
-      return UTS_APP_EVENTS_SCOPE;
   }
 }
 
@@ -262,26 +242,15 @@ function authorityResponse(result: AuthorityResult): Response {
   }
 }
 
-function eventsResponse(result: AppEventsResult): Response {
-  switch (result.outcome) {
-    case 'read':
-      return jsonResponse({ events: result.events }, 200);
-    case 'acknowledged':
-      return jsonResponse({ acknowledged: result.acknowledged }, 200);
-    case 'unavailable':
-      return unavailable(result.retryAfterSeconds);
-  }
-}
-
 type RoutedRoute = Exclude<
   Route,
   {
     kind:
       | 'import'
-      | 'import_status'
       | 'import_continuity'
       | 'readiness'
       | 'organization_hold'
+      | 'membership_projection'
       | 'selected_org_mcp_current'
       | 'selected_org_mobile_current';
   }
@@ -291,31 +260,18 @@ async function routeResponse(
   route: RoutedRoute,
   body: unknown,
   deps: SubjectDeps,
-  workload: string,
-  revokeEmailAccess: boolean
+  workload: string
 ): Promise<Response> {
   switch (route.kind) {
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
-      return authorityResponse(
-        await runAuthoritySync(deps, route.authority, body, workload, revokeEmailAccess)
-      );
+      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
     case 'hold': {
       const result = await runAuthorityHold(deps, route.action, body, workload);
       if (result.outcome === 'invalid_request') return invalidRequest();
       if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
       return jsonResponse(result, result.outcome === 'refused' ? 409 : 200);
-    }
-    case 'events_read': {
-      const parsed = AppEventsReadRequestSchema.safeParse(body);
-      if (!parsed.success) return invalidRequest();
-      return eventsResponse(await readAppEvents(deps, parsed.data.limit));
-    }
-    case 'events_ack': {
-      const parsed = AppEventsAckRequestSchema.safeParse(body);
-      if (!parsed.success) return invalidRequest();
-      return eventsResponse(await ackAppEvents(deps, parsed.data.event_ids));
     }
   }
 }
@@ -350,31 +306,9 @@ export async function handleInternalRequest(
   deps: InternalDeps
 ): Promise<Response | null> {
   const route = routeOf(pathname);
-  if (
-    route === null ||
-    (route.kind === 'readiness' && !(deps.readinessRequested ?? deps.bulkRequested))
-  )
-    return null;
-  if (route.kind === 'organization_hold' && !deps.organizationHold) return null;
+  if (route === null) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  }
-  if (
-    (route.kind === 'import' || route.kind === 'authority') &&
-    !deps.authoritySyncEnabled &&
-    !deps.webAccountCopyEnabled
-  ) {
-    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-  }
-  if (route.kind === 'hold' && (!deps.authoritySyncEnabled || !deps.authorityHoldEnabled)) {
-    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-  }
-  if (
-    route.kind === 'authority' &&
-    route.authority === 'credential-removal' &&
-    !deps.credentialRemovalEnabled
-  ) {
-    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   const scope = scopeOf(route);
   const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
@@ -398,6 +332,24 @@ export async function handleInternalRequest(
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'membership_projection') {
+    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    const parsed = MembershipProjectionRequestSchema.safeParse(body);
+    if (!parsed.success) return invalidRequest();
+    const subjects = deps.subjects;
+    if (subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    try {
+      return jsonResponse(
+        await subjects.subjects(store => store.readMembershipProjection(parsed.data)),
+        200,
+        {
+          'Cache-Control': 'no-store',
+        }
+      );
+    } catch {
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    }
+  }
   if (route.kind === 'selected_org_mcp_current') {
     if (check.workload !== 'web') return workloadRefused(scope, check.workload);
     const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);
@@ -474,43 +426,24 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const importSubjects = deps.importSubjects;
     if (importSubjects == null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-    const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-      if (!deps.webAccountCopyEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-      if (requestedMode !== null) return invalidRequest();
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
       const mirror = WebMirrorImportRequestSchema.safeParse(body);
       if (!mirror.success) return invalidRequest();
       return importResponse(await runWebMirrorImport(writer, mirror.data));
     }
-    if (!deps.authoritySyncEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     const snapshot = AccountImportRequestSchema.safeParse(body).data;
     if (snapshot === undefined) return invalidRequest();
-    let replayMode: ImportReplayMode | undefined;
-    if (requestedMode !== null) {
-      if (requestedMode !== UTS_EXACT_PORTABLE_REPLAY || !canAttestPortableImport(snapshot))
-        return invalidRequest();
-      if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-      if (!deps.exactReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-      replayMode = requestedMode;
-    }
     const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
     if (cohort instanceof Response) return cohort;
     return importResponse(
       await runAccountImport(cohort.subjects, snapshot, check.workload, {
         enforceSsoPolicy: cohort.enforceSsoPolicy,
-        replayMode,
       })
     );
   }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  return await routeResponse(
-    route,
-    body,
-    deps.subjects,
-    check.workload,
-    deps.credentialRemovalEnabled === true
-  );
+  return await routeResponse(route, body, deps.subjects, check.workload);
 }

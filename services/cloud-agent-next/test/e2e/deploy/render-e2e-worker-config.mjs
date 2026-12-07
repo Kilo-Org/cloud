@@ -330,7 +330,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   const vars = {
     ...source.vars,
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
-    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
     // The e2e stack validates its models against the fake Worker, which serves
     // the same route shape as the official backend. Production never sets this.
     E2E_MODEL_VALIDATION_BASE_URL: fakeLlmUrl,
@@ -351,6 +350,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     // production manifest has no selector and always reads STS.
     ENVIRONMENT: 'e2e',
     SECRETS_SOURCE: 'secrets-store',
+    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   };
   // Without its hostname the Worker has no address, so it must not inherit
@@ -364,10 +364,12 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
-  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed to authorize a
+  // UTS bearer against.
   delete vars.USER_BEARER_ACCEPT;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
   delete vars.CALLBACK_SENDER_AUTH_WEB;
+  delete vars.CALLBACK_SENDER_AUTH_CODE_REVIEW;
   delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
   config.vars = vars;
 

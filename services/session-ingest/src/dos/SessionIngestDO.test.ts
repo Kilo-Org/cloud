@@ -3454,7 +3454,7 @@ describe('SessionIngestDO clone primitives', () => {
     return row.id > cursor.id;
   }
 
-  function makeCloneHarness(seedItems: ItemRow[] = []) {
+  function makeCloneHarness(seedItems: ItemRow[] = [], doName?: string) {
     const items: ItemRow[] = seedItems.map(row => ({ ...row }));
     const meta = new Map<string, string | null>();
     let nextId = items.reduce((max, row) => Math.max(max, row.id), 0) + 1;
@@ -3602,6 +3602,7 @@ describe('SessionIngestDO clone primitives', () => {
     const deleteAlarm = vi.fn(async () => {});
     const clearSqlite = vi.fn((fn: () => unknown) => fn());
     const state = {
+      ...(doName === undefined ? {} : { id: { name: doName } }),
       storage: {
         setAlarm: vi.fn(),
         deleteAlarm,
@@ -3610,7 +3611,12 @@ describe('SessionIngestDO clone primitives', () => {
       waitUntil: vi.fn(),
       blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
     } as unknown as DurableObjectState;
-    const env = { SESSION_INGEST_R2: { delete: deleteObject } } as never;
+    const env = {
+      SESSION_INGEST_R2: {
+        delete: deleteObject,
+        list: vi.fn(async () => ({ objects: [], truncated: false })),
+      },
+    } as never;
 
     return {
       durableObject: new SessionIngestDO(state, env),
@@ -4281,5 +4287,27 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(0);
     expect(harness.meta.get('deleted')).toBe('true');
     expect(harness.deleteObject).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks a deleted session without erasing content, then a later clear still erases it', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const harness = makeCloneHarness(
+      [itemRow(1, 'message/stored', 'message', 1, 'items/stored')],
+      `usr_test/${sessionId}`
+    );
+
+    await harness.durableObject.markDeleted('usr_test', sessionId);
+
+    expect(harness.durableObject.isDeleted()).toBe(true);
+    // The marker write alone leaves the stored content for the handoff clear.
+    expect(harness.items).toHaveLength(1);
+    expect(harness.deleteObject).not.toHaveBeenCalled();
+
+    await harness.durableObject.clear({ kiloUserId: 'usr_test', sessionId });
+
+    expect(harness.durableObject.isDeleted()).toBe(true);
+    expect(harness.items).toHaveLength(0);
+    expect(harness.deleteObject).toHaveBeenCalledWith(['items/stored']);
+    expect([...harness.meta.keys()]).toEqual(['deleted']);
   });
 });

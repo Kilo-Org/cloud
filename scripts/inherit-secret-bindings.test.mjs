@@ -174,22 +174,14 @@ for (const [name, bindings, detail] of [
     const source = config();
     const result = await run(source, 'production', { list: LIST, bindings });
     assert.equal(result.code, 1);
-    assert.match(result.stdout, /^::error::.*DEPLOY_TOKEN_SOURCE_PRODUCTION secret/);
+    assert.match(
+      result.stdout,
+      /^::error::.*deploy this change with a token that may write the Secrets Store/
+    );
     assert.ok(result.stdout.includes(detail), result.stdout);
     assert.equal(result.written, source);
   });
 }
-
-test('the refusal names the switch of the environment it deploys', async () => {
-  const result = await run(
-    config({ staging: true }),
-    'staging',
-    { list: LIST, bindings: MATCHING.slice(1) },
-    { worker: 'demo-staging' }
-  );
-  assert.equal(result.code, 1);
-  assert.match(result.stdout, /::error::.*DEPLOY_TOKEN_SOURCE_STAGING secret/);
-});
 
 test('fails closed when the list does not start with the newest version', async () => {
   const result = await run(config(), 'production', {

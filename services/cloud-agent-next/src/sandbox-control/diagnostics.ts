@@ -1,4 +1,3 @@
-import { withDORetry, type DORetryConfig } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 
 export type ControlDiagnosticFields = Record<string, string | number | boolean | null | undefined>;
@@ -165,57 +164,4 @@ export function diagnosticConnection(
     connectionId: identity?.connectionId,
     wrapperInstanceId: identity?.wrapperInstanceId,
   };
-}
-
-export function withControlDORetry<TStub, TResult>(
-  getStub: () => TStub,
-  operation: (stub: TStub) => Promise<TResult>,
-  operationName: string,
-  config?: DORetryConfig
-): Promise<TResult> {
-  const logRetry = (_message: unknown, fields: unknown) => {
-    try {
-      logControlDiagnostic(
-        'rpc_retry',
-        {
-          operation: operationName,
-          attempt:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'attempt' in fields &&
-            typeof fields.attempt === 'number'
-              ? fields.attempt
-              : undefined,
-          attempts:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'attempts' in fields &&
-            typeof fields.attempts === 'number'
-              ? fields.attempts
-              : undefined,
-          backoffMs:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'backoffMs' in fields &&
-            typeof fields.backoffMs === 'number'
-              ? fields.backoffMs
-              : undefined,
-          retryable:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'retryable' in fields &&
-            typeof fields.retryable === 'boolean'
-              ? fields.retryable
-              : undefined,
-        },
-        'warn'
-      );
-    } catch {
-      return;
-    }
-  };
-  return withDORetry(getStub, operation, operationName, config, {
-    warn: logRetry,
-    error: logRetry,
-  });
 }

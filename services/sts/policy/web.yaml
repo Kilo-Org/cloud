@@ -38,7 +38,8 @@ scopes:
 # events; bouncer:signup.decide for signup). Bouncer verifies STS tokens only: its STS_AUTH
 # selector is gone.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
-# retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
+# retry), its session access invalidation at Session Ingest, device session close at Session
+# Ingest and Event Service, its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
 # /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
 # Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
@@ -54,24 +55,49 @@ scopes:
 # Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
+# Production also grants uts:workflow-token.mint (POST /internal/workflow-tokens): the shared
+# `git-forge` cutover mints, from the durable grant the user gave in the browser, the live forge
+# reads the integrations need (the GitLab project credential, the GitHub user credential, the
+# Bitbucket workspace token and the three Bitbucket Code Reviewer operations). The mint Worker's
+# own WORKFLOW_TOKEN_POLICIES names exactly those six scopes for the Web workload; other git-forge
+# scopes stay closed until named there.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
-# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
-# AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT stays `legacy-only` until it moves, so the grant alone
-# changes no traffic. It is a production grant only, like every phase 2 C1 grant.
+# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
+# `/admin/*` routes to STS there, so the grant covers every admin route and `X-Admin-Secret` is
+# never read there. It is a production grant only, like every phase 2 C1 grant.
 # UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
 # key is read through the Web runtime reader on the exact production target and in the staging
 # custom environment, which also keeps its existing kilo-web client key grant for the staging
 # proof. Preview and development select no cohort key and hold no grant for it.
-# INTERNAL_API_SECRET, staging and production only: the internal API secret read under
-# SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts).
-# The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
-# (packages/db/src/database-url.ts), and the three read replica URLs of
+# INTERNAL_API_SECRET is granted in staging and production: the internal API secret is read from
+# the STS bundle on the project's exact production target only
+# (packages/web-shared/src/lib/sts-secret-reader.ts, apps/web/src/production-secret-names.ts), and
+# the custom staging target keeps its environment value.
+# The four database URLs are granted in staging and production (decision D67): POSTGRES_URL, the
+# primary (packages/db/src/database-url.ts), and the three read replica URLs of
 # packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
-# connects with, for their read under SECRETS_SOURCE=sts; that reader change is in the
-# secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
+# connects with; production reads them from the STS bundle, and the custom staging target keeps
+# its environment values. A granted name that comes back `missing` is a configuration error for the
 # reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
 # primary.
+# BOT_TOKEN_MINT_SECRET is not granted: a Vercel production deployment answers
+# `410 use_uts_bot_token` on POST /api/internal/bot-token before it reads a credential, so no
+# production Web path reads the shared mint secret; staging, previews and local development keep
+# their environment value. A rollback to the shared-secret mint must first restore and deploy this
+# grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
+# `apps/web/src/production-secret-names.ts` so production reads it over STS rather than an
+# environment value.
+
+# Production also holds one read-only GitHub App installation-token grant
+# (`apps/web/src/lib/github/sts-admin-stats-token.ts`): the admin PR counts and contributor
+# champions sync read Kilo-Org pull requests, issue comments and org members, which the Kilo
+# Maintainer installation serves with `pull_requests: read` and `members: read`. It mints at most
+# once per Web instance per hour, and no preview or staging deployment may hold it: only this
+# exact production target grants it.
+#
+# The two GitHub egress audiences and scopes are production grants: installation-token GitHub
+# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
 environmentGrants:
   custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
@@ -110,6 +136,7 @@ environmentGrants:
       - code-review
       - user-data-export
       - session-ingest
+      - event-service
       - security-sync
       - security-auto-analysis
       - model-eval-ingest
@@ -124,6 +151,8 @@ environmentGrants:
       - ai-attribution
       - uts-feed
       - git-token-service
+      - github-egress-rest
+      - github-egress-git
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -137,6 +166,8 @@ environmentGrants:
       - user-data-export:internal.dispatch
       - user-data-export:internal.download
       - session-ingest:session-access.invalidate
+      - session-ingest:device-sessions.close
+      - event-service:device-sessions.close
       - session-ingest:account-erasure.delete-leaf
       - session-ingest:active-sessions.read
       - session-ingest:session-rename.notify
@@ -162,6 +193,7 @@ environmentGrants:
       - cloud-agent-next:byoc-runtime-identity.read
       - cloud-agent-next:byoc-snapshot-build.start
       - cloud-agent-next:byoc-snapshot-build.cleanup
+      - cloud-agent-next:byoc.aws-setup
       - cloud-agent-next:streams.close
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
@@ -169,6 +201,7 @@ environmentGrants:
       - uts:ci-bot-account.provision
       - uts:work-grant.revoke
       - uts:grants.live.read
+      - uts:workflow-token.mint
       - uts:browser-sessions.end
       # The D206 Web authority lifecycle writer and its readiness check: one
       # authority sync token for the outbox and holds, plus the subject-operation
@@ -190,6 +223,20 @@ environmentGrants:
       - git-token-service:bitbucket.pull-request.read
       - git-token-service:bitbucket.webhooks.ensure
       - git-token-service:bitbucket.webhooks.delete
+      - github-egress-rest:web
+      - github-egress-git:web
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories:
+          - Kilo-Org/kilocode
+          - Kilo-Org/cloud
+          - Kilo-Org/kilo-marketplace
+          - Kilo-Org/kilocode-legacy
+        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 60
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -198,9 +245,7 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL_2
       - CLOUD_AGENT_DISPATCH_HEALTH_SECRET
       - CODE_REVIEW_HEALTH_SECRET
-      - MODELS_HEALTH_SECRET
       - UPTIME_PROBE_SECRET
-      - AI_ATTRIBUTION_ADMIN_SECRET
       - AI_GATEWAY_PROVIDER_API_KEY
       - ANACONDA_CLIENT_SECRET
       - APPLE_IAP_PRIVATE_KEY
@@ -208,16 +253,13 @@ environmentGrants:
       - ARTIFICIAL_ANALYSIS_API_KEY
       - BITBUCKET_CLIENT_SECRET
       - BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
-      - BOT_TOKEN_MINT_SECRET
       - BYOK_ENCRYPTION_KEY
-      - BYOK_KMS_SERVICE_TOKEN
       - BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY
       - CALLBACK_TOKEN_SECRET
       - CF_ANALYTICS_ENGINE_TOKEN
       - CHURNKEY_API_SECRET
       - CLAUDE_FEDERATION_PRIVATE_KEY
       - CLOUDFLARE_ANALYTICS_API_TOKEN
-      - CODE_REVIEW_WORKER_AUTH_TOKEN
       - CREDIT_CATEGORIES_ENCRYPTION_KEY
       - CREDIT_CATEGORIES_ENCRYPTION_KEY_V2
       - CRON_SECRET
@@ -252,11 +294,9 @@ environmentGrants:
       - LINEAR_WEBHOOK_SECRET
       - LINKEDIN_CLIENT_SECRET
       - MAILGUN_API_KEY
-      - MCP_CATALOG_TOKEN_SECRET
       - MILVUS_TOKEN
       - MISTRAL_API_KEY
       - NEXTAUTH_SECRET
-      - O11Y_KILO_GATEWAY_CLIENT_SECRET
       - OPENAI_CHATGPT_API_KEY
       - OPENAI_CLIENT_SECRET
       - OPENROUTER_API_KEY
@@ -266,7 +306,10 @@ environmentGrants:
       - PYLON_API_KEY
       - PYLON_IDENTITY_SECRET
       - QDRANT_API_KEY
+      - R2_ACCESS_KEY_ID
+      - R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID
       - R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY
+      - R2_API_REQUEST_LOG_ACCESS_KEY_ID
       - R2_API_REQUEST_LOG_SECRET_ACCESS_KEY
       - R2_SECRET_ACCESS_KEY
       - REDIS_URL
@@ -286,8 +329,6 @@ environmentGrants:
       - USER_DELETION_ENCRYPTION_KEY
       - UTS_BROWSER_COHORT_KEY
       - UTS_KILO_WEB_CLIENT_KEY
-      - WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
-      - WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON
       - WORKOS_API_KEY
     aliases:
       CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET

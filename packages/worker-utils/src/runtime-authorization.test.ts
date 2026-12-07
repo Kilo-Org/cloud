@@ -191,6 +191,45 @@ describe('runtime authorization', () => {
     });
   });
 
+  it('reuses one principal and membership lookup when a user authorizes itself', async () => {
+    const lookups = { principal: [] as string[], membership: [] as string[] };
+    const counting: RuntimeAuthorizationAdapters = {
+      getPrincipal: vi.fn(async ({ userId }) => {
+        lookups.principal.push(userId);
+        return principals.get(userId) ?? null;
+      }),
+      getMembership: vi.fn(async ({ organizationId, userId }) => {
+        lookups.membership.push(`${organizationId}:${userId}`);
+        return memberships.get(`${organizationId}:${userId}`) ?? null;
+      }),
+      isDeviceSessionActive: vi.fn(async () => true),
+    };
+
+    const result = await createRuntimeAuthorizationForAdmission({
+      ...commonInput,
+      adapters: counting,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        createdOnPlatform: 'cli',
+      },
+    });
+
+    expect(result.authorization.source.createdOnPlatform).toBe('cli');
+    // One lookup per call, not one per principal: the admitted user is its own authorizer.
+    expect(lookups.principal).toEqual(['user']);
+    expect(lookups.membership).toEqual(['org:user']);
+    await checkRuntimeAuthorization({
+      ...commonInput,
+      adapters: counting,
+      authorization: result.authorization,
+    });
+    // Renewal deduplicates the same way: one principal and one membership lookup.
+    expect(lookups.principal).toEqual(['user', 'user']);
+    expect(lookups.membership).toEqual(['org:user', 'org:user']);
+  });
+
   it('refuses a verified admission whose account pepper changed or organization differs', async () => {
     for (const admissionInput of [
       { userId: 'user', pepper: 'rotated-away', organizationId: 'org' },

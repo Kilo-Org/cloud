@@ -13,6 +13,7 @@ import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
 import {
+  BENCHMARK_CASE_STOP_HEADER,
   createCaseInferenceDeps,
   handleCaseInference,
   registerCaseInferenceRoutes,
@@ -23,7 +24,7 @@ import { reconcilePaidPayerReceipts } from './paid-benchmark';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 const SECRET = 'synthetic-case-inference-secret';
-const GATEWAY = 'https://gateway.test';
+const GATEWAY = 'https://app.kilo.ai';
 const ORG_ID = '99999999-9999-4999-8999-999999999999';
 const ROUTER_ID = '11111111-1111-4111-8111-111111111111';
 const POOL_REQUEST = '55555555-5555-4555-8555-555555555555';
@@ -194,8 +195,8 @@ function assignmentHeader(payer: CaseInferencePayer): Record<string, unknown> {
 }
 
 /** A capability-signed case request for the shared invocation, reused by both suites. */
-async function caseRequest(modelRequestId: string): Promise<Request> {
-  const issued = await issueCaseInferenceCapability(SECRET, INVOCATION);
+async function caseRequest(modelRequestId: string, secret = SECRET): Promise<Request> {
+  const issued = await issueCaseInferenceCapability(secret, INVOCATION);
   return new Request(`https://bench.test${BENCHMARK_CASE_INFERENCE_PATH}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -224,7 +225,10 @@ beforeEach(async () => {
     // The production sender pins STS on the worker's web routes, so the receipts read mints
     // rather than falling back to the shared key this fixture also grants.
     STS: {
-      ...stsBinding({ INTERNAL_API_SECRET: SECRET }),
+      ...stsBinding({
+        BENCHMARK_CASE_CAPABILITY_SECRET: SECRET,
+        INTERNAL_API_SECRET: SECRET,
+      }),
       async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
         return {
           status: 'ok' as const,
@@ -1053,7 +1057,8 @@ describe('case inference route drain under a real execution context', () => {
     if (!reader) throw new Error('no body');
     expect((await reader.read()).done).toBe(false);
     await reader.cancel();
-    expect(background).toHaveLength(1);
+    // The request drain and any STS token keep-alive both run under waitUntil.
+    expect(background.length).toBeGreaterThanOrEqual(1);
     await Promise.all(background);
     expect(finished).toBe(true);
     expect(pulled).toBeGreaterThan(3);
@@ -1508,4 +1513,86 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(response.headers.get('x-kilo-benchmark-stop')).toBe('not_live');
     expect(forwarded).toHaveLength(forwardsBefore);
   }, 30_000);
+});
+
+describe('case inference capability configuration', () => {
+  const SPLIT_SECRET = 'split-secret';
+
+  it('pins the production gateway arm to STS even with a legacy selector', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
+    });
+    expect(resolved.resolvePayer).toBeDefined();
+    const token = resolved.gatewayToken
+      ? await resolved.gatewayToken(new AbortController().signal)
+      : undefined;
+    expect(token).toBe('sts-receipts-token');
+  });
+
+  it('answers the marked not-configured stop when the capability secret is absent', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      STS_ENVIRONMENT: 'staging',
+      STS: stsBinding({}),
+    });
+    expect(resolved.capabilitySecrets).toEqual([]);
+    expect(resolved.resolvePayer).toBeUndefined();
+
+    const response = await handleCaseInference(resolved, {
+      api: 'chat/completions',
+      request: await caseRequest(crypto.randomUUID()),
+      db,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(await response.json()).toMatchObject({ error: { code: 'not_configured' } });
+  });
+
+  it('refuses before payer selection when the legacy signing key is blank', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      STS_ENVIRONMENT: 'staging',
+      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
+      STS: stsBinding({
+        INTERNAL_API_SECRET: '   ',
+        BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,
+      }),
+    });
+    expect(resolved.capabilitySecrets).toEqual([SPLIT_SECRET]);
+    expect(resolved.resolvePayer).toBeUndefined();
+
+    const response = await handleCaseInference(resolved, {
+      api: 'chat/completions',
+      request: await caseRequest(crypto.randomUUID(), SPLIT_SECRET),
+      db,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(await response.json()).toMatchObject({ error: { code: 'gateway_jit_unavailable' } });
+    // Nothing was selected or charged before the refusal.
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM paid_model_requests').get()).toEqual({ n: 0 });
+  });
+
+  it('verifies only the dedicated split secret and rejects the shared internal secret', async () => {
+    const resolved = await createCaseInferenceDeps({
+      ...bindings,
+      STS: stsBinding({
+        INTERNAL_API_SECRET: SECRET,
+        BENCHMARK_CASE_CAPABILITY_SECRET: SPLIT_SECRET,
+      }),
+    });
+    expect(resolved.capabilitySecrets).toEqual([SPLIT_SECRET]);
+    expect(resolved.resolvePayer).toBeDefined();
+
+    // A token the shared internal secret signs is not a case capability.
+    const sharedKey = await handleCaseInference(resolved, {
+      api: 'chat/completions',
+      request: await caseRequest(crypto.randomUUID(), SECRET),
+      db,
+    });
+    expect(sharedKey.status).toBe(401);
+    expect(sharedKey.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(await sharedKey.json()).toMatchObject({ error: { code: 'unauthorized' } });
+  });
 });

@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -110,6 +111,7 @@ async function loadSettingsCapabilities(
 
 export const cloudAgentSettingsRouter = createTRPCRouter({
   canManage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.object({ canManage: z.boolean() }))
     .query(async ({ ctx, input }) => {

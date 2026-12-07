@@ -34,7 +34,5 @@ export type HonoContext = {
     /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
     hostedTenant?: HostedTenant;
     validatedSessionAccess?: ValidatedSessionAccess;
-    codeReviewBindingAction?: 'prepareSession' | 'updateSession';
-    codeReviewBindingBypass?: true;
   };
 };

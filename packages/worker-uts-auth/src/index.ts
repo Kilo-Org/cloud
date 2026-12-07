@@ -15,6 +15,7 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   MAX_AUTHORIZATION_LENGTH,
+  BOT_KEY_PREFIX,
   PAT_PREFIX,
   createVerifier,
   failureResponse,
@@ -31,38 +32,6 @@ import {
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
 
-/**
- * Which bearer families a Worker's user routes accept (design 9.1, 9.5). The set is closed: a
- * value outside it is a configuration error that refuses every bearer, never a default. Unset means
- * `legacy-only`, the behaviour before phase 4.
- */
-export const USER_BEARER_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-uts',
-  'uts-only',
-] as const;
-export type UserBearerAcceptMode = (typeof USER_BEARER_ACCEPT_MODES)[number];
-
-export type UserBearerAcceptance = { legacy: boolean; uts: boolean };
-
-const ACCEPTANCE: Readonly<Record<UserBearerAcceptMode, UserBearerAcceptance>> = {
-  disabled: { legacy: false, uts: false },
-  'legacy-only': { legacy: true, uts: false },
-  'legacy-and-uts': { legacy: true, uts: true },
-  'uts-only': { legacy: false, uts: true },
-};
-
-function isAcceptMode(mode: string): mode is UserBearerAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, mode);
-}
-
-/** The families `mode` admits, or null when the value is outside the closed set. */
-export function userBearerAcceptance(mode: string | undefined): UserBearerAcceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(mode) ? ACCEPTANCE[mode] : null;
-}
-
 function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
@@ -77,12 +46,12 @@ function base64UrlJson(segment: string): unknown {
 
 /**
  * The family a bearer belongs to, read from its shape before any verification, so each credential
- * reaches exactly one verifier: a `kilo_pat_` PAT or a compact JWS whose header names `EdDSA` and
- * `typ: at+jwt` is UTS; every other bearer is legacy, which verifies HS256 only. A failure in one
- * family never retries in the other.
+ * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS
+ * whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
+ * HS256 only. A failure in one family never retries in the other.
  */
 export function userBearerFamily(token: string): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX)) return 'uts';
+  if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
   const parts = token.split('.');
   if (parts.length !== 3 || parts[0] === undefined) return 'legacy';
   const header = base64UrlJson(parts[0]);
@@ -114,8 +83,6 @@ export type UtsFeedBinding = FeedReaderBinding;
 
 /** What one Worker deployment configures for its user routes. */
 export type UserBearerEnv = {
-  /** `USER_BEARER_ACCEPT`. */
-  mode: string | undefined;
   /** `WORKER_ENV` or `ENVIRONMENT`. */
   environment: string | undefined;
   /** `UTS_FEED`; absent in a deployment that has no feed binding. */
@@ -200,16 +167,6 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil
   ): Promise<RecordCheckResult>;
   /**
-   * Rechecks a token this gate admitted against the held revocation feed, with the 60 s head-age
-   * limit of a long-lived credential and no signature work. `record` comes from that admission
-   * only; a deployment without UTS configuration answers 503.
-   */
-  checkAdmitted(
-    record: UtsTokenRecord,
-    env: UserBearerEnv,
-    waitUntil: WaitUntil
-  ): Promise<RecordCheckResult>;
-  /**
    * Re-checks a browser session or access-token record the Worker authenticated earlier (a
    * one-use ticket it redeemed, an attachment it already verified) against the held revocation
    * feed, with the long-credential head-age limit. Grants nothing: it only says the feed revokes
@@ -275,7 +232,8 @@ function misconfigured(reason: string): UserBearerDecision {
 /**
  * The user-route gate of one Worker. Create it at module scope: it holds one verifier per UTS
  * environment, built on first use, so its key set and feed copy serve every later request of the
- * isolate. Mode `legacy-only` builds nothing and calls nothing.
+ * isolate. Every route accepts both bearer families: a legacy bearer runs the route's legacy path
+ * unchanged, and a UTS bearer is verified here.
  */
 export function createUtsUserGate<Route extends string>(
   config: UtsUserGateConfig<Route>
@@ -447,81 +405,44 @@ export function createUtsUserGate<Route extends string>(
    * The metadata URL `metadata()` serves for this deployment, or null while it answers 404. It
    * reads configuration only: it builds no verifier and calls no feed.
    */
-  function servedMetadataUrl(env: UserBearerEnv, acceptance: UserBearerAcceptance): string | null {
-    if (!acceptance.uts) return null;
+  function servedMetadataUrl(env: UserBearerEnv): string | null {
     const configured = utsConfig(env);
     return 'error' in configured ? null : `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
   }
 
   return {
     async decide(token, env, routeName, waitUntil, requestOrg) {
-      const acceptance = userBearerAcceptance(env.mode);
-      if (acceptance === null) return misconfigured('accept_mode');
-      if (acceptance.legacy && !acceptance.uts) return { kind: 'legacy' };
-      if (!acceptance.legacy && !acceptance.uts) return challenged('disabled', null);
       // Bound the bearer before classification reads it: the family check decodes its header.
       // The shared limit measures the whole `Authorization` value, so count the scheme prefix.
       if (token !== null && token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) {
-        return challenged('oversized', servedMetadataUrl(env, acceptance));
+        return challenged('oversized', servedMetadataUrl(env));
       }
       // The legacy path answers a missing bearer as it always has.
-      if (token === null && acceptance.legacy) return { kind: 'legacy' };
-      const family = token === null ? null : userBearerFamily(token);
-      if (family !== null && !acceptance[family]) {
-        return challenged(`${family}_not_accepted`, servedMetadataUrl(env, acceptance));
-      }
-      if (family === 'legacy') return { kind: 'legacy' };
+      if (token === null) return { kind: 'legacy' };
+      if (userBearerFamily(token) === 'legacy') return { kind: 'legacy' };
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
-      if (token === null) {
-        return {
-          kind: 'refused',
-          reason: 'no_bearer',
-          response: new Response(null, {
-            status: 401,
-            headers: {
-              ...NO_STORE,
-              'www-authenticate': `Bearer resource_metadata="${configured.resourceOrigin}${RESOURCE_METADATA_PATH}"`,
-            },
-          }),
-        };
-      }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
     },
     async checkTokenRecord(record, env, waitUntil) {
-      if (!userBearerAcceptance(env.mode)?.uts) {
-        return { ok: false, status: 401, reason: 'invalid_record' };
-      }
       const configured = utsConfig(env);
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
-    },
-
-    async checkAdmitted(record, env, waitUntil) {
-      const configured = utsConfig(env);
-      if ('error' in configured)
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
       return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
     },
 
     async checkSession(record, env, ctx) {
-      const acceptance = userBearerAcceptance(env.mode);
-      if (acceptance === null || !acceptance.uts) {
-        return { ok: false, status: 401, reason: 'invalid_session_record' };
-      }
       const configured = utsConfig(env);
       if ('error' in configured) {
-        return { ok: false, status: 401, reason: 'invalid_session_record' };
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
       return verifierFor(configured).checkBrowserSession(record, ctx);
     },
 
     metadata(env) {
-      const acceptance = userBearerAcceptance(env.mode);
-      const configured = acceptance?.uts === true ? utsConfig(env) : null;
-      if (configured === null || 'error' in configured) {
+      const configured = utsConfig(env);
+      if ('error' in configured) {
         return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
       }
       return Response.json(

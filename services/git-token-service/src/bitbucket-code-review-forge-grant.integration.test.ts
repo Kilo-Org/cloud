@@ -59,10 +59,14 @@ async function ed25519() {
 
 const ORIGIN = 'http://127.0.0.1:8802';
 const PULL_REQUEST = '/internal/bitbucket/code-review/pull-request';
+const PULL_REQUEST_SUMMARY = '/internal/bitbucket/code-review/pull-request-summary';
 const ENSURE = '/internal/bitbucket/code-review/webhooks/ensure';
 const DELETE = '/internal/bitbucket/code-review/webhooks/delete';
 const SCOPE = {
   [PULL_REQUEST]: 'git-token-service:bitbucket.code-review.pull-request',
+  // The summary read is the same purpose-bound pull-request read, so it mints
+  // the existing scope and no new consent is needed.
+  [PULL_REQUEST_SUMMARY]: 'git-token-service:bitbucket.code-review.pull-request',
   [ENSURE]: 'git-token-service:bitbucket.code-review.webhooks.ensure',
   [DELETE]: 'git-token-service:bitbucket.code-review.webhooks.delete',
 } as const;
@@ -118,6 +122,12 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
   const callbackUrl = () => `https://app.example.test/api/webhooks/bitbucket/${integrationId}`;
   const bodies = (): Record<CodeReviewPath, object> => ({
     [PULL_REQUEST]: {
+      ...workspace(),
+      repositoryUuid: REPOSITORY_UUID,
+      repositoryFullName: REPOSITORY,
+      pullRequestId: 7,
+    },
+    [PULL_REQUEST_SUMMARY]: {
       ...workspace(),
       repositoryUuid: REPOSITORY_UUID,
       repositoryFullName: REPOSITORY,
@@ -229,6 +239,23 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         source: side,
         destination: side,
         links: { html: { href: `https://bitbucket.org/${REPOSITORY}/pull-requests/7` } },
+      });
+    }
+    if (
+      url.pathname === `/2.0/repositories/${REPOSITORY}/pullrequests/7/comments` &&
+      method === 'GET'
+    ) {
+      return Response.json({
+        pagelen: 50,
+        values: [
+          {
+            id: 501,
+            created_on: '2026-11-30T00:00:00.000000+00:00',
+            updated_on: '2026-12-01T00:00:00.000000+00:00',
+            content: { raw: '## Code Review Summary\n\nSynthetic review.' },
+            user: { kind: 'workspace_access_token', display_name: 'Synthetic bot' },
+          },
+        ],
       });
     }
     if (url.pathname === hooksPath && method === 'GET') {
@@ -363,7 +390,6 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
       }),
-      BITBUCKET_CODE_REVIEW_BEARER_ACCEPT: 'legacy-and-uts',
       STS: testSts({
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
           'base64'
@@ -427,6 +453,37 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect(new Set(provider.map(call => call.authorization))).toEqual(
       new Set([`Bearer ${PROVIDER_TOKEN}`])
     );
+  });
+
+  it('reads the summary through the grant and refuses an unselected repository before provider I/O', async () => {
+    const grant = randomUUID();
+    await bind(grant);
+
+    expect(
+      await send(PULL_REQUEST_SUMMARY, await workflowToken(PULL_REQUEST_SUMMARY, grant))
+    ).toEqual({
+      status: 200,
+      body: {
+        success: true,
+        summary: { commentId: 501, updatedAt: '2026-12-01T00:00:00.000Z' },
+      },
+    });
+    expect(provider.map(call => `${call.method} ${call.path}`)).toEqual([
+      `GET /2.0/repositories/${REPOSITORY}/pullrequests/7`,
+      `GET /2.0/repositories/${REPOSITORY}/pullrequests/7/comments`,
+    ]);
+
+    // An unselected repository is refused by the grant gate before the handler,
+    // so the provider stand-in never sees a request.
+    provider = [];
+    expect(
+      await send(PULL_REQUEST_SUMMARY, await workflowToken(PULL_REQUEST_SUMMARY, grant), {
+        ...bodies()[PULL_REQUEST_SUMMARY],
+        repositoryUuid: '70ea1711-a6a7-4111-883e-17b320d80750',
+        repositoryFullName: `${WORKSPACE_SLUG}/other`,
+      })
+    ).toEqual({ status: 403, body: { error: 'grant_inactive' } });
+    expect(provider).toEqual([]);
   });
 
   it('refuses another operation, organization, subject, integration, workspace or grant before any provider request', async () => {
@@ -543,7 +600,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect(provider.filter(call => call.method === 'DELETE')).toEqual([]);
   });
 
-  it('keeps the web assertion path without the grant table, and each accept mode', async () => {
+  it('keeps the web assertion path without the grant table, beside the UTS grant', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -559,19 +616,13 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     const grant = randomUUID();
     await bind(grant);
 
-    // Unset: today's path, and a UTS token is refused.
-    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
+    // Both paths answer while the grant table exists.
+    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
     // Only a path that never reads the grant table can answer while it is gone.
     await database.db.execute(
       sql`ALTER TABLE bitbucket_code_review_grants RENAME TO bitbucket_code_review_grants_hidden`
     );
     try {
-      expect(await send(DELETE, await assertion())).toEqual({
-        status: 200,
-        body: { success: true },
-      });
-      env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'legacy-and-uts';
       expect(await send(DELETE, await assertion())).toEqual({
         status: 200,
         body: { success: true },
@@ -585,19 +636,9 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         sql`ALTER TABLE bitbucket_code_review_grants_hidden RENAME TO bitbucket_code_review_grants`
       );
     }
-
-    // `uts-only` refuses the web assertion and admits the grant.
-    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'uts-only';
-    expect((await send(DELETE, await assertion())).status).toBe(401);
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
-    // Enabling another row's variable does not enable this one.
-    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
-    env.USER_BEARER_ACCEPT = 'legacy-and-uts';
-    env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
   });
 
-  it.each([PULL_REQUEST, ENSURE, DELETE] as const)(
+  it.each([PULL_REQUEST, PULL_REQUEST_SUMMARY, ENSURE, DELETE] as const)(
     'refuses an already-issued %s bearer once a refreshed head lists its grant',
     async path => {
       const grant = randomUUID();
@@ -616,7 +657,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     }
   );
 
-  it.each([PULL_REQUEST, ENSURE, DELETE] as const)(
+  it.each([PULL_REQUEST, PULL_REQUEST_SUMMARY, ENSURE, DELETE] as const)(
     'keeps releasing across a refreshed %s head that lists no revocation',
     async path => {
       const grant = randomUUID();

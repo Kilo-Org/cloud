@@ -14,7 +14,6 @@ const args = process.argv.slice(2);
 const url = args.at(-1);
 const fault = process.env.FAULT;
 const header = readFileSync(0, 'utf8');
-const mode = process.env.MCP_CATALOG_MINT_AUTH;
 assert.equal(args[0], '-q');
 assert.equal(args[args.indexOf('--proto') + 1], '=https');
 assert.equal(args[args.indexOf('-H') + 1], '@-');
@@ -48,7 +47,7 @@ if (url === 'https://oidc.example.test/issuer') {
     ...(fault === 'wrong-scope' ? { scope: 'web:sts.canary' } : {}),
   }] });
 } else if (url === 'https://app.kilo.ai/api/internal/mcp-catalog/token') {
-  record('web', mode === 'legacy' ? 'fixture-legacy-key' : 'fixture.sts.signature');
+  record('web', 'fixture.sts.signature');
   assert.equal(args[args.indexOf('--data') + 1], '{}');
   if (fault === 'web-denied') answer({ token: 'never-log-response' }, 401);
   else answer({
@@ -60,19 +59,17 @@ if (url === 'https://oidc.example.test/issuer') {
 }
 `;
 
-for (const [mode, fault, calls] of [
-  ['legacy', '', ['web']],
-  ['service-token', '', ['oidc', 'sts', 'web']],
-  ['service-token', 'oidc-down', ['oidc']],
-  ['service-token', 'invalid-oidc-output', ['oidc']],
-  ['service-token', 'sts-down', ['oidc', 'sts']],
-  ['service-token', 'denied', ['oidc', 'sts']],
-  ['service-token', 'wrong-scope', ['oidc', 'sts']],
-  ['service-token', 'web-denied', ['oidc', 'sts', 'web']],
-  ['service-token', 'invalid-web-output', ['oidc', 'sts', 'web']],
-  ['Service-Token', 'invalid-selector', []],
+for (const [fault, calls] of [
+  ['', ['oidc', 'sts', 'web']],
+  ['oidc-down', ['oidc']],
+  ['invalid-oidc-output', ['oidc']],
+  ['sts-down', ['oidc', 'sts']],
+  ['denied', ['oidc', 'sts']],
+  ['wrong-scope', ['oidc', 'sts']],
+  ['web-denied', ['oidc', 'sts', 'web']],
+  ['invalid-web-output', ['oidc', 'sts', 'web']],
 ]) {
-  test(`catalog mint ${mode}: ${fault || 'success'}`, () => {
+  test(`catalog mint: ${fault || 'success'}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'catalog-mint-'));
     try {
       const output = join(directory, 'output');
@@ -87,17 +84,13 @@ for (const [mode, fault, calls] of [
           GITHUB_OUTPUT: output,
           CALLS: trace,
           FAULT: fault,
-          MCP_CATALOG_MINT_AUTH: mode,
-          MCP_CATALOG_TOKEN_SECRET: 'fixture-legacy-key',
           ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example.test/issuer',
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fixture-oidc-request',
         },
       });
       assert.equal(result.status, fault ? 1 : 0);
       assert.equal(readFileSync(trace, 'utf8'), calls.map(stage => `${stage}\n`).join(''));
-      assert.ok(
-        !/never-log-response|fixture-legacy-key|fixture-oidc-request|injected/.test(result.stderr)
-      );
+      assert.ok(!/never-log-response|fixture-oidc-request|injected/.test(result.stderr));
       assert.ok(result.stdout.split('\n').every(line => !line || line.startsWith('::add-mask::')));
       assert.equal(
         readFileSync(output, 'utf8'),

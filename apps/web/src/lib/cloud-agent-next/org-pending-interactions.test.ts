@@ -5,7 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { queryOrgPendingInteractions } from './org-pending-interactions';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
@@ -13,7 +13,8 @@ jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryOrgPendingInteractionsTarget: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceTokenFrom: jest.fn(),
+  stsCallerToken: jest.fn(),
+  stsServiceToken: jest.fn(),
 }));
 
 const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -44,8 +45,8 @@ beforeEach(() => {
   delete process.env.VERCEL;
   globalThis.fetch = fetchMock;
   jest
-    .mocked(stsServiceTokenFrom)
-    .mockImplementation(async (_issuer, proof) => `fixture-${proof.scope}`);
+    .mocked(stsCallerToken)
+    .mockImplementation(async (_environment, proof) => `fixture-${proof.scope}`);
   jest.mocked(queryOrgPendingInteractionsTarget).mockResolvedValue(target);
 });
 
@@ -131,5 +132,5 @@ it('checks the signed tenant before making either outbound request', async () =>
     })
   ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(stsServiceTokenFrom).not.toHaveBeenCalled();
+  expect(stsCallerToken).not.toHaveBeenCalled();
 });

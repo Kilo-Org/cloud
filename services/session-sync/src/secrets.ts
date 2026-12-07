@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -9,8 +8,8 @@ import {
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared`; `SESSION_SYNC_SECRET`
  * resolves from `/workloads/session-sync`. services/sts/policy/session-sync.yaml grants them.
- * The policy also keeps `INTERNAL_API_SECRET` for the previous deployment's rollback: the erasure
- * route stopped reading it (#13653), so nothing here asks STS for it.
+ * The erasure route stopped reading `INTERNAL_API_SECRET` (#13653), so the policy grants no shared
+ * internal secret and nothing here asks STS for it.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
@@ -27,8 +26,6 @@ export type SessionSyncSecretsEnv = Partial<Record<LegacyBindingName, string | S
   STS?: BundleBinding;
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 const localValues = new WeakMap<SecretBinding, string>();
 const encoder = new TextEncoder();
 
@@ -64,13 +61,5 @@ export async function readSessionSyncSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }

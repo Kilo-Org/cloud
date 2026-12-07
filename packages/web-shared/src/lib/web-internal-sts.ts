@@ -1,7 +1,12 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { WEB_INTERNAL_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
+import { LOCAL_STS_ISSUER, type StsEnvironment } from '@kilocode/sts-contracts';
+import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import {
+  isConfirmedProductionRuntime,
+  STS_URL,
+  WEB_INTERNAL_SENDER_AUTH,
+} from '@kilocode/web-shared/lib/config.server';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
@@ -22,29 +27,25 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  * Any other value sends nothing.
  */
 
-/** The US-region usage writes handed to the Frankfurt app: usage record and Enkrypt record. */
-export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
-  audience: 'web',
-  scope: 'web:usage.region-handoff.record',
-} as const satisfies ServiceTokenRequest;
-
 /**
  * The longest a region handoff waits for a cold mint. The handoffs count it inside their own
  * request budget and write locally without a token, so a slow STS cannot push the `after()` work
- * of an ai-gateway function (`maxDuration` 800 s) past its limit and lose the billing record.
+ * of an ai-gateway function (`maxDuration` 1800 s) past its limit and lose the billing record.
  */
 export const REGION_HANDOFF_TOKEN_WAIT_MS = 5_000;
 
 export type WebInternalSenderMode = 'sts' | 'legacy';
 
 export function webInternalSenderMode(value: string | undefined): WebInternalSenderMode | null {
-  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
-  return value === 'sts' ? 'sts' : null;
+  const parsed = SenderAuthSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 export type WebInternalSenderFailure =
   /** `WEB_INTERNAL_SENDER_AUTH` holds a value other than `sts` or `legacy`. */
   | 'auth_misconfigured'
+  /** The target URL is not this deployment's canonical web origin. */
+  | 'origin_mismatch'
   /** `sts` outside the `ai-gateway` build: `kilocode-app` is the audience itself. */
   | 'not_ai_gateway'
   /** This deployment has no STS environment (`stsEnvironmentOfDeployment` refused it). */
@@ -68,7 +69,19 @@ export type WebInternalSenderOptions = {
    * the caller counts it inside its own deadline.
    */
   tokenWait: number;
+  /**
+   * The web origin the request goes to. Checked before any mint in `sts` mode, so a token never
+   * leaves for another origin.
+   */
+  url: string;
 };
+
+/**
+ * The `staging` custom environment's web origin. Production's origins are
+ * `WEB_PRODUCTION_ORIGINS` (`@kilocode/worker-utils/web-internal-credential`), the list the
+ * Workers' own web senders enforce.
+ */
+const STAGING_WEB_ORIGINS: readonly string[] = ['https://staging-app.kilo.ai'];
 
 /**
  * The header of one request to a web `/api/internal/*` route. A held token is a memory read; a
@@ -79,7 +92,15 @@ export async function webInternalSenderCredential(
   target: ServiceTokenRequest,
   options: WebInternalSenderOptions
 ): Promise<WebInternalSenderCredential> {
-  const mode = webInternalSenderMode('auth' in options ? options.auth : WEB_INTERNAL_SENDER_AUTH);
+  // Confirmed Vercel production always mints: a stale or missing switch cannot return it to the
+  // shared secret.
+  const mode = webInternalSenderMode(
+    isConfirmedProductionRuntime()
+      ? 'sts'
+      : 'auth' in options
+        ? options.auth
+        : WEB_INTERNAL_SENDER_AUTH
+  );
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {
     const secret = await options.legacySecret();
@@ -87,12 +108,12 @@ export async function webInternalSenderCredential(
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }
       : unavailable(target, 'secret_missing');
   }
-  return webInternalStsCredential(target, options.tokenWait);
+  return webInternalStsCredential(target, options);
 }
 
 async function webInternalStsCredential(
   target: ServiceTokenRequest,
-  tokenWait: WebInternalSenderOptions['tokenWait']
+  options: WebInternalSenderOptions
 ): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
   // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
@@ -105,19 +126,43 @@ async function webInternalStsCredential(
   } catch {
     return unavailable(target, 'no_sts_environment');
   }
-  const { stsServiceToken, stsTokenFailure } =
+  // The destination is pinned before any mint: the canonical web origin of this deployment's STS
+  // environment, or the loopback web app of a process that names the loopback STS issuer. A URL
+  // with userinfo, a query or a fragment names another target and is refused.
+  const { isWebProductionOrigin, isLocalWebOrigin } =
+    await import('@kilocode/worker-utils/web-internal-credential');
+  const parsed = URL.canParse(options.url) ? new URL(options.url) : null;
+  const canonical =
+    parsed !== null &&
+    parsed.username === '' &&
+    parsed.password === '' &&
+    parsed.search === '' &&
+    parsed.hash === '' &&
+    (environment === 'production'
+      ? isWebProductionOrigin(options.url)
+      : STAGING_WEB_ORIGINS.includes(parsed.origin));
+  const local =
+    process.env.VERCEL_ENV === undefined &&
+    process.env.VERCEL_TARGET_ENV === undefined &&
+    STS_URL === LOCAL_STS_ISSUER &&
+    parsed !== null &&
+    parsed.search === '' &&
+    parsed.hash === '' &&
+    isLocalWebOrigin(options.url);
+  if (!canonical && !local) return unavailable(target, 'origin_mismatch');
+  const { stsServiceTokenWithin, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
-  const expired = Promise.withResolvers<null>();
-  const timer = setTimeout(() => expired.resolve(null), tokenWait);
   try {
-    const token = await Promise.race([stsServiceToken(environment, target), expired.promise]);
-    return token === null
-      ? unavailable(target, 'token_unavailable', { failure: { errorName: 'TimeoutError' } })
-      : { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };
+    // A loopback destination mints from the loopback issuer `STS_URL` names; a deployed one mints
+    // from its own environment. `environment` is production only behind the confirmed production
+    // deployment check, and `local` cannot hold there.
+    const token = await stsServiceTokenWithin(local ? LOCAL_STS_ISSUER : environment, target, {
+      timeoutMs: options.tokenWait,
+    });
+    return { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };
   } catch (error) {
+    // A timed-out read leaves the mint running under `waitUntil`, so a later send finds its token.
     return unavailable(target, 'token_unavailable', { failure: stsTokenFailure(error) });
-  } finally {
-    clearTimeout(timer);
   }
 }
 

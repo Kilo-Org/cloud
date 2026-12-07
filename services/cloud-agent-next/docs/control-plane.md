@@ -250,8 +250,9 @@ after Stop and successful terminal reporting).
 ### Queued transport recovery
 
 The Session DO bounds each complete Sandbox transport pass (status, prepare and/or deliver,
-including RPC retries) by one caller-owned two-second deadline through `withDORetry`.
-Best-effort abort forwarding has the same bound, after messages are durably cancelled. Timed-out
+including platform RPC retries for marked reads) by one caller-owned two-second deadline through
+`withCallScope`. Best-effort abort forwarding has the same bound, after messages are durably
+cancelled. Timed-out
 RPCs may still finish remotely; queued replay keeps immutable IDs/intents and accepts ambiguous
 duplicate delivery. Accepted messages are never replayed and terminal messages remain final.
 
@@ -302,6 +303,20 @@ old and new queued intent cannot safely be split retroactively. Keep that queued
 authoritative owner rather than guess membership from IDs or timestamps. These reads are bounded.
 Apart from user and notification triggers, the only periodic read is the slow status check of
 queued work, one per minute; original backstops remain.
+
+### Chain timing
+
+Transcript ingest and the Session DO's other serialized operations run on one promise chain
+per session, so a slow holder delays the calls behind it. The chain records two values per
+operation: `queueWaitMs`, the time a call waited for the chain (a victim), and `taskMs`, the time
+it held the chain including alarm finalization (a holder). A call over 1 s writes one structured
+warning, `Session DO chain slow operation`, with the operation, both values, and per-operation
+counts of slow waits and slow holds. The line is capped at one per session per 10 s; counts for
+suppressed calls are written by the next recorded call the cap permits, so the cap changes when a
+count is reported, not whether it is reported. A failed write of the warning is itself reported as
+`Session DO chain timing emit failed`; its counts stay pending for the next permitted line, and the
+failed attempt still counts against the 10 s cap. This is observation only: it does not move work
+off the chain, reorder the alarm, or change recovery.
 
 ### Route view
 
@@ -526,7 +541,7 @@ preparation that continued while the wrapper was disconnected.
   including routing identity and active entries. At most four session lanes run concurrently, with one active notification
   per session. Eligible session heads are selected round-robin, not by draining one session first.
 - The existing two-second notification deadline starts at enqueue, including queue wait and all
-  `withDORetry` attempts. A queued entry that expires is removed without a Session RPC; a selected
+  retry attempts. A queued entry that expires is removed without a Session RPC; a selected
   entry uses only the remaining budget. Deadline/retirement cancellation bounds local transport
   work, not proof that an already-started remote RPC was cancelled.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
@@ -810,9 +825,14 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
   workspace is no longer the one the commands were run on. Every list is non-fatal: each failure
   (kind, index, redacted command text, exit code or timeout, bounded redacted output tail) is
   collected, the next command still runs, and
-  `session.ready` reports up to 20 as `commandFailures`. The Sandbox DO logs only kind, index, exit
-  code, termination reason and elapsed time, and stores a note of at most 2000 characters for the
-  route's attempt. The first prompt delivered after that preparation carries the note in its
+  `session.ready` reports up to 20 as `commandFailures`. The Sandbox DO logs kind, index, exit
+  code, termination reason and elapsed time, plus a diagnostic identity derived from the redacted
+  command already in that frame: its length, the failure kind for exit 2, 126 or 127, and a fixed
+  program label only when the first word is a known tool. Those fields group similar failures, not
+  exact commands: different commands with the same program, kind and length share a group, and an
+  unknown tool stays unnamed. No command text, output or digest is logged. The Sandbox DO also
+  stores a note of at most 2000 characters for the route's attempt. The first prompt delivered
+  after that preparation carries the note in its
   server-owned `context`, ahead of any existing context, which is never cut to make room; the note is consumed only after that prompt is handed to the wrapper.
   The Session DO records each command step under the `session_setup_commands` or `start_commands`
   phase, labelled with the kind and redacted command text; clients derive one row
@@ -1404,6 +1424,22 @@ the legacy profile restrictions.
   GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
   unverified summary warn with stable, countable text and continue ordinary finalization; the command
   text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
+- Every GitHub code review reports each publication recovery decision from the wrapper as
+  `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
+  `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`
+  or `sealed`). `absent` means the publish tool was never observed **and** the event feed
+  completed; a call the recovery classifier ignored, including a completed call with no usable
+  result or a call with no terminal status, and an interrupted feed with no result report `error`
+  with `unverified`. The Sandbox DO logs it as
+  `code_review_github_publication_result` with the cloud session id and drops it from the forwarded
+  batch, so it is countable in Axiom and never becomes session content. The completion callback's
+  `Received status update` log carries both `sessionId` and `attemptId` and is the join between this
+  row and the review attempt; the publication outcome event carries `attemptId` only. The `sealed`
+  row is the final result: a turn that settles as failed or cancelled reports it through the outcome
+  path even when no later recovery decision runs, so an attempt never ends with only its `prompted`
+  row. A payload outside the schema logs `code_review_github_publication_result_invalid` with the
+  session id only. A review without a trusted GitHub target has no publish tool and reports nothing
+  here; the completion callback's publication event already classifies that review.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes
@@ -1574,6 +1610,8 @@ them through one development-only override.
 |---|---|---|---|
 | Session DO | Queued backstop | From send: reconnect window + one preparation attempt + 3 min | `failed` (`preparation_timeout`) |
 | Session DO | Accepted backstop | 12 h 5 min from accept | `failed` (`no_outcome`) |
+| Session DO | Cloud wakeup | 10 s minimum, 7 days maximum, due before delegation expiry | Admit a platform prompt with a reserved message ID; retry admission every 5 s for up to 2 min |
+| Sandbox DO | Cloud wakeup idle hold | Delays under 10 min: due time plus 30 s | Resume normal idle policy |
 | Session DO | Sandbox transport pass / best-effort abort | 2 s including RPC retries, not scaled | Retain queued intent / return from abort |
 | Session DO | Queued transport recovery | 15 s, 30 s, then 60 s apart inside one 90 s window of unanswered passes; development-only scaling | Passive status then bounded prepare/deliver; an unanswered pass arms the next one, and the first unanswered pass at least 90 s into the window fails queued work (`sandbox_unreachable`) |
 | Session DO | Queued status check | 60 s while work is queued and no recovery pass is due; development-only scaling | Passive status; act on a changed view, arm the next check for the same preparing/reconnecting attempt, open a recovery window if unanswered |
@@ -1607,10 +1645,17 @@ them through one development-only override.
 | Wrapper | Connect attempt (upgrade, `hello`, `welcome`, outbox flush) | 30 s from socket creation | Detach the socket and use the reconnect backoff; Kilo keeps running |
 | Supervisor | Wrapper restarts | 5 in 10 min | Stop restarting |
 
+The Kilo v2 wrapper replaces the native timers only for eligible workspace chats. The Session DO owns one durable pending wakeup per chat and serializes fire, cancel and deletion. A wakeup enters normal message admission with a fixed ID and uses native queue delivery. A later user prompt sees the pending wakeup in the Kilo instruction entry; it does not cancel it. Active `/goal` turns cannot schedule one in v1.
+
+**Wakeup early stop.** Unlike normal idle capture, a sleep-mode wakeup can use the unattended idle window even when an idle sibling has an interactive origin. Early stop still requires at least ten minutes until the wakeup and a fresh published capture. The existing allocation, connection, activity and workspace mutation fences apply. Active sibling work, open terminals, preparation or a rejected capture leave the normal idle policy in place. A short wakeup's hold takes precedence over early stop.
+
 ## 9. Failures
 
 | Failure | Detected by | Recovery | Message effect |
 |---|---|---|---|
+| Wakeup authorization expired | Session DO | Send a message to continue | Wakeup failed; no message admitted |
+| Wakeup admission retries exhausted | Session DO | Send a message to continue | Wakeup failed; no message admitted |
+| Wakeup early capture failed or was fenced | Sandbox DO | Keep normal idle policy | Wakeup stays pending |
 | Transient provider create error | Sandbox DO | One retry after a 10 s pause, within the unchanged route deadline | A second create error fails queued promptly (`sandbox_create_failed`) |
 | Native billing meter or database unavailable | Sandbox DO | Retry within one minute; new message after service recovery | Queued fail (`billing_unavailable`) |
 | Actual compute credit denial | Provider adapter / existing Vercel billing admission | New message after adding credits | Queued fail promptly (`billing_blocked`) |
@@ -1819,10 +1864,14 @@ or disabled. The wrapper receives only a session-bound runtime credential proxy 
 legacy Kilo broker capability and direct-token execution paths are retired. Git credential
 containment and managed SCM direct-token paths keep their existing behavior.
 
-Managed SCM request-body inspection uses a growable buffer capped by each caller's byte limit
-and a 30-second total read deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON
-inspection is capped at 16,000 bytes. An unavailable replay body keeps the single-forward path.
-The reader inspects a clone and preserves the original request body for forwarding.
+Managed SCM request-body inspection pre-checks `Content-Length` (rejecting oversized bodies before
+allocating, capping initial allocation at 64 KiB, growing only as bytes arrive, and rejecting
+mismatched declared lengths on EOF), trims buffers to exact length, recomputes `Content-Length`
+when forwarding buffered bodies, and applies each caller's byte limit and a 30-second total read
+deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON inspection is capped at 16,000
+bytes; `kgh2` GraphQL JSON body forwarding is capped at 6 MiB. An unavailable replay body keeps the
+single-forward path. The reader inspects a clone and preserves the original request body for
+forwarding.
 
 ### Managed SCM containment inventory
 
@@ -1844,7 +1893,7 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 
 | Case | Current authority and transport |
 |---|---|
-| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. No broker method, repository-path, or body restriction. |
+| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. |
 | GitHub operations | REST/PR, GraphQL, identity, upload/npm, Git read/write, LFS, archive requests, and runner operations pass destination validation. Redirects still need separate admission. |
 | GitHub credential selection | Native installation and selected-user sources retain their current identity pins and renewal checks. User-source failure never falls back to installation authority. Installation tokens select repository names but do not narrow App permissions, including organization-level permissions. Selected-user tokens have no broker-side cross-repository path fence. |
 | Legacy GitHub `kgh1` | Legacy unbound capabilities no longer redeem; the credential broker accepts only container-bound `kgh2` values. |
@@ -1993,6 +2042,17 @@ Cloudflare's public Worker ingress limit depends on the account plan: 100 MB, 20
 Workers HTTP duration has no fixed limit while connected, but Vercel forwarding duration remains
 unverified beyond the tested 8 MiB transfers and Git operations. Before production rollout,
 confirm ingress and duration compatibility and resolve any confirmed reduction. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
+
+The container outbound handler has a separate cap: Cloudflare limits one outbound HTTP request body
+to 100 MiB (104,857,600 bytes) by default, and streaming or chunked encoding does not raise it. A
+larger `git push` is rejected at that hop with HTTP 413 before the SCM provider receives it. For a
+managed receive-pack POST, the broker logs `Managed SCM push body rejected at the container outbound
+limit` with `bodyLimitBytes`, `declaredBodyBytes` and, for an unknown-length body,
+`forwardedBodyBytes`, then answers 413 with a body that names the limit. The byte evidence infers
+that cap; it does not prove the platform rejected the request when the account limit is higher. Git
+discards a response body of 300 or above, so `git push` prints only `RPC failed; HTTP 413`. Push in
+smaller commit batches, or raise the account limit with Cloudflare Support. The Worker never rejects
+a body at this cap itself, and Git LFS uploads keep their own 413.
 
 ### Sandbox egress proxy
 
@@ -2499,7 +2559,7 @@ Request and response bodies stream; there is no body-size cap.
 | Ineligible platform | 409 | `Preview is only available for interactive Cloud Agent sessions` |
 | Unsupported provider | 409 | `Preview is not available for this sandbox provider` |
 | Route preparing, or no session metadata yet | 503 + `Retry-After: 1` | `The sandbox is not ready` |
-| Resolver RPC failure (after `withDORetry` retries a retryable DO error) or physical DO `fetch()` throw | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
+| Resolver RPC failure (after a native DO retry of a marked read) or physical DO `fetch()` throw | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
 | Sandbox route failed or absent for this session, allocation stopped/stopping, no current `providerRef`, or the physical DO not running | 503 | `The sandbox is not running` |
 | Request headers over the cap (40 forwarded, name > 128, value > 8192; bounds header work before the access query and DO calls) | 431 | `Preview request headers are too large` |
 | Connection refused on the container port | 502 | `Nothing is listening on that port` |

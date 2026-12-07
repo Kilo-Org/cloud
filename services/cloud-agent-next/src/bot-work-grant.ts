@@ -24,10 +24,10 @@ import {
 import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
-import { WEB_PRODUCTION_ORIGINS } from './web-internal-auth.js';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 
 const workerAudience = 'cloud-agent-next';

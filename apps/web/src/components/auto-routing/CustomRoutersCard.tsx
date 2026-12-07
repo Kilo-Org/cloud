@@ -7,7 +7,7 @@ import type {
 } from '@kilocode/auto-routing-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Workflow } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -21,10 +21,12 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
+import { benchmarkRetryDelay } from './benchmark-display';
 import {
   BASE_ROUTER_OPTIONS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
   MODE_OPTIONS,
+  customRouterProgressRefetchInterval,
   customRoutersQueryKey,
   deleteCustomRouter,
   entryLabel,
@@ -201,6 +203,7 @@ function CustomRouterItem({
   // A row that is not serving can be paused by the pool's latest request. This
   // read-only progress fetch never quotes, starts, or charges anything.
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const needsProgress = router.entries.some(entry => {
     const kind = entryRoutingStatus(entry).kind;
     return kind === 'not-benchmarked' || kind === 'benchmarking' || kind === 'unknown';
@@ -211,8 +214,44 @@ function CustomRouterItem({
       organizationId,
     }),
     enabled: needsProgress,
-    refetchInterval: needsProgress ? CUSTOM_ROUTERS_POLL_INTERVAL_MS : false,
+    // Poll only while the request that was fetched is actually live. A settled, paused or
+    // failed request (or no request at all) has nothing to advance, so a read-only card
+    // must stop reading it every few seconds. A failed read is the exception: it retries
+    // until the data recovers.
+    refetchInterval: current =>
+      needsProgress
+        ? customRouterProgressRefetchInterval(current.state.data, {
+            isError: current.state.status === 'error',
+            error: current.state.error,
+          })
+        : false,
+    retryDelay: benchmarkRetryDelay,
   });
+  // The list poll is what observes another tab or another viewer starting or finishing a
+  // benchmark. When an entry's routing status moves, this card's own progress read is stale,
+  // so refresh it once; a settled pool does not poll progress at all.
+  const entryStatusesSignature = router.entries
+    .map(entry => `${entry.key}:${entryRoutingStatus(entry).kind}`)
+    .join('|');
+  const previousStatusesRef = useRef(entryStatusesSignature);
+  useEffect(() => {
+    if (previousStatusesRef.current === entryStatusesSignature) return;
+    previousStatusesRef.current = entryStatusesSignature;
+    if (!needsProgress) return;
+    void queryClient.invalidateQueries({
+      queryKey: trpc.customRouterBenchmarks.progress.queryKey({
+        slug: router.slug,
+        organizationId,
+      }),
+    });
+  }, [
+    entryStatusesSignature,
+    needsProgress,
+    organizationId,
+    queryClient,
+    router.slug,
+    trpc.customRouterBenchmarks.progress,
+  ]);
   const pausedRequest = useMemo<PausedRequestInfo | null>(
     () => (progressQuery.data === undefined ? null : pausedRequestInfo(progressQuery.data)),
     [progressQuery.data]

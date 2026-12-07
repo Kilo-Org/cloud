@@ -38,6 +38,7 @@ import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as PendingUploadsModule from '@/lib/r2/cloud-agent-pending-uploads';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
+import type * as PreviewOpenUrlModule from '@/lib/cloud-agent/preview-open-url';
 import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type {
   organizationPrepareSessionNextSchema,
@@ -336,11 +337,47 @@ jest.mock('@/lib/cloud-agent/stream-ticket', () => {
   return { ...actual, signPreviewTicket: mockSignPreviewTicket };
 });
 
+// The router tests assert ownership checks and the signed ticket claims; the UTS browser
+// admission inside `issuePreviewOpen` is covered by its own suites, so here it mints through
+// the signed-ticket helper the assertions verify.
+jest.mock('@/lib/cloud-agent/preview-open-url', () => {
+  const actual = jest.requireActual<typeof PreviewOpenUrlModule>(
+    '@/lib/cloud-agent/preview-open-url'
+  );
+  const streamTicket = jest.requireActual<typeof StreamTicketModule>(
+    '@/lib/cloud-agent/stream-ticket'
+  );
+  mockSignPreviewTicket.mockImplementation(streamTicket.signPreviewTicket);
+  return {
+    ...actual,
+    issuePreviewOpen: async (
+      entry: Parameters<typeof actual.issuePreviewOpen>[0],
+      path?: string
+    ) => {
+      const { ticket, expiresAt } = await mockSignPreviewTicket(entry);
+      return { url: actual.buildPreviewOpenUrl(ticket, path), expiresAt };
+    },
+  };
+});
+
 jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   const actual = jest.requireActual<typeof UtsEntryTicketModule>(
     '@/lib/cloud-agent/uts-entry-ticket'
   );
-  mockMintTerminalTicket.mockImplementation(actual.mintTerminalTicket);
+  // The router tests assert ticket plumbing, not the UTS browser mint (covered by its own
+  // suites), so the mock signs through the shared ticket helper instead of a browser session.
+  const { signStreamTicket } = jest.requireActual<typeof StreamTicketModule>(
+    '@/lib/cloud-agent/stream-ticket'
+  );
+  mockMintTerminalTicket.mockImplementation(async params =>
+    signStreamTicket({
+      purpose: 'terminal',
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
+      ptyId: params.ptyId,
+    })
+  );
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
@@ -1166,7 +1203,7 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
         });
         try {
           const headersList = new Headers({ authorization: 'Bearer synthetic' });
-          const ctx = { user: owner, headersList };
+          const ctx = { user: owner, headersList, scopedUtsBrowserSession: true as const };
           const caller = createCaller(ctx);
           const input = {
             organizationId: organization.id,

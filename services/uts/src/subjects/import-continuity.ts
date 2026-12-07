@@ -56,8 +56,11 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
     );
   }
   if (legacy.teamId !== null || uts.teamId !== null) return false;
-  if (provider === 'anthropic')
-    return basis === 'same_registration' && legacy.clientId === uts.clientId;
+  // One client is one subject namespace, the strongest evidence. GitLab needs its REST ID basis.
+  if (basis === 'same_registration')
+    return provider !== 'gitlab' && legacy.clientId === uts.clientId;
+  // Claude and LinkedIn subjects are per client, so only the same client carries one.
+  if (provider === 'anthropic' || provider === 'linkedin') return false;
   const expected = provider === 'gitlab' ? 'gitlab_rest_id_equals_oidc_sub' : 'public_oidc_subject';
   return basis === expected && legacy.clientId !== uts.clientId;
 }
@@ -194,8 +197,14 @@ export function importContinuityFor(
         return 'refused';
       }
     }
-    return !scoped ||
-      request.verified_identities.some(method => method.verified_email === request.primary_email)
+    if (!scoped) return 'admitted';
+    // Web's mirror snapshot admits an SSO account, or a blocked one, without a verified primary:
+    // a WorkOS SSO identity carries no mailbox claim and a blocked account may lack one.
+    if ('mode' in request && (request.sso_authority !== null || request.status === 'blocked'))
+      return 'admitted';
+    return request.verified_identities.some(
+      method => method.verified_email === request.primary_email
+    )
       ? 'admitted'
       : 'refused';
   }

@@ -39,6 +39,13 @@ type SetupCommandFieldProps = Readonly<{
   readOnly?: boolean;
   /** The row is busy, not unmanageable: the field stays a field, dimmed. */
   disabled?: boolean;
+  /**
+   * Let the value hold line breaks, so a setup command can be a multi-line
+   * script. The profile editor opts in; the session-launch override keeps the
+   * single-line field. A multi-line field keeps the return key for a newline
+   * and commits on blur, so it never submits a half-typed script.
+   */
+  multiline?: boolean;
   accessibilityHint?: string;
   onChangeText: (next: string) => void;
   onEndEditing?: () => void;
@@ -55,6 +62,10 @@ type SetupCommandFieldProps = Readonly<{
  * command at the bound states what the bound is. The two states never render
  * together: at the bound the count is zero, which the sentence already says.
  *
+ * A `multiline` row lets the value keep its line breaks, so a setup command can
+ * be a whole script. The keyboard's return key then inserts a newline and the
+ * row commits on blur, never on a return that would save a half-typed script.
+ *
  * A viewer without manage rights reads the command instead of editing it. A
  * setup command is written to be run and a single line of it is rarely the
  * whole command, so the value renders through `SelectableText`, the app's
@@ -69,6 +80,7 @@ export function SetupCommandField({
   gapClassName,
   readOnly = false,
   disabled = false,
+  multiline = false,
   accessibilityHint,
   onChangeText,
   onEndEditing,
@@ -128,16 +140,18 @@ export function SetupCommandField({
         gapClassName={gapClassName}
         defaultValue={command}
         placeholder={placeholder}
-        className={monoClass}
+        className={multiline ? cn(monoClass, 'min-h-20 leading-[1.25rem]') : monoClass}
         style={codeFieldTextStyle()}
         maxLength={MAX_SETUP_COMMAND_LENGTH}
         autoCapitalize="none"
         autoCorrect={false}
-        returnKeyType="done"
+        multiline={multiline}
+        textAlignVertical={multiline ? 'top' : undefined}
+        returnKeyType={multiline ? undefined : 'done'}
         accessibilityHint={accessibilityHint}
         disabled={disabled}
         onEndEditing={onEndEditing}
-        onSubmitEditing={onSubmitEditing}
+        onSubmitEditing={multiline ? undefined : onSubmitEditing}
         onChangeText={onChangeText}
       />
       {showsCounter ? <RemainingCharactersCounter remaining={remaining} /> : null}

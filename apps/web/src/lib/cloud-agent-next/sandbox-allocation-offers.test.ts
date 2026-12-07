@@ -166,8 +166,6 @@ it('refuses a UTS access denial without falling back to the control token', asyn
 });
 
 it.each([
-  ['unset', undefined, organizationId, 'request'],
-  ['nonexact selector', 'UTS', organizationId, 'request'],
   ['personal owner', 'uts', undefined, 'request'],
   ['legacy browser or bearer', 'uts', organizationId, 'legacy'],
 ] as const)('keeps the existing control mint for %s', async (_name, value, orgId, kind) => {

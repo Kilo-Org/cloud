@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_BENCHMARK_USER_ID } from '@kilocode/auto-routing-contracts';
+import { mintingStsBinding, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { computeEngineIdentity } from './run';
 import worker from './index';
@@ -380,12 +382,20 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     send = vi.fn(async () => undefined);
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       if (url.pathname.endsWith('/api/openrouter/models'))
         return new Response(JSON.stringify(CATALOG), { status: 200 });
-      if (url.pathname.endsWith('/api/internal/bot-token'))
-        return new Response(JSON.stringify({ token: 'bot-token', expiresAt: AT }), { status: 200 });
+      if (url.pathname.endsWith('/internal/bot-tokens')) {
+        if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+        const body = JSON.parse(init.body) as {
+          audience: string;
+          scope: string;
+        };
+        return new Response(JSON.stringify(utsBotTokenAnswer(body.audience, body.scope)), {
+          status: 200,
+        });
+      }
       if (url.pathname.includes('/models'))
         return new Response(JSON.stringify(CATALOG), { status: 200 });
       return new Response(JSON.stringify({ error: 'unexpected url' }), { status: 404 });
@@ -410,8 +420,8 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
     applyBenchmarkMigrations(sqlite);
     // A real deployment runs an internal bot user; the fixture's placeholder default is
     // refused by the identity resolver, which would stop the drain and alias sync early.
-    seedBenchmarkConfig(sqlite, 'efficient', 'bot-internal-1');
-    seedBenchmarkConfig(sqlite, 'frontier', 'bot-internal-1');
+    seedBenchmarkConfig(sqlite, 'efficient', DEFAULT_BENCHMARK_USER_ID);
+    seedBenchmarkConfig(sqlite, 'frontier', DEFAULT_BENCHMARK_USER_ID);
     sqlite
       .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
       .run('2026-01-01T00:00:00.000Z');
@@ -434,11 +444,11 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
       } as D1Database,
       BENCH_QUEUE: { send },
       KILO_WEB_API_BASE_URL: 'https://web.test',
-      KILO_CLI_API_URL: 'https://cli.test',
+      KILO_CLI_API_URL: 'http://localhost:3000',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',
       BENCHMARK_SCHEDULER_CONFIG: '{}',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-      BOT_TOKEN_MINT_SECRET: { get: async () => 'bot-secret' },
+      STS: mintingStsBinding({}),
     } as unknown as Env;
     planReads.length = 0;
     await worker.scheduled({ cron: '* * * * *' } as ScheduledController, env);

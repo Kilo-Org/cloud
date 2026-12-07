@@ -11,7 +11,7 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
-import { activeOrganizationAccessSql, withDORetry } from '@kilocode/worker-utils';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -32,6 +32,8 @@ const receiver = createInternalServiceReceiver({
   audience: STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.audience,
   routes: [route],
   resourcePath: '/internal/security-analysis',
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
 });
 
 const requestSchema = z.strictObject({
@@ -43,27 +45,15 @@ const requestSchema = z.strictObject({
 
 const securityAnalysisResultApi = new Hono<{ Bindings: Env }>();
 
-function receiverEnv(env: Env) {
-  return {
-    INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
-    STS_RESOURCE_ORIGIN: SESSION_INGEST_PRODUCTION_ORIGIN,
-  };
-}
-
 securityAnalysisResultApi.get(receiver.metadataPath, c => {
-  return receiver.protectedResourceMetadata(receiverEnv(c.env)) ?? c.notFound();
+  return receiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
 });
 
 securityAnalysisResultApi.post('/internal/security-analysis/result', async c => {
   const ctx = requestContext(c);
-  const refusal = await receiver.admit(
-    c.req.raw,
-    receiverEnv(c.env),
-    route,
-    async () => c.json({ error: 'Unauthorized' }, 401),
-    { waitUntil: promise => ctx?.waitUntil(promise) }
-  );
+  const refusal = await receiver.admitSts(c.req.raw, c.env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
   if (refusal) return refusal;
 
   const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
@@ -119,11 +109,7 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
     return c.json({ error: 'Result not found' }, 404);
   }
   const identity = { kiloUserId: attempt.userId, sessionId: kiloSessionId };
-  const result = await withDORetry(
-    () => getSessionIngestDO(c.env, identity),
-    async stub => stub.readLatestAssistantResult(),
-    'SessionIngestDO.readLatestAssistantResult'
-  );
+  const result = await getSessionIngestDO(c.env, identity).readLatestAssistantResult();
   if (result.kind === 'too_large')
     return c.json({ error: 'Analysis result exceeds read limit' }, 413);
   if (result.kind === 'unavailable') return c.json({ error: 'Result unavailable' }, 503);

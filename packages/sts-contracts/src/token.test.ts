@@ -14,6 +14,7 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
   STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
@@ -29,11 +30,8 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
-  STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_GIT_TOKEN_SERVICE_ROUTES,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+  STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -66,13 +64,14 @@ import {
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
-  STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_COMPUTE_BALANCE_ALERT,
   STS_WEB_GLANCEABLE_SNAPSHOT_READ,
   STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_PAGES_AUTH_EXCHANGE,
+  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SCIM_SYNC,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
@@ -249,7 +248,6 @@ describe('STS scope registry', () => {
           'web:usage.benchmark-grader.record',
           'web:usage.classifier.record',
           'web:usage.region-handoff.record',
-          'web:claude-billing.payer-state.read',
           'web:glanceable-snapshot.read',
           'web:byoc-credentials.read',
           'web:byoc-credentials.write',
@@ -262,12 +260,18 @@ describe('STS scope registry', () => {
           'web:cloud-agent-automation.authorize',
           'web:bot-link.validate',
           'web:uts-sign-in.resolve',
+          'web:uts-sign-in.create',
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
           'web:models-health.read',
+          'web:uptime.read',
+          'web:code-reviews-health.read',
+          'web:dispatch-health.read',
           'web:bot-token.watch.mint',
           'web:bot-token.benchmark.mint',
+          'web:pages-auth.exchange',
+          'web:pages-auth.organization-members.read',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -302,6 +306,7 @@ describe('STS scope registry', () => {
           'uts:preview-session.issue',
           'uts:preview-session.verify',
           'uts:pats.lookup',
+          'uts:bot-keys.lookup',
           'uts:selected-organization-grants.current',
         ],
       },
@@ -314,11 +319,25 @@ describe('STS scope registry', () => {
       'security-sync': {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
-      'github-relay': {
+      'github-app-relay': {
+        scopes: ['github-app-relay:sts.github-app-mint'],
+      },
+      'github-egress-rest': {
         scopes: [
-          'github-relay:migration-proxy.read',
-          'github-relay:migration-proxy.mint',
-          'github-relay:migration-proxy.mint-proof',
+          'github-egress-rest:git-token-service',
+          'github-egress-rest:cloud-agent-next',
+          'github-egress-rest:web',
+          'github-egress-rest:cloudflare-security-sync',
+          'github-egress-rest:security-auto-analysis',
+        ],
+      },
+      'github-egress-git': {
+        scopes: [
+          'github-egress-git:git-token-service',
+          'github-egress-git:cloud-agent-next',
+          'github-egress-git:web',
+          'github-egress-git:cloudflare-security-sync',
+          'github-egress-git:security-auto-analysis',
         ],
       },
       bouncer: {
@@ -357,9 +376,11 @@ describe('STS scope registry', () => {
           'git-token-service:bitbucket.webhooks.delete',
         ],
       },
+      'event-service': { scopes: ['event-service:device-sessions.close'] },
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:device-sessions.close',
           'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
@@ -402,13 +423,11 @@ describe('STS scope registry', () => {
           'cloud-agent-next:byoc-runtime-identity.read',
           'cloud-agent-next:byoc-snapshot-build.start',
           'cloud-agent-next:byoc-snapshot-build.cleanup',
+          'cloud-agent-next:byoc.aws-setup',
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
           'cloud-agent-next:org-pending-interactions.forward',
         ],
-      },
-      'community-contributions-dashboard': {
-        scopes: ['community-contributions-dashboard:opencode.sync'],
       },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
@@ -433,12 +452,6 @@ describe('STS scope registry', () => {
     );
     // UTS's user scopes under the session-ingest audience are not STS scopes.
     expect(isRegisteredStsScope('session-ingest', 'session-ingest:sessions.read')).toBe(false);
-    expect(isRegisteredStsScope('web', 'community-contributions-dashboard:opencode.sync')).toBe(
-      false
-    );
-    expect(
-      isRegisteredStsScope('community-contributions-dashboard', 'web:mcp-catalog-token.mint')
-    ).toBe(false);
     expect(isRegisteredStsScope('web', 'cloud-agent-next:session.prepare')).toBe(false);
     expect(isRegisteredStsScope('cloud-agent-next', 'web:byoc-credentials.read')).toBe(false);
     // One scope per action: no catch-all internal scope under the Cloud Agent audience.
@@ -468,13 +481,7 @@ describe('STS scope registry', () => {
     ['security-sync:manual-sync.enqueue', 'security-sync', STS_SECURITY_SYNC_MANUAL_SYNC],
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
-    ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
-    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
-    [
-      'github-relay:migration-proxy.mint-proof',
-      'github-relay',
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
-    ],
+    ['github-app-relay:sts.github-app-mint', 'github-app-relay', STS_GITHUB_APP_RELAY_STS_MINT],
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],
@@ -492,7 +499,6 @@ describe('STS scope registry', () => {
     ['web:usage.benchmark-grader.record', 'web', STS_WEB_USAGE_RECORD_BENCHMARK_GRADER],
     ['web:usage.classifier.record', 'web', STS_WEB_USAGE_RECORD_CLASSIFIER],
     ['web:usage.region-handoff.record', 'web', STS_WEB_USAGE_RECORD_REGION_HANDOFF],
-    ['web:claude-billing.payer-state.read', 'web', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ],
     ['web:glanceable-snapshot.read', 'web', STS_WEB_GLANCEABLE_SNAPSHOT_READ],
     ['web:byoc-credentials.read', 'web', STS_WEB_BYOC_CREDENTIALS_READ],
     ['web:byoc-credentials.write', 'web', STS_WEB_BYOC_CREDENTIALS_WRITE],
@@ -636,13 +642,14 @@ describe('STS scope registry', () => {
       STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
+    ['web:pages-auth.exchange', 'web', STS_WEB_PAGES_AUTH_EXCHANGE],
+    [
+      'web:pages-auth.organization-members.read',
+      'web',
+      STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
+    ],
     ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
     ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
-    [
-      'community-contributions-dashboard:opencode.sync',
-      'community-contributions-dashboard',
-      STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
-    ],
     ['cloud-agent-next:session.prepare', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_PREPARE],
     ['cloud-agent-next:session.update', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_UPDATE],
     ['cloud-agent-next:session.cleanup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP],
@@ -677,6 +684,7 @@ describe('STS scope registry', () => {
       'cloud-agent-next',
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
     ],
+    ['cloud-agent-next:byoc.aws-setup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP],
     ['cloud-agent-next:streams.close', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE],
     [
       'cloud-agent-next:widget-approval-key.read',

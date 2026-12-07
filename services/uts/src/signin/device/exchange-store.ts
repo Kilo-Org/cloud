@@ -60,11 +60,11 @@ export async function exchangeDeviceCode(
     .from(code)
     .where(eq(code.deviceCodeHash, bytes(deviceCodeHash)))
     .for('update');
-  if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant' };
+  if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
   const retry = stored.status === 'consumed';
   if (!retry) {
-    if (!stored.live) return { outcome: 'expired_token' };
-    if (stored.status === 'denied') return { outcome: 'access_denied' };
+    if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
+    if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
       await tx
         .update(code)
@@ -75,7 +75,10 @@ export async function exchangeDeviceCode(
             : {}),
         })
         .where(eq(code.id, stored.id));
-      return { outcome: stored.early ? 'slow_down' : 'authorization_pending' };
+      return {
+        outcome: stored.early ? 'slow_down' : 'authorization_pending',
+        feedEntries: [],
+      };
     }
   }
   if (firstParty === undefined) {
@@ -105,18 +108,21 @@ export async function exchangeDeviceCode(
         }
       );
     }
-    return { outcome: 'invalid_grant' };
+    return {
+      outcome: 'invalid_grant',
+      feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
+    };
   }
 
-  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
   const chosen = selectTokenScopes(stored.scopes, input);
-  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
     .where(eq(accounts.id, accountId));
-  if (account?.status !== 'active') return { outcome: 'invalid_grant' };
+  if (account?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
 
   let refreshExpiresAt: string;
   let previous: Buffer | undefined;
@@ -163,7 +169,7 @@ export async function exchangeDeviceCode(
       .from(grant)
       .where(eq(grant.id, grantId))
       .for('update');
-    if (current?.status !== 'active') return { outcome: 'invalid_grant' };
+    if (current?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
     await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
     refreshExpiresAt = current.expires;
     previous = current.tokenHash;
@@ -221,7 +227,7 @@ async function exchangeThirdPartyDeviceCode(
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
     const accountId = await endGrant(tx, 'third_party', id, 'reuse_detected');
-    if (accountId === null) return { outcome: 'invalid_grant' };
+    if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
     await writeSignInAudit(
       tx,
       environment,
@@ -269,7 +275,7 @@ async function exchangeThirdPartyDeviceCode(
       )
     )
     .for('update', { of: familyTable });
-  if (!family) return { outcome: 'invalid_grant' };
+  if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
   const { accountId, orgId, authTime, amr } = family;
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
     const proof =
@@ -288,13 +294,13 @@ async function exchangeThirdPartyDeviceCode(
       proof.organization !== family.organization ||
       proof.activation !== family.activation
     ) {
-      return { outcome: 'invalid_grant' };
+      return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
   const { active, role } = await grantAuthority(tx, accountId, orgId, amr);
-  if (!active) return { outcome: 'invalid_grant' };
+  if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(family.scopes, input, role);
-  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
   await tx
     .update(code)

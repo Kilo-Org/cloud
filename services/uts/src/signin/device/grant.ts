@@ -39,9 +39,8 @@ const PENDING_ERRORS = {
  * credential in the consent family; a repeated redemption revokes that family.
  */
 export function deviceCodeGrant(
-  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion' | 'publish'>,
-  signIn: SignInAccess,
-  thirdPartyClients?: ThirdPartyClients
+  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion'>,
+  signIn: SignInAccess
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
     const identity = requestClient(params);
@@ -95,6 +94,7 @@ export function deviceCodeGrant(
         ...selection,
       })
     );
+    if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
     switch (result.outcome) {
       case 'issued':
         return await completeMint(
@@ -113,7 +113,7 @@ export function deviceCodeGrant(
       case 'dpop_replay':
         return replayedDpopProof();
       default:
-        if (result.feedEntries !== undefined) await tokenDeps.publish(result.feedEntries);
+        await tokenDeps.publish(result.feedEntries);
         return grantError(result.outcome);
     }
   };

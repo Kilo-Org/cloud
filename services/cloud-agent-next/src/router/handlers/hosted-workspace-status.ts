@@ -13,7 +13,6 @@ import {
 } from '../../shared/sandbox-status.js';
 import type { WorkspaceRuntimeStatus } from '../../shared/workspace-runtime-status.js';
 import type { TRPCContext } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
 
@@ -174,11 +173,11 @@ async function readWorkspaceRuntime(
   for (const session of workspace.sessions.slice(0, ROOT_STATUS_ATTEMPTS)) {
     let candidate: WorkspaceRuntimeStatus;
     try {
-      candidate = await withDORetry(
-        () => getSandboxSessionStub(ctx.env, ctx.userId, session.cloudAgentSessionId),
-        stub => stub.getWorkspaceRuntimeStatus(),
-        'getWorkspaceRuntimeStatus'
-      );
+      candidate = await getSandboxSessionStub(
+        ctx.env,
+        ctx.userId,
+        session.cloudAgentSessionId
+      ).getWorkspaceRuntimeStatus();
     } catch {
       continue;
     }

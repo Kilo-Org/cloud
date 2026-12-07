@@ -2,10 +2,13 @@ import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { organizations, type Organization, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
+import type { Organization, User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { readOrganizationAuthorityBinding } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -137,11 +140,8 @@ async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organi
   const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
   if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
 
-  const [source] = await tx
-    .select({ workosOrganizationId: organizations.external_org_id })
-    .from(organizations)
-    .where(eq(organizations.id, policy.sourceOrganizationId));
-  const workosOrganizationId = source?.workosOrganizationId;
+  const binding = await readOrganizationAuthorityBinding(policy.sourceOrganizationId, tx);
+  const workosOrganizationId = binding?.workosOrganizationId;
   const membershipSso: MembershipSso = workosOrganizationId
     ? { status: 'required', workosOrganizationId }
     : { status: 'misconfigured' };
@@ -188,6 +188,12 @@ export async function getAuthorizedOrgContext(
      * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
      */
     uts?: KiloApiUtsScope;
+    /**
+     * The earlier contract of a route that changed scope: a stored grant that still presents this
+     * scope is admitted under its own registry entry. The presented scope is read unverified only
+     * to select the policy; the verifier still checks signature, claims and this exact scope.
+     */
+    utsAlternate?: KiloApiUtsScope;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -198,11 +204,30 @@ export async function getAuthorizedOrgContext(
       ? getUserFromAuthOverride
       : getUserFromAuth;
 
+  let utsScope = options.uts;
+  let signedOrganizationId: string | undefined;
+  if (options.uts !== undefined) {
+    const headerList = options.requestHeaders ?? (await headers());
+    const authorization = headerList.get('authorization');
+    if (options.utsAlternate !== undefined) {
+      const presented = presentedUtsScope(extractBearerToken(authorization ?? '') ?? '');
+      if (presented === options.utsAlternate) utsScope = options.utsAlternate;
+    }
+    signedOrganizationId = await utsSignedOrganizationId(authorization);
+  }
   const auth = await getUserFromAuthFn({
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
-    ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
+    // A signed organization binds the token to the path organization, as on the
+    // tRPC receiver. A personal token carries no organization: it reaches the
+    // route without one and the membership check below decides, again as there.
+    ...(utsScope !== undefined && {
+      uts: {
+        scope: utsScope,
+        ...(signedOrganizationId !== undefined && { organizationId: id }),
+      },
+    }),
   });
   if (auth.authFailedResponse) {
     return {

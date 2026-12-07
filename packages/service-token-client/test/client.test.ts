@@ -110,22 +110,6 @@ describe('first use', () => {
     expect(requests).toEqual([{ tokens: [WEB, INGEST] }]);
   });
 
-  it('invalidates only the matching token, never another scope or a newer replacement', async () => {
-    const { transport, requests } = scripted(issueAll());
-    const tokens = client(transport);
-    const [rejected, unaffected] = await settle(Promise.all([tokens.get(WEB), tokens.get(INGEST)]));
-
-    tokens.invalidate(WEB, rejected);
-    expect(await tokens.get(INGEST)).toBe(unaffected);
-    expect(transport).toHaveBeenCalledTimes(1);
-    const replacement = await settle(tokens.get(WEB));
-    expect(replacement).not.toBe(rejected);
-
-    tokens.invalidate(WEB, rejected);
-    expect(await tokens.get(WEB)).toBe(replacement);
-    expect(requests).toEqual([{ tokens: [WEB, INGEST] }, { tokens: [WEB] }]);
-  });
-
   it('a read after the window opens a new call', async () => {
     const { transport, requests } = scripted(issueAll());
     const tokens = client(transport);
@@ -135,6 +119,68 @@ describe('first use', () => {
     const second = tokens.get(INGEST);
     await settle(Promise.all([first, second]));
     expect(requests).toEqual([{ tokens: [WEB] }, { tokens: [INGEST] }]);
+  });
+
+  it('hands a launched attempt to waitUntil at once and only once', async () => {
+    const hanging = Promise.withResolvers<MintResult>();
+    const { transport } = scripted(() => hanging.promise);
+    const tokens = client(transport);
+    const waitUntil = vi.fn();
+
+    const read = tokens.get(WEB, { waitUntil }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
+
+    hanging.resolve(unavailable({ tokens: [WEB] }));
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(await read).toMatchObject({ reason: 'unavailable' });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborting a wait rejects unavailable, removes the listener, and leaves the attempt running', async () => {
+    const answered = Promise.withResolvers<MintResult>();
+    const answer = issueAll();
+    const { transport } = scripted(() => answered.promise);
+    const tokens = client(transport);
+    const controller = new AbortController();
+    const added = vi.spyOn(controller.signal, 'addEventListener');
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const waitUntil = vi.fn();
+
+    const read = tokens.get(WEB, { waitUntil }, { signal: controller.signal }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    expect(await read).toMatchObject({ reason: 'unavailable' });
+    await vi.advanceTimersByTimeAsync(0);
+    // The read's own listener and the waiting timer's each left when it returned.
+    expect(added.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(removed.mock.calls.length).toBe(added.mock.calls.length);
+    // The pending attempt was handed over at launch; aborting must not hand it over again.
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    // The attempt the aborted read started still lands and warms the cache.
+    answered.resolve(answer({ tokens: [WEB] }));
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('an already-aborted signal rejects without calling STS', async () => {
+    const { transport } = scripted(issueAll());
+    const controller = new AbortController();
+    controller.abort();
+    const error = await settleError(
+      client(transport).get(WEB, { waitUntil: vi.fn() }, { signal: controller.signal })
+    );
+    expect(error.reason).toBe('unavailable');
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it('splits a batch over 8 audiences, and two scopes of one audience, into calls STS accepts', async () => {
@@ -187,7 +233,7 @@ describe('renewal', () => {
     expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
   });
 
-  it('without a lifetime extension, a read that starts a renewal waits for it', async () => {
+  it('without a lifetime extension, a read waits for the renewal it started and answers with it', async () => {
     const { transport } = scripted(issueAll());
     const tokens = client(transport);
     expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
@@ -201,9 +247,81 @@ describe('renewal', () => {
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS - 1);
     expect(returned).toBe(false);
     expect(transport).toHaveBeenCalledTimes(1);
-    expect(await settle(renewal)).toBe('web:sts.canary#1');
+    expect(await settle(renewal)).toBe('web:sts.canary#2');
     expect(transport).toHaveBeenCalledTimes(2);
     expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
+  });
+
+  it('aborting a blocking renewal wait rejects without waiting for the renewal', async () => {
+    const hanging: Answer = () => Promise.withResolvers<MintResult>().promise;
+    const { transport } = scripted(issueAll(), hanging);
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    await vi.advanceTimersByTimeAsync(241_000);
+    const controller = new AbortController();
+    const read = tokens.get(WEB, undefined, { signal: controller.signal }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    // The read serves #1 and blocks on the renewal it started; it has no lifetime extension.
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    controller.abort();
+    // Without the abort it would wait out the renewal's 10 s attempt timeout and keep-alive.
+    expect(await read).toMatchObject({ reason: 'unavailable' });
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#1');
+  });
+
+  it('extends the backoff with a late Retry-After from the attempt that timed out', async () => {
+    const late = Promise.withResolvers<MintResult>();
+    const { transport } = scripted(
+      () => late.promise,
+      () => ({
+        status: 'unavailable',
+        retryAfterSeconds: 1,
+      })
+    );
+    const tokens = client(transport);
+
+    expect((await settleError(tokens.get(WEB), ATTEMPT_TIMEOUT_MS + 100)).reason).toBe(
+      'unavailable'
+    );
+    // Past the timed-out attempt's own backoff (2 s, less up to 25 % jitter).
+    await vi.advanceTimersByTimeAsync(3_000);
+    late.resolve({ status: 'unavailable', retryAfterSeconds: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The late answer pushes the next attempt out instead of starting one now.
+    const waiting = await settleError(tokens.get(WEB), 100);
+    expect(waiting.reason).toBe('unavailable');
+    expect(waiting.retryAfterSeconds).toBeGreaterThanOrEqual(29);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const failed = await settleError(tokens.get(WEB));
+    expect(failed.reason).toBe('unavailable');
+    // Not a second failure: the next backoff is the second failure's 4 s, not the third's 8 s.
+    expect(failed.retryAfterSeconds).toBeLessThanOrEqual(4);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails instead of serving a token that a slow renewal let expire', async () => {
+    const hanging: Answer = () => Promise.withResolvers<MintResult>().promise;
+    const { transport } = scripted(issueAll(), hanging);
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // Past the renewal point but still inside `usableUntil`: the read serves #1 and blocks on the
+    // renewal it starts. Its keep-alive bound runs past `usableUntil`, so #1 is no longer
+    // serviceable and the read must fail rather than answer with it.
+    await vi.advanceTimersByTimeAsync(300_000 - HELD_TOKEN_MARGIN_SECONDS * 1000 - 500);
+    const error = await settleError(
+      tokens.get(WEB),
+      MINT_BATCH_WINDOW_MS + ATTEMPT_TIMEOUT_MS + 5_100
+    );
+    expect(error.reason).toBe('unavailable');
   });
 
   it('a renewal batch whose timer the runtime dropped does not hold later mints', async () => {
@@ -345,6 +463,32 @@ describe('denials', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('treats an expiring attestation as transient, keeping the held token and no 60 s cooldown', async () => {
+    const { transport } = scripted(issueAll(), request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'denied',
+        audience,
+        scope,
+        reason: 'attestation_expiring',
+      })),
+    }));
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // 241 s: the renewal is refused because the attestation aged out just before the hop. The
+    // held token keeps serving until its own margin.
+    await vi.advanceTimersByTimeAsync(241_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    // Past the normal backoff, not the 60 s policy cooldown, a read asks STS again for a fresh
+    // attestation: the refusal was transient, never a policy denial.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
   it('a denial drops a held token', async () => {
     const { transport } = scripted(issueAll(), request => ({
       status: 'ok',
@@ -358,8 +502,8 @@ describe('denials', () => {
     const tokens = client(transport);
     expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
     await vi.advanceTimersByTimeAsync(241_000);
-    // The renewal read returns the held token; the denial lands behind it.
-    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    // The blocking renewal read waits for its own answer: the denial drops the held token, so the
+    // read denies instead of serving #1.
     const error = await settleError(tokens.get(WEB));
     expect(error).toMatchObject({ reason: 'denied', deniedReason: 'audience_not_allowed' });
   });

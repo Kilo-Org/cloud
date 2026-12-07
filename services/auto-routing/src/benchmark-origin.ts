@@ -28,22 +28,13 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { internalAuthorization } from './internal-authorization';
 
 /**
- * `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` is the switch of this Worker's routing-table reads over
- * `BENCHMARK_SERVICE` (routing table, classifier winner, custom router table, table version and
- * epoch; the benchmark Worker's `routingTablesRead` routes), and their rollback (decision D59):
- * - absent, empty or `legacy`: `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before;
- * - `sts`: only an `auto-routing-benchmark:routing-tables.read` STS service token in
- *   `Authorization: Bearer`, minted over the `STS` binding; the secret is not read, and a missing
- *   token fails the read rather than fall back to it.
- * `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` independently selects the credential for client eval.
- * A production deployment (`STS_ENVIRONMENT=production`) pins `sts` on both edges: the benchmark
- * Worker accepts only those tokens there. The switches govern local development alone, which
- * serves the local STS.
+ * This Worker's benchmark-origin reads over `BENCHMARK_SERVICE` (routing table, classifier
+ * winner, custom router table, table version and epoch; the benchmark Worker's
+ * `routingTablesRead` routes) and its client-eval forwards. The benchmark Worker admits only STS
+ * service tokens on those routes in every environment, so each edge sends its scoped token over
+ * the `STS` binding; no shared-secret arm exists.
  */
 export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & {
-  BENCHMARK_ROUTING_TABLES_SENDER_AUTH?: string;
-  BENCHMARK_CLIENT_EVAL_SENDER_AUTH?: string;
-  STS_ENVIRONMENT?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding & BundleBinding;
 };
@@ -63,7 +54,7 @@ function fetchBenchmark(
   });
 }
 
-/** One read of a `routingTablesRead` route, under `BENCHMARK_ROUTING_TABLES_SENDER_AUTH`. */
+/** One read of a `routingTablesRead` route, always under the routing-tables STS token. */
 async function fetchRoutingTables(
   env: BenchmarkEnv,
   path: string,
@@ -72,7 +63,7 @@ async function fetchRoutingTables(
 ): Promise<Response> {
   const authorization = await internalAuthorization(
     env,
-    env.STS_ENVIRONMENT === 'production' ? 'sts' : env.BENCHMARK_ROUTING_TABLES_SENDER_AUTH,
+    'sts',
     STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
     'auto_routing_benchmark_sender_unavailable',
     ctx
@@ -248,7 +239,7 @@ export async function forwardClientEval(
 ): Promise<Response> {
   const authorization = await internalAuthorization(
     env,
-    env.STS_ENVIRONMENT === 'production' ? 'sts' : env.BENCHMARK_CLIENT_EVAL_SENDER_AUTH,
+    'sts',
     STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
     'auto_routing_benchmark_sender_unavailable',
     ctx

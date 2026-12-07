@@ -137,6 +137,8 @@ export const benchmarkRuns = sqliteTable(
     index('IX_benchmark_runs_running')
       .on(table.router, table.kind, table.purpose)
       .where(sql`${table.status} = 'running'`),
+    // The admin run list pages one router's runs newest-first.
+    index('IX_benchmark_runs_router_started').on(table.router, table.started_at),
   ]
 );
 
@@ -945,6 +947,20 @@ export const paidBenchmarkRequestCases = sqliteTable(
       ],
     }),
     index('IX_paid_benchmark_request_cases_status').on(table.request_id, table.status),
+    // Case-key lookup for a settled run that closes a generation without a graded result:
+    // its staged request rows must be found without scanning every live request.
+    index('IX_paid_benchmark_request_cases_case')
+      .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
+      .where(sql`${table.status} IN ('queued', 'running')`),
+    // Pair-scoped reconciliation: request, pair, then the status/reason columns the
+    // EXISTS/NOT EXISTS pair probes read. Covering, so each probe stops at one row.
+    index('IX_paid_benchmark_request_cases_pair').on(
+      table.request_id,
+      table.model,
+      table.variant,
+      table.status,
+      table.reason
+    ),
   ]
 );
 
@@ -989,6 +1005,11 @@ export const benchmarkCaseRuns = sqliteTable(
     }),
     index('IX_benchmark_case_runs_executor').on(table.executor_run_id),
     index('IX_benchmark_case_runs_status').on(table.status, table.updated_at),
+    // The sticky coverage latch: find a pair's still-uncovered live slots without
+    // scanning every terminal row of the table.
+    index('IX_benchmark_case_runs_uncovered')
+      .on(table.engine_identity, table.model, table.variant)
+      .where(sql`${table.status} IN ('queued', 'running') AND ${table.platform_covered} = 0`),
   ]
 );
 
@@ -1081,6 +1102,19 @@ export const paidModelRequests = sqliteTable(
       table.generation
     ),
     index('IX_paid_model_requests_state').on(table.state, table.updated_at),
+    // Receipt acceptance looks a request up by its gateway assignment.
+    index('IX_paid_model_requests_assignment')
+      .on(table.assignment_id)
+      .where(sql`${table.assignment_id} IS NOT NULL`),
+    // One payer's admitted calls in updated order, which is the bounded receipt read's
+    // exact access; the pool-account guard shares the owner prefix.
+    index('IX_paid_model_requests_admitted_owner')
+      .on(table.owner_type, table.owner_id, table.updated_at, table.id)
+      .where(sql`${table.state} = 'admitted'`),
+    // A request's outstanding admitted calls, without reading every admitted row.
+    index('IX_paid_model_requests_admitted_pool')
+      .on(table.pool_request_id)
+      .where(sql`${table.state} = 'admitted' AND ${table.platform_covered} = 0`),
   ]
 );
 

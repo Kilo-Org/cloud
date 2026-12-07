@@ -13,7 +13,7 @@ import {
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { handleAccountCheckRequest, replicaAccountCheck } from '../../src/account/check';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, type WaitUntil } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
@@ -34,7 +34,7 @@ afterAll(async () => {
 it('imports exact Web subjects, refuses collisions and rechecks live provider pairs before SQL', async () => {
   const owner = await database.connectAsOwner();
   const identityStore = new IdentityStore(await database.connect('uts_import'));
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const kid = 'local-import-test';
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
   const publicJwk = { ...(await exportJWK(key.publicKey)), kid, alg: 'EdDSA', use: 'sig' };
@@ -43,7 +43,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
-    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };
@@ -99,7 +98,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       throw new Error('An account import must not publish revocations');
     },
   };
-  let authoritySyncEnabled = false;
   const scopes: string[] = [];
   const tokens = new Map<string, string>();
   let lastStatus: number | undefined;
@@ -138,7 +136,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         return checked;
       }
       const imported = await handleInternalRequest(request, pathname, {
-        authoritySyncEnabled,
         bulkRequested: false,
         serviceTokens,
         canary,
@@ -185,9 +182,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     ],
   };
 
-  expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'unavailable' });
   expect(await operator.checkAccount(appUserId)).toEqual({ exists: false });
-  authoritySyncEnabled = true;
   expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'imported' });
   expect(await operator.checkAccount(appUserId)).toEqual({ exists: true });
   expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'already_imported' });
@@ -248,7 +243,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     (await owner.query('SELECT account_id, credential_id FROM uts.passkey_credentials')).rows
   ).toEqual([{ account_id: appUserId, credential_id: credentialId }]);
   expect(scopes).toEqual([
-    UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
@@ -337,7 +331,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     }),
     UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
     {
-      authoritySyncEnabled,
       bulkRequested: false,
       serviceTokens,
       canary,

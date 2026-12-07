@@ -7,7 +7,12 @@ import {
 } from '@kilocode/sts-contracts';
 import { and, asc, between, eq, gt, lt } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { AUDIT_RETENTION_MS, PRUNE_INTERVAL_MS } from '../constants';
+import {
+  AUDIT_RETENTION_MS,
+  PRUNE_INTERVAL_MS,
+  RELAY_DELAY_MS,
+  RELAY_RETRY_MS,
+} from '../constants';
 import { auditEvent, auditPrune, auditWatermark } from '../db/audit-tables';
 
 /** Rows deleted per statement, and statements per prune, so one alarm stays short. */
@@ -80,6 +85,17 @@ export class AuditLog {
     return this.db.select({ seq: auditEvent.seq }).from(auditEvent).limit(1).get() !== undefined;
   }
 
+  /**
+   * When this log next needs the alarm: the relay retry after a failed relay, the relay delay for
+   * unrelayed rows, else the next prune floored past `now` so an overdue prune cannot re-arm the
+   * alarm for the instant that just passed. Null: the log has no work.
+   */
+  nextAlarmAt(now: number, relayFailed: boolean): number | null {
+    if (this.hasUnrelayed()) return now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS);
+    if (this.hasRows()) return Math.max(now + 1_000, this.nextPruneAt());
+    return null;
+  }
+
   /** When the next prune is due; a log that never pruned is due now. */
   nextPruneAt(): number {
     const row = this.db.select().from(auditPrune).where(eq(auditPrune.id, 1)).get();
@@ -150,4 +166,17 @@ export class AuditLog {
       },
     };
   }
+}
+
+/**
+ * Brings the object's alarm forward to `at`, never past an already earlier one; null leaves it.
+ * Every object schedules its audit work this way, so a due alarm always moves to the future.
+ */
+export async function scheduleAlarmAt(
+  storage: DurableObjectStorage,
+  at: number | null
+): Promise<void> {
+  if (at === null) return;
+  const current = await storage.getAlarm();
+  if (current === null || current > at) await storage.setAlarm(at);
 }

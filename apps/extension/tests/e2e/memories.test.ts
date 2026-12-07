@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   extensionPath,
   launchExtensionContext,
   seedExtensionAuth,
@@ -236,7 +237,7 @@ const expandToolExchange = async (sidePanel: Page, toolName: string, index = 0):
 };
 
 const openSettingsMemories = async (sidePanel: Page): Promise<void> => {
-  await sidePanel.getByLabel('Settings').click();
+  await openSettings(sidePanel);
   await expect(sidePanel.getByRole('region', { name: 'Memories' })).toBeVisible();
   await expect(sidePanel.getByRole('heading', { name: 'Memories' })).toBeVisible();
 };

@@ -1,5 +1,4 @@
-import { WorkloadNameSchema } from '@kilocode/sts-contracts';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -11,7 +10,7 @@ import {
   managerReferenceRefusedEvent,
   policyChangedEvent,
 } from '../audit/events';
-import { AuditLog } from '../audit/log';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { scanDuplicateValues } from '../bundle/duplicate-values';
 import {
   acceptFolderRead,
@@ -26,8 +25,6 @@ import {
   BUNDLE_OBJECT_DEADLINE_MS,
   POLICY_CHANGE_REFRESH_DELAY_MS,
   REFRESH_INTERVAL_MS,
-  RELAY_DELAY_MS,
-  RELAY_RETRY_MS,
   SNAPSHOT_FILL_MAX_AGE_MS,
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
@@ -45,14 +42,14 @@ import {
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
+import { plainCopy } from '../rpc';
 import {
   BuildBundleRequestSchema,
-  legacyBundle,
   type BuildBundleRequest,
-  type FillResult,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
 } from '../types';
+import { errorName } from './common';
 import * as snapshots from './refresher/snapshots';
 import { getBundleStub } from './stubs';
 
@@ -136,10 +133,6 @@ function dueAt(state: RefresherState): number {
   return Math.min(state.nextRefreshAt, state.webhookRefreshAt ?? Number.POSITIVE_INFINITY);
 }
 
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
-}
-
 /**
  * One object per environment. It reads the manager's `/workloads` and `/shared` folders, and `/ci`
  * when a GitHub policy here needs it, together every 4 minutes, sooner after a signed
@@ -149,8 +142,8 @@ function errorName(error: unknown): string {
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundle`, `buildBundleV2`, `refreshAll` and `alarm` is
- * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
+ * `requestWebhookRefresh`, `buildBundleV2`, `refreshAll` and `alarm` is ECMAScript-private: no
+ * caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -213,12 +206,6 @@ export class RefresherDO extends DurableObject<Env> {
     await this.#scheduleAlarm(now, false);
   }
 
-  async buildBundle(workload: string): Promise<FillResult> {
-    const result = await this.#buildBundle(WorkloadNameSchema.parse(workload));
-    if (result.status === 'built') return { status: 'built', ...legacyBundle(result.bundle) };
-    return result.status === 'retry_soon' ? { status: 'unavailable' } : result;
-  }
-
   async buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> {
     const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
     return await this.#buildBundle(workload, fillId);
@@ -230,7 +217,7 @@ export class RefresherDO extends DurableObject<Env> {
    * other folders are current and `/ci` failed within the last refresh interval: a refused `/ci`
    * must not cost a manager read per CI request. With no new read, the last copy is served stale.
    */
-  async #buildBundle(workload: string, fillId?: number): Promise<VersionedFillResult> {
+  async #buildBundle(workload: string, fillId: number): Promise<VersionedFillResult> {
     const policy = this.#policies.get(this.#config.environment, workload);
     if (policy === null) return { status: 'no_policy' };
     const now = Date.now();
@@ -250,27 +237,23 @@ export class RefresherDO extends DurableObject<Env> {
       state.ciFailedAt !== null &&
       now - state.ciFailedAt < REFRESH_INTERVAL_MS;
     if (!ciHeldBack && (state.failures === 0 || now >= state.nextRefreshAt)) {
-      const claim = fillId === undefined ? 'claimed' : this.#claimFill(workload, fillId);
+      const claim = this.#claimFill(workload, fillId);
       const pending = claim === 'claimed' ? this.#readManager() : this.#pendingRead;
       if (pending !== null) {
         const read = await pending;
         if (read.status === 'ok') return await this.#fillResult(policy, read.view, false);
         await this.#scheduleAlarm(Date.now(), false);
-      } else if (claim === 'replay' && stored === null) {
-        // The claim survived but has no observable result. A new logical read may try again.
-        return { status: 'retry_soon' };
       }
     }
     if (stored === null) return { status: 'unavailable' };
     return await this.#fillResult(policy, stored, true);
   }
 
-  #claimFill(workload: string, fillId: number): 'claimed' | 'replay' | 'superseded' {
+  #claimFill(workload: string, fillId: number): 'claimed' | 'superseded' {
     const key = `${FILL_ID_PREFIX}${workload}`;
     const kv = this.ctx.storage.kv;
     const previous = kv.get<number>(key) ?? 0;
-    if (fillId === previous) return 'replay';
-    if (fillId < previous) return 'superseded';
+    if (fillId <= previous) return 'superseded';
     // This stays put if login or a read is interrupted. A retry can join the running read or
     // use the committed snapshot, but cannot start a second manager operation for the same fill.
     kv.put(key, fillId);
@@ -549,10 +532,13 @@ export class RefresherDO extends DurableObject<Env> {
   #recordFailure(startedAt: number, detail: string, retryAfterMs: number | null): void {
     const failures = this.#state(startedAt).failures + 1;
     const delay = backoffDelayMs(failures, retryAfterMs);
+    // From the receipt of the failure: a slow read must not shorten the backoff that follows it.
+    const nextRefreshAt = Date.now() + delay;
     this.ctx.storage.transactionSync(() => {
       this.#db
         .update(schema.refresherState)
-        .set({ failures, nextRefreshAt: startedAt + delay })
+        // A webhook window queued before this failure must not fire inside the backoff.
+        .set({ failures, nextRefreshAt, webhookRefreshAt: null })
         .where(eq(schema.refresherState.id, 1))
         .run();
       this.#advanceGeneration();
@@ -596,17 +582,14 @@ export class RefresherDO extends DurableObject<Env> {
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const status = await withDORetry(
-            () => getBundleStub(this.env, this.#config, policy.workload),
-            async stub => {
-              const result = await stub.putBundleV2(bundle);
-              const status = result.status;
-              (result as Partial<Disposable>)[Symbol.dispose]?.();
-              return status;
-            },
-            'sts.bundle.put',
-            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
-          );
+          const status = await withCallScope({ deadlineAt }, async () => {
+            const { status } = plainCopy(
+              await getBundleStub(this.env, this.#config, policy.workload, {
+                retry: stubRetryForDeadline(deadlineAt),
+              }).putBundleV2(bundle)
+            );
+            return status;
+          });
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
               workload: policy.workload,
@@ -858,14 +841,9 @@ export class RefresherDO extends DurableObject<Env> {
 
   /** Sets the alarm to the earliest of the refresh and the audit work, unless it is already earlier. */
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
-    let target = dueAt(this.#state(now));
-    if (this.#audit.hasUnrelayed()) {
-      target = Math.min(target, now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
-    } else if (this.#audit.hasRows()) {
-      target = Math.min(target, this.#audit.nextPruneAt());
-    }
-    target = Math.max(target, now);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const due = dueAt(this.#state(now));
+    const target = auditAt === null ? due : Math.min(due, auditAt);
+    await scheduleAlarmAt(this.ctx.storage, Math.max(target, now));
   }
 }

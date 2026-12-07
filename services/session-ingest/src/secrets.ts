@@ -1,15 +1,17 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` and
- * `INTERNAL_API_SECRET` resolve from `/shared`; services/sts/policy/session-ingest.yaml grants all
- * three.
+ * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
+ * `/shared`; `SESSION_SHARE_JWT_SECRET` resolves from `/workloads/session-ingest`.
+ * services/sts/policy/session-ingest.yaml grants those two: production admits only the
+ * `CLOUD_AGENT_NEXT` Worker binding (#13983), so `INTERNAL_API_SECRET` serves the local
+ * `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile only. A rollback that re-admits the shared
+ * key must restore the grant first: every read goes over STS.
  */
 export const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',
@@ -22,9 +24,6 @@ export type SessionIngestSecretName = keyof typeof BINDINGS;
 export type SessionIngestSecretsEnv = {
   STS?: BundleBinding;
 };
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /** Logged on the first successful non-empty STS read in an isolate. */
 export const STS_SOURCE_READ_EVENT = 'session_ingest_secret_source_read';
@@ -53,12 +52,7 @@ export async function readSessionIngestSecret(
 ): Promise<string> {
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(binding).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

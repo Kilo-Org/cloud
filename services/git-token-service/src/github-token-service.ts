@@ -6,6 +6,8 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -28,38 +30,78 @@ type GitHubAppCredentials = {
 export type GitHubAppType = 'standard' | 'lite';
 
 // GitHub's installation-token permissions parameter excludes omitted permissions.
-// Keep this repository-only allowlist distinct from organization and account permissions.
-const repositoryPermissionSchema = z.object({
+// Session installation tokens only receive the proven repository permissions below:
+// - metadata:read (repository metadata lookups)
+// - contents:read|write (git clone/fetch/push, refs, signed commits)
+// - pull_requests:read|write (gh pr create/view/diff/edit/comment/checkout, PR reviews)
+// - issues:read|write (PR/issue comments and reactions via Issues API)
+// - workflows:write (pushing commits that modify .github/workflows/*)
+// - checks:read, statuses:read, actions:read (gh pr checks, gh run view/list, statusCheckRollup)
+// - packages:read (read-only npm.pkg.github.com package downloads)
+// All organization permissions (such as members:read) and unused or high-risk repository
+// permissions (such as repository_hooks, deployments, administration, secrets) are omitted.
+const SESSION_REPOSITORY_PERMISSION_CEILING = {
+  actions: 'read',
+  checks: 'read',
+  contents: 'write',
+  issues: 'write',
+  metadata: 'read',
+  packages: 'read',
+  pull_requests: 'write',
+  statuses: 'read',
+  workflows: 'write',
+} as const;
+
+const sessionRepositoryPermissionInputSchema = z.object({
   actions: z.enum(['read', 'write']).optional(),
-  administration: z.enum(['read', 'write']).optional(),
-  artifact_metadata: z.enum(['read', 'write']).optional(),
-  attestations: z.enum(['read', 'write']).optional(),
   checks: z.enum(['read', 'write']).optional(),
-  code_quality: z.enum(['read', 'write']).optional(),
-  codespaces: z.enum(['read', 'write']).optional(),
   contents: z.enum(['read', 'write']).optional(),
-  dependabot_secrets: z.enum(['read', 'write']).optional(),
-  deployments: z.enum(['read', 'write']).optional(),
-  discussions: z.enum(['read', 'write']).optional(),
-  environments: z.enum(['read', 'write']).optional(),
   issues: z.enum(['read', 'write']).optional(),
-  merge_queues: z.enum(['read', 'write']).optional(),
   metadata: z.enum(['read', 'write']).optional(),
   packages: z.enum(['read', 'write']).optional(),
-  pages: z.enum(['read', 'write']).optional(),
   pull_requests: z.enum(['read', 'write']).optional(),
-  repository_custom_properties: z.enum(['read', 'write']).optional(),
-  repository_hooks: z.enum(['read', 'write']).optional(),
-  repository_projects: z.enum(['read', 'write', 'admin']).optional(),
-  secret_scanning_alerts: z.enum(['read', 'write']).optional(),
-  secrets: z.enum(['read', 'write']).optional(),
-  security_events: z.enum(['read', 'write']).optional(),
-  single_file: z.enum(['read', 'write']).optional(),
   statuses: z.enum(['read', 'write']).optional(),
-  vulnerability_alerts: z.enum(['read', 'write']).optional(),
   workflows: z.literal('write').optional(),
 });
-type RepositoryPermissions = z.infer<typeof repositoryPermissionSchema>;
+
+export type SessionRepositoryPermissions = {
+  actions?: 'read';
+  checks?: 'read';
+  contents?: 'read' | 'write';
+  issues?: 'read' | 'write';
+  metadata?: 'read';
+  packages?: 'read';
+  pull_requests?: 'read' | 'write';
+  statuses?: 'read';
+  workflows?: 'write';
+};
+type RepositoryPermissions = SessionRepositoryPermissions;
+
+export function narrowSessionRepositoryPermissions(
+  installationPermissions: Record<string, unknown> | null
+): SessionRepositoryPermissions | null {
+  const parsed = sessionRepositoryPermissionInputSchema.safeParse(installationPermissions);
+  if (!parsed.success) return null;
+  const granted = parsed.data;
+  const narrowed: SessionRepositoryPermissions = {};
+  if (granted.actions !== undefined)
+    narrowed.actions = SESSION_REPOSITORY_PERMISSION_CEILING.actions;
+  if (granted.checks !== undefined) narrowed.checks = SESSION_REPOSITORY_PERMISSION_CEILING.checks;
+  if (granted.contents !== undefined) narrowed.contents = granted.contents;
+  if (granted.issues !== undefined) narrowed.issues = granted.issues;
+  if (granted.metadata !== undefined) {
+    narrowed.metadata = SESSION_REPOSITORY_PERMISSION_CEILING.metadata;
+  }
+  if (granted.packages !== undefined) {
+    narrowed.packages = SESSION_REPOSITORY_PERMISSION_CEILING.packages;
+  }
+  if (granted.pull_requests !== undefined) narrowed.pull_requests = granted.pull_requests;
+  if (granted.statuses !== undefined) {
+    narrowed.statuses = SESSION_REPOSITORY_PERMISSION_CEILING.statuses;
+  }
+  if (granted.workflows !== undefined) narrowed.workflows = granted.workflows;
+  return Object.keys(narrowed).length > 0 ? narrowed : null;
+}
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_KEY_PREFIX = 'gh-token:';
@@ -88,7 +130,7 @@ const GitHubTokenErrorSchema = z.object({
  * `forbidden` unless the response identifies a narrower cause, and any other
  * 429 is `rate_limit`. The GitHub response message is classified and discarded.
  */
-type GitHubTokenFailureCause =
+export type GitHubTokenFailureCause =
   | 'rate_limit'
   | 'secondary_rate_limit'
   | 'installation_suspended'
@@ -116,7 +158,9 @@ export class GitHubTokenGenerationError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly reason?: 'no_installation_found' | 'repository_not_installed',
-    readonly rejectionProvenance?: GitHubBrokerRejectionProvenance
+    readonly rejectionProvenance?: GitHubBrokerRejectionProvenance,
+    /** The provider response cause the token service already classified. */
+    readonly causeCode?: GitHubTokenFailureCause
   ) {
     super('Failed to generate GitHub installation token');
     this.name = 'GitHubTokenGenerationError';
@@ -140,8 +184,27 @@ export class GitHubInstallationLoginRepairIncompleteError extends Error {
 export class GitHubTokenService {
   constructor(
     private env: CloudflareEnv,
-    private readonly ctx?: SecretsExecutionContext
+    private readonly ctx?: SecretsExecutionContext,
+    private readonly egress: GitHubEgressRoutes = createGitHubEgressRoutes(env, ctx)
   ) {}
+
+  /**
+   * The `request` option for an Octokit client that must carry the egress `fetch` and the
+   * caller's abort signal. It returns undefined on the direct path without a signal, so the
+   * client keeps its own defaults.
+   */
+  private octokitRequest(
+    githubFetch: GitHubEgressFetch | null,
+    signal?: AbortSignal
+  ): InstanceType<typeof Octokit>['request'] | undefined {
+    if (githubFetch === null && signal === undefined) return undefined;
+    return new Octokit({
+      request: {
+        ...(githubFetch === null ? {} : { fetch: githubFetch }),
+        ...(signal === undefined ? {} : { signal }),
+      },
+    }).request;
+  }
 
   /**
    * Get a token scoped to a specific repository.
@@ -178,33 +241,85 @@ export class GitHubTokenService {
     appType: GitHubAppType,
     installationPermissions: Record<string, unknown> | null
   ): Promise<string> {
+    return this.getRepositoryOnlyTokenForSelection(
+      installationId,
+      appType,
+      installationPermissions,
+      { repositoryNames: [repoName] },
+      repoName
+    );
+  }
+
+  async getRepositoryOnlyTokenForRepositoryIds(
+    installationId: string,
+    repositoryIds: number[],
+    appType: GitHubAppType,
+    installationPermissions: Record<string, unknown> | null
+  ): Promise<string> {
+    const ids = [...new Set(repositoryIds)].sort((left, right) => left - right);
+    if (!ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+      throw new GitHubTokenGenerationError(undefined);
+    }
+    return this.getRepositoryOnlyTokenForSelection(
+      installationId,
+      appType,
+      installationPermissions,
+      { repositoryIds: ids },
+      `repository-ids:${ids.join(',')}`
+    );
+  }
+
+  async resolveSessionRepositoryPermissions(
+    installationId: string,
+    appType: GitHubAppType,
+    installationPermissions: Record<string, unknown> | null
+  ): Promise<SessionRepositoryPermissions> {
     const numericId = this.validateInstallationId(installationId);
     if (installationPermissions === null || Object.keys(installationPermissions).length === 0) {
       try {
         const credentials = await this.getCredentials(appType);
         const auth = createAppAuth(credentials);
         const { token } = await auth({ type: 'app' });
-        const octokit = new Octokit({ auth: token });
+        const githubFetch = await this.egress.forInstallation(String(numericId));
+        const octokit = new Octokit({
+          auth: token,
+          ...(githubFetch === null ? {} : { request: { fetch: githubFetch } }),
+        });
         const { data } = await octokit.apps.getInstallation({ installation_id: numericId });
         installationPermissions = data.permissions ?? null;
       } catch {
         throw new GitHubRepositoryPermissionsUnavailableError();
       }
     }
-    const parsed = repositoryPermissionSchema.safeParse(installationPermissions);
-    if (!parsed.success || Object.keys(parsed.data).length === 0) {
+    const permissions = narrowSessionRepositoryPermissions(installationPermissions);
+    if (!permissions) {
       throw new GitHubRepositoryPermissionsUnavailableError();
     }
-    const permissions = parsed.data;
+    return permissions;
+  }
+
+  private async getRepositoryOnlyTokenForSelection(
+    installationId: string,
+    appType: GitHubAppType,
+    installationPermissions: Record<string, unknown> | null,
+    selection: { repositoryNames: string[] } | { repositoryIds: number[] },
+    selectionKey: string
+  ): Promise<string> {
+    const numericId = this.validateInstallationId(installationId);
+    const permissions = await this.resolveSessionRepositoryPermissions(
+      installationId,
+      appType,
+      installationPermissions
+    );
     const permissionKey = createHash('sha256').update(JSON.stringify(permissions)).digest('hex');
-    const cacheKey = `${installationId}:${appType}:${repoName}:repository-only:v1:${permissionKey}`;
+    const cacheKey = `${installationId}:${appType}:${selectionKey}:repository-only:v2:${permissionKey}`;
     const cached = await this.getCachedToken(cacheKey);
     if (cached) return cached;
     const { token, expiresAt } = await this.generateToken(
       numericId,
       await this.getCredentials(appType),
       {
-        repositoryNames: [repoName],
+        ...selection,
         permissions,
       }
     );
@@ -293,9 +408,11 @@ export class GitHubTokenService {
       });
       const { token } = await auth({ type: 'app' });
       const silent = () => {};
+      const githubFetch = await this.egress.forInstallation(String(numericId));
       const octokit = new Octokit({
         auth: token,
         log: { debug: silent, info: silent, warn: silent, error: silent },
+        ...(githubFetch === null ? {} : { request: { fetch: githubFetch } }),
       });
       const installation = await octokit.apps
         .getInstallation({
@@ -327,11 +444,16 @@ export class GitHubTokenService {
   /**
    * Get a token for the entire installation (not scoped to a specific repo).
    * Use getTokenForRepo when you know the specific repository.
+   *
+   * `allowAuthenticationRecovery` is set only after the caller admitted an association marked
+   * `auth_invalid_at` for an already-authorized recovery mint. It keeps an enrolled installation
+   * on the egress when the association is otherwise active.
    */
   async getToken(
     installationId: string,
     appType: GitHubAppType = 'standard',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    allowAuthenticationRecovery = false
   ): Promise<string> {
     const numericId = this.validateInstallationId(installationId);
 
@@ -342,7 +464,10 @@ export class GitHubTokenService {
     }
 
     const credentials = await this.getCredentials(appType);
-    const { token, expiresAt } = await this.generateToken(numericId, credentials, { signal });
+    const { token, expiresAt } = await this.generateToken(numericId, credentials, {
+      signal,
+      allowAuthenticationRecovery,
+    });
     await this.cacheToken(cacheKey, token, expiresAt);
 
     return token;
@@ -419,20 +544,27 @@ export class GitHubTokenService {
       repositoryIds,
       signal,
       refresh,
+      allowAuthenticationRecovery = false,
     }: {
       repositoryNames?: string[];
       permissions?: RepositoryPermissions;
       repositoryIds?: number[];
       signal?: AbortSignal;
       refresh?: true;
+      allowAuthenticationRecovery?: boolean;
     }
   ): Promise<Token> {
     try {
+      const githubFetch = await this.egress.forInstallation(String(installationId), {
+        allowAuthenticationRecovery,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const request = this.octokitRequest(githubFetch, signal);
       const auth = createAppAuth({
         appId: credentials.appId,
         privateKey: credentials.privateKey,
         installationId,
-        ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
+        ...(request === undefined ? {} : { request }),
       });
 
       const result = await auth({
@@ -450,6 +582,7 @@ export class GitHubTokenService {
       const parsed = GitHubTokenErrorSchema.safeParse(error);
       const status = parsed.success ? parsed.data.status : undefined;
       const message = parsed.success ? parsed.data.response?.data.message : undefined;
+      const causeCode = classifyGitHubTokenFailure(status, message);
       const reason =
         status === 404
           ? 'no_installation_found'
@@ -464,13 +597,14 @@ export class GitHubTokenService {
           message: 'Failed to generate GitHub installation token',
           status,
           reason,
-          causeCode: classifyGitHubTokenFailure(status, message),
+          causeCode,
         })
       );
       throw new GitHubTokenGenerationError(
         status,
         reason,
-        status === 404 ? 'installation_token_http404' : undefined
+        status === 404 ? 'installation_token_http404' : undefined,
+        causeCode
       );
     }
   }

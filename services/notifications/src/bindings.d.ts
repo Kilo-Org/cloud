@@ -1,5 +1,6 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type {} from './worker-configuration.d.ts';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
@@ -15,8 +16,11 @@ declare global {
     // `Service`; this layers on the `SecretsBroker` RPC shape: the secret
     // bundle and the service-token mint.
     STS?: Service & BundleBinding & MintBinding;
+    UTS_FEED?: Service & UtsFeedBinding;
     // The glanceable snapshot request's credential switch
-    // (`lib/glanceable-snapshot-auth.ts`, ENVIRONMENT.md): ignored in production, where
+    STS_ISSUER?: string;
+    SECRETS_SOURCE?: string;
+    // (`lib/glanceable-delivery-deps.ts`, ENVIRONMENT.md): ignored in production, where
     // the request always sends STS; outside production unset means `legacy`.
     GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
     // Local dev / E2E push sink mode. Absent from `wrangler.jsonc` (which
@@ -38,6 +42,9 @@ declare global {
     APNS_TEAM_ID?: string;
     APNS_KEY_ID?: string;
     APNS_PRIVATE_KEY?: SecretsStoreSecret;
+    EXPO_ACCESS_TOKEN?: SecretsStoreSecret;
+    NEXTAUTH_SECRET?: SecretsStoreSecret;
+    INTERNAL_API_SECRET?: SecretsStoreSecret;
     APNS_TOPIC?: string;
   }
 }

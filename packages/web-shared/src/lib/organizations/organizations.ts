@@ -27,11 +27,13 @@ import {
 import {
   agent_briefing_context_preferences,
   cloud_agent_environments,
+  github_review_repository_assignments,
   cli_sessions_v2,
   kilocode_users,
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -1048,7 +1050,11 @@ export async function inviteUserToOrganization(
     let authenticationRequirement: 'default' | 'workos' = 'default';
     let ssoSourceOrganizationId: string | null = null;
     const emailDomain = getLowerDomainFromEmail(email);
-    if (policy.status === 'required' && emailDomain === policy.domain) {
+    if (
+      policy.status === 'required' &&
+      emailDomain !== null &&
+      policy.domains.includes(emailDomain)
+    ) {
       authenticationRequirement = 'workos';
       ssoSourceOrganizationId = policy.sourceOrganizationId;
     }
@@ -1329,7 +1335,8 @@ export async function acceptOrganizationInvite(
       if (invitation.authentication_requirement === 'workos') {
         if (
           ssoPolicy.status !== 'required' ||
-          acceptingUserDomain !== ssoPolicy.domain ||
+          acceptingUserDomain === null ||
+          !ssoPolicy.domains.includes(acceptingUserDomain) ||
           invitation.sso_source_organization_id !== ssoPolicy.sourceOrganizationId
         ) {
           return failureResult('Invitation requires authentication through organization SSO');
@@ -1343,7 +1350,11 @@ export async function acceptOrganizationInvite(
           }
           return failureResult(ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED);
         }
-      } else if (ssoPolicy.status === 'required' && acceptingUserDomain === ssoPolicy.domain) {
+      } else if (
+        ssoPolicy.status === 'required' &&
+        acceptingUserDomain !== null &&
+        ssoPolicy.domains.includes(acceptingUserDomain)
+      ) {
         // The invitation predates the required policy, so it names no source
         // organization and no session can satisfy it. Expire it so the address is
         // free for a fresh SSO invitation.
@@ -1528,18 +1539,28 @@ export async function markOrganizationAsDeleted(
         id: organizations.id,
         parent: organizations.parent_organization_id,
         deletedAt: organizations.deleted_at,
-        domain: organizations.sso_domain,
       })
       .from(organizations)
       .where(eq(organizations.id, organizationId))
       .for('update');
     if (!organization) return [];
 
-    // The soft delete removes the organization's own claim, if it records one,
-    // from the live authority set. A child's liveness is already serialized by
-    // this row lock, so a child with no domain needs no parent domain key: the
-    // delete moves no authority, only that child's own policy row.
-    await lockSsoDomainAuthorities(tx, [organization.domain]);
+    const domainRows = await tx
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, organizationId));
+
+    // The soft delete removes the organization's own claims from the live
+    // authority set. A child's liveness is already serialized by this row lock,
+    // so a child with no domain needs no parent domain key: the delete moves no
+    // authority, only that child's own policy row.
+    await lockSsoDomainAuthorities(
+      tx,
+      domainRows.map(row => row.domain)
+    );
+    await tx
+      .delete(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, organizationId));
 
     const members = await tx
       .select({ id: organization_memberships.kilo_user_id })
@@ -1564,6 +1585,9 @@ export async function markOrganizationAsDeleted(
     await tx
       .delete(cloud_agent_environments)
       .where(eq(cloud_agent_environments.owned_by_organization_id, organizationId));
+    await tx
+      .delete(github_review_repository_assignments)
+      .where(eq(github_review_repository_assignments.organization_id, organizationId));
     await tx
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })
@@ -1592,7 +1616,7 @@ export async function markOrganizationAsDeleted(
       if (!organization.parent) {
         await enqueueSsoAuthority(tx, organizationId, {
           actor,
-          domain: organization.domain,
+          domains: [],
           organizationDeleted: true,
           released: true,
         });

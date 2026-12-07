@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
@@ -5,7 +6,7 @@ import {
   admin_action_audit_logs,
   kilo_pass_subscriptions,
   kilocode_users,
-  organizations,
+  organization_sso_domains,
   passkey_credentials,
   session_step_up_proofs,
   transactional_email_log,
@@ -643,10 +644,10 @@ describe('admin.users.releaseEmailAddress', () => {
       `Release email SSO ${crypto.randomUUID()}`,
       admin.id
     );
-    await db
-      .update(organizations)
-      .set({ sso_domain: 'sso-release.example.com' })
-      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'sso-release.example.com',
+    });
     const target = await insertTestUser({
       google_user_email: 'member@sso-release.example.com',
       normalized_email: 'member@sso-release.example.com',

@@ -125,6 +125,26 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, 'legacy'])(
+    'uses the binding in production under receiver switch %j',
+    async CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS => {
+      const bindingFetch = vi.fn(async (_request: Request) => new Response(null, { status: 202 }));
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      await expect(
+        deliverCallbackJob(target, payload, 1, {
+          env: {
+            ENVIRONMENT: 'production',
+            CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS,
+            SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+          },
+        })
+      ).resolves.toEqual({ type: 'success' });
+      expect(bindingFetch).toHaveBeenCalledOnce();
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a binding proof on an HTTP target', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

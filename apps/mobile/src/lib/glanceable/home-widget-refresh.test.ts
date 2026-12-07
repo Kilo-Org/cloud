@@ -1,8 +1,7 @@
 /**
  * The Home widget's only credential is a UTS child grant, exchanged from the
- * app's parent grant and renewed through the native module. A legacy-auth build
- * never mints or sends the legacy widget token; a refused exchange stops the
- * loop for the rest of the signed-in session.
+ * app's parent grant and renewed through the native module. A refused exchange
+ * stops the loop for the rest of the signed-in session.
  *
  * The shared policy runs for real: the payload the native bridge parses is the
  * one production builds, so a change to the wake retry or the timeline is
@@ -16,16 +15,7 @@ import { MobileUtsError } from '@/lib/auth/uts-error';
 import { configuredPayload, CONTEXT, mocks } from './home-widget-refresh-test-helpers';
 import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 
-describe('syncHomeWidgetRefresh without a UTS session', () => {
-  it('provisions the legacy widget credential', async () => {
-    await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.disableBackground).not.toHaveBeenCalled();
-    expect(mocks.issue).not.toHaveBeenCalled();
-    expect(JSON.parse(String(mocks.configure.mock.calls[0]?.[0]))).toMatchObject({
-      token: 'synthetic-legacy-widget',
-    });
-  });
-
+describe('syncHomeWidgetRefresh', () => {
   it('lets a clear that starts while provisioning win the operation epoch', async () => {
     const pending = syncHomeWidgetRefresh(CONTEXT);
     await clearHomeWidgetRefresh();
@@ -33,17 +23,7 @@ describe('syncHomeWidgetRefresh without a UTS session', () => {
     expect(mocks.configure).not.toHaveBeenCalled();
   });
 
-  it('drops the cached legacy credential when the widget is cleared', async () => {
-    await syncHomeWidgetRefresh(CONTEXT);
-    await clearHomeWidgetRefresh();
-    await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.legacyCredential).toHaveBeenCalledTimes(2);
-    expect(mocks.configure).toHaveBeenCalledTimes(2);
-  });
-
   it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
-    mocks.uts = true;
-    mocks.utsSupported = true;
     mocks.issue.mockResolvedValue({
       token: 't',
       refreshToken: 'r',
@@ -77,8 +57,6 @@ describe('UTS Home widget refresh', () => {
   };
 
   beforeEach(() => {
-    mocks.uts = true;
-    mocks.utsSupported = true;
     mocks.issue.mockResolvedValue(child);
   });
 

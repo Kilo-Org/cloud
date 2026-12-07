@@ -162,64 +162,49 @@ describe('cron maintenance alerts', () => {
     expect(caughtUp).toEqual([]);
   });
 
-  it('cleans expired bot stops only while bot runtime delegations are on', async () => {
+  it('cleans expired bot stops', async () => {
     const id = crypto.randomUUID();
     await owner.query(
       `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
        VALUES ('development', $1, now() - interval '1 minute')`,
       [id]
     );
-    const remains = async () =>
-      (await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE id = $1', [id])).rowCount;
-    for (const options of [undefined, { botRuntimeDelegations: false }]) {
-      const lines = await logLines(() => withStore(store => runMaintenance(store, options)));
-      expect(lines.filter(line => line.event === 'uts.maintenance.failed')).toEqual([]);
-      expect(await remains()).toBe(1);
-    }
-    const lines = await logLines(() =>
-      withStore(store => runMaintenance(store, { botRuntimeDelegations: true }))
-    );
+    const lines = await logLines(() => withStore(store => runMaintenance(store)));
     expect(lines.filter(line => line.event === 'uts.maintenance.failed')).toEqual([]);
-    expect(await remains()).toBe(0);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE id = $1', [id])).rowCount
+    ).toBe(0);
   });
 
-  it('matches legacy cleanup without waiting for a locked expired stop', async () => {
-    for (const legacy of [true, true, false]) {
-      const locked = crypto.randomUUID();
-      const expired = crypto.randomUUID();
-      const current = crypto.randomUUID();
-      await owner.query(
-        `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at) VALUES
-         ('development', $1, now() - interval '1 minute'),
-         ('development', $2, now() - interval '1 minute'),
-         ('development', $3, now() + interval '1 minute')`,
-        [locked, expired, current]
+  it('cleans up without waiting for a locked expired stop', async () => {
+    const locked = crypto.randomUUID();
+    const expired = crypto.randomUUID();
+    const current = crypto.randomUUID();
+    await owner.query(
+      `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at) VALUES
+       ('development', $1, now() - interval '1 minute'),
+       ('development', $2, now() - interval '1 minute'),
+       ('development', $3, now() + interval '1 minute')`,
+      [locked, expired, current]
+    );
+    await owner.query('BEGIN');
+    try {
+      await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE id = $1 FOR UPDATE', [locked]);
+      const steps = await withStore(store => maintainRows(store, 'bot_runtime_delegations'));
+      expect(steps).toEqual([
+        { kind: 'bot_runtime_delegations', deleted: 0 },
+        { kind: 'bot_runtime_stops', deleted: 1 },
+      ]);
+      const { rows } = await owner.query(
+        'SELECT id FROM uts.bot_runtime_stops WHERE id = ANY($1::uuid[])',
+        [[locked, expired, current]]
       );
-      await owner.query('BEGIN');
-      try {
-        await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE id = $1 FOR UPDATE', [locked]);
-        const steps = legacy
-          ? (
-              await (
-                await db.connect('uts_app_b')
-              ).query('SELECT * FROM uts.maintain_bot_runtime_delegations()')
-            ).rows
-          : await withStore(store => maintainRows(store, 'bot_runtime_delegations'));
-        expect(steps).toEqual([
-          { kind: 'bot_runtime_delegations', deleted: 0 },
-          { kind: 'bot_runtime_stops', deleted: 1 },
-        ]);
-        const { rows } = await owner.query(
-          'SELECT id FROM uts.bot_runtime_stops WHERE id = ANY($1::uuid[])',
-          [[locked, expired, current]]
-        );
-        expect(rows.map(row => row.id).sort()).toEqual([locked, current].sort());
-      } finally {
-        await owner.query('ROLLBACK');
-        await owner.query('DELETE FROM uts.bot_runtime_stops WHERE id = ANY($1::uuid[])', [
-          [locked, expired, current],
-        ]);
-      }
+      expect(rows.map(row => row.id).sort()).toEqual([locked, current].sort());
+    } finally {
+      await owner.query('ROLLBACK');
+      await owner.query('DELETE FROM uts.bot_runtime_stops WHERE id = ANY($1::uuid[])', [
+        [locked, expired, current],
+      ]);
     }
   });
 });

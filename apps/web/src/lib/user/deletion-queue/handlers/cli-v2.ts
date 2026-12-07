@@ -3,14 +3,11 @@ import { alias } from 'drizzle-orm/pg-core';
 import { cli_session_retirements, cli_sessions_v2 } from '@kilocode/db/schema';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
   STS_SESSION_SYNC_INTERNAL_CALL,
 } from '@kilocode/sts-contracts';
-import {
-  SESSION_INGEST_WORKER_URL,
-  SESSION_SYNC_SENDER_AUTH,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -42,23 +39,11 @@ const SESSION_SYNC_ERASURE_ACCEPTED = 'session-sync:accepted';
 const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 
 /**
- * `SESSION_SYNC_SENDER_AUTH` (`service-sender-auth.ts`), the credential of Session Sync's
- * `POST /internal/users/:userID/erase`: Vercel production always sends only a
- * `session-sync:internal.call` STS token, never following a redirect. The switch governs the other
- * deployments only: `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also
- * when unset), and explicit `sts` sends the token.
+ * The credential of Session Sync's `POST /internal/users/:userID/erase`. The route admits only a
+ * `session-sync:internal.call` STS token in every environment, so this sender always resolves
+ * `sts`: production mints from production STS for its own origin only, and a local development run
+ * from the loopback STS to the loopback Worker. A token never follows a redirect.
  */
-const sessionSyncSender = resolveServiceSenderAuth({
-  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : SESSION_SYNC_SENDER_AUTH,
-  url: SESSION_SYNC_WORKER_URL,
-  productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
-  runtime: process.env,
-});
-const sessionSyncEraseBaseUrl =
-  sessionSyncSender.kind === 'sts' && sessionSyncSender.environment === 'production'
-    ? SESSION_SYNC_PRODUCTION_ORIGIN
-    : SESSION_SYNC_WORKER_URL;
-
 async function loadLeafSessions(userId: string) {
   return db
     .select({ session_id: cli_sessions_v2.session_id })
@@ -112,7 +97,8 @@ async function deleteLeafSession(
   credential: Record<string, string>,
   userId: string,
   sessionId: string,
-  scoped: boolean
+  scoped: boolean,
+  erasureBaseUrl: string
 ): Promise<LeafDeleteResult> {
   // Compatibility: the old path DELETEd first. Keep the null-first order so
   // share URLs die even if the later DELETE fails.
@@ -123,23 +109,19 @@ async function deleteLeafSession(
       and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
     );
   const result = scoped
-    ? await deletionFetch(
-        context,
-        `${SESSION_INGEST_WORKER_URL}/internal/account-erasure/delete-leaf`,
-        {
-          method: 'POST',
-          redirect: 'error',
-          headers: { ...credential, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requestId: context.requestId,
-            claimToken: context.claimToken,
-            sessionId,
-          }),
-        }
-      )
+    ? await deletionFetch(context, `${erasureBaseUrl}/internal/account-erasure/delete-leaf`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { ...credential, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestId: context.requestId,
+          claimToken: context.claimToken,
+          sessionId,
+        }),
+      })
     : await deletionFetch(
         context,
-        `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`,
+        `${erasureBaseUrl}/api/session/${encodeURIComponent(sessionId)}`,
         {
           method: 'DELETE',
           headers: credential,
@@ -203,28 +185,40 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   if (!SESSION_INGEST_WORKER_URL || !SESSION_SYNC_WORKER_URL) {
     return configurationMissing();
   }
+  const sessionSyncSender = resolveServiceSenderAuth({
+    auth: 'sts',
+    url: SESSION_SYNC_WORKER_URL,
+    productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
+    runtime: process.env,
+  });
+  // The requests must hit one path separator, so a local base drops its trailing slashes.
+  const sessionSyncEraseBaseUrl =
+    sessionSyncSender.kind === 'sts' && sessionSyncSender.environment === 'production'
+      ? SESSION_SYNC_PRODUCTION_ORIGIN
+      : SESSION_SYNC_WORKER_URL.replace(/\/+$/, '');
   // A refused switch is a configuration fault like a missing secret, not a transient one: the step
   // needs attention rather than retries.
   if (sessionSyncSender.kind === 'refused') {
     console.error('session sync user erase: invalid sender configuration; request refused', {
+      variable: 'session sync user erase sender',
       reason: sessionSyncSender.reason,
     });
     return configurationMissing();
   }
+  // Confirmed Vercel production always sends only an STS token: `resolveServiceSenderAuth` pins it.
   const leafErasureSender = resolveServiceSenderAuth({
     auth: process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
     url: SESSION_INGEST_WORKER_URL,
+    productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (leafErasureSender.kind === 'refused') return configurationMissing();
-  // Under `legacy` the erase call's secret is required up front, as before.
-  let internalApiSecret = '';
-  if (sessionSyncSender.kind === 'legacy') {
-    internalApiSecret = await readInternalApiSecret();
-    if (!internalApiSecret) {
-      return configurationMissing();
-    }
-  }
+  // The production sender accepts the origin with or without a trailing slash; the requests must
+  // still hit one path separator, so production uses the origin constant itself.
+  const leafErasureBaseUrl =
+    leafErasureSender.kind === 'sts' && leafErasureSender.environment === 'production'
+      ? SESSION_INGEST_PRODUCTION_ORIGIN
+      : SESSION_INGEST_WORKER_URL.replace(/\/+$/, '');
 
   let progress = step.progress_json;
   const stop = continueIfLowTime(context, progress);
@@ -234,10 +228,11 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     // No token throws before anything is sent; the runner retries the step.
     const credential = await serviceSenderHeaders({
       sender: sessionSyncSender,
-      variable: 'SESSION_SYNC_SENDER_AUTH',
+      variable: 'session sync user erase sender',
       label: 'session sync user erase',
       request: STS_SESSION_SYNC_INTERNAL_CALL,
-      legacyHeaders: async () => ({ 'X-Internal-Secret': internalApiSecret }),
+      // Unreachable: the Session Sync erase route admits only STS and has no legacy arm.
+      legacyHeaders: async () => ({}),
     });
     const init: RequestInit = { method: 'POST', headers: credential };
     if (sessionSyncSender.kind === 'sts') init.redirect = 'error';
@@ -304,7 +299,14 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     const batchCredential = credential;
     const results = await Promise.all(
       leaves.map(leaf =>
-        deleteLeafSession(context, batchCredential, userId, leaf.session_id, scoped)
+        deleteLeafSession(
+          context,
+          batchCredential,
+          userId,
+          leaf.session_id,
+          scoped,
+          leafErasureBaseUrl
+        )
       )
     );
 

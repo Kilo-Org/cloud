@@ -37,22 +37,14 @@ export function usesPersonalUtsRuntimeRead(
   ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>,
   organizationId: string | null
 ): boolean {
-  return (
-    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER === 'uts' &&
-    organizationId === null &&
-    ctx.scopedUtsBrowserSession === true
-  );
+  return organizationId === null && ctx.scopedUtsBrowserSession === true;
 }
 
-/** Personal stacked-workspace source lookups use the same live browser session as runtime reads,
- * but only when their own selector is on. */
+/** Personal stacked-workspace source lookups use the same live browser session as runtime reads. */
 export function usesPersonalUtsStackedWorkspaceRead(
   ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>
 ): boolean {
-  return (
-    process.env.CLOUD_AGENT_STACKED_WORKSPACE_READ_TOKEN_ISSUER === 'uts' &&
-    ctx.scopedUtsBrowserSession === true
-  );
+  return ctx.scopedUtsBrowserSession === true;
 }
 
 function unavailable(): TRPCError {
@@ -103,11 +95,7 @@ export function usesNativeUtsRuntimeRead(
   ctx: Pick<TRPCContext, 'userBearerFamily'>,
   organizationId: string | null
 ): boolean {
-  return (
-    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER === 'uts' &&
-    organizationId === null &&
-    ctx.userBearerFamily === 'uts'
-  );
+  return organizationId === null && ctx.userBearerFamily === 'uts';
 }
 
 /**

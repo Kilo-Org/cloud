@@ -169,6 +169,8 @@ async function cloudflareFetch(
       method: init.method,
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      // A redirected API call is not the call STS signed for: answer it as the response it is.
+      redirect: 'manual',
       signal: AbortSignal.timeout(CLOUDFLARE_FETCH_TIMEOUT_MS),
     });
   } catch (error) {
@@ -388,13 +390,14 @@ export class CloudflareTokens {
    * `GET /zones/{zone_id}/workers/routes`: every Workers route of the zone, in one answer with no
    * pages and no modification time
    * (https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/list/).
-   * A zone with more than `DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX` routes is not read.
+   * A zone with more than `DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX` routes is not read. A failure detail
+   * names the zone, so a refused credential points at the zone to grant it.
    */
   async listRoutes(credential: string, zoneId: string): Promise<RouteList> {
     const read = await this.getJson(
       credential,
       `/zones/${encodeURIComponent(zoneId)}/workers/routes`,
-      'route list',
+      `route list for zone ${zoneId}`,
       ListedRoutesSchema
     );
     if (read.status !== 'ok') return read;

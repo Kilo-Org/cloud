@@ -13,6 +13,7 @@ import {
   type BrowserSessionTicket,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
@@ -113,6 +114,7 @@ export const BITBUCKET_REPOSITORIES_READ_SCOPE =
 const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'uts:pats.manage',
   'uts:bot-keys.manage',
+  'kilo-api:organizations.mcp-guardrails.write',
   'kilo-chat:chat.use',
   'event-service:events.subscribe',
   'cloud-agent-next:sessions.read',
@@ -167,15 +169,6 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'git-token-service:bitbucket.repositories.read',
 ]);
 
-/** The Cloud Agent Next control scopes one operation each; a call names an organization only to
- * mint an organization-bound token. */
-export type CloudAgentControlScope =
-  | 'cloud-agent-next:sessions.read'
-  | 'cloud-agent-next:sessions.write'
-  | 'cloud-agent-next:sessions.terminal'
-  | 'cloud-agent-next:sessions.preview'
-  | 'cloud-agent-next:sessions.delete';
-
 /**
  * One access token for the browser session's subject: the exact registered scope, the
  * organization only for a scope the registry binds to one and, for an inherited role, the
@@ -198,6 +191,11 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
+  inspectCode(input: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -304,12 +302,18 @@ export function createKiloWebClient(config: {
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const expired = Promise.withResolvers<'timeout'>();
-    signal.addEventListener('abort', () => expired.resolve('timeout'), { once: true });
+    const onAbort = () => expired.resolve('timeout');
+    signal.addEventListener('abort', onAbort, { once: true });
     let key: KiloWebSigningKeyAnswer | 'timeout';
     try {
-      key = await Promise.race([config.signingKey(), expired.promise]);
+      const reading = config.signingKey();
+      // A timeout leaves the read unfinished, so its rejection must stay handled.
+      void reading.catch(() => undefined);
+      key = await Promise.race([reading, expired.promise]);
     } catch {
       key = { status: 'unavailable' };
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
     if (key === 'timeout') {
       return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
@@ -437,8 +441,11 @@ export function createKiloWebClient(config: {
     const onAbort = () =>
       expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
     signal.addEventListener('abort', onAbort, { once: true });
+    const minting = mint();
+    // A timeout leaves the mint unfinished, so its rejection must stay handled.
+    void minting.catch(() => undefined);
     try {
-      return await Promise.race([mint(), expired.promise]);
+      return await Promise.race([minting, expired.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -533,6 +540,18 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
     },
+
+    inspectCode: ({ code, codeVerifier, redirectUri }) =>
+      call(
+        UTS_TOKEN_PATH,
+        {
+          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: codeVerifier,
+        },
+        z.object({ subject: z.string().min(1).max(255) })
+      ),
 
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(

@@ -15,7 +15,7 @@
  *   UTS_E2E_STS_PORT   loopback port of the run's stand-in STS (`scripts/fake-sts.ts`), whose
  *                      tokens the feed Worker accepts with `--var STS_URL:http://127.0.0.1:<port>`
  *
- * Start the local mint Worker with `--var UTS_AUTHORITY_SYNC_MODE:on` for this run.
+ * Start the local mint Worker for this run.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -620,39 +620,6 @@ async function main() {
       unblockDeleted[0]?.status === 409 &&
       reimport.status === 409 &&
       row.rowCount === 0
-  );
-
-  // The user-created event: an account with a UTS id, read and acknowledged over the outbox.
-  const created = `uts_${Array.from(randomBytes(26), byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')}`;
-  await admin.query(
-    "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'created-e2e@example.com')",
-    [created]
-  );
-  const read = await internal('/internal/app-events/read', { limit: 100 }, 'uts:app-events.read');
-  const events = z
-    .object({
-      events: z.array(
-        z
-          .object({ event_id: z.uuid(), type: z.string(), account: z.object({ id: z.string() }) })
-          .loose()
-      ),
-    })
-    .parse(read.body).events;
-  const event = events.find(item => item.account.id === created);
-  const ack = await internal(
-    '/internal/app-events/ack',
-    { event_ids: [event?.event_id ?? randomUUID()] },
-    'uts:app-events.read'
-  );
-  const reread = await internal('/internal/app-events/read', { limit: 100 }, 'uts:app-events.read');
-  log(
-    'user.created: read, acknowledged, gone',
-    {
-      event,
-      ack: ack.body,
-      leftAfterAck: JSON.stringify(reread.body).includes(created),
-    },
-    event?.type === 'user.created' && !JSON.stringify(reread.body).includes(created)
   );
 
   // Audit rows of the run.

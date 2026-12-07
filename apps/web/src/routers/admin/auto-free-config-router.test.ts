@@ -129,6 +129,7 @@ describe('adminAutoFreeConfigRouter', () => {
         vercel_model_id_overrides: null,
         latest_alias_targets: null,
         preferred_provider_order: null,
+        byok_only_providers: null,
         custom_pricing: null,
       },
     ]);

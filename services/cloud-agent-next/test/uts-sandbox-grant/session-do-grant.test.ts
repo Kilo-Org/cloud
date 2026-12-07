@@ -1,7 +1,7 @@
 /**
  * The C5 sandbox grant through the real Session DO in workerd against the development UTS mint
- * Worker on http://localhost:8800 (`services/uts`: `wrangler dev -c wrangler.dev.jsonc
- * --var UTS_SANDBOX_GRANT_ROUTES:on`) and its local identity store. The store must hold the
+ * Worker on http://localhost:8800 (`services/uts`: `wrangler dev -c wrangler.dev.jsonc`) and its
+ * local identity store. The store must hold the
  * synthetic accounts below: `GRANT_OWNER` active and a member of `GRANT_ORG`, and `BLOCKED_OWNER`
  * blocked. STS is a stand-in binding for the development stand-in tokens that Worker accepts.
  * Run with `pnpm exec vitest run --config vitest.uts-sandbox-grant.config.ts`.
@@ -149,9 +149,6 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
     Object.assign(instance.env, {
       NEXTAUTH_SECRET: SECRET,
       ENVIRONMENT: 'development',
-      SANDBOX_GRANT_ISSUER: 'uts',
-      // The env object is shared by every case; each launch starts on the legacy handle issuer.
-      RUNTIME_HANDLE_ISSUER: 'legacy',
       STS: sts,
     });
     instance.sandboxPeerFor = () => peer;
@@ -258,8 +255,6 @@ async function launchBot({
     Object.assign(instance.env, {
       NEXTAUTH_SECRET: SECRET,
       ENVIRONMENT: 'development',
-      SANDBOX_GRANT_ISSUER: 'uts',
-      RUNTIME_HANDLE_ISSUER: 'uts',
       STS: sts,
       SESSION_INGEST: {
         async createSessionForCloudAgent() {
@@ -418,7 +413,6 @@ async function launchThroughSandbox() {
     Object.assign(instance.env, {
       WORKER_URL: workerUrl,
       ENVIRONMENT: 'development',
-      SANDBOX_GRANT_ISSUER: 'uts',
       STS: sts,
     });
   });
@@ -737,9 +731,6 @@ describe('C5 sandbox grant through the Session DO', () => {
 
   it('issues a UTS runtime handle that names the reserved key, and serves the gateway through it', async () => {
     const { stub, peer, state } = await launch();
-    await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts' });
-    });
     const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     expect(typeof handle).toBe('string');
     if (typeof handle !== 'string') return;
@@ -1334,12 +1325,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(await utsMints(grant)).toBe(200);
   });
 
-  describe('with UTS runtime handles selected', () => {
-    // The workers share one env: put the default handle issuer back after each case.
-    afterEach(() => {
-      Object.assign(env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
-    });
-
+  describe('reserved bot runtimes', () => {
     it.each(['split'] as const)(
       'serves a reserved bot runtime its lease-backed handle until Stop and Delete (%s)',
       async via => {
@@ -1516,51 +1502,6 @@ describe('C5 sandbox grant through the Session DO', () => {
       });
       expect(await messages()).toBe(before);
       expect(peer.deliverCalls).toHaveLength(0);
-    });
-
-    it('refuses a user runtime a handle without its sandbox grant', async () => {
-      const { stub } = await launch();
-      await runInDurableObject(stub, instance => {
-        Object.assign(instance.env, {
-          RUNTIME_HANDLE_ISSUER: 'uts',
-          SANDBOX_GRANT_ISSUER: 'legacy',
-        });
-      });
-      try {
-        const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
-        expect(typeof handle).not.toBe('string');
-      } finally {
-        await runInDurableObject(stub, instance => {
-          Object.assign(instance.env, {
-            SANDBOX_GRANT_ISSUER: 'uts',
-            RUNTIME_HANDLE_ISSUER: 'legacy',
-          });
-        });
-      }
-    });
-
-    it('refuses a user runtime the Worker-signed handle a bot would use', async () => {
-      const { stub, peer } = await launch();
-      // Minted while Worker-signed handles were selected, then presented once UTS handles are.
-      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
-      if (typeof handle !== 'string') throw new Error('expected a handle');
-      await runInDurableObject(stub, instance => {
-        Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts' });
-      });
-      try {
-        // Ingress refuses it: only a handle signed as a bot runtime's verifies with the Worker key.
-        const verifierEnv = await runInDurableObject(stub, instance => instance.env);
-        expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toBeNull();
-        expect(await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)).toBeNull();
-        peer.runtimeCredentialProxyFence = fence('alloc_1');
-        await expect(
-          stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
-        ).resolves.toBeNull();
-      } finally {
-        await runInDurableObject(stub, instance => {
-          Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
-        });
-      }
     });
   });
 });

@@ -1,16 +1,6 @@
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-
 /**
- * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
- * routes. A missing context only costs the `waitUntil` keep-alive for a bundle revalidation; it
- * never changes which secret a read returns.
+ * The request's Hono execution context, or undefined outside one (the way unit tests call the
+ * routes). A missing context only costs the `waitUntil` keep-alive for a background renewal or
+ * bundle revalidation; it never changes which credential or secret a read returns.
  */
-export function requestContext(c: {
-  executionCtx: SecretsExecutionContext;
-}): SecretsExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch {
-    return undefined;
-  }
-}
+export { honoExecutionCtx as requestContext } from '@kilocode/worker-utils/sts-sender';

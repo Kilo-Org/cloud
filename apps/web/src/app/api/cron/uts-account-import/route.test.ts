@@ -1,22 +1,46 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
-import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
+import { createUtsAccountImportCron, WORK_BUDGET_MS } from '@/lib/uts-account-import-cron';
+import type { UtsImportScope } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
-import { GET } from './route';
+import { GET, maxDuration } from './route';
 
-jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
-  scanUtsAccountPages: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
 }));
+
+it('runs the drain under a four-minute deadline inside the five-minute max duration', async () => {
+  jest.mocked(drainUtsAccounts).mockResolvedValue({
+    claimed_count: 0,
+    completed_count: 0,
+    retry_count: 0,
+    throttled_count: 0,
+    sender_failure_count: 0,
+    invariant_failure_count: 0,
+    conflict_count: 0,
+    readmitted_count: 0,
+    oldest_pending_seconds: 0,
+    refusals: {},
+  });
+  const timeout = jest.spyOn(AbortSignal, 'timeout');
+  try {
+    expect((await cron(request(validAuthorization))).status).toBe(200);
+    // The handler builds its own deadline; the platform limit only bounds the whole route.
+    expect(WORK_BUDGET_MS).toBe(240_000);
+    expect(timeout).toHaveBeenCalledWith(WORK_BUDGET_MS);
+    expect(maxDuration).toBeGreaterThan(WORK_BUDGET_MS / 1000);
+    const deadline = jest.mocked(drainUtsAccounts).mock.calls[0][2];
+    expect(deadline).toBeInstanceOf(AbortSignal);
+    expect(deadline.aborted).toBe(false);
+  } finally {
+    timeout.mockRestore();
+  }
+});
 
 const originalEnv = process.env;
 const syntheticSecret = 'synthetic-cron-secret';
 const validAuthorization = `Bearer ${syntheticSecret}`;
 const canary = { mode: 'canary', userId: 'fixture' } as const;
-const config = jest.fn<UtsImportConfig, []>();
+const config = jest.fn<UtsImportScope | null, []>();
 const authorityReady = jest.fn(async () => false);
 const cron = createUtsAccountImportCron({ config, authorityReady, send: jest.fn() });
 const request = (authorization?: string) =>
@@ -27,7 +51,7 @@ const request = (authorization?: string) =>
 beforeEach(() => {
   process.env = { ...originalEnv, CRON_SECRET: syntheticSecret, UTS_BROWSER_SESSIONS: 'off' };
   jest.clearAllMocks();
-  config.mockReturnValue({ scan: null, drain: canary });
+  config.mockReturnValue(canary);
 });
 afterEach(() => {
   process.env = originalEnv;
@@ -38,7 +62,6 @@ it.each([undefined, 'Bearer wrong', syntheticSecret])(
   'rejects incorrect cron authorization',
   async authorization => {
     expect((await cron(request(authorization))).status).toBe(401);
-    expect(scanUtsAccountPages).not.toHaveBeenCalled();
     expect(drainUtsAccounts).not.toHaveBeenCalled();
   }
 );
@@ -65,7 +88,6 @@ it('short-circuits when off, including before secret access or telemetry', async
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(read).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
-    expect(scanUtsAccountPages).not.toHaveBeenCalled();
     expect(drainUtsAccounts).not.toHaveBeenCalled();
   } finally {
     log.mockRestore();
@@ -73,7 +95,7 @@ it('short-circuits when off, including before secret access or telemetry', async
 });
 
 it('does not claim any broad drain work while receiver readiness is absent', async () => {
-  config.mockReturnValue({ scan: null, drain: { mode: 'all' } });
+  config.mockReturnValue({ mode: 'all' });
   const response = await cron(request(validAuthorization));
   expect(await response.json()).toMatchObject({
     drain_enabled: true,

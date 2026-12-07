@@ -604,7 +604,6 @@ export async function reconcileWebAccount(
       ...operation,
       operationId: randomUUID(),
       primaryEmail: email,
-      revokeEmailAccess: true,
     });
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') {

@@ -1,6 +1,10 @@
-import { PatHashSchema, type UtsPatLookupResult } from '@kilocode/uts-contracts';
+import {
+  PatHashSchema,
+  type UtsBotKeyLookupResult,
+  type UtsPatLookupResult,
+} from '@kilocode/uts-contracts';
 import { type WaitUntil, IdentityStoreError, withIdentityStore } from '../db/client';
-import { type PatLookupTarget, lookupPat } from '../db/lookups';
+import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
 import { hashOfHex } from './format';
 
@@ -33,6 +37,17 @@ export type PatRow = {
 
 /** One lookup by the raw SHA-256; throws `IdentityStoreError` when the identity store fails. */
 export type PatLookupStore = (hash: Uint8Array) => Promise<PatRow | null>;
+
+export type BotKeyRow = {
+  botKeyId: string;
+  orgId: string;
+  audience: string;
+  scope: string;
+  validUntil: Date;
+};
+
+/** One bot key lookup by the raw SHA-256; throws `IdentityStoreError` on a store failure. */
+export type BotKeyLookupStore = (hash: Uint8Array) => Promise<BotKeyRow | null>;
 
 /**
  * A lookup that has not answered after this long answers `unavailable`, connecting included.
@@ -98,17 +113,22 @@ export function identityStorePatLookup(
 }
 
 /**
- * The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT, with at most `inFlightCap`
- * lookups of this isolate in flight at `now`. The admission check and the lease are taken before
- * the first await.
+ * One hash lookup with at most `inFlightCap` of this isolate in flight at `now`. The admission
+ * check and the lease are taken before the first await.
  */
-export async function lookupPatHash(
+async function lookupHash<Row>(
+  event: 'pat_lookup' | 'bot_key_lookup',
   hash: string,
-  store: PatLookupStore,
+  store: (hash: Uint8Array) => Promise<Row | null>,
   inFlightCap: number,
-  limiter: LookupLimiter = ISOLATE_LIMITER,
-  now: number = Date.now()
-): Promise<UtsPatLookupResult> {
+  limiter: LookupLimiter,
+  now: number
+): Promise<
+  | { status: 'row'; row: Row }
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'unavailable'; retryAfterSeconds: number }
+> {
   if (!PatHashSchema.safeParse(hash).success) return { status: 'not_found' };
   for (const [lease, startedAt] of limiter.leases) {
     if (now - startedAt >= PAT_LOOKUP_LEASE_MS) limiter.leases.delete(lease);
@@ -119,20 +139,22 @@ export async function lookupPatHash(
   const lease = limiter.nextLease;
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
-  let row: PatRow | null;
+  let row: Row | null;
   const deadline = Promise.withResolvers<typeof TIMED_OUT>();
   const timer = setTimeout(() => deadline.resolve(TIMED_OUT), PAT_LOOKUP_DEADLINE_MS);
   try {
-    const answer = await Promise.race([store(hashOfHex(hash)), deadline.promise]);
+    const pending = store(hashOfHex(hash));
+    const answer = await Promise.race([pending, deadline.promise]);
     if (answer === TIMED_OUT) {
-      console.error(JSON.stringify({ event: 'uts.pat_lookup.timed_out' }));
+      void pending.catch(() => undefined);
+      console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }
     row = answer;
   } catch (error) {
     console.error(
       JSON.stringify({
-        event: 'uts.pat_lookup.failed',
+        event: `uts.${event}.failed`,
         failure: error instanceof IdentityStoreError ? error.failure : 'unexpected',
         sqlState: error instanceof IdentityStoreError ? error.sqlState : undefined,
         systemCode: error instanceof IdentityStoreError ? error.systemCode : undefined,
@@ -143,7 +165,20 @@ export async function lookupPatHash(
     clearTimeout(timer);
     limiter.leases.delete(lease);
   }
-  if (row === null) return { status: 'not_found' };
+  return row === null ? { status: 'not_found' } : { status: 'row', row };
+}
+
+/** The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. */
+export async function lookupPatHash(
+  hash: string,
+  store: PatLookupStore,
+  inFlightCap: number,
+  limiter: LookupLimiter = ISOLATE_LIMITER,
+  now: number = Date.now()
+): Promise<UtsPatLookupResult> {
+  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now);
+  if (answer.status !== 'row') return answer;
+  const { row } = answer;
   return {
     status: 'found',
     record: {
@@ -155,4 +190,48 @@ export async function lookupPatHash(
       expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
     },
   };
+}
+
+/** The answer for `hash`, the lowercase-hex SHA-256 of the whole org bot key. */
+export async function lookupBotKeyHash(
+  hash: string,
+  store: BotKeyLookupStore,
+  inFlightCap: number,
+  limiter: LookupLimiter = ISOLATE_LIMITER,
+  now: number = Date.now()
+): Promise<UtsBotKeyLookupResult> {
+  const answer = await lookupHash('bot_key_lookup', hash, store, inFlightCap, limiter, now);
+  if (answer.status !== 'row') return answer;
+  const { row } = answer;
+  return {
+    status: 'found',
+    record: {
+      botKeyId: row.botKeyId,
+      org: row.orgId,
+      audience: row.audience,
+      scope: row.scope,
+      validUntil: Math.floor(row.validUntil.getTime() / 1000),
+    },
+  };
+}
+
+/** Each bot key lookup opens one connection through the PAT config and closes it in the background. */
+export function identityStoreBotKeyLookup(
+  connectionString: string,
+  context: WaitUntil,
+  target?: PatLookupTarget
+): BotKeyLookupStore {
+  return hash =>
+    withIdentityStore(connectionString, context, async store => {
+      const row = await lookupBotKey(store, hash, target);
+      return row === null
+        ? null
+        : {
+            botKeyId: row.bot_key_id,
+            orgId: row.org_id,
+            audience: row.audience,
+            scope: row.scope,
+            validUntil: row.valid_until,
+          };
+    });
 }

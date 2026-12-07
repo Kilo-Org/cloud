@@ -1,8 +1,8 @@
 # The session-sync Worker (services/session-sync/wrangler.jsonc). Production only: the local env
-# block binds no STS. Production uses the `STS` SecretsBroker binding. NEXTAUTH_SECRET and
-# INTERNAL_API_SECRET resolve from /shared; SESSION_SYNC_SECRET resolves from /workloads/session-sync.
-# INTERNAL_API_SECRET stays for the previous deployment's rollback: the erasure route stopped
-# reading it (#13653), and the reader no longer asks STS for it.
+# block binds no STS. Production uses the `STS` SecretsBroker binding. NEXTAUTH_SECRET resolves
+# from /shared; SESSION_SYNC_SECRET resolves from /workloads/session-sync. The erasure route
+# stopped reading INTERNAL_API_SECRET (#13653); the binding stays a retired production binding
+# until Layer-3 cleanup.
 workload: session-sync
 environments:
   - production
@@ -11,4 +11,3 @@ identity:
 secrets:
   - NEXTAUTH_SECRET
   - SESSION_SYNC_SECRET
-  - INTERNAL_API_SECRET

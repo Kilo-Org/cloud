@@ -2,6 +2,8 @@ import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import {
   findKiloUserPepper,
   type GetKiloUserPepper,
+  type GetActiveDeviceSession,
+  type KiloBearerRefusal,
   type KiloUserPepperResult,
   verifyKiloBearerAgainstCurrentPepper,
 } from '@kilocode/worker-utils/kilo-token-auth';
@@ -10,6 +12,7 @@ import {
   type UtsFeedBinding,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   logSecretUnavailable,
@@ -21,13 +24,16 @@ import {
   type SecretRefusal,
 } from './secrets';
 
-export type AuthResult = { userId: string };
+export class DeviceSessionCheckError extends Error {}
+
+export type AuthResult = { userId: string; deviceSessionId?: string };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
   };
 export type AuthenticateTokenOptions = {
   getUserPepper?: GetKiloUserPepper;
+  getActiveDeviceSession?: GetActiveDeviceSession;
   /** The invocation's context, so a bundle revalidation runs under its `waitUntil`. */
   ctx?: SecretsExecutionContext;
 };
@@ -75,47 +81,67 @@ export async function authenticateToken(
   env: AuthEnv,
   options: AuthenticateTokenOptions = {}
 ): Promise<AuthResult | null> {
+  if (!token) return null;
+  // Read the signer on every request from the source `WORKER_ENV` fixes. The STS client holds the
+  // bundle for its short TTL, so a rotated or withdrawn secret reaches this check; a verifier-side
+  // per-isolate cache would pin the first value for the isolate's whole life.
+  let secret: string;
+  try {
+    secret = await readEventServiceSecret(env, 'NEXTAUTH_SECRET', options.ctx);
+  } catch (error) {
+    logSignerUnavailable(env, secretRefusal(env, 'NEXTAUTH_SECRET', error));
+    throw error;
+  }
+  if (secret === '') {
+    logSignerUnavailable(env, 'empty');
+    throw new Error('NEXTAUTH_SECRET is not configured');
+  }
   return verifyKiloBearerAgainstCurrentPepper({
     token,
-    // A lazy binding, not an eager read: the verifier caches the resolved value by name for the
-    // isolate, so one read serves every later request.
-    nextAuthSecret: {
-      get: async () => {
-        let value: string;
-        try {
-          value = await readEventServiceSecret(env, 'NEXTAUTH_SECRET', options.ctx);
-        } catch (error) {
-          logSignerUnavailable(env, secretRefusal(env, 'NEXTAUTH_SECRET', error));
-          throw error;
-        }
-        if (value === '') logSignerUnavailable(env, 'empty');
-        return value;
-      },
-    },
+    nextAuthSecret: secret,
     workerEnv: env.WORKER_ENV,
     connectionString: env.HYPERDRIVE.connectionString,
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
     ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
+    getActiveDeviceSession: async (...args) => {
+      try {
+        return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'event-service',
+            stage: 'legacy_auth',
+          })
+        );
+        throw new DeviceSessionCheckError('Device session check failed');
+      }
+    },
+    onRefusal: (reason: KiloBearerRefusal) => {
+      if (reason === 'device_session_revoked') {
+        console.warn(
+          JSON.stringify({ event: reason, receiver: 'event-service', stage: 'legacy_auth' })
+        );
+      }
+    },
   });
 }
 
 export type BearerAuthEnv = AuthEnv & {
-  USER_BEARER_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
 };
 
 export type BearerAuthStage = 'bearer_gate' | 'legacy_auth' | 'uts_account';
 
 export type BearerAuthResult =
-  | { outcome: 'user'; userId: string }
+  | ({ outcome: 'user' } & AuthResult)
   | { outcome: 'unauthorized' }
   /** A UTS answer to send as is: 401/403 with the challenge, 503 with Retry-After, or 500. */
   | { outcome: 'refused'; response: Response };
 
 /**
- * The bearer of `POST /connect-ticket`, by `USER_BEARER_ACCEPT` (default `legacy-only`): the legacy
- * Kilo JWT, or a UTS access token for `event-service:events.subscribe` whose account still exists
- * and is not blocked. A legacy failure stays `unauthorized` and a legacy dependency failure still
+ * The bearer of `POST /connect-ticket`: the legacy Kilo JWT, or a UTS access token for
+ * `event-service:events.subscribe` whose account still exists and is not blocked. A legacy failure stays `unauthorized` and a legacy dependency failure still
  * throws, as before.
  */
 export async function authenticateBearer(
@@ -131,7 +157,7 @@ export async function authenticateBearer(
   options.onStage?.('bearer_gate');
   const decision = await gate.decide(
     token,
-    { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED },
+    { environment: env.WORKER_ENV, feed: env.UTS_FEED },
     'connectTicket',
     promise => ctx?.waitUntil(promise)
   );
@@ -139,7 +165,13 @@ export async function authenticateBearer(
   if (decision.kind === 'legacy') {
     options.onStage?.('legacy_auth');
     const auth = await authenticateToken(token, env, options);
-    return auth ? { outcome: 'user', userId: auth.userId } : { outcome: 'unauthorized' };
+    return auth
+      ? {
+          outcome: 'user',
+          userId: auth.userId,
+          ...(auth.deviceSessionId ? { deviceSessionId: auth.deviceSessionId } : {}),
+        }
+      : { outcome: 'unauthorized' };
   }
 
   options.onStage?.('uts_account');

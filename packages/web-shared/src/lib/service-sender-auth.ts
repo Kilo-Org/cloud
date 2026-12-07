@@ -1,30 +1,46 @@
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { z } from 'zod';
-import type { ServiceSenderStsEnvironment, ServiceSenderToken } from './service-sender-sts';
+import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import {
+  SERVICE_SENDER_CREDENTIAL_ERROR_NAME,
+  type ServiceSenderCredentialFailure,
+} from './service-credential-failure';
+import type { StsTokenFailure } from './sts-service-tokens';
 
 /**
  * The credential switch of a web sender to a Kilo service whose receiver has no staging STS
- * deployment (D59; rollback is the switch back to `legacy`). Exact lowercase values:
+ * deployment (D59). Exact lowercase values:
  * - unset, empty or `legacy`: the edge's shared credential, exactly as before the switch existed;
  * - `sts`: only an STS service token in `Authorization: Bearer`, never the shared credential and no
  *   return to it when the mint or the request fails. Vercel production mints from production STS
- *   and a process outside Vercel (local development) from staging STS. The staging custom
+ *   and a process outside Vercel (local development) from its loopback STS. The staging custom
  *   environment and previews refuse `sts`, since no receiver verifies staging STS tokens.
- * Any other value is refused: nothing is sent.
+ * Any other value is refused: nothing is sent. Confirmed Vercel production always resolves `sts`,
+ * so no switch value can return it to the shared credential there.
  *
- * This module imports no STS code, so a `legacy` deployment never loads the token client or the
- * Vercel OIDC exchange; `service-sender-sts.ts` holds them and is imported only for an STS send.
+ * This module imports only the shared switch schema and types, so a `legacy` deployment never
+ * loads the token client's Vercel OIDC exchange; `sts-service-tokens.ts` holds the reads and is
+ * imported only for an STS send.
  */
-const ServiceSenderAuthSchema = z.preprocess(
-  value => (value === '' ? undefined : value),
-  z.enum(['legacy', 'sts']).default('legacy')
-);
+
+export type ServiceSenderStsEnvironment = 'production' | 'development';
+
+export type ServiceSenderToken =
+  | { kind: 'token'; token: string }
+  | { kind: 'failed'; failure: StsTokenFailure };
 
 /** The deployment's runtime variables; `process.env` itself in production. */
 export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
   VERCEL_ENV?: string;
   VERCEL_TARGET_ENV?: string;
 };
+
+/**
+ * Whether this build is the `web` workload STS grants the web-only scopes to. Only an explicit
+ * other workload (`ai-gateway`) refuses; an unset variable is the web build, as Next inlines it.
+ */
+export function isWebStsWorkload(): boolean {
+  return (process.env.KILO_STS_WORKLOAD ?? 'web') === 'web';
+}
 
 /**
  * The sender's environment selects the issuer: Vercel production pins production STS,
@@ -53,23 +69,28 @@ export type ServiceSenderAuth =
   | { kind: 'sts'; environment: ServiceSenderStsEnvironment }
   | { kind: 'refused'; reason: ServiceSenderRefusal };
 
-/**
- * Why no credential headers were produced. `refused` is a configuration or policy decision that a
- * retry cannot change; `unavailable` is a mint that failed or was denied now, where a later attempt
- * may succeed. Either way the request was never sent.
- */
-export type ServiceSenderCredentialFailure = {
-  kind: 'refused' | 'unavailable';
-  /** A stable token for logs and the caller's retry decision; never a message or a token. */
-  reason: string;
-};
+/** The failure a sender reports; see `service-credential-failure.ts` for its meaning. */
+export type { ServiceSenderCredentialFailure };
 
 /** The typed error of a credential read, so a caller can tell a permanent refusal from a retry. */
 export class ServiceSenderCredentialError extends Error {
   constructor(readonly failure: ServiceSenderCredentialFailure) {
     super(`Service credential ${failure.kind}: ${failure.reason}`);
-    this.name = 'ServiceSenderCredentialError';
+    this.name = SERVICE_SENDER_CREDENTIAL_ERROR_NAME;
   }
+}
+
+/**
+ * The typed error a failed token read raises. A denial is STS policy and cannot be retried; every
+ * other failure is a mint that may succeed on a later attempt.
+ */
+export function serviceSenderCredentialError(
+  failure: StsTokenFailure
+): ServiceSenderCredentialError {
+  return new ServiceSenderCredentialError({
+    kind: failure.deniedReason === undefined ? 'unavailable' : 'refused',
+    reason: failure.deniedReason ?? failure.reason ?? 'mint_failed',
+  });
 }
 
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
@@ -87,23 +108,47 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
     : (protocol === 'http:' || protocol === 'https:') && LOOPBACK_HOSTS.includes(hostname);
 }
 
-/** Resolves one sender's switch once, from its configured value, its receiver URL and the runtime. */
+/**
+ * Whether `url` is the receiver's production origin: the same scheme, host and port (an explicit
+ * default port included), with no userinfo, path, query or fragment that could name another target.
+ */
+function isProductionOriginUrl(url: string, origin: string): boolean {
+  if (url.includes('?') || url.includes('#') || !URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  return (
+    parsed.username === '' &&
+    parsed.password === '' &&
+    parsed.origin === origin &&
+    parsed.pathname === '/'
+  );
+}
+
+/**
+ * Resolves one sender's switch once, from its configured value, its receiver URL and the runtime.
+ * Confirmed Vercel production always resolves `sts`: a stale, missing or misspelled switch cannot
+ * return that deployment to the shared credential. `webOnly` refuses `sts` outside the web build
+ * for a scope STS grants only to the `web` workload.
+ */
 export function resolveServiceSenderAuth(config: {
   auth: string | undefined;
   url: string;
   productionOrigin?: string;
   runtime: VercelRuntime;
+  webOnly?: boolean;
 }): ServiceSenderAuth {
-  const auth = ServiceSenderAuthSchema.safeParse(config.auth);
+  const environment = stsEnvironmentOf(config.runtime);
+  const auth = SenderAuthSchema.safeParse(environment === 'production' ? 'sts' : config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
-  const environment = stsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
+  if (config.webOnly === true && !isWebStsWorkload()) {
+    return { kind: 'refused', reason: 'not_web_workload' };
+  }
   const origin = environment === 'production' ? config.productionOrigin : undefined;
   const allowed =
     origin === undefined
       ? urlCarriesToken(config.url, environment)
-      : config.url === origin || config.url === `${origin}/`;
+      : isProductionOriginUrl(config.url, origin);
   if (!allowed) return { kind: 'refused', reason: 'insecure_url' };
   return { kind: 'sts', environment };
 }
@@ -145,27 +190,33 @@ export async function serviceSenderHeaders(config: {
       return config.legacyHeaders();
     case 'refused':
       console.error(`${config.label}: invalid sender configuration; request refused`, {
+        variable: config.variable,
         reason: sender.reason,
       });
       throw new ServiceSenderCredentialError({ kind: 'refused', reason: sender.reason });
     case 'sts': {
       // A dynamic import on purpose (as in o11y-client.ts): a `legacy` deployment never evaluates
       // the token client or the Vercel OIDC exchange, which a static import would load.
-      const read = await import('./service-sender-sts').then(
-        ({ serviceSenderToken }) => serviceSenderToken(sender.environment, config.request),
-        (error: unknown): ServiceSenderToken => ({
+      const read = await import('./sts-service-tokens')
+        .then(({ stsCallerToken, stsTokenFailure }) =>
+          stsCallerToken(sender.environment, config.request).then(
+            (token): ServiceSenderToken => ({ kind: 'token', token }),
+            (error: unknown): ServiceSenderToken => ({
+              kind: 'failed',
+              failure: stsTokenFailure(error),
+            })
+          )
+        )
+        .catch((error: unknown): ServiceSenderToken => ({
           kind: 'failed',
           failure: { errorName: error instanceof Error ? error.name : typeof error },
-        })
-      );
+        }));
       if (read.kind === 'failed') {
-        console.error(`${config.label}: no STS token; request refused`, read.failure);
-        throw new ServiceSenderCredentialError({
-          // A denial is STS policy and cannot be retried; every other failure is a mint that may
-          // succeed on a later attempt.
-          kind: read.failure.deniedReason === undefined ? 'unavailable' : 'refused',
-          reason: read.failure.deniedReason ?? read.failure.reason ?? 'mint_failed',
+        console.error(`${config.label}: no STS token; request refused`, {
+          variable: config.variable,
+          ...read.failure,
         });
+        throw serviceSenderCredentialError(read.failure);
       }
       return { [config.authorizationHeader ?? 'Authorization']: `Bearer ${read.token}` };
     }

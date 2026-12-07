@@ -93,47 +93,25 @@ afterEach(() => {
   delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
 });
 
-it.each(['api', 'gateway', 'attribution'])(
-  'requires the delegated-resource family for explicit %s issuance',
-  async resource => {
-    const body = () => JSON.stringify({ resource });
-    expect((await post(body())).status).toBe(503);
-    expect(isResourceTokenIssuanceEnabled).toHaveBeenCalledWith('delegated-resource');
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
-    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
-    jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
-    expect((await post(body())).status).toBe(200);
-    expect(createDelegatedResourceToken).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'oauth/test-user' }),
-      resource,
-      expect.objectContaining({ organizationId: 'org', organizationRole: 'member' })
-    );
-    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
-  }
-);
-
-it('retains legacy session issuance while the family gate is false', async () => {
-  const response = await post('{}');
-  expect(response.status).toBe(200);
-  expect(generateOrganizationApiToken).toHaveBeenCalled();
-  expect(mockGetAuthorizedOrgContext).toHaveBeenCalledWith('org', undefined, {
-    requestMethod: 'POST',
-    membershipOnly: true,
-  });
-  expect(createDelegatedResourceToken).not.toHaveBeenCalled();
-});
-
-it.each(['pages', 'pages-dev'])('refuses %s tokens for organizations', async resource => {
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
-  const response = await post(JSON.stringify({ resource }));
-  expect(response.status).toBe(403);
-  expect(createDelegatedResourceToken).not.toHaveBeenCalled();
-  expect(generateOrganizationApiToken).not.toHaveBeenCalled();
-});
-
 describe('UTS issuer', () => {
   beforeEach(() => {
     process.env.ORG_RESOURCE_TOKEN_ISSUER = 'uts';
+  });
+
+  it('refuses the retired signed body and mints only the scoped contract', async () => {
+    const retired = await post(JSON.stringify({ resource: 'api' }));
+    expect(retired.status).toBe(400);
+    expect(await retired.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
+    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
+
+    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      expiresAt: 'expiry',
+    });
+    const minted = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
+    expect(minted.status).toBe(200);
+    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
   });
 
   it('mints one exact scope with the organization and audits it', async () => {

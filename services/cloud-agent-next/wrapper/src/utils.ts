@@ -70,6 +70,13 @@ async function waitForOwnedTree(scope: OwnedProcessScope, deadlineAt: number): P
 
 export type TerminationReason = 'timeout' | 'inactivity_timeout' | 'hard_timeout' | 'abort';
 
+/** Closed class of how a supervised process ended: one termination reason, or an exit of its own. */
+export type ProcessTerminationClass = TerminationReason | 'completed' | 'nonzero_exit';
+
+export function processTerminationClass(result: ExecResult): ProcessTerminationClass {
+  return result.terminationReason ?? (result.exitCode === 0 ? 'completed' : 'nonzero_exit');
+}
+
 export function isTimeoutTermination(result: ExecResult): boolean {
   return (
     result.terminationReason === 'timeout' ||
@@ -97,13 +104,10 @@ function appendBoundedTail(
 }
 
 export function createSafeProcessDiagnostic(result: ExecResult): string {
-  const termination =
-    result.terminationReason ?? (result.exitCode === 0 ? 'completed' : 'nonzero exit');
+  const termination = processTerminationClass(result);
   return [
-    `termination ${termination}`,
-    result.terminationReason === undefined && result.exitCode !== 0
-      ? `exit code ${result.exitCode}`
-      : undefined,
+    `termination ${termination === 'nonzero_exit' ? 'nonzero exit' : termination}`,
+    termination === 'nonzero_exit' ? `exit code ${result.exitCode}` : undefined,
     result.stdoutTruncated === true || result.stderrTruncated === true
       ? TRUNCATION_MARKER
       : undefined,

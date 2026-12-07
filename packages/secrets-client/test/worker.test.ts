@@ -1,7 +1,7 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError } from '../src/errors';
-import { createWorkerSecrets } from '../src/worker';
+import { createWorkerSecrets, workerSecretsFor } from '../src/worker';
 
 const ETAG = '"0123456789abcdef"';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
@@ -64,5 +64,27 @@ describe('createWorkerSecrets', () => {
     const error = await read;
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+  });
+
+  it('keeps one client per binding', () => {
+    const result: BundleResult = {
+      status: 'ok',
+      workload: 'o11y',
+      environment: 'production',
+      etag: ETAG,
+      stale: false,
+      fetchedAt: '2026-11-25T00:00:00.000Z',
+      secrets: { [SECRET]: { value: 'binding-token', version: 7 } },
+      missing: [],
+    };
+    const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(async () => result);
+    const binding = { getBundle };
+
+    expect(workerSecretsFor(binding)).toBe(workerSecretsFor(binding));
+    expect(workerSecretsFor({ getBundle })).not.toBe(workerSecretsFor(binding));
+  });
+
+  it('refuses a missing binding as a deploy error', () => {
+    expect(() => workerSecretsFor(undefined)).toThrow(/STS service binding is missing/);
   });
 });

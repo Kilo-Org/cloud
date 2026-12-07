@@ -134,25 +134,16 @@ Deliberate limitations until users ask:
 
 ## Providers Kilo does not route to
 
-On routes Kilo pays for (OpenRouter and the Vercel AI Gateway), Kilo never sends
-some models to some providers, although the provider serves the model:
+`ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists
+providers Kilo never routes a model to on routes it pays for; only the caller's
+own key serves the model there. Rules match the requested chat model id by
+substring. Null means `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. Read it only through
+the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
-| Model | Provider | Applies to |
-|---|---|---|
-| OpenAI models (not gpt-oss) | Amazon Bedrock | Every caller |
-| Claude | Anthropic | Every caller except non-trial enterprise organizations |
-
-A user's or organization's own key for that provider still serves the model.
-
-| Where | What |
-|---|---|
-| `getIgnoredProviders` in `providers/apply-provider-specific-logic.ts` | Source of truth, added to `provider.ignore` |
-| `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips a candidate whose allowed providers are all ignored, unless an organization key serves it |
-| `routeRejection` in `handlers/llm-proxy-provider-policy.ts` | Refuses such a request and names the providers that can serve the model |
-| `gateway-settings-candidates.ts` | Applies the rule under OpenRouter off and inference regions |
-| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule in the Providers & Models model list and both details dialogs |
-
-Keep these in sync when the rule changes.
+Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
+`routeRejection`, `gateway-settings-candidates.ts`,
+`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
+Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
 
 ## Autocomplete routes
 

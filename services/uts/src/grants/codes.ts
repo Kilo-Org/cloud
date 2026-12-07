@@ -1,15 +1,18 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
+  KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
-  accounts,
   authorizationCodes,
+  browserSessions,
   deviceSessions,
   refreshGrants,
   thirdPartyClients,
@@ -17,7 +20,16 @@ import {
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { selectedOrgSsoFromBrowser, selectedOrgSsoIsCurrent } from '../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  cliOrgGrantAuthorityIsCurrent,
+  isCliOrgPermissionPolicy,
+  selectedCliOrgAuthority,
+  selectedOrgAuthorityIsCurrent,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoIsCurrent,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
@@ -33,8 +45,37 @@ import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-f
 export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   const mcp = scopes.includes(MCP_SCOPE);
-  const mobile = scopes.includes(MOBILE_SCOPE);
+  const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === 'kilo-extension' && orgId !== null;
+  const cliOrg =
+    orgId !== null && isCliOrgPermissionPolicy(client.clientId, orgId, scopes)
+      ? await selectedCliOrgAuthority(tx, accountId, orgId)
+      : null;
+  if (
+    cliOrg !== null &&
+    (client.kind !== 'first_party' ||
+      browserSessionId === null ||
+      cliOrg.kind === 'not_member' ||
+      cliOrg.kind === 'invalid_sso')
+  ) {
+    return { outcome: 'access_denied' };
+  }
+  if (cliOrg?.kind === 'open' && browserSessionId !== null) {
+    const [live] = await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(
+        and(
+          eq(browserSessions.id, browserSessionId),
+          eq(browserSessions.accountId, accountId),
+          eq(browserSessions.status, 'active'),
+          sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`,
+          sql`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`
+        )
+      )
+      .for('share', { noWait: true });
+    if (!live) return { outcome: 'access_denied' };
+  }
   const firstParty = client.kind !== 'third_party';
   const clientKind = firstParty ? 'first_party' : 'third_party';
   const consentId = client.kind === 'third_party' ? client.consentId : null;
@@ -78,8 +119,17 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   ) {
     return { outcome: 'invalid_scope' };
   }
+  const orgRequired =
+    orgId !== null && (await selectedOrgSsoRequirement(tx, accountId, orgId)) === 'required';
+  const requiresProof = mcp || mobile || orgRequired || cliOrg?.kind === 'required';
+  if (
+    orgRequired &&
+    (browserSessionId === null ||
+      !(await browserSessionSatisfiesOrgSso(tx, browserSessionId, accountId, orgId)))
+  )
+    return { outcome: 'access_denied' };
   const proof =
-    (mcp || mobile || extension) && browserSessionId !== null && orgId !== null
+    requiresProof && browserSessionId !== null && orgId !== null
       ? await selectedOrgSsoFromBrowser(
           tx,
           browserSessionId,
@@ -88,7 +138,14 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
           input.authTime.toISOString()
         )
       : null;
-  if ((mcp || mobile || extension) && proof === null) return { outcome: 'access_denied' };
+  if (requiresProof && proof === null) return { outcome: 'access_denied' };
+  if (
+    cliOrg?.kind === 'required' &&
+    (proof?.activation !== cliOrg.activation ||
+      proof?.connection !== cliOrg.connection ||
+      proof?.organization !== cliOrg.organization)
+  )
+    return { outcome: 'access_denied' };
   if (mcp && proof?.activation !== consentActivation) return { outcome: 'consent_required' };
 
   const { active, role } = await grantAuthority(tx, accountId, orgId, input.amr);
@@ -147,40 +204,35 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
           eq(authorizationCodes.clientId, clientId),
           sql`${authorizationCodes.scopes} = ARRAY[${MCP_SCOPE}]::text[]`
         )
-      : clientId === 'kilo-extension'
-        ? and(eq(authorizationCodes.clientId, clientId), isNotNull(authorizationCodes.orgId))
-        : clientId === 'kilo-mobile'
-          ? sql`${MOBILE_SCOPE} = ANY(${authorizationCodes.scopes})`
-          : undefined;
-  let source: typeof authorizationCodes.$inferSelect | undefined;
-  if (selected) {
-    [source] = await tx
-      .select()
-      .from(authorizationCodes)
-      .where(and(key, selected))
-      .for('update', binding.kind === 'third_party' ? undefined : { noWait: true });
-    if (source) {
-      if (binding.kind === 'third_party') {
-        const proof =
-          source.browserSessionId !== null && source.orgId !== null
-            ? await selectedOrgSsoFromBrowser(
-                tx,
-                source.browserSessionId,
-                source.accountId,
-                source.orgId,
-                new Date(source.authTime).toISOString()
-              )
-            : null;
-        if (
-          !proof ||
-          proof.connection !== source.selectedSsoConnection ||
-          proof.organization !== source.selectedSsoOrganization ||
-          proof.activation !== source.selectedSsoActivation
-        )
-          return { outcome: 'invalid_grant', feedEntries: [] };
-      } else if (
+      : and(eq(authorizationCodes.clientId, clientId), isNotNull(authorizationCodes.orgId));
+  const [source] = await tx
+    .select()
+    .from(authorizationCodes)
+    .where(and(key, selected))
+    .for('update', binding.kind === 'third_party' ? undefined : { noWait: true });
+  if (source) {
+    if (binding.kind === 'third_party') {
+      const proof =
+        source.browserSessionId !== null && source.orgId !== null
+          ? await selectedOrgSsoFromBrowser(
+              tx,
+              source.browserSessionId,
+              source.accountId,
+              source.orgId,
+              new Date(source.authTime).toISOString()
+            )
+          : null;
+      if (
+        !proof ||
+        proof.connection !== source.selectedSsoConnection ||
+        proof.organization !== source.selectedSsoOrganization ||
+        proof.activation !== source.selectedSsoActivation
+      )
+        return { outcome: 'invalid_grant', feedEntries: [] };
+    } else if (clientId === KILO_CLI_CLIENT_ID) {
+      if (
         source.orgId === null ||
-        !(await selectedOrgSsoIsCurrent(
+        !(await cliOrgGrantAuthorityIsCurrent(
           tx,
           source.accountId,
           source.orgId,
@@ -191,6 +243,28 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }
+    } else if (source.orgId === null) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    } else if (clientId === KILO_MOBILE_CLIENT_ID && source.scopes.includes(MOBILE_SCOPE)) {
+      if (
+        !(await selectedOrgSsoIsCurrent(
+          tx,
+          source.accountId,
+          source.orgId,
+          source.selectedSsoConnection,
+          source.selectedSsoOrganization,
+          source.selectedSsoActivation
+        ))
+      )
+        return { outcome: 'invalid_grant', feedEntries: [] };
+    } else if (
+      !(await selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, {
+        connection: source.selectedSsoConnection,
+        organization: source.selectedSsoOrganization,
+        activation: source.selectedSsoActivation,
+      }))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
 
@@ -234,11 +308,26 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
           grantId: code.grantId,
         },
       });
-      return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
+      return {
+        outcome: 'invalid_grant',
+        feedEntries: await feedEntriesOfTransaction(tx),
+        deniedAudited: true,
+      };
     }
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (
+    binding.kind === 'third_party' &&
+    code.orgId !== null &&
+    !(await selectedOrgAuthorityIsCurrent(tx, code.accountId, code.orgId, {
+      connection: code.selectedSsoConnection,
+      organization: code.selectedSsoOrganization,
+      activation: code.selectedSsoActivation,
+    }))
+  ) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   if (
     binding.kind === 'first_party' &&
     !(await consumeProof(tx, Buffer.from(binding.proof.jkt), binding.proof.jti))
@@ -249,6 +338,7 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { active, role } = await grantAuthority(tx, code.accountId, code.orgId, code.amr);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 
   let deadline: string;
@@ -283,32 +373,39 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       deadline = idleExpiry;
     } else {
       if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
-      const [consent] = await tx
-        .select({ id: thirdPartyConsents.id })
-        .from(thirdPartyConsents)
-        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
+      // Withdrawal updates this row before enumerating families; hold the lock through the insert.
+      const consent = alias(thirdPartyConsents, 'consent');
+      const [activeConsent] = await tx
+        .select({ id: consent.id })
+        .from(consent)
+        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
         .where(
           and(
-            eq(thirdPartyConsents.id, code.consentId),
-            eq(thirdPartyConsents.status, 'active'),
+            eq(consent.id, code.consentId),
+            eq(consent.status, 'active'),
             eq(thirdPartyClients.status, 'active'),
-            sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
+            sql`${consent.scopes} @> ${sql.param(code.scopes)}::text[]`
           )
         )
-        .for('share');
-      if (!consent) return { outcome: 'invalid_grant', feedEntries: [] };
+        .for('share', { of: consent });
+      if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+      const codeOrgSso =
+        code.orgId !== null &&
+        code.browserSessionId !== null &&
+        code.selectedSsoConnection !== null &&
+        code.selectedSsoOrganization !== null;
       await createThirdPartyFamily(tx, {
         id: grantId,
         accountId: code.accountId,
         clientId,
-        consentId: consent.id,
+        consentId: activeConsent.id,
         scopes: code.scopes,
         orgId: code.orgId,
         authTime: code.authTime,
         amr: code.amr,
-        selectedSsoBrowserSessionId: source?.browserSessionId ?? null,
-        selectedSsoConnection: source?.selectedSsoConnection ?? null,
-        selectedSsoOrganization: source?.selectedSsoOrganization ?? null,
+        selectedSsoBrowserSessionId: codeOrgSso ? code.browserSessionId : null,
+        selectedSsoConnection: codeOrgSso ? code.selectedSsoConnection : null,
+        selectedSsoOrganization: codeOrgSso ? code.selectedSsoOrganization : null,
       });
       deadline = await createThirdPartyRefresh(tx, grantId, refreshTokenHash);
     }

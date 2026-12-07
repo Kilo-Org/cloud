@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { backfillSsoAuthority } from '@kilocode/web-shared/lib/uts-bff/sso-authority-backfill';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import {
   drainWebAuthorityHold,
@@ -22,6 +23,11 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   try {
+    // A failed pass leaves its organizations unsynced; the next run retries them.
+    const ssoBackfill = await backfillSsoAuthority({ lookupSso }).catch(() => {
+      console.error('[cron/uts-web-authority] SSO backfill failed');
+      return 'failed' as const;
+    });
     const [counts, holds, organizationHolds] = await Promise.all([
       drainWebAuthority({ lookupSso }),
       drainWebAuthorityHold(undefined, softDeleteUser),
@@ -40,7 +46,13 @@ export async function GET(request: Request) {
         organizationHolds === 'committed' ||
         organizationHolds === 'aborted') &&
       (await renewWebAuthorityReadiness(request.signal));
-    const result = { ...counts, holds, organizationHolds, ready };
+    const result = {
+      ...counts,
+      holds,
+      organizationHolds,
+      ...(ssoBackfill && { ssoBackfill }),
+      ready,
+    };
     console.info('[cron/uts-web-authority] completed', result);
     return NextResponse.json(result, {
       status: publish && !ready ? 503 : 200,

@@ -243,11 +243,16 @@ test('an unmarked native caller keeps the ticket path without a scoped read', as
 });
 
 test('a marked browser cannot opt out of the established-session check', async () => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority,
+    credential: 'synthetic',
+  });
   const response = await submit(verify, 'kilo-web-binding-fixture=fixture', origin, false);
   expect(response.status).toBe(403);
   expect(await response.json()).toEqual({ error: 'browser_session_refused' });
   expect(verifyAuthentication).not.toHaveBeenCalled();
-  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(readBoundBrowserSubject).not.toHaveBeenCalled();
 });
 
 test('rollback never adopts a marker, wrong origin, ambient legacy token or stale client', async () => {

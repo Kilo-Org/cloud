@@ -10,16 +10,9 @@ import type { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  browserSessions,
-  orgMemberships,
-  orgSsoPolicies,
-  previewSessions,
-  tickets,
-} from '../db/schema';
+import { accounts, browserSessions, orgMemberships, previewSessions, tickets } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { redeemTicket } from '../tickets/redeem';
 
 const parentDeadline = sql`least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`;
@@ -27,17 +20,16 @@ const membershipMatch = and(
   eq(orgMemberships.orgId, tickets.orgId),
   eq(orgMemberships.accountId, tickets.accountId)
 );
-const policyMatch = eq(orgSsoPolicies.orgId, tickets.orgId);
 const parentMatches = and(
   eq(browserSessions.id, tickets.webSessionId),
   eq(browserSessions.accountId, tickets.accountId)
 );
 const parentAuthority = {
   organizationId: tickets.orgId,
+  accountId: tickets.accountId,
+  sessionId: browserSessions.id,
   membership: orgMemberships.status,
-  enforcement: orgSsoPolicies.enforcement,
   role: orgMemberships.role,
-  amr: browserSessions.handleAmr,
 };
 function allowedParent(db: UtsDb) {
   return and(
@@ -47,16 +39,26 @@ function allowedParent(db: UtsDb) {
     subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
   );
 }
-function canPreview(row: {
-  organizationId: string | null;
-  membership: typeof orgMemberships.$inferSelect.status | null;
-  enforcement: typeof orgSsoPolicies.$inferSelect.enforcement | null;
-  role: typeof orgMemberships.$inferSelect.role | null;
-  amr: string[] | null;
-}) {
+async function canPreview(
+  tx: UtsDb,
+  row: {
+    organizationId: string | null;
+    accountId: string;
+    sessionId: string;
+    membership: typeof orgMemberships.$inferSelect.status | null;
+    role: typeof orgMemberships.$inferSelect.role | null;
+  }
+) {
   return (
-    orgRequirementMet(row.organizationId, row.membership, row.enforcement, row.amr) &&
-    roleAllowsScopes(['cloud-agent-next:sessions.preview'], row.role)
+    roleAllowsScopes(['cloud-agent-next:sessions.preview'], row.role) &&
+    (row.organizationId === null ||
+      (row.membership === 'active' &&
+        (await browserSessionSatisfiesOrgSso(
+          tx,
+          row.sessionId,
+          row.accountId,
+          row.organizationId
+        ))))
   );
 }
 const entry = and(
@@ -67,13 +69,18 @@ const entry = and(
 );
 
 export async function inspectPreviewEntry(db: UtsDb, hash: Buffer, resource: string) {
+  const [bound] = await db
+    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+    .from(tickets)
+    .where(eq(tickets.ticketHash, hash));
+  if (!bound) return null;
+  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, bound.orgId);
   const [owner] = await db
-    .select({ userId: tickets.accountId, ...parentAuthority })
+    .select({ ...parentAuthority })
     .from(tickets)
     .innerJoin(browserSessions, parentMatches)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .leftJoin(orgMemberships, membershipMatch)
-    .leftJoin(orgSsoPolicies, policyMatch)
     .where(
       and(
         eq(tickets.ticketHash, hash),
@@ -84,9 +91,9 @@ export async function inspectPreviewEntry(db: UtsDb, hash: Buffer, resource: str
         sql`${parentDeadline} > statement_timestamp()`
       )
     );
-  return owner && canPreview(owner)
+  return owner && (await canPreview(db, owner))
     ? PreviewSessionOwnerSchema.parse({
-        userId: owner.userId,
+        userId: owner.accountId,
         organizationId: owner.organizationId ?? undefined,
       })
     : null;
@@ -102,11 +109,16 @@ export async function issuePreviewSession(
   const resource = previewTicketResource(binding);
   const match = and(eq(tickets.ticketHash, ticketHash), eq(tickets.resource, resource), entry);
   const [locked] = await tx
-    .select({ requestTime: sql<string>`statement_timestamp()::text` })
+    .select({
+      requestTime: sql<string>`statement_timestamp()::text`,
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
+    })
     .from(tickets)
     .where(and(match, gt(tickets.expiresAt, sql`statement_timestamp()`)))
     .for('update');
   if (!locked) return null;
+  if (locked.orgId !== null) await lockSelectedOrgAuthority(tx, locked.accountId, locked.orgId);
   const deadline = sql`date_trunc('second', least(${parentDeadline}, ${locked.requestTime}::timestamptz + interval '1 hour'))`;
   const [parent] = await tx
     .select({
@@ -118,7 +130,6 @@ export async function issuePreviewSession(
     .innerJoin(browserSessions, parentMatches)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .leftJoin(orgMemberships, membershipMatch)
-    .leftJoin(orgSsoPolicies, policyMatch)
     .where(
       and(
         eq(tickets.ticketHash, ticketHash),
@@ -126,7 +137,7 @@ export async function issuePreviewSession(
         sql`${deadline} > ${locked.requestTime}::timestamptz`
       )
     );
-  if (!parent || !canPreview(parent)) return null;
+  if (!parent || !(await canPreview(tx, parent))) return null;
   const redeemed = await redeemTicket(
     tx,
     environment,
@@ -156,11 +167,17 @@ export async function issuePreviewSession(
 }
 
 export async function verifyPreviewSession(db: UtsDb, hash: Buffer, host: string) {
+  const [bound] = await db
+    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+    .from(previewSessions)
+    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
+    .where(eq(previewSessions.credentialHash, hash));
+  if (!bound) return null;
+  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, bound.orgId);
   const [row] = await db
     .select({
       binding: previewSessions.binding,
       expiresAt: sql<number>`extract(epoch FROM ${previewSessions.expiresAt})::integer`,
-      userId: tickets.accountId,
       ...parentAuthority,
     })
     .from(previewSessions)
@@ -168,7 +185,6 @@ export async function verifyPreviewSession(db: UtsDb, hash: Buffer, host: string
     .innerJoin(browserSessions, parentMatches)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .leftJoin(orgMemberships, membershipMatch)
-    .leftJoin(orgSsoPolicies, policyMatch)
     .where(
       and(
         eq(previewSessions.credentialHash, hash),
@@ -178,11 +194,11 @@ export async function verifyPreviewSession(db: UtsDb, hash: Buffer, host: string
         allowedParent(db)
       )
     );
-  return row && canPreview(row)
+  return row && (await canPreview(db, row))
     ? PreviewSessionClaimsSchema.parse({
         ...PreviewSessionBindingSchema.parse(row.binding),
         expiresAt: row.expiresAt,
-        userId: row.userId,
+        userId: row.accountId,
         organizationId: row.organizationId ?? undefined,
       })
     : null;

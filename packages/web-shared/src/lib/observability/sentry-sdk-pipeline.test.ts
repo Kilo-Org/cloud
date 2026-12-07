@@ -18,6 +18,7 @@ import type * as TRPCServer from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { z } from 'zod';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import type * as ServiceFetchTimeout from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
@@ -86,6 +87,21 @@ async function sentEventFor(errorMessage: string): Promise<Event | undefined> {
   return (await sentEvents()).find(event =>
     event.exception?.values?.some(exception => exception.value === errorMessage)
   );
+}
+
+/**
+ * The envelope `@trpc/client` puts on a `TRPCClientError` for a `503` from the
+ * Cloud Agent worker. `name` and `data` are the fields the server reads.
+ */
+function workerReadFailure(clientCode: string, message: string): Error {
+  return Object.assign(new Error(message), {
+    name: 'TRPCClientError',
+    data: {
+      code: 'SERVICE_UNAVAILABLE',
+      httpStatus: 503,
+      clientError: { code: clientCode, message, retryable: true },
+    },
+  });
 }
 
 let silencedConsole: jest.SpiedFunction<typeof console.warn>[];
@@ -356,6 +372,37 @@ describe('initServerSentry through the real SDK pipeline', () => {
     expect(await sentEvents()).toHaveLength(0);
   });
 
+  test.each([
+    ['BAD_REQUEST', 400],
+    ['FORBIDDEN', 403],
+    ['NOT_FOUND', 404],
+    ['PRECONDITION_FAILED', 412],
+    ['PAYMENT_REQUIRED', 402],
+  ])('sends no error event for a captured worker %s refusal', async (code, httpStatus) => {
+    // The Cloud Agent client captures the worker answer before the web router
+    // turns it into a TRPCError. A TRPCClientError carries its tRPC code in
+    // `data`, not in `.code`, so the 4xx filter must read both shapes.
+    const refusal = Object.assign(new Error('worker refused the request'), {
+      name: 'TRPCClientError',
+      data: { code, httpStatus },
+    });
+
+    captureException(refusal);
+
+    expect(await sentEvents()).toHaveLength(0);
+  });
+
+  test('keeps a captured worker server failure', async () => {
+    captureException(
+      Object.assign(new Error('worker failed'), {
+        name: 'TRPCClientError',
+        data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 },
+      })
+    );
+
+    expect(await sentEvents()).toHaveLength(1);
+  });
+
   test('groups Cloud Agent worker errors by allowlisted procedure and code, not stack or message', async () => {
     const t = initTRPC.create();
     const read = t.procedure
@@ -432,6 +479,70 @@ describe('initServerSentry through the real SDK pipeline', () => {
       });
     });
     expect((await sentEventFor(message))?.fingerprint).toEqual(['existing-group']);
+  });
+
+  test('drops the expected wrapper socket loss of the passive Cloud Agent reads', async () => {
+    const t = initTRPC.create();
+    const read = t.procedure.use(trpcMiddleware({ attachRpcInput: false })).query(() => {
+      throw workerReadFailure(
+        WRAPPER_SOCKET_LOSS_ERROR_CODE,
+        'Agent board is temporarily unavailable'
+      );
+    });
+    const cloudAgentNext = t.router({
+      getAgentBoard: read,
+      getBackgroundActivity: read,
+    });
+    const caller = t
+      .router({ cloudAgentNext, organizations: t.router({ cloudAgentNext }) })
+      .createCaller({});
+
+    const reads = [
+      caller.cloudAgentNext.getAgentBoard,
+      caller.cloudAgentNext.getBackgroundActivity,
+      caller.organizations.cloudAgentNext.getAgentBoard,
+      caller.organizations.cloudAgentNext.getBackgroundActivity,
+    ];
+    for (const read of reads) {
+      await expect(read()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    }
+
+    expect(await sentEvents()).toHaveLength(0);
+  });
+
+  test('still reports a genuine Cloud Agent read failure with the same message', async () => {
+    const t = initTRPC.create();
+    const message = 'Agent board is temporarily unavailable';
+    const read = t.procedure.use(trpcMiddleware({ attachRpcInput: false })).query(() => {
+      throw workerReadFailure('SERVICE_UNAVAILABLE', message);
+    });
+    const caller = t.router({ cloudAgentNext: t.router({ getAgentBoard: read }) }).createCaller({});
+
+    await expect(caller.cloudAgentNext.getAgentBoard()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+
+    const event = await sentEventFor(message);
+    expect(event?.fingerprint).toEqual([
+      'cloud-agent-trpc',
+      'cloudAgentNext.getAgentBoard',
+      'SERVICE_UNAVAILABLE',
+    ]);
+  });
+
+  test('does not drop the wrapper socket-loss marker from an unrelated procedure', async () => {
+    const t = initTRPC.create();
+    const message = 'Socket loss on a write';
+    const caller = t
+      .router({
+        lookup: t.procedure.use(trpcMiddleware({ attachRpcInput: false })).query(() => {
+          throw workerReadFailure(WRAPPER_SOCKET_LOSS_ERROR_CODE, message);
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.lookup()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(await sentEventFor(message)).toBeDefined();
   });
 
   test('filters only the typed session messages page timeout across server bundles', async () => {

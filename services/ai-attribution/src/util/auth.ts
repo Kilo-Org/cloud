@@ -14,7 +14,8 @@ import {
 import { logger } from './logger';
 import type { HonoContext } from '../ai-attribution.worker';
 import { OrganizationJWTPayload } from '../schemas';
-import { readAiAttributionSecret, requestContext } from '../secrets';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { readAiAttributionSecret } from '../secrets';
 import {
   findAttributionIdentityVerdict,
   type AttributionIdentityClaims,
@@ -64,17 +65,13 @@ export const attributionUserGate = createUtsUserGate({
 });
 
 /**
- * The UTS settings of the user routes. Both are optional: an absent `USER_BEARER_ACCEPT` keeps
- * `legacy-only`, and a deployment that enables UTS without the feed binding answers 500 rather
+ * The UTS settings of the user routes. A deployment without the feed binding answers 500 rather
  * than admitting a token it cannot verify (the gate fails closed).
  */
-export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & {
-  USER_BEARER_ACCEPT?: string;
-  UTS_FEED?: UtsFeedBinding;
-};
+export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & { UTS_FEED?: UtsFeedBinding };
 
 function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
@@ -179,7 +176,7 @@ export function createAuthMiddleware(
     const presented = extractBearerToken(authHeader);
     const utsRoute = c.get('uts_route');
     if (utsRoute !== undefined) {
-      const ctx = requestContext(c);
+      const ctx = honoExecutionCtx(c);
       const decision = await gate.decide(presented, userBearerEnv(c.env), utsRoute, promise =>
         ctx?.waitUntil(promise)
       );
@@ -220,7 +217,7 @@ export function createAuthMiddleware(
 
     const result = await validateKiloToken(
       authHeader,
-      await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c))
+      await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', honoExecutionCtx(c))
     );
 
     if (!result.success) {

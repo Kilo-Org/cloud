@@ -4,6 +4,7 @@
  * Dispatches Cloud Agent Next sessions and tracks callback-based completion.
  */
 
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
   CloudAgentNextBillingError,
@@ -471,8 +472,26 @@ function classifyCloudAgentNextFreshSessionRetry(
  * Persists review state in storage and maintains connection to cloud agent.
  */
 export class CodeReviewOrchestrator extends DurableObject<Env> {
-  /** In-memory cache of current review state */
-  private state!: CodeReview;
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Both are storage reads: no state, alarm, credential, or counter write.
+    retryable(this.prototype.getStatus, this.prototype.status);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
+  /** In-memory cache of the review loaded from storage; undefined when none is stored. */
+  private reviewState: CodeReview | undefined;
+
+  /**
+   * The loaded review. Every caller loads it first, and the throw keeps a missing load from
+   * reading through `undefined` instead.
+   */
+  private get state(): CodeReview {
+    if (!this.reviewState) {
+      throw new Error('CodeReviewOrchestrator: review state is not loaded');
+    }
+    return this.reviewState;
+  }
 
   private cloudAgentNextCaller: CloudAgentNextCaller | undefined;
 
@@ -583,15 +602,19 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       return false;
     }
 
-    this.state.sandboxRetryAttempted = true;
-    this.state.previousCloudAgentSessionId = undefined;
-    this.state.sessionId = undefined;
-    this.state.cliSessionId = undefined;
-    this.state.sandboxId = undefined;
-    this.state.status = 'queued';
-    this.state.updatedAt = new Date().toISOString();
+    const retryState: CodeReview = {
+      ...this.state,
+      sandboxRetryAttempted: true,
+      previousCloudAgentSessionId: undefined,
+      sessionId: undefined,
+      cliSessionId: undefined,
+      sandboxId: undefined,
+      status: 'queued',
+      updatedAt: new Date().toISOString(),
+    };
     const retryDelayMs = CodeReviewOrchestrator.getAutoRetryDelayMs();
-    await this.saveState();
+    await this.ctx.storage.put('state', retryState);
+    this.reviewState = retryState;
     await this.ctx.storage.setAlarm(Date.now() + retryDelayMs);
 
     console.warn(
@@ -615,19 +638,34 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }
 
   private async runFreshCloudAgentNextFallback(previousSessionId: string): Promise<void> {
-    this.state.previousCloudAgentSessionId = undefined;
+    // Persist the cleared continuation before updating memory; if the write fails, settle the
+    // review as failed rather than stranding it in `running` with no active execution.
+    const nextState: CodeReview = { ...this.state, previousCloudAgentSessionId: undefined };
+    let statePersisted = false;
 
     try {
+      await this.ctx.storage.put('state', nextState);
+      this.reviewState = nextState;
+      statePersisted = true;
+
       await this.runWithCloudAgentNext();
     } catch (freshError) {
-      // runWithCloudAgentNext handles its own error/status updates, so this catch
-      // is only for unexpected throws that bypass its internal error handling.
       const freshErrorMessage = freshError instanceof Error ? freshError.message : 'Unknown error';
       console.error('[CodeReviewOrchestrator] Fresh session fallback also failed', {
-        reviewId: this.state.reviewId,
+        reviewId: nextState.reviewId,
         previousCloudAgentSessionId: previousSessionId,
         error: freshErrorMessage,
       });
+      if (!statePersisted) {
+        await this.updateStatus('failed', {
+          errorMessage: `Failed to start fresh review session fallback: ${freshErrorMessage}`,
+        }).catch(statusError => {
+          console.error('[CodeReviewOrchestrator] Failed to record fallback failure status', {
+            reviewId: nextState.reviewId,
+            error: statusError instanceof Error ? statusError.message : String(statusError),
+          });
+        });
+      }
     }
   }
 
@@ -639,7 +677,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       await this.loadState();
 
       // Guard against missing state (already cleaned up or never initialized)
-      if (!this.state) {
+      if (!this.reviewState) {
         console.log('[CodeReviewOrchestrator] Alarm fired but no state found, skipping');
         return;
       }
@@ -654,7 +692,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           reviewId: this.state.reviewId,
           status: this.state.status,
         });
+        await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
+        // The object stays warm; a deleted review must not answer from memory afterwards.
+        this.reviewState = undefined;
       } else if (this.state.status === 'queued') {
         console.log('[CodeReviewOrchestrator] Queued review alarm starting review', {
           reviewId: this.state.reviewId,
@@ -673,8 +714,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       }
     } catch (error) {
       console.error('[CodeReviewOrchestrator] Alarm handler crashed:', {
-        reviewId: this.state?.reviewId,
-        status: this.state?.status,
+        reviewId: this.reviewState?.reviewId,
+        status: this.reviewState?.status,
         errorType: (error as Error)?.constructor?.name,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
@@ -686,22 +727,15 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
    */
   private async loadState(): Promise<void> {
     const storedState = await this.ctx.storage.get<CodeReview>('state');
+    // Assign unconditionally: empty storage must clear a cache left warm, never preserve it.
+    this.reviewState = storedState;
 
     if (storedState) {
-      this.state = storedState;
-
       console.log('[CodeReviewOrchestrator] State loaded from storage', {
         reviewId: storedState.reviewId,
         status: storedState.status,
       });
     }
-  }
-
-  /**
-   * Save current state to durable storage.
-   */
-  private async saveState(): Promise<void> {
-    await this.ctx.storage.put('state', this.state);
   }
 
   /**
@@ -716,22 +750,25 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       terminalReason?: CloudAgentTerminalReason;
     }
   ): Promise<UpdateStatusResult> {
+    // Read the cache once: the whole update is computed from it and persisted as one object.
+    const current = this.state;
+
     // Check if there are any actual changes to process
-    const statusChanged = this.state.status !== status;
+    const statusChanged = current.status !== status;
     const sessionIdChanged =
-      options !== undefined && 'sessionId' in options && options.sessionId !== this.state.sessionId;
+      options !== undefined && 'sessionId' in options && options.sessionId !== current.sessionId;
     const cliSessionIdChanged =
       options !== undefined &&
       'cliSessionId' in options &&
-      options.cliSessionId !== this.state.cliSessionId;
+      options.cliSessionId !== current.cliSessionId;
     const errorMessageChanged =
       options !== undefined &&
       'errorMessage' in options &&
-      options.errorMessage !== this.state.errorMessage;
+      options.errorMessage !== current.errorMessage;
     const terminalReasonChanged =
       options !== undefined &&
       'terminalReason' in options &&
-      options.terminalReason !== this.state.terminalReason;
+      options.terminalReason !== current.terminalReason;
 
     // Early return only if nothing has changed
     if (
@@ -753,55 +790,59 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       }
     }
 
-    // Update status if it changed
+    // Build the next state and persist it before this object can see it: a failed write must
+    // leave both storage and the in-memory cache on the previous state.
+    const nextState: CodeReview = { ...current };
+
     if (statusChanged) {
-      this.state.status = status;
+      nextState.status = status;
 
       // Update timestamps based on status
-      if (status === 'running' && !this.state.startedAt) {
-        this.state.startedAt = new Date().toISOString();
+      if (status === 'running' && !nextState.startedAt) {
+        nextState.startedAt = new Date().toISOString();
       }
 
       if (status === 'completed' || status === 'failed' || status === 'cancelled') {
-        this.state.completedAt = new Date().toISOString();
-
-        // Schedule cleanup alarm for 7 days from now
-        await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
-
-        console.log('[CodeReviewOrchestrator] Scheduled cleanup alarm', {
-          reviewId: this.state.reviewId,
-          status,
-          cleanupIn: '7 days',
-        });
+        nextState.completedAt = new Date().toISOString();
       }
     }
 
     // Update metadata (sessionId, cliSessionId, errorMessage) even if status didn't change
-    if (options !== undefined && 'sessionId' in options) {
-      // Only apply if it's a non-empty string (sessionId should be meaningful)
-      if (options.sessionId) {
-        this.state.sessionId = options.sessionId;
-      }
+    if (options !== undefined && 'sessionId' in options && options.sessionId) {
+      nextState.sessionId = options.sessionId;
     }
 
-    if (options !== undefined && 'cliSessionId' in options) {
-      // Only apply if it's a non-empty string (cliSessionId should be meaningful)
-      if (options.cliSessionId) {
-        this.state.cliSessionId = options.cliSessionId;
-      }
+    if (options !== undefined && 'cliSessionId' in options && options.cliSessionId) {
+      nextState.cliSessionId = options.cliSessionId;
     }
 
     if (options !== undefined && 'errorMessage' in options) {
       // Error messages can be empty strings (though unusual)
-      this.state.errorMessage = options.errorMessage;
+      nextState.errorMessage = options.errorMessage;
     }
 
     if (options !== undefined && 'terminalReason' in options) {
-      this.state.terminalReason = options.terminalReason;
+      nextState.terminalReason = options.terminalReason;
     }
 
-    this.state.updatedAt = new Date().toISOString();
-    await this.saveState();
+    nextState.updatedAt = new Date().toISOString();
+
+    await this.ctx.storage.put('state', nextState);
+    this.reviewState = nextState;
+
+    if (
+      statusChanged &&
+      (status === 'completed' || status === 'failed' || status === 'cancelled')
+    ) {
+      // Schedule cleanup alarm for 7 days from now
+      await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
+
+      console.log('[CodeReviewOrchestrator] Scheduled cleanup alarm', {
+        reviewId: nextState.reviewId,
+        status,
+        cleanupIn: '7 days',
+      });
+    }
 
     // Update Next.js DB via internal API
     try {
@@ -830,16 +871,17 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     status: Extract<CodeReviewStatus, 'completed' | 'failed' | 'cancelled'>,
     terminalReason?: CloudAgentTerminalReason | null
   ): Promise<void> {
-    this.state.status = status;
+    const nextState: CodeReview = { ...this.state, status };
     if (terminalReason !== undefined) {
-      this.state.terminalReason = terminalReason ?? undefined;
+      nextState.terminalReason = terminalReason ?? undefined;
     }
-    this.state.completedAt = this.state.completedAt ?? new Date().toISOString();
-    this.state.updatedAt = new Date().toISOString();
+    nextState.completedAt = nextState.completedAt ?? new Date().toISOString();
+    nextState.updatedAt = new Date().toISOString();
+    await this.ctx.storage.put('state', nextState);
+    this.reviewState = nextState;
     await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
-    await this.saveState();
     console.log('[CodeReviewOrchestrator] Local state synced to terminal DB status', {
-      reviewId: this.state.reviewId,
+      reviewId: nextState.reviewId,
       status,
     });
   }
@@ -861,7 +903,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       this.env,
       this.ctx,
       this.state.reviewId,
-      this.state.attemptId
+      this.state.attemptId,
+      this.env.API_URL
     );
 
     // Payload without reviewId (it's in the URL path)
@@ -957,20 +1000,20 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     runReviewDelayMs?: number;
     reviewAgents?: ReviewAgentsConfig;
   }): Promise<{ status: CodeReviewStatus }> {
-    if (!this.state) {
+    if (!this.reviewState) {
       await this.loadState();
     }
 
-    if (this.state) {
+    if (this.reviewState) {
       console.log('[CodeReviewOrchestrator] Duplicate start ignored', {
-        reviewId: this.state.reviewId,
-        status: this.state.status,
+        reviewId: this.reviewState.reviewId,
+        status: this.reviewState.status,
       });
 
-      return { status: this.state.status };
+      return { status: this.reviewState.status };
     }
 
-    this.state = {
+    const state: CodeReview = {
       reviewId: params.reviewId,
       attemptId: params.attemptId,
       authToken: params.authToken,
@@ -986,12 +1029,14 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       repositorySize: params.repositorySize,
       reviewAgents: params.reviewAgents,
     };
-    await this.saveState();
+    // Persist before the cache sees it: a failed write must leave no review behind.
+    await this.ctx.storage.put('state', state);
+    this.reviewState = state;
 
     // Forward plumbing: today execution consumes only the standard reviewer settings
     // (agents[0] / sessionInput). Log the full selection for observability ahead of
     // council (multi-agent) mode, which will consume the rest. This is a pure
-    // observability log sitting between saveState() and setAlarm(): a malformed
+    // observability log sitting between the state write and setAlarm(): a malformed
     // payload (non-array agents, null entries, etc.) must never throw here, or the
     // review would be persisted as queued but never scheduled. Keep it total.
     if (params.reviewAgents) {
@@ -1033,11 +1078,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }
 
   async getStatus(): Promise<CodeReviewStatusResult> {
-    if (!this.state) {
+    if (!this.reviewState) {
       await this.loadState();
     }
 
-    if (!this.state) {
+    if (!this.reviewState) {
       return null;
     }
 
@@ -1065,7 +1110,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }): Promise<boolean> {
     await this.loadState();
 
-    if (!this.state) {
+    if (!this.reviewState) {
       return false;
     }
 
@@ -1089,32 +1134,35 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       return false;
     }
 
-    this.state.sandboxRetryAttempted = true;
-    await this.saveState();
+    const retryState: CodeReview = { ...this.state, sandboxRetryAttempted: true };
+    await this.ctx.storage.put('state', retryState);
+    this.reviewState = retryState;
     const retryDelayMs = CodeReviewOrchestrator.getAutoRetryDelayMs();
 
+    // Everything below reads the local snapshot: a cleanup alarm during the child RPC can clear
+    // this object's cache, and the retry was already decided and persisted.
     const retryId = this.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
-      doNameForAttempt(this.state.reviewId, params.retryAttemptId)
+      doNameForAttempt(retryState.reviewId, params.retryAttemptId)
     );
     const retryStub = this.env.CODE_REVIEW_ORCHESTRATOR.get(retryId);
     const started = await retryStub.start({
-      reviewId: this.state.reviewId,
+      reviewId: retryState.reviewId,
       attemptId: params.retryAttemptId,
-      authToken: this.state.authToken,
-      sessionInput: this.state.sessionInput,
-      owner: this.state.owner,
-      skipBalanceCheck: this.state.skipBalanceCheck,
+      authToken: retryState.authToken,
+      sessionInput: retryState.sessionInput,
+      owner: retryState.owner,
+      skipBalanceCheck: retryState.skipBalanceCheck,
       previousCloudAgentSessionId: undefined,
-      repositorySize: this.state.repositorySize,
-      reviewAgents: this.state.reviewAgents,
+      repositorySize: retryState.repositorySize,
+      reviewAgents: retryState.reviewAgents,
       runReviewDelayMs: retryDelayMs,
     });
 
     console.warn(
       '[CodeReviewOrchestrator] Retrying review with fresh session after infra failure',
       {
-        reviewId: this.state.reviewId,
-        failedAttemptId: this.state.attemptId,
+        reviewId: retryState.reviewId,
+        failedAttemptId: retryState.attemptId,
         retryAttemptId: params.retryAttemptId,
         reason: params.reason,
         status: started.status,
@@ -1133,7 +1181,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   async cancel(reason?: string): Promise<boolean> {
     await this.loadState();
 
-    if (!this.state) {
+    if (!this.reviewState) {
       return false;
     }
 
@@ -1197,8 +1245,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     try {
       await this.updateStatus('cancelled', { errorMessage });
     } catch (error) {
-      this.state = previousState;
-      await this.saveState();
+      // Restore storage first, then the cache: a failed rollback write must not leave the object
+      // believing a cancellation that storage never held.
+      await this.ctx.storage.put('state', previousState);
+      this.reviewState = previousState;
 
       if (previousAlarm === null) {
         await this.ctx.storage.deleteAlarm();
@@ -1314,10 +1364,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     await this.loadState();
 
     // Guard: only run if queued (prevents double execution)
-    if (!this.state || this.state.status !== 'queued') {
+    if (!this.reviewState || this.reviewState.status !== 'queued') {
       console.log('[CodeReviewOrchestrator] runReview skipped - not in queued state', {
-        reviewId: this.state?.reviewId,
-        status: this.state?.status,
+        reviewId: this.reviewState?.reviewId,
+        status: this.reviewState?.status,
       });
       return;
     }

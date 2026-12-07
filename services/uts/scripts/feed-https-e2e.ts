@@ -14,12 +14,10 @@
  * - the verification library itself, as a Vercel verifier would run it, over this transport: one
  *   bootstrap per cold start, then the head and list calls it makes in one minute of steady
  *   checks, while a revocation changes the list hash once; the revoked subject is refused;
- * - with `UTS_E2E_FEED_OFF_URL`, a feed Worker without the switch answers 503 with `Retry-After`.
  *
  * It prints each check with its counts and sizes, never a token. Synthetic data only.
  *
  *   UTS_E2E_FEED_URL      the feed Worker, such as http://127.0.0.1:9402
- *   UTS_E2E_FEED_OFF_URL  optional: a feed Worker run with `--var FEED_HTTPS_ENABLED:false`
  *   UTS_E2E_ADMIN_URL     admin login to the identity-store database (loopback only)
  *   UTS_E2E_STS_PORT      loopback port of the stand-in STS; the feed Worker's `STS_URL` names it
  */
@@ -50,7 +48,6 @@ import { startFakeSts } from './fake-sts';
 
 const loopbackHttpUrl = z.url({ protocol: /^http$/ }).refine(url => isLoopbackHost(new URL(url)));
 const feedUrl = loopbackHttpUrl.parse(process.env.UTS_E2E_FEED_URL);
-const feedOffUrl = loopbackHttpUrl.optional().parse(process.env.UTS_E2E_FEED_OFF_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
 if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
@@ -352,22 +349,6 @@ async function verifyCost() {
   );
 }
 
-async function switchedOff(offUrl: string) {
-  for (const path of ['/revocation/head', '/revocation/bootstrap']) {
-    const response = await fetch(new URL(path, offUrl), {
-      headers: await bearer(),
-      redirect: 'error',
-      signal: AbortSignal.timeout(6000),
-    });
-    await response.body?.cancel();
-    log(
-      `switch off: ${path} answers 503 with Retry-After`,
-      { status: response.status, retryAfter: response.headers.get('retry-after') },
-      response.status === 503 && response.headers.get('retry-after') === '60'
-    );
-  }
-}
-
 async function main() {
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
@@ -386,7 +367,6 @@ async function main() {
     await library(admin);
     await verifyCost();
   }
-  if (feedOffUrl !== undefined) await switchedOff(feedOffUrl);
   await admin.end();
   await sts.close();
   console.log(`${failed} failed`);

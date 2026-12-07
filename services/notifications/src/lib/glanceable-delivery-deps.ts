@@ -2,7 +2,13 @@ import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snap
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
+import {
+  productionWebInternalAuth,
+  webInternalCredential,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -11,7 +17,6 @@ import { readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
-import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
@@ -53,7 +58,10 @@ export function selectWidgetTargets<
  * Durable Object's state: secret reads run under its lifetime.
  */
 export function glanceableDeliveryDeps(
-  env: Env,
+  env: Env & {
+    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
+    STS?: BundleBinding & MintBinding;
+  },
   ctx: SecretsExecutionContext
 ): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;
@@ -122,14 +130,35 @@ export function glanceableDeliveryDeps(
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
         return null;
       }
-      const auth = await glanceableSnapshotAuth(env, baseUrl, ctx);
-      if (auth.kind === 'unavailable') {
-        if (auth.reason === 'internal_secret_missing') {
+      const credential = await webInternalCredential(
+        productionWebInternalAuth(
+          {
+            WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
+            STS: env.STS,
+            STS_ISSUER: env.STS_ISSUER,
+          },
+          env.WORKER_ENV === 'production'
+        ),
+        STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+        {
+          header: 'x-internal-secret',
+          secret: async () => {
+            try {
+              return await readNotificationsSecret(env, 'INTERNAL_API_SECRET', ctx);
+            } catch {
+              return undefined;
+            }
+          },
+        },
+        baseUrl,
+        { ctx }
+      );
+      if (credential.kind === 'unavailable') {
+        if (credential.reason === 'secret_missing') {
           console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
         } else {
           console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
-            reason: auth.reason,
-            ...(auth.deniedReason === undefined ? {} : { deniedReason: auth.deniedReason }),
+            reason: credential.reason,
           });
         }
         return null;
@@ -140,7 +169,7 @@ export function glanceableDeliveryDeps(
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
-          ...auth.headers,
+          [credential.header]: credential.value,
         },
         body: JSON.stringify({ userId, organizationId }),
         // A redirect would carry the credential to wherever it points; a 3xx is a failed read

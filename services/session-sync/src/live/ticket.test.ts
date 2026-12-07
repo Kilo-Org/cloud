@@ -341,11 +341,9 @@ describe('live tickets', () => {
   });
 });
 
-it('honors signed socket grants in exchange-only uts-only mode', async () => {
+it('honors signed socket grants', async () => {
   const exchangeOnly: Env = {
     ...env,
-    USER_BEARER_ACCEPT: 'uts-only',
-    UTS_SESSION_SYNC_ENABLED: undefined,
   };
   const bearer = await grant();
   const minted = await mintTicket(
@@ -368,8 +366,6 @@ describe('UTS one-use live tickets', () => {
 
   const utsEnv: Env = {
     ...env,
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
-    UTS_SESSION_SYNC_ENABLED: 'true',
   };
 
   function redeemer(status: string, redemption?: Record<string, unknown>) {
@@ -485,10 +481,6 @@ describe('UTS one-use live tickets', () => {
           }
         );
       expect((await request(false)).status).toBe(426);
-      expect((await request(true, { USER_BEARER_ACCEPT: 'legacy-only' })).status).toBe(401);
-      expect((await request(true, { USER_BEARER_ACCEPT: 'disabled' })).status).toBe(401);
-      expect((await request(true, { UTS_SESSION_SYNC_ENABLED: undefined })).status).toBe(401);
-      expect(binding.redeem).not.toHaveBeenCalled();
       expect((await request(true)).status).toBe(401);
       expect(binding.redeem).toHaveBeenCalledExactlyOnceWith(
         OPAQUE,
@@ -509,11 +501,6 @@ describe('UTS one-use live tickets', () => {
     const expected = { ...legacy, sid: SID };
     expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toBeUndefined();
     expect(await verifyLiveTicket(OPAQUE, utsEnv, expected)).toBeUndefined();
-    for (const mode of ['legacy-only', 'disabled']) {
-      expect(
-        await verifyLiveTicket(OPAQUE, { ...configured, USER_BEARER_ACCEPT: mode }, expected)
-      ).toBeUndefined();
-    }
     expect(binding.redeem).not.toHaveBeenCalled();
   });
 
@@ -538,6 +525,7 @@ describe('UTS one-use live tickets', () => {
       aud: 'session-sync',
       scope: 'session-sync:grants.exchange',
       sub: USER,
+      sid: SID,
     });
     const sts = stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET });
     const getBundle = vi.spyOn(sts, 'getBundle');

@@ -19,7 +19,11 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
 } from '@kilocode/uts-contracts';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityReadiness } from './web-authority-readiness';
 import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAuthorityEnabled, withWebAuthorityWriter } from './web-authority-outbox';
@@ -94,12 +98,14 @@ export async function requiresWebOrganizationAuthorityHold(id: string): Promise<
 
 /**
  * The durable provider binding an organization's authority was last settled
- * against. SSO writes read it before contacting WorkOS so a provider that was
- * deleted or recreated cannot be observed as the predecessor of a newer source
- * version.
+ * against: the WorkOS organization that WorkOS maps to this app organization,
+ * which the authority sync sent to UTS. SSO writes read it before contacting
+ * WorkOS so a provider that was deleted or recreated cannot be observed as the
+ * predecessor of a newer source version, and SSO session checks compare the
+ * WorkOS organization UTS verified with it.
  */
-export async function readOrganizationAuthorityBinding(id: string) {
-  const [row] = await db
+export async function readOrganizationAuthorityBinding(id: string, dbOrTx: DrizzleConnection = db) {
+  const [row] = await dbOrTx
     .select({
       sourceVersion: uts_web_authority_versions.source_version,
       workosOrganizationId: uts_web_authority_versions.workos_organization_id,

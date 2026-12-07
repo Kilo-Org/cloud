@@ -97,7 +97,6 @@ function fixture(worktreeId: string | null = target.worktreeId) {
     {
       path = '/trpc/cancelQueuedMessage',
       method = 'POST',
-      enabled = true,
       body = { sessionId, messageId } as Record<string, unknown>,
       headers = {},
     } = {}
@@ -116,7 +115,6 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       {
         ENVIRONMENT: 'development',
         USER_BEARER_ACCEPT: 'legacy-and-uts',
-        UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT: enabled ? 'true' : undefined,
         UTS_FEED: signed.feed,
         NEXTAUTH_SECRET: { get: legacySecret },
         KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',
@@ -344,11 +342,10 @@ it.each([
   }
 });
 
-it('does not reach the runtime for wrong credentials, wrong method, a mixed batch or the disabled setting', async () => {
+it('does not reach the runtime for wrong credentials, wrong method or a mixed batch', async () => {
   const { call, cancelQueuedMessage, getMetadata, legacySecret } = fixture();
   const token = await mint();
   for (const [signedToken, options] of [
-    [token, { enabled: false }],
     [token, { method: 'GET' }],
     [token, { path: '/trpc/cancelQueuedMessage,answerQuestion?batch=1' }],
     [token, { headers: { 'x-kilocode-organizationid': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } }],

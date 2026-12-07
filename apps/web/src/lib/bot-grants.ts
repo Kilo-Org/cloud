@@ -190,10 +190,6 @@ const consent = {
   },
 } satisfies Record<BotPlatform, Pick<WorkflowGrantRequest, 'purpose' | 'scopes'>>;
 
-export function botGrantEnrollmentEnabled(): boolean {
-  return process.env.BOT_WORK_GRANT_ENROLLMENT === 'uts';
-}
-
 type BotGrantRow = Pick<
   typeof platform_bot_grants.$inferSelect,
   'grant_id' | 'platform_integration_id'

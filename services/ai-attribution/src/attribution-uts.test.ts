@@ -84,7 +84,6 @@ beforeAll(async () => {
 
 type EnvOverrides = {
   environment?: 'production' | 'development';
-  mode?: string;
   feed?: UtsFixture['feed'] | null;
   sts?: boolean;
 };
@@ -95,7 +94,6 @@ function bindings(overrides: EnvOverrides = {}): HonoContext['Bindings'] {
   const feed = overrides.feed === undefined ? fixture.feed : overrides.feed;
   return {
     ENVIRONMENT: environment,
-    ...('mode' in overrides ? { USER_BEARER_ACCEPT: overrides.mode } : {}),
     ...(feed === null ? {} : { UTS_FEED: feed }),
     NEXTAUTH_SECRET: { get: async () => 'legacy-signing-secret' },
     HYPERDRIVE: { connectionString: 'postgres://hyperdrive-connection' },
@@ -103,7 +101,6 @@ function bindings(overrides: EnvOverrides = {}): HonoContext['Bindings'] {
     ATTRIBUTION_TRACK_USER_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ...(overrides.sts === true
       ? {
-          AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
           STS_ENVIRONMENT: 'production',
           STS_RESOURCE_ORIGIN: ORIGIN,
         }
@@ -158,12 +155,6 @@ async function call(
   return app.request(path, init, env);
 }
 
-/** Every feed read this fixture answered, so a case can prove the verifier did or did not run. */
-function feedReads(fixture: UtsFixture): number {
-  const { head, list, bootstrap, jwks } = fixture.calls;
-  return head + list + bootstrap + jwks;
-}
-
 /** The `resource_metadata` URL a challenge names, as the path this Worker serves it at. */
 function advertisedMetadataPath(response: Response): string {
   const challenge = response.headers.get('www-authenticate') ?? '';
@@ -178,32 +169,9 @@ beforeEach(() => {
   activeAccount('member');
 });
 
-describe('the user routes with UTS off', () => {
-  it('answers a UTS-shaped bearer with the legacy refusal and reads no feed', async () => {
-    const before = feedReads(dev);
-
-    for (const path of ['/attributions/whoami', '/attributions/track']) {
-      const response = await call(await token(dev), path, bindings());
-
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({
-        success: false,
-        error: 'Invalid or expired token',
-      });
-    }
-    expect(trackAttribution).not.toHaveBeenCalled();
-    expect(feedReads(dev)).toBe(before);
-  });
-
-  it('answers a UTS token with the missing-feed error when the arm is on but no feed is bound', async () => {
-    const response = await call(
-      await token(dev),
-      '/attributions/whoami',
-      bindings({
-        mode: 'legacy-and-uts',
-        feed: null,
-      })
-    );
+describe('the user routes without a feed binding', () => {
+  it('answers a UTS token with the missing-feed error', async () => {
+    const response = await call(await token(dev), '/attributions/whoami', bindings({ feed: null }));
 
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -213,10 +181,9 @@ describe('the user routes with UTS off', () => {
 });
 
 describe('the track route with UTS on', () => {
-  const utsEnv = () => bindings({ mode: 'legacy-and-uts' });
+  const utsEnv = () => bindings();
 
   it('refuses a read token with the write scope challenge', async () => {
-    const before = feedReads(dev);
     const response = await call(await token(dev), '/attributions/track', utsEnv());
 
     expect(response.status).toBe(403);
@@ -225,8 +192,6 @@ describe('the track route with UTS on', () => {
       scope: WRITE_SCOPE,
     });
     expect(response.headers.get('www-authenticate')).toContain(`scope="${WRITE_SCOPE}"`);
-    // The refusal follows a verification: the token was read, not refused unverified.
-    expect(feedReads(dev)).toBeGreaterThan(before);
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 
@@ -281,7 +246,7 @@ describe('the protected-resource metadata document', () => {
   };
 
   it('keeps the STS document byte-identical while UTS is off', async () => {
-    const env = bindings({ environment: 'production', sts: true });
+    const env = bindings({ environment: 'production', sts: true, feed: null });
     const response = await fetchMetadata(env, adminReceiver.metadataPath);
     const sts = adminReceiver.protectedResourceMetadata(adminReceiverEnv(env));
 
@@ -291,7 +256,7 @@ describe('the protected-resource metadata document', () => {
 
   it('serves the UTS document alone while STS is off', async () => {
     const response = await fetchMetadata(
-      bindings({ environment: 'production', mode: 'legacy-and-uts' }),
+      bindings({ environment: 'production' }),
       adminReceiver.metadataPath
     );
 
@@ -305,7 +270,7 @@ describe('the protected-resource metadata document', () => {
   });
 
   it('serves one document naming both families on the shared resource', async () => {
-    const env = bindings({ environment: 'production', mode: 'legacy-and-uts', sts: true });
+    const env = bindings({ environment: 'production', sts: true });
     const response = await fetchMetadata(env, adminReceiver.metadataPath);
     const body = (await response.json()) as {
       resource: string;
@@ -326,7 +291,7 @@ describe('the protected-resource metadata document', () => {
   });
 
   it('answers the path with the Worker 404 when neither family is configured', async () => {
-    const response = await fetchMetadata(bindings(), adminReceiver.metadataPath);
+    const response = await fetchMetadata(bindings({ feed: null }), adminReceiver.metadataPath);
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'Not found' });
@@ -334,10 +299,10 @@ describe('the protected-resource metadata document', () => {
 
   it('serves a document that describes UTS at the URL its own challenge advertises', async () => {
     for (const config of [
-      { label: 'UTS only', env: bindings({ environment: 'production', mode: 'legacy-and-uts' }) },
+      { label: 'UTS only', env: bindings({ environment: 'production' }) },
       {
         label: 'both families',
-        env: bindings({ environment: 'production', mode: 'legacy-and-uts', sts: true }),
+        env: bindings({ environment: 'production', sts: true }),
       },
     ]) {
       // A token minted for the sibling scope is refused with a challenge naming the document.
@@ -369,9 +334,13 @@ describe('the protected-resource metadata document', () => {
     expect(followed.status).toBe(200);
     await expect(followed.json()).resolves.toEqual({
       resource: ORIGIN,
-      authorization_servers: [STS_ISSUERS.production],
+      authorization_servers: [STS_ISSUERS.production, UTS_ENDPOINTS.production.issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: [...STS_ADMIN_SCOPES],
+      scopes_supported: [
+        ...STS_ADMIN_SCOPES,
+        'ai-attribution:identity.read',
+        'ai-attribution:attributions.write',
+      ],
     });
   });
 });

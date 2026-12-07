@@ -69,7 +69,8 @@ export const STS_O11Y_ALERTING_WRITE = { audience: 'o11y', scope: 'o11y:alerting
 /**
  * The web app's AI attribution debug page reads one file's attribution events and debug data
  * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
- * (`apps/web/src/lib/ai-attribution-service.ts`). Only the `web` workload may send it.
+ * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
+ * `GET /admin/attributions` take the same scope. Only the `web` workload may send it.
  */
 export const STS_AI_ATTRIBUTION_ADMIN_READ = {
   audience: 'ai-attribution',
@@ -107,22 +108,13 @@ export const STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH = {
 } as const;
 
 /**
- * The migration proxy reads Kilo-Org/cloud through the GitHub relay, whose fixed address is on the
- * Kilo-Org IP allow list (services/github-relay). Each relay caller has a scope of its own.
+ * STS calls GitHub App installation endpoints for Kilo Maintainer through the GitHub App relay,
+ * whose fixed address is on the Kilo-Org IP allow list (services/github-app-relay). No external
+ * policy grants this scope; STS mints it internally for workload `sts`.
  */
-export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
-  audience: 'github-relay',
-  scope: 'github-relay:migration-proxy.read',
-} as const;
-
-export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
-  audience: 'github-relay',
-  scope: 'github-relay:migration-proxy.mint',
-} as const;
-
-export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
-  audience: 'github-relay',
-  scope: 'github-relay:migration-proxy.mint-proof',
+export const STS_GITHUB_APP_RELAY_STS_MINT = {
+  audience: 'github-app-relay',
+  scope: 'github-app-relay:sts.github-app-mint',
 } as const;
 
 /**
@@ -229,15 +221,6 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
 } as const;
 
 /**
- * Authorizes the web app's `/api/internal/claude-billing/payer-state` route. Only the `ai-gateway`
- * workload may send it.
- */
-export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
-  audience: 'web',
-  scope: 'web:claude-billing.payer-state.read',
-} as const;
-
-/**
  * The notifications Worker reads the glanceable agents snapshot from the web app
  * (`/api/internal/glanceable-agents-snapshot`). Only the `notifications` workload may send it.
  */
@@ -273,6 +256,25 @@ export const STS_WEB_BYOC_CREDENTIALS_WRITE = {
 export const STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH = {
   audience: 'web',
   scope: 'web:hosted-workspace-pull-requests.refresh',
+} as const;
+
+/**
+ * Cloud Agent asks the web app to authorize a bot grant before it starts a session
+ * (`/api/internal/work-grants/authorize-cloud-agent-bot`). Only the `cloud-agent-next` workload
+ * may send it.
+ */
+export const STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE = {
+  audience: 'web',
+  scope: 'web:cloud-agent-bot.authorize',
+} as const;
+
+/**
+ * The AI gateway, Cloud Agent and UTS ask the web app to validate a bot link
+ * (`/api/internal/work-grants/validate-bot-link`).
+ */
+export const STS_WEB_BOT_LINK_VALIDATE = {
+  audience: 'web',
+  scope: 'web:bot-link.validate',
 } as const;
 
 /**
@@ -406,6 +408,12 @@ export const STS_GIT_TOKEN_SERVICE_ROUTES = {
     audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     scope: 'git-token-service:bitbucket.pull-request.read',
   },
+  '/internal/bitbucket/code-review/pull-request-summary': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    // The summary read is the same purpose-bound pull-request read. Reusing the
+    // scope keeps every existing Code Reviewer grant valid: no new consent.
+    scope: 'git-token-service:bitbucket.pull-request.read',
+  },
   '/internal/bitbucket/code-review/webhooks/ensure': {
     audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     scope: 'git-token-service:bitbucket.webhooks.ensure',
@@ -449,6 +457,19 @@ export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
   scope: 'session-ingest:security-analysis.result.read',
 } as const;
 
+/** Web alone can close sockets after it commits a device session revocation. */
+export const STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:device-sessions.close',
+} as const;
+
+/** Web alone can close sockets after it commits a device session revocation. */
+export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = {
+  audience: 'event-service',
+  scope: 'event-service:device-sessions.close',
+} as const;
+
+export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
@@ -739,6 +760,15 @@ export const STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP = {
 } as const;
 
 /**
+ * Runs the AWS setup actions for a BYOC AWS connection (`POST /internal/byoc/aws/setup`). Only the
+ * `web` workload may send it, from `apps/web/src/lib/cloud-agent-next/aws-setup-client.ts`.
+ */
+export const STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:byoc.aws-setup',
+} as const;
+
+/**
  * Closes a removed organization member's live Cloud Agent streams
  * (`POST /internal/streams/close`). Only the `web` workload may send it, from organization member
  * removal through `apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts`.
@@ -780,6 +810,31 @@ export const STS_WEB_MODELS_HEALTH_READ = {
 
 export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
 
+/** The `web-health-check` Worker probes the web app's uptime endpoint (`GET /api/up`). */
+export const STS_WEB_UPTIME_READ = { audience: 'web', scope: 'web:uptime.read' } as const;
+
+/** The `web-health-check` Worker probes the code review health endpoint (`GET /api/code-reviews/up`). */
+export const STS_WEB_CODE_REVIEWS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:code-reviews-health.read',
+} as const;
+
+/** The `web-health-check` Worker probes the Cloud Agent dispatch health endpoint. */
+export const STS_WEB_DISPATCH_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:dispatch-health.read',
+} as const;
+
+/**
+ * The three web health endpoints state their own verdict in this header beside the HTTP status
+ * they have always answered with, so a reader never mistakes a status some earlier layer produced
+ * (a refused credential, a key-set fault) or a response that completed without a verdict for the
+ * endpoint's answer.
+ */
+export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
+
+export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -790,14 +845,6 @@ export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
 export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
   audience: 'web',
   scope: 'web:bot-token.benchmark.mint',
-} as const;
-
-/**
- * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
- */
-export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
-  audience: 'community-contributions-dashboard',
-  scope: 'community-contributions-dashboard:opencode.sync',
 } as const;
 
 /**
@@ -832,6 +879,11 @@ export const STS_UTS_GRANTS_LIVE_READ = {
 
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+/** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_BOT_KEY_LOOKUP = {
+  audience: 'uts',
+  scope: 'uts:bot-keys.lookup',
+} as const;
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
   scope: 'uts:selected-organization-grants.current',
@@ -878,6 +930,24 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
 } as const;
 
 /**
+ * The pages-dev Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
+ * scoped token instead of the shared deployment secret. Only the `pages-dev` workload may send it.
+ */
+export const STS_WEB_PAGES_AUTH_EXCHANGE = {
+  audience: 'web',
+  scope: 'web:pages-auth.exchange',
+} as const;
+
+/**
+ * The same Worker searches or resolves one organization member at
+ * `/api/pages-auth/organization-members`. Only `pages-dev` may send it.
+ */
+export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = {
+  audience: 'web',
+  scope: 'web:pages-auth.organization-members.read',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
@@ -889,11 +959,10 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
  * (`STS_USAGE_RECORD`), O11y's
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
- * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), the Bouncer scopes (`STS_BOUNCER_*`) and the
- * migration proxy's reads through the GitHub relay (`STS_GITHUB_RELAY_MIGRATION_PROXY_READ`). The
- * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
- * community contributions dashboard's opencode sync
- * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`).
+ * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`) and the Bouncer scopes (`STS_BOUNCER_*`). The
+ * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`). The
+ * pages-auth pair (`STS_WEB_PAGES_AUTH_*`) is the pages-dev Worker's sign-in code exchange and
+ * member search at the web app.
  * The phase 2 C1 scopes are each one sender's call to the web app (the other `STS_WEB_*` pairs),
  * Cloud Agent's callbacks to Webhook Agent Ingest and Security Auto Analysis, the web app's calls
  * to the Code Review Worker (`STS_CODE_REVIEW_*`), its session access invalidation at Session
@@ -921,25 +990,30 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_USAGE_RECORD_BENCHMARK_GRADER.scope,
       STS_WEB_USAGE_RECORD_CLASSIFIER.scope,
       STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope,
-      STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ.scope,
       STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope,
       STS_WEB_BYOC_CREDENTIALS_READ.scope,
       STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
-      'web:cloud-agent-bot.authorize',
+      STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',
       'web:cloud-agent-automation.authorize',
-      'web:bot-link.validate',
+      STS_WEB_BOT_LINK_VALIDATE.scope,
       'web:uts-sign-in.resolve',
+      'web:uts-sign-in.create',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_MODELS_HEALTH_READ.scope,
+      STS_WEB_UPTIME_READ.scope,
+      STS_WEB_CODE_REVIEWS_HEALTH_READ.scope,
+      STS_WEB_DISPATCH_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+      STS_WEB_PAGES_AUTH_EXCHANGE.scope,
+      STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
@@ -974,6 +1048,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_PREVIEW_SESSION_ISSUE.scope,
       STS_UTS_PREVIEW_SESSION_VERIFY.scope,
       STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_BOT_KEY_LOOKUP.scope,
       STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },
@@ -994,11 +1069,27 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
   },
-  [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
+  [STS_GITHUB_APP_RELAY_STS_MINT.audience]: {
+    scopes: [STS_GITHUB_APP_RELAY_STS_MINT.scope],
+  },
+  // One scope per caller of the GitHub egress, `<audience>:<caller>`. These are the v1
+  // installation-token callers; a workload may mint one only after its STS policy grants it.
+  'github-egress-rest': {
     scopes: [
-      STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
-      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
+      'github-egress-rest:git-token-service',
+      'github-egress-rest:cloud-agent-next',
+      'github-egress-rest:web',
+      'github-egress-rest:cloudflare-security-sync',
+      'github-egress-rest:security-auto-analysis',
+    ],
+  },
+  'github-egress-git': {
+    scopes: [
+      'github-egress-git:git-token-service',
+      'github-egress-git:cloud-agent-next',
+      'github-egress-git:web',
+      'github-egress-git:cloudflare-security-sync',
+      'github-egress-git:security-auto-analysis',
     ],
   },
   [STS_BOUNCER_DECIDE.audience]: {
@@ -1033,11 +1124,15 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   },
   [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
-    scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
+    // Two routes can share one purpose-bound read scope (the pull-request read
+    // and its summary read), so the registry lists each scope once.
+    scopes: [...new Set(Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope))],
   },
+  'event-service': { scopes: [STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE.scope] },
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
       STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
@@ -1086,13 +1181,11 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ.scope,
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
+      STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
       STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
-  },
-  'community-contributions-dashboard': {
-    scopes: [STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC.scope],
   },
 };
 

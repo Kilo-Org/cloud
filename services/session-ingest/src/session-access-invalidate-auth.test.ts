@@ -251,7 +251,7 @@ describe('invalidation credentials', () => {
     expect(invalidateOrganization).not.toHaveBeenCalled();
     expect(authLines(log)).toEqual([]);
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-    expect(logged).toContain('session_access_invalidate_sts_refused');
+    expect(logged).toContain('internal_receiver_sts_refused');
     expect(logged).not.toContain(bearer);
   });
 
@@ -328,24 +328,34 @@ describe('invalidation credentials', () => {
       {
         ...env,
         WORKER_ENV: 'production',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_FEED: fixture.feed,
       }
     );
     expect(metadata.status).toBe(200);
-    expect(await metadata.json()).toEqual({
+    const body = (await metadata.json()) as {
+      resource: string;
+      authorization_servers: string[];
+      bearer_methods_supported: string[];
+      scopes_supported: string[];
+    };
+    expect(body).toMatchObject({
       resource: 'https://ingest.kilosessions.ai',
       authorization_servers: [ISSUER, fixture.issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: [
+    });
+    expect([...body.scopes_supported].sort()).toEqual(
+      [
         'session-ingest:session-access.invalidate',
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
+        'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
         'session-ingest:instances.read',
-      ],
-    });
+        // Production requires STS without a selector, so the rename arm is ready and advertised.
+        'session-ingest:sessions.rename-notify',
+      ].sort()
+    );
     expect(reads()).toBe(0);
     expect(fetches).toEqual([]);
     expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
@@ -360,7 +370,6 @@ describe('invalidation credentials', () => {
       {
         ...env,
         WORKER_ENV: 'production',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         SESSION_INGEST_LIVE_ROSTER: 'on',
         UTS_FEED: fixture.feed,
       }
@@ -404,7 +413,6 @@ describe('invalidation credentials', () => {
     const dualEnv = {
       ...env,
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: fixture.feed,
     };
     const metadata = await app.request(
@@ -413,19 +421,27 @@ describe('invalidation credentials', () => {
       dualEnv
     );
     expect(metadata.status).toBe(200);
-    expect(await metadata.json()).toMatchObject({
+    const body = (await metadata.json()) as {
+      resource: string;
+      authorization_servers: string[];
+      scopes_supported: string[];
+    };
+    expect(body).toMatchObject({
       resource: 'http://localhost:8821',
       authorization_servers: ['http://localhost:8825', fixture.issuer],
-      scopes_supported: [
+    });
+    expect([...body.scopes_supported].sort()).toEqual(
+      [
         'session-ingest:session-access.invalidate',
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
+        'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
         'session-ingest:instances.read',
         'session-ingest:dev-connections.manage',
-      ],
-    });
+      ].sort()
+    );
     expect(reads()).toBe(0);
     expect(fetches).toEqual([]);
     expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
@@ -447,7 +463,6 @@ describe('invalidation while the UTS user receiver is active', () => {
   it('refuses a UTS bearer before invalidation credentials', async () => {
     const fetches = stubFetch();
     const { env: vars, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
     });
@@ -470,7 +485,6 @@ describe('invalidation while the UTS user receiver is active', () => {
   it('still admits a valid STS bearer', async () => {
     stubFetch();
     const { env, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       STS_ENVIRONMENT: 'production',
     });
     const response = await call(env, { Authorization: `Bearer ${await token()}` });

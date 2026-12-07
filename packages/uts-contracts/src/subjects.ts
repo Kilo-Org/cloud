@@ -8,11 +8,9 @@ import { UTS_OAUTH_PROVIDERS } from './signin-methods';
 /**
  * Subject operations, identity import and authority sync (design 5.2, 5.6). The web app and Workers
  * tell UTS about authority writes the app still owns: a block, a deletion, a recovery, an ended
- * session set, a primary email, an organization's SSO setup and a membership. UTS also hands the
- * app one event of its own, `user.created`, for each account a UTS sign-in creates.
+ * session set, a primary email, an organization's SSO setup and a membership.
  *
- * Workers call the mint Worker's named entrypoint `SubjectRevocation` with the bodies below. The
- * web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
+ * The web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
  * `uts` and the scope of the route; each STS token carries one scope.
  */
 
@@ -25,24 +23,10 @@ export const UTS_INTERNAL_AUDIENCE = 'uts';
  */
 export const UTS_INTERNAL_WORKLOADS = ['web'] as const;
 
-/** The mint Worker's named entrypoint for Worker callers, bound with `props.caller`. */
-export const UTS_SUBJECT_REVOCATION_ENTRYPOINT = 'SubjectRevocation';
-
 export const UTS_SUBJECT_OPERATIONS_PATH_PREFIX = '/internal/subjects/';
 export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
-export const UTS_IMPORT_REPLAY_HEADER = 'UTS-Import-Replay';
-export const UTS_EXACT_PORTABLE_REPLAY = 'exact_active_portable';
-export type ImportReplayMode = typeof UTS_EXACT_PORTABLE_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
 export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
-export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
-export const UTS_APP_EVENTS_ACK_PATH = '/internal/app-events/ack';
-
-/** `operation_id` is kept this long; a repeat within it answers `already_applied`. */
-export const UTS_OPERATION_ID_RETENTION_DAYS = 7;
-
-/** `unblock` is refused while the block is younger than this. */
-export const UTS_UNBLOCK_MIN_BLOCK_AGE_SECONDS = 60;
 
 /** The app's authoritative per-subject (or per-organization) authority version: 0 to 2^53 - 1. */
 export const SourceVersionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -71,20 +55,17 @@ export const SubjectOperationSchema = z.enum([
 ]);
 export type SubjectOperation = z.infer<typeof SubjectOperationSchema>;
 
-/** Each subject operation's RPC method, its STS scope and the reasons it accepts. */
+/** Each subject operation's STS scope and the reasons it accepts. */
 export const UTS_SUBJECT_OPERATIONS = {
   revoke: {
-    method: 'revokeSubject',
     scope: 'uts:subjects.revoke',
     reasons: ['access_block', 'account_recovery', 'account_reset', 'account_deleted'],
   },
   unblock: {
-    method: 'unblockSubject',
     scope: 'uts:subjects.revoke',
     reasons: ['access_unblock'],
   },
   'end-browser-sessions': {
-    method: 'endBrowserSessions',
     scope: 'uts:browser-sessions.end',
     // `sign_out`: the user's own sign out everywhere from a browser with no UTS session handle.
     reasons: [
@@ -96,18 +77,16 @@ export const UTS_SUBJECT_OPERATIONS = {
     ],
   },
   'end-device-sessions': {
-    method: 'endDeviceSessions',
     scope: 'uts:device-sessions.end',
     reasons: ['apple_consent_revoked'],
   },
   'revoke-api-credentials': {
-    method: 'revokeApiCredentials',
     scope: 'uts:api-credentials.revoke',
     reasons: ['staff_api_reset'],
   },
 } as const satisfies Record<
   SubjectOperation,
-  { method: string; scope: string; reasons: readonly [string, ...string[]] }
+  { scope: string; reasons: readonly [string, ...string[]] }
 >;
 
 /** Whether `reason` is one the operation accepts; any other is `reason_not_allowed`. */
@@ -117,8 +96,8 @@ export function reasonAllowed(operation: SubjectOperation, reason: string): bool
 }
 
 /**
- * The body of every subject operation, over HTTPS and RPC alike. `reason` is checked against the
- * operation after this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
+ * The body of every subject operation over HTTPS. `reason` is checked against the operation after
+ * this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
  */
 export const SubjectOperationRequestSchema = z.strictObject({
   operation_id: z.uuid(),
@@ -127,7 +106,6 @@ export const SubjectOperationRequestSchema = z.strictObject({
   actor: OperationActorSchema,
   source_version: SourceVersionSchema,
 });
-export type SubjectOperationRequest = z.infer<typeof SubjectOperationRequestSchema>;
 
 /**
  * The typed outcomes. Over HTTPS: `applied`, `already_applied` and `no_subject` are 200;
@@ -167,13 +145,6 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
-
-/** The Worker RPC surface of `SubjectRevocation`; each method takes the request body above. */
-export type SubjectRevocationRpc = {
-  [Operation in SubjectOperation as (typeof UTS_SUBJECT_OPERATIONS)[Operation]['method']]: (
-    request: unknown
-  ) => Promise<SubjectOperationResult>;
-};
 
 const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
 const ProviderSubjectSchema = z.string().min(1).max(512);
@@ -305,18 +276,6 @@ export const WebMirrorImportRequestSchema = z.union([
 ]);
 export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
 
-export function canAttestPortableImport(snapshot: AccountImportRequest): boolean {
-  return (
-    snapshot.status === 'active' &&
-    snapshot.verified_identities.every(
-      identity => identity.legacy_provider_subject === undefined
-    ) &&
-    snapshot.verified_identities.some(
-      identity => identity.verified_email === snapshot.primary_email
-    )
-  );
-}
-
 /**
  * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the SSO
  * connection is not synced yet. `refused` (409) is final for this snapshot: `deleted` (the subject
@@ -325,7 +284,6 @@ export function canAttestPortableImport(snapshot: AccountImportRequest): boolean
  * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
  * (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
- * A portable replay attests exact credential inclusion, not full reconciliation.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
@@ -337,7 +295,6 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('already_imported'),
     account_id: SubjectSchema,
     source_version: SourceVersionSchema.optional(),
-    replay_attestation: z.literal(UTS_EXACT_PORTABLE_REPLAY).optional(),
   }),
   z.strictObject({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.strictObject({
@@ -362,7 +319,6 @@ export type AccountImportAnswer = z.infer<typeof AccountImportAnswerSchema>;
 /** The authority sync kinds: `POST /internal/authority/<kind>`, scope `uts:authority.sync`. */
 export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
-export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
@@ -376,7 +332,6 @@ export const UTS_ACCOUNT_EMAIL_RESERVED_PATH = '/internal/accounts/email-reserve
 export const UTS_ACCOUNT_CHECK_SCOPE = 'uts:accounts.read';
 
 export const AccountCheckRequestSchema = z.strictObject({ app_user_id: SubjectSchema });
-export type AccountCheckRequest = z.infer<typeof AccountCheckRequestSchema>;
 export const AccountEmailExistsRequestSchema = z.strictObject({ email: EmailSchema });
 export const AccountEmailReservedRequestSchema = AccountEmailExistsRequestSchema.extend({
   app_user_id: SubjectSchema,
@@ -404,13 +359,11 @@ export type GrantPair = z.infer<typeof GrantPairSchema>;
 export const GrantsLiveRequestSchema = z.strictObject({
   pairs: z.array(GrantPairSchema).min(1).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
-export type GrantsLiveRequest = z.infer<typeof GrantsLiveRequestSchema>;
 
 /** The live subset of the asked pairs, each exactly as asked. */
 export const GrantsLiveAnswerSchema = z.strictObject({
   live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
-export type GrantsLiveAnswer = z.infer<typeof GrantsLiveAnswerSchema>;
 
 const AuthorityCommon = {
   operation_id: z.uuid(),
@@ -426,13 +379,47 @@ export const EmailSyncRequestSchema = z.strictObject({
   move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
+export const MembershipRepairSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('missing') }),
+  z.strictObject({ kind: z.literal('role'), source_version: SourceVersionSchema }),
+]);
+export type MembershipRepair = z.infer<typeof MembershipRepairSchema>;
+
 /** A membership was added, changed (`role`) or removed (`role: null`). */
 export const MembershipSyncRequestSchema = z.strictObject({
   ...AuthorityCommon,
   subject: SubjectSchema,
   app_organization_id: z.uuid(),
   role: OrgRoleSchema.nullable(),
+  repair: MembershipRepairSchema.optional(),
 });
+
+export const UTS_MEMBERSHIP_PROJECTION_PATH = '/internal/authority/membership-projection';
+export const UTS_MEMBERSHIP_PROJECTION_LIMIT = 64;
+export const MembershipProjectionRequestSchema = z.strictObject({
+  subject: SubjectSchema,
+  organization_ids: z.array(z.uuid().toLowerCase()).min(1).max(UTS_MEMBERSHIP_PROJECTION_LIMIT),
+});
+export type MembershipProjectionRequest = z.infer<typeof MembershipProjectionRequestSchema>;
+
+export const MembershipProjectionAnswerSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('absent') }),
+  z.strictObject({ outcome: z.literal('inactive') }),
+  z.strictObject({
+    outcome: z.literal('active'),
+    memberships: z
+      .array(
+        z.strictObject({
+          organization_id: z.uuid(),
+          role: OrgRoleSchema,
+          status: z.enum(['active', 'removed']),
+          source_version: SourceVersionSchema,
+        })
+      )
+      .max(UTS_MEMBERSHIP_PROJECTION_LIMIT),
+  }),
+]);
+export type MembershipProjectionAnswer = z.infer<typeof MembershipProjectionAnswerSchema>;
 
 /** The exact legacy credential removed by Web. No replacement credential is accepted here. */
 export const CredentialRemovalRequestSchema = z.strictObject({
@@ -535,36 +522,3 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
  */
 export const UTS_AUTHORITY_CONFLICT_RETRY_SECONDS = 30;
 export type AuthorityAnswer = z.infer<typeof AuthorityAnswerSchema>;
-
-/**
- * The event UTS writes, in the statement that creates the account, for every account a UTS
- * sign-in creates (`uts_` ids only; an imported account already has its app row). The app creates
- * its user row with `account.id` as the user id, so the account's `sub` names the same user in
- * both places. The app applies it idempotently by `account.id` and acknowledges `event_id`.
- */
-export const AppUserCreatedEventSchema = z.strictObject({
-  event_id: z.uuid(),
-  type: z.literal('user.created'),
-  occurred_at: z.iso.datetime(),
-  account: z.strictObject({
-    id: z.string().regex(UTS_CREATED_ACCOUNT_ID),
-    primary_email: EmailSchema,
-  }),
-});
-export type AppUserCreatedEvent = z.infer<typeof AppUserCreatedEventSchema>;
-
-/** `POST /internal/app-events/read`: the oldest unacknowledged events, at most `limit`. */
-export const AppEventsReadRequestSchema = z.strictObject({
-  limit: z.number().int().min(1).max(100),
-});
-export const AppEventsReadAnswerSchema = z.strictObject({
-  events: z.array(AppUserCreatedEventSchema).max(100),
-});
-
-/** `POST /internal/app-events/ack`: acknowledged events leave the outbox; unknown ids count 0. */
-export const AppEventsAckRequestSchema = z.strictObject({
-  event_ids: z.array(z.uuid()).min(1).max(100),
-});
-export const AppEventsAckAnswerSchema = z.strictObject({
-  acknowledged: z.number().int().min(0).max(100),
-});

@@ -3,11 +3,12 @@
   "name": "session-ingest",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-01-27",
-  // The invalidation route verifies STS tokens with jose (@kilocode/verify); before 2026-03-03 this
-  // flag keeps a caught verification failure from surfacing as an unhandled rejection
-  // (panva/jose#892). The staging block inherits it.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The invalidation route verifies STS tokens with jose (@kilocode/verify). From 2026-03-03 on,
+  // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
+  // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
+  // without the flag. The staging block inherits both.
+  "compatibility_flags": ["nodejs_compat"],
   "triggers": { "crons": ["* * * * *"] },
   "dev": {
     "port": 8821,
@@ -28,15 +29,16 @@
     "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
     // Keep dual acceptance until organization, managed-session fallback, and
     // non-interactive DELETE callers have a dedicated authorized path.
     // The account-erasure credential is not that path.
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
     "STS_ENVIRONMENT": "production",
-    "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
+    // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
+    // binding whose `props.caller` names it and refuse the shared key. Restore
+    // `legacy-and-binding` only to roll back a sender that still sends the secret.
+    "SESSION_INGEST_CALLER_ACCEPT": "binding-only",
     // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
     // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
     "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
@@ -144,7 +146,8 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-ingest.yaml grants NEXTAUTH_SECRET, INTERNAL_API_SECRET and SESSION_SHARE_JWT_SECRET.
+    // session-ingest.yaml grants NEXTAUTH_SECRET and SESSION_SHARE_JWT_SECRET. INTERNAL_API_SECRET
+    // has no production read: a shared-key rollback must restore the grant first.
     {
       "binding": "STS",
       "service": "sts",
@@ -158,29 +161,6 @@
       "props": { "caller": "session-ingest" },
     },
   ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-      // To set: wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name NEXTAUTH_SECRET_PROD --scopes workers
-      // docs https://developers.cloudflare.com/workers/wrangler/commands/#secrets-store-secret
-    },
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "SESSION_SHARE_JWT_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      // This Worker both signs and verifies share tokens, so `pnpm dev:env`
-      // generates a random local value; no other service reads it.
-      // @dev-generate base64 32
-      "secret_name": "SESSION_SHARE_JWT_SECRET_PROD",
-    },
-  ],
-
   // The one named environment. Wrangler refuses any other `--env` instead of
   // resolving it to this production config and its bindings.
   //

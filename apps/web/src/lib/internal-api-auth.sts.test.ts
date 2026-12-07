@@ -65,7 +65,6 @@ jest.mock('@kilocode/sts-contracts', () => {
           'web:usage.classifier.record',
           'web:usage.benchmark-grader.record',
           'web:usage.region-handoff.record',
-          'web:claude-billing.payer-state.read',
           'web:byoc-credentials.read',
           'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
@@ -168,6 +167,7 @@ const PRODUCTION_STRICT_SELECTORS = [
   'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+  'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
   'USAGE_RECEIPTS_RECEIVER_AUTH',
@@ -178,7 +178,6 @@ const SWITCHES = [
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
-  'MODELS_HEALTH_RECEIVER_AUTH',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
   'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
@@ -362,6 +361,7 @@ describe('strict internal service edges', () => {
       'user-data-export',
     ],
     ['scim_sync', 'web:scim.sync', 'cloudflare-scim-sync', 'scim-sync'],
+    ['models_health', 'web:models-health.read', 'models-health-check', 'models-health-check'],
   ] as const satisfies readonly (readonly [InternalServiceEdge, string, string, string])[];
 
   it.each(cases)('%s requires a scoped STS token for %s', async (edge, scope, workload, caller) => {
@@ -370,7 +370,9 @@ describe('strict internal service edges', () => {
         ? { authorization: ['Bearer', 'retired-profile-fixture'].join(' ') }
         : edge === 'glanceable_snapshot'
           ? { 'x-internal-secret': internalApiSecret }
-          : secret;
+          : edge === 'models_health'
+            ? { authorization: `Bearer ${internalApiSecret}` }
+            : secret;
     const refused = await authorize(edge, legacy);
     const response = await expectRefused(refused, 401);
     expect(response.headers.get('www-authenticate')).toContain(
@@ -406,6 +408,19 @@ describe('an edge that retains its receiver switch', () => {
     });
   });
 
+  it('preserves MODELS_HEALTH_RECEIVER_AUTH outside production', async () => {
+    expect(await authorize('models_health', secret)).toEqual({
+      result: { credential: 'legacy' },
+      legacyCalls: 1,
+    });
+    process.env.MODELS_HEALTH_RECEIVER_AUTH = 'dual';
+    const probe = { workload: 'models-health-check', scope: 'web:models-health.read' };
+    expect((await authorize('models_health', await bearer(probe))).result).toEqual({
+      credential: 'sts',
+      scope: probe.scope,
+    });
+  });
+
   it.each([undefined, '', 'legacy'])('keeps the legacy check in mode %p', async mode => {
     if (mode !== undefined) process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = mode;
     expect(await authorize('code_review_status', secret)).toEqual({
@@ -420,6 +435,56 @@ describe('an edge that retains its receiver switch', () => {
     await expectRefused(outcome, 503, { error: 'Service unavailable' });
     expect(outcome.legacyCalls).toBe(0);
   });
+});
+
+describe('callback edges pinned to production STS', () => {
+  const EDGES = [
+    [
+      'bot_session_callback',
+      'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+      'x-bot-callback-token',
+      'web:bot-session.callback',
+    ],
+    [
+      'security_analysis_callback',
+      'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+      'x-callback-token',
+      'web:security-analysis.callback',
+    ],
+    [
+      'code_review_status',
+      'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+      'x-callback-token',
+      'web:code-review.agent-callback',
+    ],
+  ] as const;
+
+  it.each(EDGES)(
+    '%s requires STS in production whatever %s says',
+    async (edge, selector, legacyHeader, scope) => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      mockStsConfig.STS_URL = STS_ISSUERS.production;
+      for (const mode of [undefined, 'legacy']) {
+        if (mode === undefined) delete process.env[selector];
+        else process.env[selector] = mode;
+        const refused = await authorize(edge, { [legacyHeader]: 'legacy-fixture' });
+        await expectRefused(refused, 401);
+        expect(refused.legacyCalls).toBe(0);
+      }
+
+      const headers = await bearer({
+        workload: 'cloud-agent-next',
+        scope,
+        env: 'production',
+        issuer: STS_ISSUERS.production,
+      });
+      expect(await authorize(edge, headers)).toEqual({
+        result: { credential: 'sts', scope },
+        legacyCalls: 0,
+      });
+    }
+  );
 });
 
 describe('code review callbacks', () => {
@@ -1024,6 +1089,8 @@ describe('the usage record writers (USAGE_RECORD_AUTH=dual)', () => {
 });
 
 describe('security notifications bind each scope to its body', () => {
+  const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
+
   beforeEach(() => {
     process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
   });
@@ -1067,12 +1134,18 @@ describe('security notifications bind each scope to its body', () => {
       error: 'insufficient_scope',
       scope: LIFECYCLE.scope,
     });
+    expect(lifecycleAsDispatch.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${LIFECYCLE.scope}", resource_metadata="${METADATA_URL}"`
+    );
     const dispatchAsLifecycle = await post(LIFECYCLE, { notificationId: crypto.randomUUID() });
     expect(dispatchAsLifecycle.status).toBe(403);
     expect(await dispatchAsLifecycle.json()).toEqual({
       error: 'insufficient_scope',
       scope: DISPATCH.scope,
     });
+    expect(dispatchAsLifecycle.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${DISPATCH.scope}", resource_metadata="${METADATA_URL}"`
+    );
     expect(jest.mocked(dispatchSecurityLifecyclePush)).not.toHaveBeenCalled();
   });
 });
@@ -1096,18 +1169,36 @@ describe('the /api/internal protected-resource metadata', () => {
       resource: `${APP_URL}/api/internal`,
       authorization_servers: [STS_ISSUERS.production],
       scopes_supported: expect.arrayContaining([
-        'web:bot-token.watch.mint',
-        'web:claude-billing.payer-state.read',
         'web:byoc-credentials.read',
         'web:scim.sync',
         'web:security-notifications.dispatch',
         'web:security-notifications.lifecycle',
         'web:code-review.status-callback',
+        'web:models-health.read',
+        // Standalone `/api/internal/*` routes that verify their own STS token.
+        'web:bot-link.validate',
+        'web:cloud-agent-bot.authorize',
+        'web:work-grant-link.validate',
+        'web:cloud-agent-automation.authorize',
+        'web:uts-sign-in.create',
+        'web:uts-sign-in.resolve',
+        'web:security-analysis.principal.resolve',
       ]),
       bearer_methods_supported: ['header'],
     });
-    expect(metadata.scopes_supported).not.toContain('web:models-health.read');
+    // The retired mint leaves the document with its route.
+    expect(metadata.scopes_supported).not.toContain('web:bot-token.watch.mint');
+    expect(metadata.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
     expect(keySetFetches).toHaveLength(before);
+  });
+
+  it('never advertises the retired bot mint scopes', async () => {
+    const document = (await (await internalResourceMetadata()).json()) as {
+      scopes_supported: string[];
+    };
+
+    expect(document.scopes_supported).not.toContain('web:bot-token.watch.mint');
+    expect(document.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
   });
 
   it('is a 404 without an STS deployment', async () => {

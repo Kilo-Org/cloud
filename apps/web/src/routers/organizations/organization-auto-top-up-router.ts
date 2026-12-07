@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationBillingProcedure,
@@ -68,24 +69,26 @@ function assertValidSettings(amountCents: number, thresholdCents: number): void 
 }
 
 export const organizationAutoTopUpRouter = createTRPCRouter({
-  getConfig: organizationBillingProcedure.query(async ({ input }) => {
-    const { organizationId } = input;
+  getConfig: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .query(async ({ input }) => {
+      const { organizationId } = input;
 
-    const config = await db.query.auto_top_up_configs.findFirst({
-      where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
-    });
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
+      });
 
-    const org = await getOrganizationById(organizationId);
-    if (!org) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
+      const org = await getOrganizationById(organizationId);
+      if (!org) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
 
-    const paymentMethod = await retrievePaymentMethodInfo(config?.stripe_payment_method_id);
-    const amountCents =
-      (config?.amount_cents as OrgAutoTopUpAmountCents) ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
-    const thresholdCents = parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
-    return { enabled: org.auto_top_up_enabled, amountCents, thresholdCents, paymentMethod };
-  }),
+      const paymentMethod = await retrievePaymentMethodInfo(config?.stripe_payment_method_id);
+      const amountCents =
+        (config?.amount_cents as OrgAutoTopUpAmountCents) ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
+      const thresholdCents = parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
+      return { enabled: org.auto_top_up_enabled, amountCents, thresholdCents, paymentMethod };
+    }),
 
   toggle: organizationBillingMemberMutationProcedure
     .input(

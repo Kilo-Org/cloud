@@ -30,6 +30,8 @@ export async function decideCustomRouter(params: {
   reference: CustomRouterReference;
   userId: string;
   organizationId: string | null;
+  /** An organization bot key: organization-scoped routers only. */
+  organizationBot?: boolean;
   deniedModelIds: (candidateModelIds: ReadonlyArray<string>) => Promise<string[]>;
   decide: (
     router: CustomRouterDefinition,
@@ -40,7 +42,9 @@ export async function decideCustomRouter(params: {
 }): Promise<CustomRouterResolution> {
   const owner: CustomRouterOwner | null =
     params.reference.scope === 'user'
-      ? { type: 'user', id: params.userId }
+      ? params.organizationBot === true
+        ? null
+        : { type: 'user', id: params.userId }
       : params.organizationId
         ? { type: 'org', id: params.organizationId }
         : null;

@@ -143,7 +143,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
   const signIn = () =>
     ended(
       signInPage({
-        ...signInChoices(deps.methods, UTS_DEVICE_VERIFICATION_PATH),
+        ...signInChoices(deps.methods, request, UTS_DEVICE_VERIFICATION_PATH),
         device: { handoff },
       })
     );
@@ -153,7 +153,11 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     if (session === null) return signIn();
     return ended(deviceCodeEntryPage(null, handoff));
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'device_page') === 'retryable');
+    // The way back keeps the continuation, whose cookie this failure leaves in place.
+    return unavailablePage(
+      classifyFailure(error, 'device_page') === 'retryable',
+      continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH
+    );
   }
 }
 
@@ -262,7 +266,10 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         return deviceMessagePage(TOO_MANY, 429);
     }
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'device_page') === 'retryable');
+    return unavailablePage(
+      classifyFailure(error, 'device_page') === 'retryable',
+      UTS_DEVICE_VERIFICATION_PATH
+    );
   }
 }
 

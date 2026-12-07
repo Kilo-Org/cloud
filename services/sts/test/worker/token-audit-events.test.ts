@@ -1,12 +1,13 @@
 import {
   AuditBatchTooLargeError,
   AuditEventInvalidError,
+  OCSF_API_ACTIVITY,
   assertRelayable,
   encodeAuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { tokenDeniedEvent, tokenIssuedEvent, tokenKeyRotatedEvent } from '../../src/audit/events';
+import { deniedEvent, tokenIssuedEvent, tokenKeyRotatedEvent } from '../../src/audit/events';
 
 // The token events as STS builds them, at their largest: they must pass the producer-side check
 // before every append, and travel alone and in full batches. The audit relay's own tests decode,
@@ -39,9 +40,14 @@ function issued(): AuditEvent {
 }
 
 function denied(): AuditEvent {
-  return tokenDeniedEvent({
-    environment: 'production',
-    denial: {
+  return deniedEvent(
+    {
+      environment: 'production',
+      count: 1_000,
+      windowStart: '2026-11-26T12:00:00.000Z',
+      overflow: false,
+    },
+    {
       kind: 'token',
       channel: 'http',
       reason: 'environment_mismatch',
@@ -50,11 +56,8 @@ function denied(): AuditEvent {
       claims: Object.fromEntries(
         Array.from({ length: 16 }, (_unused, index) => [`claim_${index}`, 'v'.repeat(256)])
       ),
-    },
-    count: 1_000,
-    windowStart: '2026-11-26T12:00:00.000Z',
-    overflow: false,
-  });
+    }
+  );
 }
 
 function rotated(): AuditEvent {
@@ -65,6 +68,54 @@ function rotated(): AuditEvent {
 }
 
 describe('STS token audit events', () => {
+  it('takes a CI denial activity from its operation, or from its id on a row without one', () => {
+    const window = {
+      environment: 'production' as const,
+      count: 1,
+      windowStart: '2026-11-26T12:00:00.000Z',
+      overflow: false,
+    };
+    const deploy = {
+      kind: 'deploy_token' as const,
+      channel: 'http' as const,
+      reason: 'not_owner' as const,
+      actor: 'ci-deploy',
+      claims: {},
+    };
+    // A create names its token, and a revoke may not: the id never decides the activity.
+    expect(
+      deniedEvent(window, { ...deploy, operation: 'create' as const, tokenId: 'a'.repeat(32) }).data
+        .activityId
+    ).toBe(OCSF_API_ACTIVITY.create);
+    expect(deniedEvent(window, { ...deploy, operation: 'revoke' as const }).data.activityId).toBe(
+      OCSF_API_ACTIVITY.delete
+    );
+
+    const lease = {
+      kind: 'db_migration_lease' as const,
+      channel: 'http' as const,
+      reason: 'not_owner' as const,
+      actor: 'ci-db-migrate',
+      claims: {},
+    };
+    expect(
+      deniedEvent(window, { ...lease, operation: 'create' as const, leaseId: crypto.randomUUID() })
+        .data.activityId
+    ).toBe(OCSF_API_ACTIVITY.create);
+    expect(deniedEvent(window, { ...lease, operation: 'revoke' as const }).data.activityId).toBe(
+      OCSF_API_ACTIVITY.delete
+    );
+
+    // A row in flight from before `operation` existed names only its id: a revoke names one.
+    expect(deniedEvent(window, { ...deploy, tokenId: 'a'.repeat(32) }).data.activityId).toBe(
+      OCSF_API_ACTIVITY.delete
+    );
+    expect(deniedEvent(window, { ...lease, leaseId: crypto.randomUUID() }).data.activityId).toBe(
+      OCSF_API_ACTIVITY.delete
+    );
+    expect(deniedEvent(window, { ...deploy }).data.activityId).toBe(OCSF_API_ACTIVITY.create);
+  });
+
   it('pass the producer-side check at their largest, alone and in a full batch', async () => {
     for (const event of [issued(), denied(), rotated()]) {
       await expect(assertRelayable(STREAM, event)).resolves.toBeUndefined();

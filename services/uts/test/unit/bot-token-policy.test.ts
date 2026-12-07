@@ -1,5 +1,5 @@
 import {
-  GATEWAY_CI_BOT_WORKLOADS,
+  GATEWAY_CI_BOTS,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
@@ -128,13 +128,14 @@ describe('bot-token policies', () => {
   });
 
   it('cap bench workloads at one hour and every other CI workload at 600', () => {
-    for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
+    const workloads = Object.keys(GATEWAY_CI_BOTS);
+    for (const workload of workloads) {
       const max = gatewayCiBotMaxLifetimeSeconds(workload);
       expect(max).toBe(workload.startsWith('ci-kilo-bench-') ? 3600 : 600);
       expect(load([ciPolicy(workload, max)])).toMatchObject({ status: 'on' });
       expect(load([ciPolicy(workload, max + 1)]).status).toBe('misconfigured');
     }
-    expect(load(GATEWAY_CI_BOT_WORKLOADS.map(workload => ciPolicy(workload)))).toMatchObject({
+    expect(load(workloads.map(workload => ciPolicy(workload)))).toMatchObject({
       status: 'on',
     });
   });

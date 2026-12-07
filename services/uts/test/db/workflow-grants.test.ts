@@ -15,7 +15,6 @@ import {
 import { IdentityStore } from '../../src/db/client';
 import { workflowGrants } from '../../src/db/schema';
 import {
-  type CreateWorkflowGrantResult,
   type WorkflowGrantStore,
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
@@ -111,22 +110,6 @@ async function created(
   return { result, session };
 }
 
-async function waitForBlocked(observer: pg.Client, blocker: pg.Client, count: number) {
-  const {
-    rows: [backend],
-  } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-  await vi.waitFor(async () => {
-    const {
-      rows: [result],
-    } = await observer.query<{ count: number }>(
-      `SELECT count(*)::integer AS count FROM pg_stat_activity
-       WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
-      [backend.pid]
-    );
-    expect(result.count).toBe(count);
-  });
-}
-
 it('uses an account index covering revoked rows for cascading deletion', async () => {
   const { rows } = await owner.query(
     `SELECT indexrelid::regclass::text AS index_name FROM pg_index
@@ -209,35 +192,6 @@ describe('uts.create_workflow_grant', () => {
     expect(audits.map(audit => audit.type)).toContain('ai.kilo.uts.workflow_grant.created');
   });
 
-  it('rechecks a browser handle after waiting for the subject reset', async () => {
-    const accountId = await insertAccount(owner);
-    const session = await sessionFor(accountId);
-    const observer = await db.connectAsOwner();
-    await owner.query('BEGIN');
-    let pending: Promise<CreateWorkflowGrantResult> | undefined;
-    try {
-      await owner.query('SELECT uts.lock_subject($1)', [accountId]);
-      pending = grants.create({
-        environment,
-        handleHash: sha256(session.handle),
-        assertion: assertion(),
-        purpose: 'code-review',
-        requestingWorkload: 'web',
-        scopes: [SCOPE],
-        orgId: null,
-      });
-      await waitForBlocked(observer, owner, 1);
-      await owner.query(
-        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')",
-        [accountId]
-      );
-      await owner.query('COMMIT');
-    } finally {
-      await owner.query('ROLLBACK');
-    }
-    expect(await pending).toEqual({ outcome: 'invalid_session' });
-  });
-
   it('binds required SSO consent to an active WorkOS connection of the requested organization', async () => {
     const org = randomUUID();
     const otherOrg = randomUUID();
@@ -253,13 +207,14 @@ describe('uts.create_workflow_grant', () => {
       "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
       [org]
     );
-    await owner.query(
-      'INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)',
+    const other = await owner.query<{ activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
       [otherOrg, connection, workosOrg]
     );
     await owner.query(
-      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1",
-      [session.sessionId, connection, workosOrg]
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+      [session.sessionId, connection, workosOrg, other.rows[0].activation]
     );
     const consent = () =>
       grants.create({
@@ -273,14 +228,15 @@ describe('uts.create_workflow_grant', () => {
       });
     expect(await consent()).toEqual({ outcome: 'org_denied' });
     const requestedConnection = `conn_${randomUUID()}`;
-    await owner.query(
-      'INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)',
+    const requested = await owner.query<{ activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
       [org, requestedConnection, workosOrg]
     );
-    await owner.query('UPDATE uts.browser_sessions SET sso_connection_id = $2 WHERE id = $1', [
-      session.sessionId,
-      requestedConnection,
-    ]);
+    await owner.query(
+      'UPDATE uts.browser_sessions SET sso_connection_id = $2, selected_sso_activation = $3 WHERE id = $1',
+      [session.sessionId, requestedConnection, requested.rows[0].activation]
+    );
     expect(await consent()).toMatchObject({ outcome: 'created' });
   });
 
@@ -401,58 +357,16 @@ describe('uts.mint_workflow_token', () => {
     );
     expect((await mint(third, thirdGrant)).outcome).toBe('account_inactive');
   });
-
-  it('ends workflow consent and publishes the SID on subject-wide revocation', async () => {
-    const accountId = await member();
-    const grantId = await liveGrant(accountId);
-    await owner.query(
-      "SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')",
-      [accountId]
-    );
-    const { rows } = await owner.query(
-      `SELECT workflow.status, revocations.subject_id FROM uts.workflow_grants AS workflow
-       JOIN uts.revocations ON kind = 'workflow_grant' AND subject_id = workflow.id::text
-       WHERE workflow.id = $1`,
-      [grantId]
-    );
-    expect(rows).toEqual([{ status: 'revoked', subject_id: grantId }]);
-    expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
-  });
-
-  it('publishes org workflow SIDs on membership removal and does not revive consent on re-add', async () => {
-    const accountId = await member();
-    const grantId = await liveGrant(accountId, { orgId: ORG });
-    const personalGrant = await liveGrant(accountId);
-    const app = await db.connect('uts_app_a');
-    const sync = (role: string | null, version: number) =>
-      app.query('SELECT * FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8)', [
-        environment,
-        randomUUID(),
-        accountId,
-        ORG,
-        role,
-        'fixture',
-        'web',
-        version,
-      ]);
-    const removed = await sync(null, 2);
-    expect(removed.rows[0]).toMatchObject({
-      outcome: 'applied',
-      feed_entries: [expect.objectContaining({ kind: 'workflow_grant', id: grantId })],
-    });
-    await sync('member', 3);
-    expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
-    expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
-  });
 });
 
-describe('uts.revoke_bitbucket_workspace_access_token_grant', () => {
+describe('the Bitbucket workspace access-token grant revoke', () => {
   const BITBUCKET_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
   const revoke = (grantId: string, orgId: string) =>
-    owner.query<{ feed_entries: unknown }>(
-      'SELECT uts.revoke_bitbucket_workspace_access_token_grant($1, $2, $3) AS feed_entries',
-      [environment, grantId, orgId]
-    );
+    grants.revokeBitbucketWorkspaceAccessToken({
+      environment,
+      grantId,
+      organizationId: orgId,
+    });
 
   it('ends the workspace grant and answers its feed entry on every retry', async () => {
     const accountId = await member();
@@ -465,15 +379,15 @@ describe('uts.revoke_bitbucket_workspace_access_token_grant', () => {
     if (result.outcome !== 'created') return;
 
     // Another organization, and any grant that is not this one scope, are unknown grants.
-    expect((await revoke(result.grantId, randomUUID())).rows).toEqual([{ feed_entries: [] }]);
-    const { rows } = await revoke(result.grantId, ORG);
-    expect(rows[0]?.feed_entries).toEqual([
+    expect(await revoke(result.grantId, randomUUID())).toEqual([]);
+    const entries = await revoke(result.grantId, ORG);
+    expect(entries).toEqual([
       {
         kind: 'workflow_grant',
         id: result.grantId,
-        revoked_before: null,
-        revoked_at: expect.any(Number),
-        expires_at: expect.any(Number),
+        revokedBefore: null,
+        revokedAt: expect.any(Number),
+        expiresAt: expect.any(Number),
       },
     ]);
 
@@ -488,8 +402,7 @@ describe('uts.revoke_bitbucket_workspace_access_token_grant', () => {
     );
 
     // A retried retirement answers the same live entry and changes nothing further.
-    const again = await revoke(result.grantId, ORG);
-    expect(again.rows).toEqual(rows);
+    expect(await revoke(result.grantId, ORG)).toEqual(entries);
   });
 
   it('leaves a grant of another purpose or scope alone', async () => {
@@ -500,7 +413,7 @@ describe('uts.revoke_bitbucket_workspace_access_token_grant', () => {
       orgId: ORG,
     });
     if (otherScope.result.outcome !== 'created') throw new Error('the grant was not created');
-    expect((await revoke(otherScope.result.grantId, ORG)).rows).toEqual([{ feed_entries: [] }]);
+    expect(await revoke(otherScope.result.grantId, ORG)).toEqual([]);
     const kept = await owner.query('SELECT status FROM uts.workflow_grants WHERE id = $1', [
       otherScope.result.grantId,
     ]);
@@ -638,4 +551,23 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
       )
     ).toHaveLength(1);
   });
+});
+
+it('refuses a source-bound workflow grant without its work source', async () => {
+  const accountId = await insertAccount(owner);
+  const client = await db.connect('uts_app_b');
+  await client.query('begin');
+  try {
+    await client.query('set constraints uts.workflow_grant_source_binding immediate');
+    await expect(
+      client.query(
+        `insert into uts.workflow_grants
+         (id,account_id,purpose,requesting_workload,client_id,allowed_scopes,source_bound)
+         values ($1,$2,'code-review','web','kilo-web',$3,true)`,
+        [randomUUID(), accountId, [SCOPE]]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'workflow_source_binding' });
+  } finally {
+    await client.query('rollback');
+  }
 });

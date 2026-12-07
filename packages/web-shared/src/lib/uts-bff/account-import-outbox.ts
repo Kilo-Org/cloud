@@ -23,7 +23,14 @@ import type { SourceRefusal } from './account-import-source';
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
 const clock = sql`clock_timestamp()`;
-const leaseWindow = sql`interval '75 seconds'`;
+/** The drain lease window. A tick renews it before dispatch and before a receiver pause. */
+export const UTS_IMPORT_LEASE_MS = 75_000;
+const LEASE_WINDOW = sql`(${UTS_IMPORT_LEASE_MS} * interval '1 millisecond')`;
+/**
+ * The claim window. It must outlast one tick's whole work budget, so another tick cannot claim a
+ * row that a still-running tick holds.
+ */
+const CLAIM_WINDOW = sql`interval '300 seconds'`;
 export const UTS_IMPORT_SPACING_MS = 100;
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
@@ -72,8 +79,8 @@ export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: stri
 export async function admitUtsImportPage(
   tx: DrizzleTransaction,
   subjects: UtsImportSubject[]
-): Promise<number> {
-  if (subjects.length === 0) return 0;
+): Promise<void> {
+  if (subjects.length === 0) return;
   const copy = webAccountCopyEnabled();
   // Account deletion takes the user row first, then scrubs the outbox row. Recheck under the
   // corresponding share lock so a late scan or callback cannot restore an ID erased by deletion.
@@ -94,11 +101,11 @@ export async function admitUtsImportPage(
     .for('share');
   const allowed = new Set(live.map(row => row.id));
   const eligible = subjects.filter(subject => allowed.has(subject.user_id));
-  if (eligible.length === 0) return 0;
+  if (eligible.length === 0) return;
   const reopen = copy
     ? sql`${refused} OR (${outbox.status} = 'completed' AND ${outbox.source_version} IS NULL)`
     : refused;
-  const rows = await tx
+  await tx
     .insert(outbox)
     .values(eligible)
     .onConflictDoUpdate({
@@ -111,9 +118,7 @@ export async function admitUtsImportPage(
         enqueued_at: sql`CASE WHEN ${reopen} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
         attempts: sql`CASE WHEN ${reopen} THEN 0 ELSE ${outbox.attempts} END`,
       },
-    })
-    .returning({ signaled: outbox.signaled_during_claim });
-  return rows.reduce((queued, row) => queued + (row.signaled ? 0 : 1), 0);
+    });
 }
 
 function scopeFilter(scope: UtsImportScope) {
@@ -141,11 +146,49 @@ export async function acquireUtsImportDrain(): Promise<string | null> {
   const leaseId = randomUUID();
   const { rowCount } = await db
     .update(drainState)
-    .set({ lease_id: leaseId, lease_expires_at: sql`${clock} + ${leaseWindow}` })
+    .set({ lease_id: leaseId, lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
     .where(
       sql`${drainState.lease_expires_at} <= ${clock} AND ${drainState.next_dispatch_at} <= ${clock}`
     );
   return rowCount === 1 ? leaseId : null;
+}
+
+/**
+ * Extend this tick's lease by one window, fenced on the lease ID. A tick that a newer one replaced
+ * stops instead of running beside it; a dead tick still frees the lease within one window. A
+ * dispatch renewal also requires the shared receiver cooldown to be over, so a pause another tick
+ * recorded after this wave claimed its rows stops the dispatch.
+ */
+export async function renewUtsImportDrain(
+  leaseId: string,
+  options: { honorCooldown?: boolean } = {}
+): Promise<boolean> {
+  const { rowCount } = await db
+    .update(drainState)
+    .set({ lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
+    .where(
+      options.honorCooldown
+        ? and(eq(drainState.lease_id, leaseId), sql`${drainState.next_dispatch_at} <= ${clock}`)
+        : eq(drainState.lease_id, leaseId)
+    );
+  return rowCount === 1;
+}
+
+/**
+ * Record the longest receiver pause of a dispatch wave before any row settles, so a row settlement
+ * that fails cannot drop a `Retry-After` cooldown. A pause is a fact about the receiver, so the
+ * shared value advances monotonically even when the observing tick lost its lease: the write never
+ * touches the lease fields, and every claim gate reads `next_dispatch_at`.
+ */
+export async function pauseUtsImportDrain(cooldownMs: number): Promise<boolean> {
+  if (cooldownMs <= 0) return true;
+  const { rowCount } = await db
+    .update(drainState)
+    .set({
+      next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+    })
+    .where(eq(drainState.singleton, true));
+  return rowCount === 1;
 }
 
 export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
@@ -159,7 +202,7 @@ export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
     .where(eq(drainState.lease_id, leaseId));
 }
 
-type Claim = {
+export type UtsImportClaim = {
   subjectKey: string;
   userId: string;
   claimId: string;
@@ -167,21 +210,30 @@ type Claim = {
   sourceVersion: number | null;
 };
 
-export async function claimUtsImport(
+/**
+ * Claim up to `limit` due rows for one dispatch wave in a single statement.
+ *
+ * The `FOR UPDATE SKIP LOCKED` subquery picks and locks the rows, so a concurrent claimer takes
+ * different rows instead of blocking. Every row shares this claim's ID; settlement still fences
+ * each row on its own subject key, claim ID and attempt count.
+ */
+export async function claimUtsImportBatch(
   leaseId: string,
-  scope: UtsImportScope
-): Promise<Claim | null> {
+  scope: UtsImportScope,
+  limit: number
+): Promise<UtsImportClaim[]> {
+  if (limit < 1) return [];
   const claimId = randomUUID();
-  const [row] = await db
+  const rows = await db
     .update(outbox)
     .set({
       claim_id: claimId,
-      available_at: sql`${clock} + ${leaseWindow}`,
+      available_at: sql`${clock} + ${CLAIM_WINDOW}`,
       attempts: sql`${outbox.attempts} + 1`,
       signaled_during_claim: false,
     })
     .where(
-      eq(
+      inArray(
         outbox.subject_key,
         db
           .select({ subjectKey: outbox.subject_key })
@@ -210,7 +262,7 @@ export async function claimUtsImport(
             )
           )
           .orderBy(outbox.available_at, outbox.subject_key)
-          .limit(1)
+          .limit(limit)
           .for('update', { skipLocked: true })
       )
     )
@@ -220,12 +272,13 @@ export async function claimUtsImport(
       attempts: outbox.attempts,
       sourceVersion: outbox.source_version,
     });
-  if (!row) return null;
-  if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
-  return { ...row, userId: row.userId, claimId };
+  return rows.map(row => {
+    if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
+    return { ...row, userId: row.userId, claimId };
+  });
 }
 
-type Status = typeof outbox.$inferSelect.status;
+export type UtsImportStatus = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
 export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
 export type UtsImportSettlement =
@@ -243,6 +296,7 @@ export type UtsImportSettlement =
         | 'sso_policy_misconfigured'
         | 'mailbox_proof_pending'
         | 'mailbox_proof_correction_pending'
+        | 'authority_effect_pending'
         | 'uts_registration_unavailable'
         | 'work_budget'
         | 'throttled'
@@ -257,24 +311,27 @@ function afterMs(ms: number) {
 
 export async function settleUtsImport(
   leaseId: string,
-  claim: Claim,
+  claim: UtsImportClaim,
   settlement: UtsImportSettlement,
   cooldownMs: number
-): Promise<Status | null> {
+): Promise<UtsImportStatus | null> {
   return db.transaction(async tx => {
     const claimFence = and(
       eq(outbox.subject_key, claim.subjectKey),
       eq(outbox.claim_id, claim.claimId),
       eq(outbox.attempts, claim.attempts)
     );
-    const { rowCount } = await tx
-      .update(drainState)
-      .set({
-        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-      })
-      // A receiver pause belongs to the current lease, even if deletion cleared its row claim.
-      .where(leaseFence(leaseId));
-    if (rowCount !== 1) return null;
+    // A receiver cooldown belongs to the current lease, even if deletion cleared the row claim.
+    // The wave records its longest pause before any row settles; this fallback is best effort, so a
+    // lease this tick no longer owns never strands a valid claim. The claim fence decides.
+    if (cooldownMs > 0) {
+      await tx
+        .update(drainState)
+        .set({
+          next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+        })
+        .where(leaseFence(leaseId));
+    }
 
     const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
     const readmit =

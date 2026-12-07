@@ -17,7 +17,7 @@ const TEST_SA_EMAIL = 'gmail-push@my-project.iam.gserviceaccount.com';
 
 function createApp(
   kiloFetch?: (req: Request) => Promise<Response>,
-  envOverrides: Partial<AppEnv> = {}
+  envOverrides: Partial<Omit<AppEnv, 'WORKER_ENV'>> & { WORKER_ENV?: string } = {}
 ) {
   const app = new Hono<HonoContext>();
   const mockQueue = {

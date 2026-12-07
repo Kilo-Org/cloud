@@ -1604,21 +1604,6 @@ describe('Cloud Agent presence runner tickets', () => {
     }
   );
 
-  it('returns 503 when the current policy disables signed tickets', async () => {
-    const h = await hosted();
-    const response = await h.request(
-      '/v1/presence/ticket',
-      { role: 'runner' },
-      {
-        overrides: { USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' },
-      }
-    );
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({
-      error: { code: 'auth_unavailable', message: expect.any(String) },
-    });
-  });
-
   it('returns 429 and records a denial without credential or identity data', async () => {
     const h = await hosted();
     const warn = vi.spyOn(console, 'warn');
@@ -1699,4 +1684,111 @@ describe('Cloud Agent presence runner tickets', () => {
       expect(await ticket(principal, role)).toEqual(expect.any(String));
     }
   });
+});
+
+it.each([1004, 0])('normalizes a peer close code the wire rejects: %i', async code => {
+  const principal = personal(`usr-${crypto.randomUUID()}`);
+  const stub = getPresenceStub(testEnv, principal.userID);
+  const runner = await connect(principal, 'runner');
+  const closed = runner.closed;
+  await runInDurableObject(stub, (instance, state) => {
+    const ws = state.getWebSockets()[0];
+    if (!ws) throw new Error('Missing presence socket');
+    return instance.webSocketClose(ws, code, 'Peer sent a reserved code');
+  });
+  expect((await closed).code).toBe(1000);
+});
+
+it('cuts an over-long peer close reason on a character boundary', async () => {
+  const principal = personal(`usr-${crypto.randomUUID()}`);
+  const stub = getPresenceStub(testEnv, principal.userID);
+  const runner = await connect(principal, 'runner');
+  const closed = runner.closed;
+  await runInDurableObject(stub, (instance, state) => {
+    const ws = state.getWebSockets()[0];
+    if (!ws) throw new Error('Missing presence socket');
+    return instance.webSocketClose(ws, 1000, '🎉'.repeat(50));
+  });
+  const event = await closed;
+  expect(event.code).toBe(1000);
+  const bytes = new TextEncoder().encode(event.reason).length;
+  expect(bytes).toBeGreaterThan(0);
+  expect(bytes).toBeLessThanOrEqual(123);
+});
+
+it('finishes presence cleanup when the transport close throws', async () => {
+  const principal = personal(`usr-${crypto.randomUUID()}`);
+  const stub = getPresenceStub(testEnv, principal.userID);
+  const runner = await connect(principal, 'runner');
+  await runInDurableObject(stub, async (instance, state) => {
+    const ws = state.getWebSockets()[0];
+    if (!ws) throw new Error('Missing presence socket');
+    const realClose = ws.close.bind(ws);
+    ws.close = () => {
+      throw new Error('Synthetic already-closed transport');
+    };
+    try {
+      await expect(instance.webSocketClose(ws, 1000, 'gone')).resolves.toBeUndefined();
+    } finally {
+      ws.close = realClose;
+      realClose(1000, 'Test finished');
+    }
+  });
+  await runner.closed;
+});
+
+it('skips the migrator when the presence schema already holds the newest entry', async () => {
+  const principal = personal(`usr-${crypto.randomUUID()}`);
+  const stub = getPresenceStub(testEnv, principal.userID);
+  await connect(principal, 'runner');
+  const statements = await runInDurableObject(stub, async (_instance, state) => {
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionPresenceDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Presence initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  const migrationTable = statements.filter(statement => statement.includes('__drizzle_migrations'));
+  expect(migrationTable).toHaveLength(1);
+  expect(migrationTable[0]).toMatch(/^select created_at from __drizzle_migrations/i);
+});
+
+it('runs the migrator when the presence schema is absent', async () => {
+  const principal = personal(`usr-${crypto.randomUUID()}`);
+  const stub = getPresenceStub(testEnv, principal.userID);
+  const statements = await runInDurableObject(stub, async (_instance, state) => {
+    for (const table of [
+      'presence_advertisements',
+      'presence_command_rates',
+      'presence_command_routes',
+      '__drizzle_migrations',
+    ])
+      state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionPresenceDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Presence initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  expect(
+    statements.some(
+      statement => /create table/i.test(statement) && statement.includes('presence_advertisements')
+    )
+  ).toBe(true);
 });

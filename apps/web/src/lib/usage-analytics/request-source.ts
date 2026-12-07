@@ -19,9 +19,21 @@ function knownCode(column: SQL, codes: Record<string, number>): SQL {
  * One row per persisted usage call for a half-open rollup slice. Keep both
  * timestamp predicates so PostgreSQL can range-scan usage and metadata by time.
  * Apply the report's authorized organization scope before aggregating or joining turns.
+ *
+ * `metadataById` matches metadata on its id alone, for a read scoped to a few
+ * organizations whose seeded metadata has no `created_at`, such as a sales demo.
  */
-export function usageHourlyRequestSource(start: string, end: string): SQL {
+export function usageHourlyRequestSource(
+  start: string,
+  end: string,
+  { metadataById = false }: { metadataById?: boolean } = {}
+): SQL {
   const isClassifier = sql`mu.model IS NOT DISTINCT FROM ${CLASSIFIER_MODEL}`;
+  const metadataWindow = metadataById
+    ? sql``
+    : sql`
+      AND meta.created_at >= ${start}
+      AND meta.created_at < ${end}`;
   return sql`
     SELECT
       mu.id AS usage_id,
@@ -64,9 +76,7 @@ export function usageHourlyRequestSource(start: string, end: string): SQL {
       meta.generation_time
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
-      ON meta.id = mu.id
-      AND meta.created_at >= ${start}
-      AND meta.created_at < ${end}
+      ON meta.id = mu.id${metadataWindow}
     WHERE mu.created_at >= ${start}
       AND mu.created_at < ${end}
   `;

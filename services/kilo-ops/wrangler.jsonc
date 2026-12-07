@@ -3,7 +3,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "name": "kilo-ops",
   "main": "src/worker.ts",
-  "compatibility_date": "2026-02-24",
+  "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
   "logpush": true,
   "placement": { "mode": "smart" },
@@ -69,19 +69,6 @@
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "kilo-ops" },
-    },
-  ],
-
-  "secrets_store_secrets": [
-    {
-      "binding": "CF_ANALYTICS_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "GF_SECRET_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "GF_SECRET_KEY",
     },
   ],
 

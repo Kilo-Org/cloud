@@ -1,10 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  createWorkerServiceTokens,
-  type InvalidatableServiceTokens,
-  type MintBinding,
-  type ServiceTokenRequest,
-} from '@kilocode/service-token-client';
+import { workerServiceTokensFor, type ServiceTokenRequest } from '@kilocode/service-token-client';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
@@ -48,16 +43,24 @@ export type CloudAgentNextCaller = {
   ): Promise<Record<string, string>>;
 };
 
-/** One token client per binding keeps one held token per scope across requests. */
-const tokensByBinding = new WeakMap<MintBinding, InvalidatableServiceTokens>();
+/**
+ * The only origin a production `sts` deployment mints for and sends to. The STS token is scoped to
+ * the `cloud-agent-next` audience and is never sent anywhere else.
+ */
+const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
 
-function tokensFor(binding: MintBinding): InvalidatableServiceTokens {
-  let tokens = tokensByBinding.get(binding);
-  if (!tokens) {
-    tokens = createWorkerServiceTokens(binding);
-    tokensByBinding.set(binding, tokens);
+/** True for exactly the production origin, with no userinfo and no other host. */
+function isProductionCloudAgentNextUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.origin === CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN
+    );
+  } catch {
+    return false;
   }
-  return tokens;
 }
 
 /**
@@ -71,10 +74,11 @@ function tokensFor(binding: MintBinding): InvalidatableServiceTokens {
  *
  * The binding props travel in the caller's own deployment, so a rollout of the callee can leave
  * a window where they are not delivered; the STS token travels in the request instead, so it is
- * unaffected by either Worker's rollout.
+ * unaffected by either Worker's rollout. The confirmed production deployment (`ENVIRONMENT`) is
+ * therefore pinned to `sts`, whatever the switch says; only a non-production deployment reads it.
  */
 export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
-  const configured = env.CLOUD_AGENT_NEXT_CALLER_AUTH;
+  const configured = env.ENVIRONMENT === 'production' ? 'sts' : env.CLOUD_AGENT_NEXT_CALLER_AUTH;
   const mode = configured === undefined || configured === '' ? 'legacy' : configured;
   if (mode !== 'legacy' && mode !== 'binding' && mode !== 'sts') {
     throw new Error('CLOUD_AGENT_NEXT_CALLER_AUTH must be legacy, binding or sts');
@@ -98,11 +102,18 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   if (sts === undefined) {
     throw new Error('The STS service binding is required in sts mode');
   }
-  const tokens = tokensFor(sts);
+  if (
+    env.ENVIRONMENT === 'production' &&
+    !isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)
+  ) {
+    throw new Error(
+      'CLOUD_AGENT_NEXT_URL must be https://cloud-agent-next.kilosessions.ai in production sts mode'
+    );
+  }
   return {
     client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL),
     async credential(kind, ctx): Promise<Record<string, string>> {
-      const token = await tokens.get(SCOPES[kind], ctx);
+      const token = await workerServiceTokensFor(sts).get(SCOPES[kind], ctx);
       return { [HEADERS[kind]]: `Bearer ${token}` };
     },
   };

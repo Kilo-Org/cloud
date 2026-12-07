@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import type * as SessionIngestClient from './session-ingest-client';
 
-// `invalidateOrganizationSessionAccess` under `SESSION_INGEST_SENDER_AUTH`: the real switch, the
-// real lazy STS module and the shared token module, with the token client, the Vercel identity and
-// the network faked. The legacy request shape is pinned in session-ingest-client.test.ts.
+// `invalidateOrganizationSessionAccess`: the real sender resolution, the real lazy STS module and
+// the shared token module, with the token client, the Vercel identity and the network faked.
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
@@ -74,7 +73,6 @@ function setRuntime(values: Runtime): void {
 }
 
 async function loadClient(config: {
-  auth?: string;
   url?: string;
   runtime?: Runtime;
 }): Promise<typeof SessionIngestClient> {
@@ -83,7 +81,6 @@ async function loadClient(config: {
   process.env.INTERNAL_API_SECRET = SECRET;
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     SESSION_INGEST_WORKER_URL: config.url ?? INGEST_URL,
-    SESSION_INGEST_SENDER_AUTH: config.auth ?? '',
   }));
   const client = await import('./session-ingest-client');
   jest.dontMock('@kilocode/web-shared/lib/config.server');
@@ -111,7 +108,7 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
     async url => {
       mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
       mockTokenGet.mockResolvedValue(TOKEN);
-      const client = await loadClient({ auth: 'sts', url });
+      const client = await loadClient({ url });
       await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
 
       expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
@@ -144,7 +141,7 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
     });
     mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
     mockTokenGet.mockResolvedValue(TOKEN);
-    const client = await loadClient({ auth: 'sts', url, runtime: {} });
+    const client = await loadClient({ url, runtime: {} });
     await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
 
     expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
@@ -154,19 +151,19 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
 
   test('no token fails the call and sends nothing', async () => {
     mockTokenGet.mockRejectedValue(new Error('no Vercel token for the STS audience'));
-    const client = await loadClient({ auth: 'sts' });
+    const client = await loadClient({});
     await expect(
       credentialFailure(client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID))
     ).resolves.toEqual({ kind: 'unavailable', reason: 'mint_failed' });
     expect(mockFetch).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       'session ingest invalidate: no STS token; request refused',
-      { errorName: 'Error' }
+      { variable: 'session ingest invalidate sender', errorName: 'Error' }
     );
   });
 
   test('a mint slower than the 8 s upstream budget fails the call then; nothing is sent', async () => {
-    const client = await loadClient({ auth: 'sts' });
+    const client = await loadClient({});
     jest.useFakeTimers();
     try {
       mockTokenGet.mockReturnValue(Promise.withResolvers<string>().promise);
@@ -184,7 +181,7 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
   });
 
   test('the mint and the request share the 8 s upstream budget', async () => {
-    const client = await loadClient({ auth: 'sts' });
+    const client = await loadClient({});
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.useFakeTimers();
     try {
@@ -213,54 +210,21 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
   });
 });
 
-describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
-  for (const auth of [undefined, 'legacy'] as const) {
-    test(`Vercel production pins STS even when the switch is ${auth ?? 'unset'}`, async () => {
-      mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
-      mockTokenGet.mockResolvedValue(TOKEN);
-      const client = await loadClient({ auth });
-      await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
-
-      expect(mockTokenGet.mock.calls[0]?.[0]).toEqual({
-        audience: 'session-ingest',
-        scope: 'session-ingest:session-access.invalidate',
-      });
-      const init = mockFetch.mock.calls[0]?.[1];
-      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
-      expect(new Headers(init?.headers).has('x-internal-secret')).toBe(false);
-      expect(init?.redirect).toBe('error');
-    });
-  }
-
-  test('staging keeps the internal secret when the switch is unset', async () => {
-    mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+describe('invalidateOrganizationSessionAccess, pinned sender', () => {
+  test('a deployment with no STS environment refuses and sends nothing', async () => {
     const client = await loadClient({ runtime: STAGING, url: 'https://ingest.example.test' });
-    await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
-    const init = mockFetch.mock.calls[0]?.[1];
-    expect(new Headers(init?.headers).get('x-internal-secret')).toBe(SECRET);
-    expect(init?.redirect).toBeUndefined();
-    expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    await expect(
+      credentialFailure(client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID))
+    ).resolves.toEqual({ kind: 'refused', reason: 'sts_production_only' });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockTokenGet).not.toHaveBeenCalled();
   });
 
   test.each([
-    ['an invalid switch', { auth: 'dual', runtime: STAGING }, 'invalid_auth'],
-    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only'],
-    [
-      'sts to a plaintext URL',
-      { auth: 'sts', url: 'http://ingest.test.example.com' },
-      'insecure_url',
-    ],
-    [
-      'sts to an unexpected host',
-      { auth: 'sts', url: 'https://ingest.example.test' },
-      'insecure_url',
-    ],
-    ['sts to a nondefault port', { auth: 'sts', url: `${INGEST_URL}:8443` }, 'insecure_url'],
-    [
-      'sts with URL userinfo',
-      { auth: 'sts', url: 'https://fixture@ingest.kilosessions.ai' },
-      'insecure_url',
-    ],
+    ['sts to a plaintext URL', { url: 'http://ingest.test.example.com' }, 'insecure_url'],
+    ['sts to an unexpected host', { url: 'https://ingest.example.test' }, 'insecure_url'],
+    ['sts to a nondefault port', { url: `${INGEST_URL}:8443` }, 'insecure_url'],
+    ['sts with URL userinfo', { url: 'https://fixture@ingest.kilosessions.ai' }, 'insecure_url'],
   ] as const)('%s fails the call; nothing is sent', async (_name, config, reason) => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const client = await loadClient(config);
@@ -270,5 +234,31 @@ describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
     expect(mockTokenGet).not.toHaveBeenCalled();
+  });
+
+  test('an error response names the status and the endpoint and cancels its unread body', async () => {
+    const response = new Response('cache unavailable', { status: 503 });
+    const cancel = jest.spyOn(response.body as ReadableStream, 'cancel');
+    mockFetch.mockResolvedValue(response);
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const client = await loadClient({});
+    // Read after the reset: `loadClient` reloads the registry, so this is the instance the
+    // client itself imported.
+    const capture = jest.requireMock<{ captureException: jest.Mock }>(
+      '@sentry/nextjs'
+    ).captureException;
+
+    await expect(
+      client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID)
+    ).rejects.toThrow('Session access invalidation failed: 503 from invalidate-session-access');
+    expect(cancel).toHaveBeenCalled();
+    expect(capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'Session access invalidation failed: 503 from invalidate-session-access',
+      }),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'invalidate-session-access' },
+      })
+    );
   });
 });

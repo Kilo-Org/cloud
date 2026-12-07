@@ -8,7 +8,6 @@ import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.serve
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 import { mintGitForgeToken } from '../git-forge-grants';
 import {
-  bitbucketCodeReviewIssuer,
   liveBitbucketCodeReviewGrant,
   type BitbucketCodeReviewWorkspaceIdentity,
 } from './code-review-grant';
@@ -72,9 +71,9 @@ async function fetchBitbucketRepositoriesOutcome(
   const refusedWith = (
     status: 'not_connected' | 'invalid_request'
   ): BitbucketRepositoryListOutcome => ({ result: { status }, refusal: true });
-  // Only a request that arrived through a UTS browser session switches. The background cache
-  // prime has no browser context, so it keeps the current sender until its own grant is decided.
-  const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
+  // Only a request that arrived through a UTS browser session mints from its grant. The
+  // background cache prime has no browser context, so it keeps the service sender.
+  const utsArm = mint !== undefined;
   if (!GIT_TOKEN_SERVICE_API_URL) return utsArm ? refusedWith('not_connected') : unavailable;
 
   let utsBearer: string | undefined;
@@ -235,6 +234,23 @@ export const BitbucketPullRequestResultSchema = z.discriminatedUnion('success', 
   BitbucketCodeReviewFailureSchema,
 ]);
 
+const BitbucketReviewSummarySchema = z
+  .object({
+    commentId: z.number().int().positive(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
+export const BitbucketCodeReviewSummaryResultSchema = z.discriminatedUnion('success', [
+  z
+    .object({
+      success: z.literal(true),
+      summary: BitbucketReviewSummarySchema.nullable(),
+    })
+    .strict(),
+  BitbucketCodeReviewFailureSchema,
+]);
+
 export const BitbucketWorkspaceWebhookSchema = z
   .object({
     uuid: z.string().uuid(),
@@ -271,6 +287,9 @@ export const BitbucketDeleteWebhookResultSchema = z.discriminatedUnion('success'
 
 export type BitbucketPullRequestProjection = z.infer<typeof BitbucketPullRequestProjectionSchema>;
 export type BitbucketPullRequestResult = z.infer<typeof BitbucketPullRequestResultSchema>;
+export type BitbucketCodeReviewSummaryResult = z.infer<
+  typeof BitbucketCodeReviewSummaryResultSchema
+>;
 export type BitbucketWorkspaceWebhook = z.infer<typeof BitbucketWorkspaceWebhookSchema>;
 export type BitbucketEnsureWebhookResult = z.infer<typeof BitbucketEnsureWebhookResultSchema>;
 export type BitbucketDeleteWebhookResult = z.infer<typeof BitbucketDeleteWebhookResultSchema>;
@@ -358,27 +377,23 @@ async function callBitbucketCodeReviewTokenService<Result>(
     return TEMPORARILY_UNAVAILABLE;
   }
 
-  const uts = bitbucketCodeReviewIssuer() === 'uts';
-  let utsBearer: string | undefined;
-  if (uts) {
-    let grant;
-    try {
-      grant = await liveBitbucketCodeReviewGrant(options);
-    } catch {
-      return TEMPORARILY_UNAVAILABLE;
-    }
-    if (!grant) return AUTHORIZATION_REQUIRED;
-    const minted = await mintGitForgeToken({
-      grantId: grant.grantId,
-      scope: options.scope,
-      userId: options.actorUserId,
-      org: options.organizationId,
-      destination: GIT_TOKEN_SERVICE_API_URL,
-    });
-    if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
-    if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
-    utsBearer = minted.token;
+  let grant;
+  try {
+    grant = await liveBitbucketCodeReviewGrant(options);
+  } catch {
+    return TEMPORARILY_UNAVAILABLE;
   }
+  if (!grant) return AUTHORIZATION_REQUIRED;
+  const minted = await mintGitForgeToken({
+    grantId: grant.grantId,
+    scope: options.scope,
+    userId: options.actorUserId,
+    org: options.organizationId,
+    destination: GIT_TOKEN_SERVICE_API_URL,
+  });
+  if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
+  if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
+  const utsBearer: string = minted.token;
 
   let response: Response;
   try {
@@ -403,7 +418,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
-  if (uts && (response.status === 401 || response.status === 403)) return AUTHORIZATION_REQUIRED;
+  if (response.status === 401 || response.status === 403) return AUTHORIZATION_REQUIRED;
   if (!response.ok || response.redirected) return TEMPORARILY_UNAVAILABLE;
 
   try {
@@ -431,6 +446,32 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
     resultSchema: BitbucketPullRequestResultSchema,
+  });
+}
+
+/**
+ * Read the durable Code Reviewer summary through the Code Reviewer grant
+ * broker. The read is the same purpose-bound pull-request read as the
+ * completion trigger, so it mints the existing `pullRequest` scope and every
+ * already-enrolled grant stays valid. Only the summary's identity and update
+ * time cross the broker; the access token and comment bodies stay inside the
+ * token service.
+ */
+export async function fetchBitbucketCodeReviewSummaryFromTokenService(params: {
+  botUserId: string;
+  organizationId: string;
+  workspace: BitbucketCodeReviewWorkspaceIdentity;
+  repository: BitbucketCodeReviewRepositoryIdentity;
+  pullRequestId: number;
+}): Promise<BitbucketCodeReviewSummaryResult> {
+  return callBitbucketCodeReviewTokenService({
+    actorUserId: params.botUserId,
+    organizationId: params.organizationId,
+    workspace: params.workspace,
+    path: '/internal/bitbucket/code-review/pull-request-summary',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+    requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
+    resultSchema: BitbucketCodeReviewSummaryResultSchema,
   });
 }
 

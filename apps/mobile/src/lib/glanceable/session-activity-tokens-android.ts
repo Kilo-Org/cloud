@@ -12,7 +12,11 @@ import {
   rememberSessionTokenIdentity,
 } from './session-token-identity';
 import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import {
+  deleteActivityTokens,
+  noteObservedRegistration,
+  readUnregisterAuthToken,
+} from './unregister-session';
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -166,13 +170,14 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
       { userId: scope.userId, organizationId: scope.organizationId },
       token
     );
-    await trpcClient.user.registerActivityToken.mutate({
+    const answer = await trpcClient.user.registerActivityToken.mutate({
       token,
       kind: 'android_session_ongoing',
       platform: 'android',
       organizationId: scope.organizationId,
       sessionId: scope.sessionId,
     });
+    noteObservedRegistration(token, scope.sessionId, answer.registration);
     // A release during the call already queued the row's delete behind this
     // upsert; claiming the row now would make a later re-follow skip its own
     // upsert and leave the session with no row.

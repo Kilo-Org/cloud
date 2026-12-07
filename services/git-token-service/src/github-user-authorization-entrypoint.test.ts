@@ -145,7 +145,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: true,
-      githubToken: 'installation-token',
+      githubToken: 'repository-only-token',
       source: 'installation',
       gitAuthor: {
         name: 'kiloconnect[bot]',
@@ -180,7 +180,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     serviceMocks.getRepositoryOnlyToken.mockClear();
     for (const requestUrl of [
       'https://api.github.com/graphql',
-      'https://api.github.com/repos/acme/repo/issues/1',
+      'https://api.github.com/repos/acme/repo/issues',
       'https://uploads.github.com/user-attachments/assets?repository_id=101',
     ]) {
       expect(
@@ -189,6 +189,16 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
           outboundContainerId: 'allocation-1',
           requestMethod: 'POST',
           requestUrl,
+          ...(requestUrl.endsWith('/graphql')
+            ? {
+                requestContentType: 'application/json',
+                requestBody: new TextEncoder().encode(
+                  JSON.stringify({
+                    query: 'query { repository(owner: "acme", name: "repo") { id } }',
+                  })
+                ),
+              }
+            : {}),
         })
       ).toMatchObject(
         requestUrl.includes('uploads.github.com')
@@ -248,7 +258,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: true,
-      githubToken: 'installation-token',
+      githubToken: 'repository-only-token',
       source: 'installation',
     });
   });
@@ -355,10 +365,14 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       expect(result).toMatchObject({
         success: true,
         source: 'installation',
-        githubToken: 'installation-token',
+        githubToken: 'repository-only-token',
         fallbackReason: reason,
       });
-      expect(serviceMocks.getTokenForRepo).toHaveBeenCalledWith('123', 'repo', 'standard');
+      expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledWith('123', 'repo', 'standard', {
+        contents: 'write',
+        pull_requests: 'write',
+      });
+      expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();
     }
   );

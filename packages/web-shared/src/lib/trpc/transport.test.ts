@@ -1,7 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { AccountBlockedError, trpcErrorFormatter } from './transport';
+import { AccountBlockedError, RetryAfterError, trpcErrorFormatter } from './transport';
 
 function format(cause: unknown) {
   const error = new TRPCError({
@@ -149,5 +149,27 @@ describe('trpcErrorFormatter step-up data', () => {
     const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
 
     expect(result.data.stepUp).toBeUndefined();
+  });
+});
+
+describe('trpcErrorFormatter retry-after data', () => {
+  test('surfaces a worker Retry-After in the typed error data', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Benchmark service is temporarily overloaded.',
+      cause: new RetryAfterError(5),
+    });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).toMatchObject({
+      retryAfterSeconds: 5,
+    });
+  });
+
+  test('omits the field when the cause carries no wait', () => {
+    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'busy' });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).not.toHaveProperty(
+      'retryAfterSeconds'
+    );
   });
 });

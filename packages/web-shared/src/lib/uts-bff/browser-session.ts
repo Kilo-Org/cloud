@@ -15,7 +15,7 @@ import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
+import { readOrganizationAuthorityBinding } from './web-organization-authority-hold';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -37,6 +37,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -194,6 +195,19 @@ export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Reque
   return request.headers.get('sec-fetch-site') === 'same-origin';
 }
 
+/**
+ * Whether this request is a speculative fetch (a prefetch or prerender), which must never start a
+ * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
+ * cover the browser's own speculation.
+ */
+export function isSpeculativeRequest(request: Request): boolean {
+  if (request.method === 'HEAD') return true;
+  if (request.headers.get('next-router-prefetch') === '1') return true;
+  if (request.headers.get('x-middleware-prefetch') === '1') return true;
+  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
+  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+}
+
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */
 function cookie(setup: BrowserSessionSetup, name: string, value: string, maxAge: number): string {
   const secure = setup.environment === 'development' ? '' : '; Secure';
@@ -332,7 +346,13 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
   return `${setup.cookies.transaction}-${state}`;
 }
 
-function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
+function prepareBrowserSignIn(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint,
+  connectionId?: string | null,
+  mode?: 'signup'
+) {
   const startedAt = Date.now();
   const transaction: Transaction = {
     v: 1,
@@ -355,6 +375,15 @@ function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | nul
   // The local issuer approves a synthetic account with no browser session; `kilo-web` needs a
   // real one, so development asks it for the sign-in pages (services/uts/src/dev.ts).
   if (setup.environment === 'development') query.set('dev_handoff', 'signin');
+  // Routing context only: UTS re-validates it and shows its SSO form first. It cannot change the
+  // issuer, audience, organization, callback or return host.
+  if (hint?.sso) query.set('sso', 'true');
+  if (hint?.domain) query.set('domain', hint.domain);
+  // The sign-in page's display mode only; UTS validates it and it changes no authority.
+  if (mode === 'signup') query.set('mode', 'signup');
+  // The IdP-initiated sign-in's connection: UTS starts that connection's SSO flow at once. It is
+  // a selector, never authority; the callback checks the profile's connection and organization.
+  if (connectionId !== undefined && connectionId !== null) query.set('connection_id', connectionId);
   return { transaction, query, codeChallenge, startedAt };
 }
 
@@ -374,15 +403,37 @@ function browserSignInRedirect(
   };
 }
 
-/** Redirect to the UTS authorization endpoint with a new transaction cookie. */
-export function startBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
-  const { transaction, query } = prepareBrowserSignIn(setup, returnTo);
+/**
+ * Redirect to the UTS authorization endpoint with a new transaction cookie. `connectionId` is the
+ * IdP-initiated sign-in's WorkOS connection (`connection_id`), which UTS turns into an immediate
+ * SSO start; it is a selector only.
+ */
+export function startBrowserSignIn(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint,
+  connectionId?: string | null,
+  mode?: 'signup'
+) {
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint, connectionId, mode);
   return browserSignInRedirect(setup, transaction, query);
 }
 
 /** Recovery fails before setting any transaction cookie if the BFF cannot sign its request. */
-export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo: string | null) {
-  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(setup, returnTo);
+export async function startBrowserRecovery(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint,
+  connectionId?: string | null,
+  mode?: 'signup'
+) {
+  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
+    setup,
+    returnTo,
+    hint,
+    connectionId,
+    mode
+  );
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,
     codeChallenge,
@@ -397,8 +448,9 @@ export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo:
  * The app's SSO policy for the account's primary email domain, checked against what UTS verified
  * for the session (design 5.8). The app's organizations stay the authority: a domain that requires
  * SSO admits a session only when UTS says it signed in through SSO (`amr` has `sso`) and the
- * WorkOS organization of that verified profile is the one bound (`organizations.external_org_id`)
- * to the organization the app says requires it. Gmail is exempt, as for a NextAuth sign-in.
+ * WorkOS organization of that verified profile is the one the authority sync bound to the
+ * organization the app says requires it (the same WorkOS mapping UTS signs in against). A missing
+ * binding refuses. Gmail is exempt, as for a NextAuth sign-in.
  */
 export type BrowserSessionSsoDecision =
   | { decision: 'admit'; ssoSourceOrganizationId?: string }
@@ -425,8 +477,8 @@ export async function browserSessionSsoDecision(
   if (!session.amr.includes('sso') || session.sso_organization === undefined) {
     return { decision: 'refuse', reason: 'sso_required' };
   }
-  const organization = await getOrganizationById(authority.sourceOrganizationId);
-  if (organization?.external_org_id !== session.sso_organization) {
+  const binding = await readOrganizationAuthorityBinding(authority.sourceOrganizationId);
+  if (binding?.workosOrganizationId !== session.sso_organization) {
     return { decision: 'refuse', reason: 'sso_organization_mismatch' };
   }
   return { decision: 'admit', ssoSourceOrganizationId: authority.sourceOrganizationId };
@@ -448,6 +500,7 @@ export type BrowserCallbackOutcome =
       location: string;
       userId: string;
       expiresAt: string;
+      priorHandlesToEnd?: string[];
       setCookies: string[];
     }
   | {
@@ -598,6 +651,7 @@ export async function completeBrowserSignIn(
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
 
+  const subject = reauthSubject;
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,
@@ -630,7 +684,7 @@ export async function completeBrowserSignIn(
     };
   }
   const { handle, session } = exchange.value;
-  if (reauthSubject !== undefined && session.subject !== reauthSubject) {
+  if (subject !== undefined && session.subject !== subject) {
     return {
       kind: 'failed',
       reason: 'account_refused',
@@ -664,7 +718,9 @@ export async function completeBrowserSignIn(
   }
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a
-  // repeated callback). A handle UTS already replaced answers `invalid_session`, which is fine.
+  // repeated callback). The end is always deferred to the caller after it publishes the
+  // replacement, so a refused or failed publication never retires the session the browser still
+  // holds. A handle UTS already replaced answers `invalid_session` during that reconciliation.
   const prior = requestSessionCookies(
     setup,
     reservation === undefined ? cookieHeader : reservation.priorCookieHeader
@@ -673,15 +729,6 @@ export async function completeBrowserSignIn(
   const priorHandles = (
     prior.status === 'one' ? [prior.cookie.handle] : prior.status === 'invalid' ? prior.handles : []
   ).filter(priorHandle => !sameValue(priorHandle, handle));
-  for (const priorHandle of priorHandles) {
-    const ended = await setup.client.endSession(priorHandle);
-    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
-      return retry(
-        'prior_session_unresolved',
-        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
-      );
-    }
-  }
 
   const maxAge = session.expires_at - Math.floor(Date.now() / 1000);
   if (maxAge <= 0) {
@@ -697,6 +744,7 @@ export async function completeBrowserSignIn(
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
+    ...(priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
     setCookies: [
       cookie(
         setup,

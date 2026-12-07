@@ -6,6 +6,7 @@ const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
+const mockEnrollBitbucketCodeReviewGrant = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
 const mockFetchBitbucketPullRequest = jest.fn();
@@ -36,6 +37,18 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
+
+jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/bitbucket/code-review-grant'
+  );
+  return {
+    ...actual,
+    enrollBitbucketCodeReviewGrant: (...args: unknown[]) =>
+      mockEnrollBitbucketCodeReviewGrant(...args),
+    revokeBitbucketCodeReviewGrants: jest.fn(async () => undefined),
+  };
+});
 
 jest.mock('@/lib/integrations/platforms/bitbucket/code-review-webhooks', () => {
   class BitbucketCodeReviewWebhookConfigurationError extends Error {
@@ -230,6 +243,8 @@ beforeEach(() => {
   });
   mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort.mockResolvedValue(undefined);
   mockEnsureBotUserForOrg.mockResolvedValue({ id: 'code-review-bot' });
+  // UTS-only: the Bitbucket enable path always enrols the caller's git-forge grant.
+  mockEnrollBitbucketCodeReviewGrant.mockResolvedValue('enrolled');
 });
 
 async function insertGitHubIntegration(userId: string, githubAppType: 'standard' | 'lite') {
@@ -2423,6 +2438,100 @@ describe('review agent config REVIEW.md setting', () => {
     }
   );
 
+  it.each(['personal', 'organization'] as const)(
+    'persists, preserves, and clears the %s auto-resolve setting',
+    async scope => {
+      const caller = await createCallerForUser(testUser.id);
+      const base = {
+        platform: 'github' as const,
+        reviewStyle: 'balanced' as const,
+        focusAreas: [],
+        modelSlug: 'test-model',
+      };
+      const save = (value: { autoResolveFixedThreads?: boolean }) =>
+        scope === 'personal'
+          ? caller.personalReviewAgent.saveReviewConfig({ ...base, ...value })
+          : caller.organizations.reviewAgent.saveReviewConfig({
+              ...base,
+              organizationId: organization.id,
+              ...value,
+            });
+      const get = () =>
+        scope === 'personal'
+          ? caller.personalReviewAgent.getReviewConfig({ platform: 'github' })
+          : caller.organizations.reviewAgent.getReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+            });
+      const patch = (value: { reviewStyle?: 'strict'; autoResolveFixedThreads?: boolean }) =>
+        scope === 'personal'
+          ? caller.personalReviewAgent.patchReviewConfig({ platform: 'github', ...value })
+          : caller.organizations.reviewAgent.patchReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+              ...value,
+            });
+
+      expect((await get()).autoResolveFixedThreads).toBe(false);
+      await save({ autoResolveFixedThreads: true });
+      expect((await get()).autoResolveFixedThreads).toBe(true);
+
+      // An unrelated patch keeps the value (field-merge).
+      await patch({ reviewStyle: 'strict' });
+      expect((await get()).autoResolveFixedThreads).toBe(true);
+
+      // A save from a client that does not know the key keeps the value.
+      await save({});
+      expect((await get()).autoResolveFixedThreads).toBe(true);
+
+      const saved = await db.query.agent_configs.findFirst({
+        where: and(
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'github'),
+          scope === 'personal'
+            ? eq(agent_configs.owned_by_user_id, testUser.id)
+            : eq(agent_configs.owned_by_organization_id, organization.id)
+        ),
+      });
+      expect(saved?.config).toEqual(expect.objectContaining({ auto_resolve_fixed_threads: true }));
+
+      await patch({ autoResolveFixedThreads: false });
+      expect((await get()).autoResolveFixedThreads).toBe(false);
+    }
+  );
+
+  it.each(['personal', 'organization'] as const)(
+    'reads a non-boolean %s auto-resolve value as off',
+    async scope => {
+      const caller = await createCallerForUser(testUser.id);
+      await db.insert(agent_configs).values({
+        agent_type: 'code_review',
+        platform: 'github',
+        is_enabled: true,
+        created_by: testUser.id,
+        ...(scope === 'personal'
+          ? { owned_by_user_id: testUser.id }
+          : { owned_by_organization_id: organization.id }),
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'test-model',
+          auto_resolve_fixed_threads: 'yes',
+        },
+      });
+
+      const config =
+        scope === 'personal'
+          ? await caller.personalReviewAgent.getReviewConfig({ platform: 'github' })
+          : await caller.organizations.reviewAgent.getReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+            });
+
+      expect(config.autoResolveFixedThreads).toBe(false);
+    }
+  );
+
   it('persists organization disableReviewMd true as disable_review_md true', async () => {
     const caller = await createCallerForUser(testUser.id);
 
@@ -3154,6 +3263,56 @@ describe('codeReviewRouter attempts', () => {
       .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
     const retryAttempts = attempts.filter(attempt => attempt.retry_reason === 'manual_retrigger');
     expect(retryAttempts).toHaveLength(1);
+  });
+
+  it('answers a conflict instead of a duplicate key error while another review is active for the pull request', async () => {
+    await insertEnabledAgentConfig();
+    const integration = await insertGitHubIntegration(testUser.id, 'standard');
+    const prNumber = 987654;
+    const [active] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues(testUser.id, 'pending', {
+          platform_integration_id: integration.id,
+          pr_number: prNumber,
+          head_sha: 'sha-active-publisher',
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    const [failed] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues(testUser.id, 'failed', {
+          platform_integration_id: integration.id,
+          pr_number: prNumber,
+          head_sha: 'sha-failed-publisher',
+          terminal_reason: 'sandbox_error',
+          error_message: 'Container shutdown: SIGTERM',
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    expect(active.id).not.toBe(failed.id);
+
+    const caller = await createCallerForUser(testUser.id);
+    const retrigger = () => caller.codeReviews.retrigger({ reviewId: failed.id });
+
+    await expect(retrigger()).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A code review is already in progress for this pull request.',
+    });
+    // A second retrigger for the same key gives the same answer, never a duplicate key error.
+    await expect(retrigger()).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, failed.id),
+    });
+    expect(stored?.status).toBe('failed');
+    const attempts = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, failed.id));
+    expect(attempts.filter(attempt => attempt.retry_reason === 'manual_retrigger')).toHaveLength(0);
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
   it('retries Bitbucket with its platform preserved and a fresh session attempt', async () => {

@@ -1,16 +1,17 @@
 import 'server-only';
 import * as z from 'zod';
 import { STS_MODEL_EVAL_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
-import {
-  MODEL_EVAL_INGEST_SENDER_AUTH,
-  MODEL_EVAL_INGEST_URL,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { MODEL_EVAL_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, withinBudget } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
 
 const ModelEvalSyncResultSchema = z.object({
   success: z.literal(true),
@@ -27,17 +28,27 @@ type ModelEvalSyncRequest = {
   promotionName?: string;
 };
 
+/** The Worker's production origin (`services/model-eval-ingest/wrangler.jsonc`). */
+const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN = 'https://model-eval-ingest.engineering-e11.workers.dev';
+
 /**
- * `MODEL_EVAL_INGEST_SENDER_AUTH` (`service-sender-auth.ts`): Vercel production always sends only a
- * `model-eval-ingest:internal.call` STS token, whatever the switch says. The switch governs the
- * other deployments only: `legacy` (also when unset) sends the internal API secret in
- * `x-internal-api-key`, and explicit `sts` sends the token.
+ * The Worker's `/internal/sync` route admits only an STS `model-eval-ingest:internal.call`
+ * token, so this sender always resolves `sts`: production mints from production STS for its own
+ * origin only, and a local development run mints from the loopback STS to the loopback Worker. A
+ * staging or preview deployment has no STS environment and refuses, as it has no receiver.
  */
 const modelEvalIngestSender = resolveServiceSenderAuth({
-  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : MODEL_EVAL_INGEST_SENDER_AUTH,
+  auth: 'sts',
   url: MODEL_EVAL_INGEST_URL,
+  productionOrigin: MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+
+/** The validated origin in production, the configured URL elsewhere (local development only). */
+const modelEvalIngestBaseUrl =
+  modelEvalIngestSender.kind === 'sts' && modelEvalIngestSender.environment === 'production'
+    ? MODEL_EVAL_INGEST_PRODUCTION_ORIGIN
+    : MODEL_EVAL_INGEST_URL;
 
 export async function syncModelEvalPromotions(
   request: ModelEvalSyncRequest = {}
@@ -46,31 +57,42 @@ export async function syncModelEvalPromotions(
     throw new Error('MODEL_EVAL_INGEST_URL is not configured');
   }
 
-  // Throws before anything is sent for a refused switch, or no token within the internal-service
-  // budget: a cold mint never holds the admin request open.
+  // One internal-service budget covers the credential, the request and its body: a cold mint and a
+  // stalled body share it instead of adding up.
+  const startedAt = Date.now();
+  // Throws before anything is sent for a refused switch, or no token within the budget: a cold
+  // mint never holds the admin request open.
   const credential = await withinBudget(
     serviceSenderHeaders({
       sender: modelEvalIngestSender,
-      variable: 'MODEL_EVAL_INGEST_SENDER_AUTH',
+      variable: 'model eval ingest sender',
       label: 'model eval ingest client',
       request: STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
-      legacyHeaders: async () => ({ 'x-internal-api-key': await readInternalApiSecret() }),
+      // Unreachable: an `admitSts`-only receiver has no legacy arm.
+      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
-  const init: RequestInit = {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...credential,
+  const response = await fetchWithinBudget(
+    `${modelEvalIngestBaseUrl}/internal/sync`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...credential,
+      },
+      body: JSON.stringify(request),
+      // An STS token is for this origin only; a redirect never carries it on.
+      redirect: 'error',
     },
-    body: JSON.stringify(request),
-  };
-  // An STS token is for this origin only; a redirect never carries it on.
-  if (modelEvalIngestSender.kind === 'sts') init.redirect = 'error';
-  const response = await fetch(`${MODEL_EVAL_INGEST_URL}/internal/sync`, init);
+    { budgetMs: Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)) }
+  );
+  const body: unknown = await readJsonWithinBudget(
+    response,
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
+    CONTROL_PLANE_UPSTREAM_BUDGET_MS
+  );
 
-  const body: unknown = await response.json();
   if (!response.ok) {
     const errorBody = ModelEvalSyncErrorSchema.safeParse(body);
     throw new Error(

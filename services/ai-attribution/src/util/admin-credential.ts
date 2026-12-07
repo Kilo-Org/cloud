@@ -9,16 +9,11 @@ import {
 } from '@kilocode/worker-utils/internal-service-receiver';
 
 /*
- * The credential switch of the `/admin/*` routes (design 6.5, the pattern of o11y's
- * `ADMIN_CREDENTIAL_ACCEPT`). It is a dedicated production-only selector, not the shared
- * `INTERNAL_CREDENTIAL_ACCEPT`: the deployment sets `AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT`, and
- * an absent value stays `legacy-only`. The values are the shared receiver's closed set:
- * - absent, empty or `legacy-only`: `X-Admin-Secret`, exactly as before, with no verifier built;
- * - `legacy-and-sts`: a request with `Authorization` must carry a valid STS token, one without it
- *   runs the legacy check;
- * - `sts-only`: only an STS token; the legacy header is never read;
- * - `disabled`: every request is refused.
- * A refused STS token is never retried as the legacy secret.
+ * The credential of the `/admin/*` routes (design 6.5). `ENVIRONMENT` fixes it: production admits
+ * only the STS `web` bearer (`sts-only`) and never reads `X-Admin-Secret`, while every other
+ * environment keeps the shared receiver's `legacy-only` default so local development can still
+ * call the routes with the dev Secrets Store secret. A refused STS token is never retried as the
+ * legacy secret.
  */
 /** The STS audience of this Worker; both admin scopes belong to it. */
 export const AI_ATTRIBUTION_STS_AUDIENCE = STS_AI_ATTRIBUTION_ADMIN_READ.audience;
@@ -27,9 +22,11 @@ export const AI_ATTRIBUTION_STS_AUDIENCE = STS_AI_ATTRIBUTION_ADMIN_READ.audienc
 export const ADMIN_SECRET_HEADER = 'X-Admin-Secret';
 
 /**
- * The two routes the web app's AI attribution debug page calls
- * (`apps/web/src/lib/ai-attribution-service.ts`). Other `/admin/*` routes stay legacy-only: they
- * have no STS contract, so an STS token never opens them.
+ * Every `/admin/*` route the Worker serves: the four GETs take the read scope, the DELETE the
+ * write scope. The web app's AI attribution debug page calls `GET /admin/attribution-events`,
+ * `GET /admin/debug-data` and `DELETE /admin/attribution/{id}`
+ * (`apps/web/src/lib/ai-attribution-service.ts`); `GET /admin/health` and `GET /admin/attributions`
+ * take the same read contract.
  */
 export const ADMIN_READ_ROUTE: InternalRouteContract = {
   label: 'admin-read',
@@ -46,6 +43,8 @@ export const ADMIN_WRITE_ROUTE: InternalRouteContract = {
 };
 
 const ADMIN_READ_PATHS: Readonly<Record<string, true>> = {
+  '/admin/health': true,
+  '/admin/attributions': true,
   '/admin/attribution-events': true,
   '/admin/debug-data': true,
 };
@@ -65,17 +64,18 @@ export const adminReceiver = createInternalServiceReceiver({
   routes: [ADMIN_READ_ROUTE, ADMIN_WRITE_ROUTE],
 });
 
-/** The deployment settings this Worker reads; only the selector is its own name. */
+/** The deployment settings this Worker reads. */
 export type AdminCredentialEnv = Pick<Env, 'ENVIRONMENT'> & {
-  AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
 };
 
-/** Maps this Worker's selector and STS settings onto the shared receiver's configuration. */
+/** Maps this Worker's environment and STS settings onto the shared receiver's configuration. */
 export function adminReceiverEnv(env: AdminCredentialEnv): InternalReceiverEnv {
   return {
-    INTERNAL_CREDENTIAL_ACCEPT: env.AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT,
+    // Production admits only STS; everywhere else the receiver's `legacy-only` default keeps the
+    // dev Secrets Store secret usable.
+    INTERNAL_CREDENTIAL_ACCEPT: env.ENVIRONMENT === 'production' ? 'sts-only' : undefined,
     STS_ENVIRONMENT:
       env.ENVIRONMENT === 'production' && env.STS_ENVIRONMENT === 'production'
         ? 'production'

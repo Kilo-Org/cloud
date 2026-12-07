@@ -1,14 +1,13 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
  * Names read from the STS bundle. `O11Y_KILO_GATEWAY_CLIENT_SECRET` is not one of them: the admin
- * routes became STS-only (#13678), so the policy keeps that grant for the previous deployment's
- * rollback while nothing here asks STS for it.
+ * routes became STS-only (#13678), so the policy grants no gateway client secret and nothing here
+ * asks STS for it.
  */
 export type O11ySecretName =
   | 'CF_ANALYTICS_ENGINE_TOKEN'
@@ -27,9 +26,6 @@ export type O11ySecretsEnv = {
   O11Y_ENVIRONMENT?: 'local';
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /** The source holds no value, or an empty one, for a secret o11y reads. */
 export class SecretNotConfiguredError extends Error {
   constructor(name: O11ySecretName) {
@@ -44,12 +40,7 @@ export async function readO11ySecret(
   name: O11ySecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  let client = stsClients.get(env.STS);
-  if (client === undefined) {
-    client = createWorkerSecrets(env.STS);
-    stsClients.set(env.STS, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(env.STS).get(name, ctx);
   if (!value) throw new SecretNotConfiguredError(name);
   return value;
 }

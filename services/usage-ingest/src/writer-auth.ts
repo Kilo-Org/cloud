@@ -1,7 +1,7 @@
-import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_USAGE_RECORD } from '@kilocode/sts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { logSafely } from './diagnostics';
-import { writerTokensFor, type StsEnv } from './sts';
+import type { StsEnv } from './sts';
 
 /**
  * The queue writer's one credential: an `STS_USAGE_RECORD` service token minted over the `STS`
@@ -30,22 +30,23 @@ export function createWriterCredentials(
     logSafely('warn', () => ({ event: 'usage_ingest_writer_credential_unavailable', ...fields }));
   };
   return async () => {
-    if (env.STS === undefined) {
-      logOnce({ reason: 'sts_binding_missing' });
-      return { unavailable: 'writer_token_unavailable' };
-    }
-    try {
-      return { serviceToken: await writerTokensFor(env.STS).get(STS_USAGE_RECORD, ctx) };
-    } catch (error) {
-      logOnce(
-        error instanceof ServiceTokenError
-          ? {
-              reason: error.reason,
-              ...(error.deniedReason === undefined ? {} : { denied_reason: error.deniedReason }),
+    const read = await readStsToken(env.STS, STS_USAGE_RECORD, ctx);
+    if (read.kind === 'token') return { serviceToken: read.token };
+    logOnce(
+      read.reason === 'token_denied'
+        ? {
+            reason: 'denied',
+            ...(read.deniedReason === undefined ? {} : { denied_reason: read.deniedReason }),
+          }
+        : read.reason === 'sts_binding_missing'
+          ? { reason: 'sts_binding_missing' }
+          : {
+              reason: 'unavailable',
+              ...(read.retryAfterSeconds === undefined
+                ? {}
+                : { retry_after_seconds: read.retryAfterSeconds }),
             }
-          : { reason: 'unexpected_error' }
-      );
-      return { unavailable: 'writer_token_unavailable' };
-    }
+    );
+    return { unavailable: 'writer_token_unavailable' };
   };
 }

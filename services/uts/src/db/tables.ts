@@ -1812,6 +1812,63 @@ export const signInFlows = uts.table(
   ]
 );
 
+export const signInPendingSignups = uts.table(
+  'sign_in_pending_signups',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    /** The one Web user id the create makes from this row; reused on every retry. */
+    admissionId: uuid('admission_id').notNull(),
+    provider: signInProvider().notNull(),
+    /** The provider subject, or the mail address an email code or link proved. */
+    subject: text().notNull(),
+    email: email('email').notNull(),
+    emailProven: boolean('email_proven').notNull(),
+    method: authMethod().notNull(),
+    /** Whether the start that proved the identity already passed Turnstile. */
+    turnstilePassed: boolean('turnstile_passed').notNull(),
+    clientId: text('client_id'),
+    hostedDomain: text('hosted_domain'),
+    name: text('name'),
+    imageUrl: text('image_url'),
+    returnTo: text('return_to').notNull(),
+    cookieHash: sha256('cookie_hash').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    unique('sign_in_pending_signups_admission_key').on(table.admissionId),
+    unique('sign_in_pending_signups_cookie_key').on(table.cookieHash),
+    index('sign_in_pending_signups_expires_idx').using('btree', table.expiresAt),
+    check(
+      'sign_in_pending_signups_lifetime',
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+    ),
+    check(
+      'sign_in_pending_signups_return_to_check',
+      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
+    ),
+    check(
+      'sign_in_pending_signups_subject_check',
+      sql`((length(subject) >= 1) AND (length(subject) <= 320))`
+    ),
+    check(
+      'sign_in_pending_signups_method_check',
+      sql`(method = ANY (ARRAY['oauth'::uts.auth_method, 'email_code'::uts.auth_method, 'email_link'::uts.auth_method]))`
+    ),
+    check(
+      'sign_in_pending_signups_profile_check',
+      sql`(((name IS NULL) OR (length(name) <= 256)) AND ((image_url IS NULL) OR (length(image_url) <= 2048)) AND ((hosted_domain IS NULL) OR (length(hosted_domain) <= 253)) AND ((client_id IS NULL) OR (length(client_id) <= 512)))`
+    ),
+    check(
+      'sign_in_pending_signups_consumed_shape',
+      sql`((consumed_at IS NULL) OR (consumed_at >= created_at))`
+    ),
+  ]
+);
+
 export const browserSessions = uts.table(
   'browser_sessions',
   {
@@ -2104,28 +2161,6 @@ export const appAttestKeys = uts.table(
   ]
 );
 
-export const appAccountEvents = uts.table(
-  'app_account_events',
-  {
-    eventId: uuid('event_id').primaryKey().notNull().defaultRandom(),
-    eventType: text('event_type').notNull(),
-    accountId: accountId('account_id').notNull(),
-    primaryEmail: email('primary_email').notNull(),
-    occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'string' }).notNull(),
-  },
-  table => [
-    index('app_account_events_order_idx').using('btree', table.occurredAt, table.eventId),
-    foreignKey({
-      columns: [table.accountId],
-      foreignColumns: [accounts.id],
-      name: 'app_account_events_account_id_fkey',
-    }).onDelete('cascade'),
-    unique('app_account_events_account_key').on(table.accountId, table.eventType),
-    check('app_account_events_event_type_check', sql`(event_type = 'user.created'::text)`),
-    check('app_account_events_created_id', sql`((account_id)::text ~ '^uts_[a-z2-7]{26}$'::text)`),
-  ]
-);
-
 export const subjectOperations = uts.table(
   'subject_operations',
   {
@@ -2223,21 +2258,6 @@ export const networkEmailCodeFailures = uts.table(
       'network_email_code_failures_failures_check',
       sql`((failures >= 1) AND (failures <= 30))`
     ),
-  ]
-);
-
-export const guidedSigninContinuations = uts.table(
-  'guided_signin_continuations',
-  {
-    environment: text().notNull(),
-    flowId: uuid('flow_id').primaryKey().notNull(),
-    binderHash: bytea('binder_hash').notNull(),
-    returnTo: text('return_to').notNull(),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
-  },
-  table => [
-    index('guided_signin_continuations_expiry_idx').using('btree', table.expiresAt),
-    check('guided_signin_continuations_return_to_check', sql`(length(return_to) <= 4096)`),
   ]
 );
 
@@ -2372,26 +2392,6 @@ export const pendingMailboxMoves = uts.table(
     check(
       'pending_mailbox_moves_source_version_check',
       sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`
-    ),
-  ]
-);
-
-export const guidedMailboxImportProofs = uts.table(
-  'guided_mailbox_import_proofs',
-  {
-    accountId: accountId('account_id').primaryKey().notNull(),
-    mailboxFingerprint: sha256('mailbox_fingerprint').notNull(),
-    emailVersion: bigintString('email_version').notNull(),
-  },
-  table => [
-    foreignKey({
-      columns: [table.accountId],
-      foreignColumns: [accounts.id],
-      name: 'guided_mailbox_import_proofs_account_id_fkey',
-    }).onDelete('cascade'),
-    check(
-      'guided_mailbox_import_proofs_email_version_check',
-      sql`((email_version >= 0) AND (email_version <= '9007199254740991'::bigint))`
     ),
   ]
 );
@@ -2913,32 +2913,6 @@ export const credentialRemovalFences = uts.table(
   ]
 );
 
-export const guidedResumeGrants = uts.table(
-  'guided_resume_grants',
-  {
-    environment: text().notNull(),
-    intentId: uuid('intent_id').notNull(),
-    flowId: uuid('flow_id').notNull(),
-    accountId: accountId('account_id').notNull(),
-    resumeHash: bytea('resume_hash').notNull(),
-  },
-  table => [
-    index('guided_resume_grants_account_idx').using('btree', table.accountId),
-    index('guided_resume_grants_flow_idx').using('btree', table.flowId),
-    foreignKey({
-      columns: [table.flowId],
-      foreignColumns: [guidedSigninContinuations.flowId],
-      name: 'guided_resume_grants_flow_id_fkey',
-    }).onDelete('cascade'),
-    foreignKey({
-      columns: [table.accountId],
-      foreignColumns: [accounts.id],
-      name: 'guided_resume_grants_account_id_fkey',
-    }).onDelete('cascade'),
-    primaryKey({ columns: [table.environment, table.intentId], name: 'guided_resume_grants_pkey' }),
-  ]
-);
-
 export const noticeAttempts = uts.table(
   'notice_attempts',
   {
@@ -3033,56 +3007,6 @@ export const emailCodeLimits = uts.table(
     check(
       'email_code_limits_links_in_hour_check',
       sql`((links_in_hour >= 0) AND (links_in_hour <= 5))`
-    ),
-  ]
-);
-
-export const guidedProviderAttempts = uts.table(
-  'guided_provider_attempts',
-  {
-    environment: text().notNull(),
-    intentId: uuid('intent_id').notNull(),
-    provider: signInProvider().notNull(),
-    registration: text().notNull(),
-    launchHash: bytea('launch_hash').notNull(),
-    stateHash: bytea('state_hash'),
-    binderHash: bytea('binder_hash'),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
-    callbackStartedAt: timestamp('callback_started_at', { withTimezone: true, mode: 'string' }),
-    settledAt: timestamp('settled_at', { withTimezone: true, mode: 'string' }),
-    subject: text(),
-    issuer: text(),
-    verifiedEmail: text('verified_email'),
-    appOrganizationId: uuid('app_organization_id'),
-    workosOrganizationId: text('workos_organization_id'),
-    workosConnectionId: text('workos_connection_id'),
-    ssoVerifiedDomain: text('sso_verified_domain'),
-    completionHash: bytea('completion_hash'),
-    claimedAt: timestamp('claimed_at', { withTimezone: true, mode: 'string' }),
-    flowId: uuid('flow_id'),
-    importAccountId: accountId('import_account_id'),
-    importWebFlowId: uuid('import_web_flow_id'),
-    importLegacyProviderSubject: text('import_legacy_provider_subject'),
-  },
-  table => [
-    index('guided_provider_attempts_expiry_idx').using('btree', table.expiresAt),
-    primaryKey({
-      columns: [table.environment, table.intentId],
-      name: 'guided_provider_attempts_pkey',
-    }),
-    unique('guided_provider_attempts_launch_hash_key').on(table.launchHash),
-    unique('guided_provider_attempts_state_hash_key').on(table.stateHash),
-    check(
-      'guided_provider_attempts_provider_check',
-      sql`(provider = ANY (ARRAY['anaconda'::uts.sign_in_provider, 'anthropic'::uts.sign_in_provider, 'apple'::uts.sign_in_provider, 'gitlab'::uts.sign_in_provider, 'linkedin'::uts.sign_in_provider, 'openai'::uts.sign_in_provider, 'workos'::uts.sign_in_provider]))`
-    ),
-    check(
-      'guided_provider_attempts_check',
-      sql`(((provider = 'workos'::uts.sign_in_provider) AND (num_nulls(app_organization_id, workos_organization_id, workos_connection_id) = 0)) OR ((provider <> 'workos'::uts.sign_in_provider) AND (num_nonnulls(app_organization_id, workos_organization_id, workos_connection_id) = 0)))`
-    ),
-    check(
-      'guided_import_binding_complete',
-      sql`(num_nulls(import_account_id, import_web_flow_id, import_legacy_provider_subject) = ANY (ARRAY[0, 3]))`
     ),
   ]
 );

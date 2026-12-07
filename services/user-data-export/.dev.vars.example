@@ -3,8 +3,8 @@ INTERNAL_API_SECRET=
 # @from NEXTAUTH_SECRET
 NEXTAUTH_SECRET=
 
-# Local-only placeholders. Production uses standard Worker secrets set with
-# `wrangler secret put`; never put production values in this file.
+# Local-only placeholders. Production reads its secrets over the STS binding; never put
+# production values in this file.
 R2_ACCESS_KEY_ID=local-test-access-key
 R2_SECRET_ACCESS_KEY=local-test-secret-key
 R2_ACCOUNT_ID=local-account

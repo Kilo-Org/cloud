@@ -1015,7 +1015,7 @@ describe('dispatchReadyNotifications', () => {
 
     await dispatchReadyNotifications(
       {
-        USER_DATA_EXPORT_WEB_URL: 'http://127.0.0.1:3000',
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
         WEB_INTERNAL_AUTH: 'legacy',
         STS: { getBundle, mintTokens },

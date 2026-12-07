@@ -211,17 +211,6 @@ afterEach(() => {
 });
 
 describe('cloudAgentNextRouter.getPreviewOptions request controls', () => {
-  it('keeps the legacy token when the selector is off', async () => {
-    delete process.env[PREVIEW_FLAG];
-    const result = await createCaller(scopedContext()).getPreviewOptions({
-      cloudAgentSessionId: sessionId,
-    });
-    expect(result.enabled).toBe(true);
-    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
-    expect(mockGetPreviewOptions).toHaveBeenCalledTimes(1);
-    expect(mockQueryScopedPreviewOptions).not.toHaveBeenCalled();
-  });
-
   it('reads through the scoped browser session and never mints a legacy token', async () => {
     const result = await createCaller(scopedContext()).getPreviewOptions({
       cloudAgentSessionId: sessionId,
@@ -294,13 +283,6 @@ describe('cloudAgentNextRouter.getPreviewOptions request controls', () => {
 });
 
 describe('cloudAgentNextRouter.getStackedWorkspaceSource request controls', () => {
-  it('keeps the legacy token when the selector is off', async () => {
-    delete process.env[STACKED_FLAG];
-    await createCaller(scopedContext()).getStackedWorkspaceSource({ worktreeId });
-    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
-    expect(mockReadPersonalUtsStackedWorkspaceSource).not.toHaveBeenCalled();
-  });
-
   it('passes the scoped reader as the session source and never mints a legacy token', async () => {
     const result = await createCaller(scopedContext()).getStackedWorkspaceSource({ worktreeId });
     expect(result).toEqual(stackedSource);

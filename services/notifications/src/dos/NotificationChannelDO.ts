@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
@@ -76,10 +77,21 @@ const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
 const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ACCEPTED_BOOKKEEPING_RETRY_DELAY_MS = 30_000;
+/** `storage.delete(keys)` throws above this many keys in one call. */
+const DELETE_BATCH_SIZE = 128;
 /** A retryable dispatch failure: UTS could not say whether a stamped token's grant is live. */
 const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 export class NotificationChannelDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure storage scan: it reads the `bucket:` prefix and returns the scan's
+    // result, writing no key and touching no alarm, so a replay answers the same
+    // list. Every other method here mutates badge state or dispatches a push.
+    retryable(this.prototype.listNonZeroBuckets);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   // In-flight claims by idempotency key. The DO serializes turns, but a turn
   // yields the isolate on every external `await` (presence RPC, Expo send), so a
   // concurrent replay of the same key can interleave: it would read the storage
@@ -719,7 +731,11 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     const toDelete = [...expiredIdem, ...expiredRl];
-    if (toDelete.length > 0) await this.ctx.storage.delete(toDelete);
+    // KV `storage.delete(keys)` rejects more than DELETE_BATCH_SIZE keys, so a
+    // long-idle user with many expired records must be reclaimed in batches.
+    for (let i = 0; i < toDelete.length; i += DELETE_BATCH_SIZE) {
+      await this.ctx.storage.delete(toDelete.slice(i, i + DELETE_BATCH_SIZE));
+    }
     // A deferral can land during the awaits above. Fold the pending deadline in
     // again rather than trusting the flush's earlier capture, so the final
     // setAlarm cannot overwrite it and delay the trailing delivery.
@@ -728,6 +744,18 @@ export class NotificationChannelDO extends DurableObject<Env> {
       : await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
     if (alarmAt !== undefined) {
       await this.ctx.storage.setAlarm(alarmAt);
+      return;
+    }
+
+    // No deadline remains. Probe in the same storage-only chain as the
+    // deletes above, so a record a concurrent dispatch wrote during this
+    // sweep's external I/O is already visible and is never wiped. Only a
+    // storage with nothing left is reclaimed: badge counters keep every key,
+    // and a key keeps the alarm that dispatch scheduled for it.
+    const remaining = await this.ctx.storage.list({ limit: 1 });
+    if (remaining.size === 0) {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
     }
   }
 

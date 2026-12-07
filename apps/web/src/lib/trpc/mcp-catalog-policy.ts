@@ -53,6 +53,10 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // the app only; clients read the policy from /api/organizations/[id]/browser-policy.
   'organizations.settings.updateBrowserControl': true,
   'activeSessions.widgetCredential': true,
+  // Installed native builds still take the relay token and the app-shell hand-off here; both are
+  // credential issuers a person's app calls, not MCP actions.
+  'activeSessions.getToken': true,
+  'appShell.mintHandoff': true,
   'agentBriefing.updateContextPreferences': true,
   // Starting a benchmark requires the pool owner's confirmation of the estimate in the app.
   'customRouterBenchmarks.start': true,
@@ -66,13 +70,13 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'cloudAgentNext.deleteWorkspaceArtifact': true,
   'organizations.cloudAgentNext.deleteWorkspaceArtifact': true,
   'cloudAgentNext.reportTerminalClientFailure': true,
+  'cloudAgentNext.reportSandboxStatusStreamFailure': true,
   // Sharing a Claude payer binds a paid Claude organization to another Kilo scope.
   'claudeBilling.share': true,
   'claudeBilling.sharePersonal': true,
   // Mints a one-time token for a page the native app opens in its in-app browser. The
   // token is only useful with the browser that receives the shell cookie, so it is an
   // app-internal hand-off, not an API for agents.
-  'appShell.mintHandoff': true,
   // Native reconnect reconciles this installation's push and live activity registrations.
   'user.lookupDeliveryRegistrations': true,
 };

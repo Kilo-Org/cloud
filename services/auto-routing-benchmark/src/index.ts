@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { routePath } from 'hono/route';
 import {
   AUTO_ROUTERS,
   type AutoRouter,
@@ -139,6 +140,74 @@ async function runDailyPlatformSync(
   );
 }
 
+const D1_OVERLOAD_FRAGMENTS = [
+  'D1 DB is overloaded',
+  'Too many requests queued',
+  'Too many resources consumed within a 10 second window',
+  'Requests queued for too long',
+  // Cloudflare's bracketed code, not a bare `code: 7429`: a bound parameter can hold the
+  // latter, and an overload verdict must come from driver diagnostics alone.
+  '[code: 7429]',
+];
+
+/** Drizzle's query wrapper prefixes every failed statement; its `cause` holds the driver error. */
+const DRIZZLE_WRAPPER_PREFIX = 'Failed query:';
+
+/** A fixed category, never the matched text: raw driver input is not echoed into a log. */
+const D1_OVERLOAD_EVIDENCE = 'd1_overloaded';
+const D1_OVERLOAD_CODE_EVIDENCE = 'd1_code_7429';
+
+/** The error and its wrapped causes, outermost first (bounded against cycles). */
+function errorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
+    chain.push(current);
+    current = typeof current === 'object' && 'cause' in current ? current.cause : null;
+  }
+  return chain;
+}
+
+/**
+ * The overload evidence in a D1 error chain, or null for an ordinary failure.
+ *
+ * Drizzle hides the driver error in `cause`, and its own wrapper message repeats the SQL and
+ * the bound parameters. A value such as `[code: 7429]` in a bound parameter is data, not a
+ * driver diagnostic, so wrapper frames are skipped and only the driver's exact overload
+ * signals count.
+ */
+function d1OverloadEvidence(error: unknown): string | null {
+  for (const item of errorChain(error)) {
+    if (typeof item === 'object' && item !== null && 'code' in item && item.code === 7429)
+      return D1_OVERLOAD_CODE_EVIDENCE;
+    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
+    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
+    if (D1_OVERLOAD_FRAGMENTS.some(value => message.includes(value))) return D1_OVERLOAD_EVIDENCE;
+  }
+  return null;
+}
+
+export function isD1OverloadError(error: unknown): boolean {
+  return d1OverloadEvidence(error) !== null;
+}
+
+/** A strict driver code token from a non-wrapper frame: `D1_ERROR`, `SQLITE_CONSTRAINT`, … */
+const DRIVER_CODE_PATTERN = /\b(D1_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+)\b/;
+
+/**
+ * The allowlisted D1/SQLite code of an error's cause chain, or null. Only driver diagnostics
+ * are read: a statement body, a bound parameter or an arbitrary upstream body is never logged.
+ */
+function d1DriverCode(error: unknown): string | null {
+  for (const item of errorChain(error)) {
+    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
+    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
+    const match = DRIVER_CODE_PATTERN.exec(message);
+    if (match?.[1] !== undefined) return match[1];
+  }
+  return null;
+}
+
 export const app = new Hono<HonoEnv>();
 
 // Containers cannot hold the backend secret; the paid-execution claim token
@@ -157,15 +226,63 @@ app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   if (metadata !== null) return metadata;
   await next();
 });
-app.use('*', authMiddleware);
+// Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing-benchmark' }));
+app.use('*', authMiddleware);
 
 registerAdminRoutes(app);
 registerClientEvalRoutes(app);
 registerPaidBenchmarkRoutes(app);
 
+/**
+ * `app.onError`: a D1 overload becomes a retryable 503 with a short `Retry-After`, while
+ * every other failure keeps the generic 500. The overload evidence lives in the wrapped
+ * cause, so the raw SQL and driver text never reach the client.
+ */
+export function benchmarkErrorHandler(
+  err: Error,
+  c: Context<HonoEnv>
+): Response | Promise<Response> {
+  // The registered route, never the request path: a dynamic value such as a run id is not
+  // diagnostic data and must not enter a log event.
+  const route = routePath(c) || '/unknown';
+  const overload = d1OverloadEvidence(err);
+  if (overload !== null) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_overloaded',
+        route,
+        cause: overload,
+      })
+    );
+    return new Response(
+      JSON.stringify({
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      }),
+      {
+        status: 503,
+        headers: { 'content-type': 'application/json', 'Retry-After': '5' },
+      }
+    );
+  }
+  // A non-overload driver fault still hides its reason in the cause; surface only the
+  // allowlisted D1/SQLite code so the log is actionable without exposing anything else the
+  // chain holds.
+  const code = d1DriverCode(err);
+  if (code !== null)
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_error',
+        route,
+        code,
+      })
+    );
+  return createErrorHandler()(err, c);
+}
+
 app.notFound(createNotFoundHandler());
-app.onError(createErrorHandler());
+app.onError(benchmarkErrorHandler);
 
 export default {
   fetch: app.fetch,

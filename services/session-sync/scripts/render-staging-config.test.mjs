@@ -41,7 +41,6 @@ for (const [cachingDisabled, utsFeedIsolated, error] of [
         const source = parse(readFileSync(sourcePath, 'utf8'));
         source.vars = {
           ...source.vars,
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
         };
         source.services.push({
           binding: 'UTS_FEED',
@@ -92,7 +91,6 @@ for (const [cachingDisabled, utsFeedIsolated, error] of [
         assert.equal(config.env, undefined);
         assert.equal(config.routes, undefined);
         assert.equal(config.vars.USER_TENANT_SESSIONS, '10000');
-        assert.equal(Object.hasOwn(config.vars, 'KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED'), false);
         assert.equal(
           config.ratelimits.find(binding => binding.name === 'USER_DATA_BLOCK_LIMITER').simple
             .limit,

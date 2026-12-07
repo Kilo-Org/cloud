@@ -45,7 +45,6 @@ import {
 } from '../../bot-work-grant.js';
 import { fetchSessionMetadata } from '../../session/metadata.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { dispatchedKilocodeModelId } from '../../persistence/model-utils.js';
 import type { TRPCContext } from '../../types.js';
 
@@ -58,13 +57,11 @@ export async function authorizeBotExecution(
 ) {
   const grant = ctx.botWorkGrant;
   if (!grant) return;
-  const live = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.hasLiveBotRuntime(grant.binding),
-    'hasLiveBotRuntime'
-  ).catch(() => {
-    throw botDependencyUnavailable();
-  });
+  const live = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId)
+    .hasLiveBotRuntime(grant.binding)
+    .catch(() => {
+      throw botDependencyUnavailable();
+    });
   if (!live && !('requestId' in grant.binding && grant.launch?.sessionId !== sessionId))
     throw botGrantDenied();
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
@@ -105,10 +102,7 @@ export function createSessionExecutionV2Handlers() {
             throw botGrantDenied();
           }
           const grant = ctx.botWorkGrant;
-          if (
-            input.discordRunStream &&
-            (ctx.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true' || grant?.platform !== 'discord')
-          ) {
+          if (input.discordRunStream && grant?.platform !== 'discord') {
             throw botGrantDenied();
           }
           logger.setTags({ userId: ctx.userId, sessionId, preparedSession: true });
@@ -137,11 +131,11 @@ export function createSessionExecutionV2Handlers() {
           if (input.discordRunStream && grant) {
             const initialMessageId = botMetadata?.initialMessage?.id;
             if (!initialMessageId) throw botGrantDenied();
-            discordRunStreamReference = await withDORetry(
-              () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-              stub => stub.admitDiscordRunStream(initialMessageId, grant.binding),
-              'admitDiscordRunStream'
-            );
+            discordRunStreamReference = await getSandboxSessionStub(
+              ctx.env,
+              ctx.userId,
+              sessionId
+            ).admitDiscordRunStream(initialMessageId, grant.binding);
           }
           const replay = await replayPreparedInitialMessageIfAlreadyAdmitted(
             admissionInput,

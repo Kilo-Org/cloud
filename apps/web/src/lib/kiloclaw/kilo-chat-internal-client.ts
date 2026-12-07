@@ -5,7 +5,10 @@ import {
   type PostMessageAsUserOk,
 } from '@kilocode/kilo-chat';
 import { STS_KILO_CHAT_MESSAGES_POST_AS_USER } from '@kilocode/sts-contracts';
-import { KILO_CHAT_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
+import {
+  isConfirmedProductionRuntime,
+  KILO_CHAT_SENDER_AUTH,
+} from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
   resolveServiceSenderAuth,
@@ -162,9 +165,10 @@ function secretReadRetryable(error: unknown): boolean | null {
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
 ): Promise<KiloChatSendResult> {
-  // Vercel production always sends only the post-as-user STS token; the switch governs the other
+  // Confirmed Vercel production always sends only the post-as-user STS token, so it also never
+  // sources the destination from the browser-exposed fallback. The switch governs the other
   // deployments, where `legacy` keeps the shared secret and local development may opt into STS.
-  const usesSts = process.env.VERCEL_ENV === 'production' || KILO_CHAT_SENDER_AUTH === 'sts';
+  const usesSts = isConfirmedProductionRuntime() || KILO_CHAT_SENDER_AUTH === 'sts';
   const destination = readKiloChatDestination(usesSts);
   if (!destination.ok) {
     if (destination.reason === 'disallowed_origin') {
@@ -183,33 +187,18 @@ export async function postMessageAsUser(
   }
   const baseUrl = destination.baseUrl;
 
-  if (usesSts) {
-    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
-      return failure('refused', 'policy', 'KILO_CHAT_SENDER_AUTH=sts requires Vercel production');
-    }
-    if (baseUrl !== KILO_CHAT_PRODUCTION_ORIGIN && baseUrl !== `${KILO_CHAT_PRODUCTION_ORIGIN}/`) {
-      return failure(
-        'refused',
-        'policy',
-        `KILO_CHAT_SENDER_AUTH=sts requires the receiver URL ${KILO_CHAT_PRODUCTION_ORIGIN}`
-      );
-    }
-  }
-
-  const resolved = resolveServiceSenderAuth({
-    auth: usesSts ? 'sts' : KILO_CHAT_SENDER_AUTH,
+  // The switch keeps its rollback outside production; confirmed production always resolves `sts`.
+  // `webOnly` refuses `sts` outside the web build, and the production token goes to the receiver's
+  // own origin only.
+  const sender = resolveServiceSenderAuth({
+    auth: KILO_CHAT_SENDER_AUTH,
     url: baseUrl,
+    productionOrigin: KILO_CHAT_PRODUCTION_ORIGIN,
     runtime: process.env,
+    webOnly: true,
   });
-  if (resolved.kind === 'refused') {
-    return failure('refused', 'policy', `KILO_CHAT_SENDER_AUTH is refused: ${resolved.reason}`);
-  }
-  const sender =
-    resolved.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
-      ? ({ kind: 'refused', reason: 'not_web_workload' } as const)
-      : resolved;
   if (sender.kind === 'refused') {
-    return failure('refused', 'policy', 'KILO_CHAT_SENDER_AUTH=sts is for the web app only');
+    return failure('refused', 'policy', `KILO_CHAT_SENDER_AUTH is refused: ${sender.reason}`);
   }
 
   const url = `${baseUrl.replace(/\/$/, '')}/internal/v1/post-message-as-user`;

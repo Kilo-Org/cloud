@@ -1,9 +1,19 @@
 import type {
   MintBinding,
-  ServiceTokenError,
   ServiceTokenRequest,
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
+import {
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+  STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
+} from '@kilocode/sts-contracts';
+import {
+  isWebProductionOrigin,
+  productionWebInternalAuth,
+  webInternalCredential as sharedWebInternalCredential,
+  type WebInternalCredentialFailure,
+} from '@kilocode/worker-utils/web-internal-credential';
 import {
   readStsToken,
   senderAuth,
@@ -22,28 +32,9 @@ import type { Env } from './types.js';
  * - `POST /api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh` refreshes the
  *   pull request summary of a hosted workspace.
  */
-export const WEB_BYOC_CREDENTIALS_READ = {
-  audience: 'web',
-  scope: 'web:byoc-credentials.read',
-} as const;
-export const WEB_BYOC_CREDENTIALS_WRITE = {
-  audience: 'web',
-  scope: 'web:byoc-credentials.write',
-} as const;
-export const WEB_HOSTED_WORKSPACE_PR_REFRESH = {
-  audience: 'web',
-  scope: 'web:hosted-workspace-pull-requests.refresh',
-} as const;
-
-/**
- * The web app's production origins: `app.kilo.ai` and the `api.kilo.ai` alias that
- * `KILOCODE_BACKEND_BASE_URL` names. This Worker binds only production STS, so its `web` tokens go
- * to these origins and nowhere else.
- */
-export const WEB_PRODUCTION_ORIGINS: readonly string[] = [
-  'https://app.kilo.ai',
-  'https://api.kilo.ai',
-];
+export const WEB_BYOC_CREDENTIALS_READ = STS_WEB_BYOC_CREDENTIALS_READ;
+export const WEB_BYOC_CREDENTIALS_WRITE = STS_WEB_BYOC_CREDENTIALS_WRITE;
+export const WEB_HOSTED_WORKSPACE_PR_REFRESH = STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH;
 
 export type WebInternalUnavailableReason =
   | 'invalid_auth'
@@ -54,24 +45,7 @@ export type WebInternalUnavailableReason =
 /** The headers of one request to a private web route, or why it is not sent. */
 export type WebInternalCredential =
   | { kind: 'headers'; headers: Record<string, string> }
-  | {
-      kind: 'unavailable';
-      reason: WebInternalUnavailableReason;
-      deniedReason?: ServiceTokenError['deniedReason'];
-    };
-
-function isWebProductionUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.username === '' &&
-      parsed.password === '' &&
-      WEB_PRODUCTION_ORIGINS.includes(parsed.origin)
-    );
-  } catch {
-    return false;
-  }
-}
+  | { kind: 'unavailable'; reason: WebInternalUnavailableReason };
 
 /** The two senders whose switch production fixes; each is a Worker var in `Env`. */
 type WebSenderSwitch = 'BYOC_LOOKUP_SENDER_AUTH' | 'PR_REFRESH_SENDER_AUTH';
@@ -87,43 +61,71 @@ export function webSenderAuth(
   env: Pick<Env, 'ENVIRONMENT'> & Partial<Record<WebSenderSwitch, string>>,
   name: WebSenderSwitch
 ): string | undefined {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  return env[name];
+  return productionWebInternalAuth(
+    { WEB_INTERNAL_AUTH: env[name] },
+    env.ENVIRONMENT === 'production'
+  ).WEB_INTERNAL_AUTH;
+}
+
+/** This module's reasons, from the shared helper's closed set. */
+function unavailableReason(reason: WebInternalCredentialFailure): WebInternalUnavailableReason {
+  switch (reason) {
+    case 'auth_misconfigured':
+      return 'invalid_auth';
+    case 'secret_missing':
+      return 'internal_secret_missing';
+    case 'sts_binding_missing':
+    case 'origin_mismatch':
+    case 'token_denied':
+    case 'token_unavailable':
+      return reason;
+  }
 }
 
 /**
  * The credential of one request to `url` under the edge's switch value `auth`
- * (`@kilocode/worker-utils/sts-sender`): an STS token for `token` when the URL is on a web
- * production origin, or the internal API secret that `legacySecret` resolves in
+ * (`@kilocode/worker-utils/web-internal-credential`): an STS token for `token` when the URL is on
+ * a web production origin, or the internal API secret that `legacySecret` resolves in
  * `x-internal-api-key`. A failed or empty legacy read is `internal_secret_missing`; nothing here
- * ever throws.
+ * ever throws. `production` fixes the switch to STS and drops the loopback issuer; outside it the
+ * deployment's `STS_ISSUER` keeps the local development stack's loopback web app reachable.
  */
 export async function webInternalCredential(input: {
   auth: string | undefined;
   sts: MintBinding | undefined;
+  stsIssuer?: string;
+  production: boolean;
   url: string;
   token: ServiceTokenRequest;
   legacySecret: () => Promise<string | null | undefined>;
   ctx?: ServiceTokensExecutionContext;
 }): Promise<WebInternalCredential> {
-  const mode = senderAuth(input.auth);
-  if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
-  if (mode === 'legacy') {
-    let secret: string | null | undefined;
-    try {
-      secret = await input.legacySecret();
-    } catch {
-      secret = undefined;
-    }
-    return secret
-      ? { kind: 'headers', headers: { 'x-internal-api-key': secret } }
-      : { kind: 'unavailable', reason: 'internal_secret_missing' };
-  }
-  if (!isWebProductionUrl(input.url)) return { kind: 'unavailable', reason: 'origin_mismatch' };
-  const read = await readStsToken(input.sts, input.token, input.ctx);
-  return read.kind === 'token'
-    ? { kind: 'headers', headers: { authorization: `Bearer ${read.token}` } }
-    : read;
+  const credential = await sharedWebInternalCredential(
+    productionWebInternalAuth(
+      {
+        WEB_INTERNAL_AUTH: input.auth,
+        STS: input.sts,
+        STS_ISSUER: input.stsIssuer,
+      },
+      input.production
+    ),
+    input.token,
+    {
+      header: 'x-internal-api-key',
+      secret: async () => {
+        try {
+          return await input.legacySecret();
+        } catch {
+          return undefined;
+        }
+      },
+    },
+    input.url,
+    { ctx: input.ctx }
+  );
+  return credential.kind === 'ready'
+    ? { kind: 'headers', headers: { [credential.header]: credential.value } }
+    : { kind: 'unavailable', reason: unavailableReason(credential.reason) };
 }
 
 /**
@@ -140,7 +142,7 @@ export async function prefetchWebInternalTokens(input: {
   ctx?: ServiceTokensExecutionContext;
 }): Promise<void> {
   if (senderAuth(input.auth) !== 'sts' || input.sts === undefined) return;
-  if (!isWebProductionUrl(input.url)) return;
+  if (!isWebProductionOrigin(input.url)) return;
   const { sts, ctx } = input;
   await Promise.all(input.tokens.map(token => readStsToken(sts, token, ctx)));
 }

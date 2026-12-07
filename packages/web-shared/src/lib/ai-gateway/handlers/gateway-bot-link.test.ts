@@ -1,21 +1,31 @@
-import { afterEach, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, expect, it } from '@jest/globals';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
 
 let mockAppUrl = '';
+// Read at each call, so a production test presents the production issuer.
+let mockStsUrl: string = LOCAL_STS_ISSUER;
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   get APP_URL() {
     return mockAppUrl;
   },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  STS_URL: jest.requireActual('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
+  get STS_URL() {
+    return mockStsUrl;
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceTokenFrom: jest.fn(),
+  stsServiceTokenWithin: jest.fn(),
 }));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockStsUrl = LOCAL_STS_ISSUER;
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -28,7 +38,7 @@ it('uses a fresh Web validation decision and refuses an unavailable or ambiguous
     VERCEL_TARGET_ENV: undefined,
   });
   const fixtureToken = 'validator-test-token';
-  jest.mocked(stsServiceTokenFrom).mockResolvedValue(fixtureToken);
+  jest.mocked(stsServiceTokenWithin).mockResolvedValue(fixtureToken);
   const link: GatewayBotLink = {
     subject: 'linked-account',
     purpose: 'github-bot',
@@ -68,6 +78,11 @@ it('uses a fresh Web validation decision and refuses an unavailable or ambiguous
     outcome = { status: 503, body: { valid: true } };
     expect(await validateGatewayBotLink(link)).toBeNull();
     expect(requests).toEqual([link, link, link, link]);
+    expect(jest.mocked(stsServiceTokenWithin)).toHaveBeenCalledWith(
+      'http://localhost:8825',
+      { audience: 'web', scope: 'web:bot-link.validate' },
+      { timeoutMs: 2_000 }
+    );
   } finally {
     const closed = once(server, 'close');
     server.close();
@@ -76,13 +91,14 @@ it('uses a fresh Web validation decision and refuses an unavailable or ambiguous
 });
 
 it('never consults an override origin in production mode', async () => {
+  mockStsUrl = STS_ISSUERS.production;
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: 'production',
-    VERCEL_ENV: undefined,
-    VERCEL_TARGET_ENV: undefined,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
   });
-  jest.mocked(stsServiceTokenFrom).mockResolvedValue('validator-test-token');
+  jest.mocked(stsServiceTokenWithin).mockResolvedValue('validator-test-token');
   const fetched: string[] = [];
   const fetchMock = jest.fn(async (url: string | URL) => {
     fetched.push(String(url));
@@ -101,6 +117,40 @@ it('never consults an override origin in production mode', async () => {
     };
     expect(await validateGatewayBotLink(link)).toBe(true);
     expect(fetched).toEqual(['https://app.kilo.ai/api/internal/work-grants/validate-bot-link']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.restore();
+  }
+});
+
+it('sends a Vercel preview nothing: a staging token never reaches the production origin', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
+  jest.mocked(stsServiceTokenWithin).mockResolvedValue('validator-test-token');
+  const fetched: string[] = [];
+  const fetchMock = jest.fn(async (url: string | URL) => {
+    fetched.push(String(url));
+    return new Response(JSON.stringify({ valid: true }), { status: 200 });
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchMock as typeof fetch;
+  mockAppUrl = 'https://override.example.test';
+  try {
+    const link: GatewayBotLink = {
+      subject: 'linked-account',
+      purpose: 'slack-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    };
+    expect(await validateGatewayBotLink(link)).toBeNull();
+    expect(fetched).toEqual([]);
+    expect(jest.mocked(stsServiceTokenWithin)).not.toHaveBeenCalled();
   } finally {
     globalThis.fetch = originalFetch;
     env.restore();

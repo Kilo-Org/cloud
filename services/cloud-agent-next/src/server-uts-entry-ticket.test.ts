@@ -70,11 +70,6 @@ vi.mock('./middleware/balance.js', () => ({
   balanceMiddleware: vi.fn(),
 }));
 
-vi.mock('./internal-caller-auth.js', () => ({
-  internalCallerMiddleware: vi.fn(),
-  observeCodeReviewBinding: vi.fn(),
-}));
-
 vi.mock('./session-access.js', () => ({
   requireCurrentSessionAccess: requireCurrentSessionAccessMock,
   projectSessionAccessHttpError: (error: unknown) =>
@@ -160,7 +155,7 @@ function fakeRedeemer() {
   return { binding: { redeem }, redeem, mint, tickets };
 }
 
-function createEnv(accept: string | null = 'true') {
+function createEnv() {
   const redeemer = fakeRedeemer();
   const doFetch = vi.fn().mockResolvedValue(new Response('ok'));
   const env = {
@@ -174,7 +169,6 @@ function createEnv(accept: string | null = 'true') {
       idFromName: vi.fn().mockReturnValue('registered-session'),
       get: vi.fn().mockReturnValue({ fetch: doFetch }),
     },
-    ...(accept === null ? {} : { UTS_ENTRY_TICKET_ACCEPT: accept }),
     UTS_TICKET_REDEEMER: redeemer.binding,
   };
   return { env, redeemer, doFetch };
@@ -289,14 +283,5 @@ describe('UTS stream and terminal entry tickets', () => {
     expect((await fetchWorker(streamRequest(redeemer.mint(streamTarget)), unbound)).status).toBe(
       503
     );
-  });
-
-  it('keeps UTS tickets on the legacy path while the selector is off', async () => {
-    const { env, redeemer, doFetch } = createEnv(null);
-    const response = await fetchWorker(streamRequest(redeemer.mint(streamTarget)), env);
-    expect(response.status).toBe(401);
-    expect(await response.text()).toBe('Ticket malformed');
-    expect(redeemer.redeem).not.toHaveBeenCalled();
-    expect(doFetch).not.toHaveBeenCalled();
   });
 });

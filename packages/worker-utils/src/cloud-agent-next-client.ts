@@ -60,6 +60,21 @@ export function readUnconfirmedSessionRegistration(
 // Types — aligned with cloud-agent-next tRPC router contracts
 // ---------------------------------------------------------------------------
 
+/**
+ * The characters a Cloud Agent model ID may contain. The worker's
+ * `modelIdSchema` and the web client's pre-flight check share this rule, so a
+ * value one side accepts is never refused by the other.
+ */
+export const MODEL_ID_PATTERN = /^[a-zA-Z0-9._\-/:~]+$/;
+export const MODEL_ID_MAX_LENGTH = 255;
+export const MODEL_ID_FORMAT_DESCRIPTION =
+  'Model ID can only contain alphanumeric characters, dots, dashes, underscores, slashes, colons, and tildes';
+
+/** Whether a value is a complete model ID: not empty, not too long, allowed characters only. */
+export function isValidModelId(model: string): boolean {
+  return model.length > 0 && model.length <= MODEL_ID_MAX_LENGTH && MODEL_ID_PATTERN.test(model);
+}
+
 export type CallbackTarget = {
   url: string;
   headers?: Record<string, string>;
@@ -375,7 +390,7 @@ export function createCloudAgentNextFetchClient(
   const trpc = (procedure: string) => `${baseUrl}/trpc/${procedure}`;
   const sendRequest: SendRequest = fetcher
     ? (url, init) => fetcher.fetch(new Request(url, { ...init, redirect: 'manual' }))
-    : (url, init) => fetch(url, init);
+    : (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
   return {
     async prepareSession(headers, input) {

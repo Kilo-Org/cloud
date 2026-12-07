@@ -126,14 +126,22 @@ function readTarget(): z.infer<typeof targetSchema> {
   }
 }
 
+const LEASE_LOGIN_PATTERN = /^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$/;
+
 function pinnedConnection(url: URL): pg.ClientConfig {
   const target = readTarget();
+  const isAllowedDirectUser = url.username === 'postgres' || LEASE_LOGIN_PATTERN.test(url.username);
+  const poolerSuffix = `.${target.projectRef}`;
+  const poolerBaseUser = url.username.endsWith(poolerSuffix)
+    ? url.username.slice(0, -poolerSuffix.length)
+    : null;
+  const isAllowedPoolerUser =
+    poolerBaseUser !== null &&
+    (poolerBaseUser === 'postgres' || LEASE_LOGIN_PATTERN.test(poolerBaseUser));
   const endpointMatches =
     url.hostname === `db.${target.projectRef}.supabase.co`
-      ? (url.port === '' || url.port === '5432') && url.username === 'postgres'
-      : url.hostname === target.poolerHost &&
-        url.port === '5432' &&
-        url.username === `postgres.${target.projectRef}`;
+      ? (url.port === '' || url.port === '5432') && isAllowedDirectUser
+      : url.hostname === target.poolerHost && url.port === '5432' && isAllowedPoolerUser;
   if (
     !endpointMatches ||
     url.pathname !== '/postgres' ||

@@ -7,6 +7,7 @@ import {
   isGatewayCiBotAccountId,
   isGatewayCiBotWorkload,
   KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
@@ -46,6 +47,19 @@ function isRuntimeCatalogAttempt(authorization: string | null): boolean {
         }
       }) ?? false
   );
+}
+
+// Unverified hint only: whether the presented UTS token names an organization at
+// all. It selects the bound policy below; the verifier proves the claim.
+function namesSignedOrganization(authorization: string | null): boolean {
+  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return false;
+  const token = extractBearerToken(authorization);
+  if (token === null || kiloApiBearerFamily(token) !== 'uts') return false;
+  try {
+    return z.uuid().safeParse(decodeJwt(token).org).success;
+  } catch {
+    return false;
+  }
 }
 
 // Unverified claims only select the CI bot verifier path, never admit a request.
@@ -109,7 +123,7 @@ async function handleCiBotCatalog(
     auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
     return auth.authFailedResponse;
   }
-  // The CI grant is member-only in Cloud too: an owner/admin (or inherited) membership of the
+  // The CI bot grant is member-only in Cloud too: an owner/admin (or inherited) membership of the
   // payer organization is not the direct `member` role the bot was provisioned with.
   try {
     const [membership] = await readDb
@@ -152,9 +166,6 @@ async function handleRuntimeCatalog(
   audience: z.infer<typeof AudienceSchema>
 ) {
   const headers = CATALOG_CACHE_HEADERS.perCaller;
-  if (process.env.KILO_API_RUNTIME_CATALOG_ACCEPT !== 'true') {
-    return new NextResponse(null, { status: 404, headers });
-  }
   const auth = await getUserFromRuntimeUtsBearer(request.headers, {
     scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
     organizationId,
@@ -240,14 +251,25 @@ export async function handleOrganizationModelsRequest(
       );
     }
   }
-  return handleTRPCRequest<OpenRouterModelsResponse>(request, async caller => {
-    const result = await caller.organizations.settings.listAvailableModels({
-      organizationId,
-      audience: audience.data,
-    });
-    return {
-      ...result,
-      data: await addAutoRoutingModels(result.data),
-    };
-  });
+  return handleTRPCRequest<OpenRouterModelsResponse>(
+    request,
+    async caller => {
+      const result = await caller.organizations.settings.listAvailableModels({
+        organizationId,
+        audience: audience.data,
+      });
+      return {
+        ...result,
+        data: await addAutoRoutingModels(result.data),
+      };
+    },
+    // A signed organization binds the token to the path organization, as on the
+    // other organization routes. A personal token (the mobile app's grant)
+    // carries none: it reaches the procedure without one and its membership
+    // check decides.
+    {
+      scope: KILO_API_UTS_SCOPES.organizationsRead,
+      ...(namesSignedOrganization(request.headers.get('authorization')) && { organizationId }),
+    }
+  );
 }

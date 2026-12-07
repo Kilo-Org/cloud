@@ -3,8 +3,10 @@ import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
   browserSessionSetup,
+  clearedCookie,
   completeBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { runAfterResponse } from '@/lib/after-response';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -16,8 +18,12 @@ import {
   readBrowserContinuation,
   releaseBrowserAuthority,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-
+import {
+  prepareBrowserSessionRetirement,
+  reconcileBrowserSessionRetirements,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 const ROUTE = '/api/auth/uts/callback';
 
 /**
@@ -34,11 +40,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
-    if (
-      selected.kind === 'unbound' ||
-      selected.kind === 'recoverable' ||
-      selected.kind === 'missing_credential'
-    )
+    if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
     const reauthSubject =
@@ -53,16 +55,17 @@ export async function GET(request: NextRequest): Promise<Response> {
       .update(reauth ? '\0reauth' : '')
       .digest('hex');
     if (!ownsBrowserReservation(authority, operation, 'issue')) {
+      const scopeMatches = (row: BrowserContinuation) =>
+        row.facts === null && row.user_id === reauthSubject;
       const consumed = await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', {
         pending: operation,
-        onClaim: row => (row.facts === null && row.user_id === reauthSubject ? operation : null),
+        onClaim: row => (scopeMatches(row) ? operation : null),
       });
-      if (!consumed) {
+      if (consumed === undefined) {
         const pending = await readBrowserContinuation(state, 'uts_start');
         return pending?.generation === authority.generation &&
           pending.binding_hash === authority.binding_hash &&
-          pending.facts === null &&
-          pending.user_id === reauthSubject
+          scopeMatches(pending)
           ? { kind: 'retry' as const }
           : { kind: 'stale' as const };
       }
@@ -95,9 +98,14 @@ export async function GET(request: NextRequest): Promise<Response> {
     case 'signed_in': {
       const [credential] = cookieValues(outcome.setCookies[0] ?? null, setup.cookies.session);
       const generation = crypto.randomUUID();
+      const priorHandles = outcome.priorHandlesToEnd ?? [];
       let setCookies: readonly string[] | null = null;
       try {
         if (claim && credential) {
+          const retirement =
+            priorHandles.length === 0
+              ? undefined
+              : await prepareBrowserSessionRetirement(setup.environment, generation, priorHandles);
           setCookies = await publishBrowserAuthority(
             claim.authority,
             claim.operation,
@@ -107,19 +115,33 @@ export async function GET(request: NextRequest): Promise<Response> {
               userId: outcome.userId,
               credential,
               expiresAt: outcome.expiresAt,
+              ...(retirement === undefined ? {} : { retirement }),
             },
             secure,
             cookieHeader
           );
         }
       } catch {
-        // The original claim can retry publication.
+        // The retirement receipt and the new authority either both commit or neither does.
       }
-      if (setCookies === null)
+      if (setCookies === null) {
+        // Publication failed after the exchange consumed the reservation: release it before
+        // answering, so the user's next start can claim the browser immediately.
+        if (claim !== undefined) {
+          await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+        }
         return browserSessionResponse({
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
+      }
+      if (priorHandles.length > 0) {
+        await runAfterResponse(() =>
+          reconcileBrowserSessionRetirements(setup, generation).catch(() =>
+            warnExceptInTest('Could not reconcile a replaced UTS browser session')
+          )
+        );
+      }
       await recordAuthEvent(audit, {
         action: 'auth.sign_in',
         outcome: 'success',
@@ -128,7 +150,14 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies: [...setCookies, ...outcome.setCookies.slice(1)],
+        setCookies: [
+          ...setCookies,
+          ...outcome.setCookies.slice(1),
+          ...(priorHandles.length > 0 &&
+          cookieValues(cookieHeader, setup.cookies.session).length > 0
+            ? [clearedCookie(setup, setup.cookies.session)]
+            : []),
+        ],
       });
     }
     case 'retry':

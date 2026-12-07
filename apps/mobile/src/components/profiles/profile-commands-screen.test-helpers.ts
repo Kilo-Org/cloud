@@ -109,14 +109,14 @@ export function pressMove(
   pressPressable(root, `Move command ${position} ${direction}`);
 }
 
-/** Commit a row the way the keyboard's return key does. */
+/** Commit a row the way leaving the field does: a row persists on blur. */
 export function commitRow(root: ReactTestInstance, index: number): void {
   const field = findFields(root)[index];
   if (!field) {
     throw new Error(`row ${index} was not rendered`);
   }
   act(() => {
-    (field.props as { onSubmitEditing: () => void }).onSubmitEditing();
+    (field.props as { onEndEditing: () => void }).onEndEditing();
   });
 }
 

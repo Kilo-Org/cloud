@@ -7,7 +7,7 @@
   "name": "o11y",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-02-01",
+  "compatibility_date": "2026-06-03",
   // Traces stay off: a fetch span records url.full, and the Slack webhook URL is the secret.
   // https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/
   "observability": {
@@ -16,9 +16,7 @@
     "traces": { "enabled": false },
   },
   "logpush": true,
-  // `@kilocode/verify` verifies JOSE tokens; before 2026-03-03 this flag is not on by default
-  // (design section 7). It changes when Workerd reports unhandled rejections, not verification.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_flags": ["nodejs_compat"],
   "dev": { "port": 8829 },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   /**
@@ -100,43 +98,6 @@
    * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
    * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
-  /**
-   * Secrets Store
-   * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
-   * cleanup; they are not a rollback path for the production analytics lookup.
-   * A store secret itself goes only once its last consumer reads it through STS (design C.5):
-   * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET. The o11y admin routes stopped reading that name when they
-   * became STS-only (#13678); its binding stays for the rollback deployment.
-   */
-  "secrets_store_secrets": [
-    {
-      "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-    },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-    },
-    {
-      "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-    },
-  ],
   "env": {
     // Local development only: the `dev` and `start` scripts run
     // `wrangler dev --env local --name o11y`; no deploy workflow targets this name. Bindings are
@@ -183,35 +144,6 @@
         "STS_ENVIRONMENT": "staging",
         "STS_ISSUER": "http://localhost:8825",
       },
-      // Canonical secret names (design 4.7) in a local placeholder store, never the production
-      // one. Nothing reads them: the local run reads sts-local. `pnpm dev:env` still seeds them.
-      "secrets_store_secrets": [
-        {
-          "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-        },
-        {
-          "binding": "O11Y_CF_AE_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_AE_API_TOKEN",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-        },
-        {
-          "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-        },
-      ],
     },
   },
 }

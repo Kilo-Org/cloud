@@ -15,6 +15,7 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import {
   insertUsageHourly,
   recordUsageHours,
@@ -36,10 +37,12 @@ const createCaller = createCallerFactory(usageAnalyticsRouter);
 
 type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
 
-// 'Now' for coverage: every hour from the rollup start up to 12:00 is built.
+// 'Now' for coverage: every hour from the rollup start up to 12:00 is built,
+// and the current hour after it is read live.
 const NOW = '2026-12-15T12:30:00.000Z';
 const BUILT_FROM = '2026-11-01T00:00:00.000Z';
 const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
+const LIVE_UNTIL = '2026-12-15T13:00:00.000Z';
 
 const HOUR_10 = '2026-11-10T10:00:00.000Z';
 const baseInput = {
@@ -100,10 +103,10 @@ afterEach(() => {
 });
 
 describe('getCoverage', () => {
-  test('reports the built window', async () => {
+  test('reports the built window, through the current hour read live', async () => {
     await expect(callerFor().getCoverage()).resolves.toEqual({
       startDate: BUILT_FROM,
-      endDate: BUILT_UNTIL,
+      endDate: LIVE_UNTIL,
       historyIncomplete: false,
     });
   });
@@ -113,17 +116,17 @@ describe('getCoverage', () => {
 
     await expect(callerFor().getCoverage()).resolves.toMatchObject({
       startDate: '2026-11-20T06:00:00.000Z',
-      endDate: BUILT_UNTIL,
+      endDate: LIVE_UNTIL,
     });
   });
 
-  test('is null before any hour is built', async () => {
+  test('reports every hour from the rollup start, read live, before any hour is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
 
     await expect(callerFor().getCoverage()).resolves.toEqual({
-      startDate: null,
-      endDate: null,
-      historyIncomplete: true,
+      startDate: USAGE_HOURLY_START,
+      endDate: LIVE_UNTIL,
+      historyIncomplete: false,
     });
   });
 
@@ -180,20 +183,28 @@ describe('getCoverage', () => {
   });
 
   test('is cached for a few minutes', async () => {
-    await expect(callerFor().getCoverage()).resolves.toMatchObject({ endDate: BUILT_UNTIL });
-    await recordUsageHours(BUILT_UNTIL, '2026-12-15T13:00:00.000Z');
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+    await recordUsageHours('2026-10-20T00:00:00.000Z', BUILT_FROM);
 
-    await expect(callerFor().getCoverage()).resolves.toMatchObject({ endDate: BUILT_UNTIL });
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
 
     jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 6 * 60 * 1000);
     await expect(callerFor().getCoverage()).resolves.toMatchObject({
-      endDate: '2026-12-15T13:00:00.000Z',
+      startDate: '2026-10-20T00:00:00.000Z',
+    });
+  });
+
+  test('ends after the current hour, whatever the cached built window is', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 60 * 60 * 1000);
+
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
+      endDate: '2026-12-15T14:00:00.000Z',
     });
   });
 });
 
 describe('coverage clamping', () => {
-  test('does not count hours after the latest recorded hour', async () => {
+  test('does not count rollup rows of hours after the latest recorded hour', async () => {
     await usage({ hour: '2026-12-15T11:00:00.000Z', requestCount: 1 });
     await usage({ hour: '2026-12-15T12:00:00.000Z', requestCount: 10 });
 
@@ -260,7 +271,7 @@ describe('coverage clamping', () => {
     });
   });
 
-  test('returns empty results when nothing is built', async () => {
+  test('does not count rollup rows when nothing is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
     await usage({ requestCount: 5 });
 
@@ -397,12 +408,22 @@ describe('partial history', () => {
     await expect(summaryRequests(beforeCoverage)).resolves.toBe(3);
   });
 
-  test('refuses any window for an existing account when nothing is built', async () => {
+  test('refuses only a window before the rollup start when nothing is built', async () => {
     await db.delete(usage_hourly_hours).where(sql`true`);
+    await backdate('kilocode_users', user.id);
 
-    await expect(callerFor().getSummary(baseInput)).rejects.toMatchObject({
+    await expect(callerFor().getSummary(beforeCoverage)).resolves.toMatchObject({
+      requestCount: 0,
+    });
+
+    await db.execute(
+      sql`UPDATE kilocode_users SET created_at = '2025-01-01T00:00:00Z' WHERE id = ${user.id}`
+    );
+    await expect(
+      callerFor().getSummary({ ...beforeCoverage, startDate: '2025-03-01T00:00:00.000Z' })
+    ).rejects.toMatchObject({
       code: 'PRECONDITION_FAILED',
-      message: expect.stringContaining('No usage history is available yet'),
+      message: expect.stringContaining(USAGE_HOURLY_START),
     });
   });
 });

@@ -14,6 +14,8 @@ import {
   UTS_RUNTIME_HANDLE_AUDIENCE,
   UTS_RUNTIME_HANDLE_PATH,
   UTS_RUNTIME_HANDLE_VERIFY_PATH,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_PATH,
 } from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -55,11 +57,14 @@ const { issueFaults } = vi.hoisted(() => ({
 
 vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
   const real = await importOriginal<typeof LocalCredentialTransport>();
+  const grants = new Map<string, { grantId: string; expiresAt: number }>();
   const requestUtsLocalCredential: typeof real.requestUtsLocalCredential = async (
     _env,
     path,
     _scope,
-    body
+    body,
+    _ctx,
+    method
   ) => {
     if (path === UTS_RUNTIME_HANDLE_PATH) {
       const { binding } = RuntimeHandleIssueSchema.parse(body);
@@ -80,6 +85,34 @@ vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
     if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
       const { credential } = RuntimeHandleVerifySchema.parse(body);
       return { status: 'ok', body: jwt.decode(credential) };
+    }
+    if (path === UTS_SANDBOX_GRANT_PATH) {
+      if (method === 'DELETE') return { status: 'ok', body: {} };
+      // The grant is keyed by session so a re-issue keeps its id and expiry: a rotated handle
+      // preserves the canonical grant expiry.
+      const key = String((body as { session_id?: unknown }).session_id ?? 'scope');
+      let grant = grants.get(key);
+      if (grant === undefined) {
+        grant = {
+          grantId: crypto.randomUUID(),
+          expiresAt: Math.floor(Date.now() / 1000) + 7_200,
+        };
+        grants.set(key, grant);
+      }
+      return { status: 'ok', body: { grant_id: grant.grantId, expires_at: grant.expiresAt } };
+    }
+    if (path === UTS_SANDBOX_TOKEN_PATH) {
+      const { scope } = body as { scope?: string };
+      return {
+        status: 'ok',
+        body: {
+          access_token: 'synthetic-sandbox-grant-token',
+          token_type: 'Bearer',
+          expires_in: 600,
+          audience: 'kilo-gateway',
+          scope,
+        },
+      };
     }
     throw new Error('Unexpected fixture credential route');
   };
@@ -573,80 +606,99 @@ it.each([
   { mode: 'per-session', status: 'unavailable' },
   { mode: 'per-session', status: 'denied' },
 ] as const)(
-  'reconciles ready $mode credentials on reconnect with issuer outcome $status',
+  'rotates ready $mode credentials on a UTS reconnect with issuer outcome $status',
   async ({ mode, status }) => {
-    const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
-      1,
-      mode === 'shared' ? {} : { wrapper: 'legacy' }
-    );
-    const [member] = members;
-    if (!member) throw new Error('Expected a scope member');
-    const original = jwt.decode(member.handle);
-    const originalUts = RuntimeHandleClaimsSchema.safeParse(original);
-    const ordinal =
-      originalUts.success && originalUts.data.fence.plane === 'control'
-        ? originalUts.data.fence.connectionOrdinal
-        : 0;
-    await runInDurableObject(sandbox, instance => {
-      instance.env.RUNTIME_HANDLE_ISSUER = 'uts';
-    });
-    await runInDurableObject(member.stub, instance => {
-      const bindings: unknown = Reflect.get(instance, 'env');
-      if (typeof bindings !== 'object' || bindings === null) throw new Error('Expected bindings');
-      Object.assign(bindings, { RUNTIME_HANDLE_ISSUER: 'uts' });
-    });
-    let activeWrapper = wrapper;
-    let activeHandle = member.handle;
-    const { credential, allocationId } = launchIdentity(provider);
+    const issuerEnv = env as {
+      RUNTIME_HANDLE_ISSUER?: string;
+      SANDBOX_GRANT_ISSUER?: string;
+    };
+    const priorRuntime = issuerEnv.RUNTIME_HANDLE_ISSUER;
+    const priorGrant = issuerEnv.SANDBOX_GRANT_ISSUER;
+    issuerEnv.RUNTIME_HANDLE_ISSUER = 'uts';
+    issuerEnv.SANDBOX_GRANT_ISSUER = 'uts';
     try {
-      for (let offset = 1; offset <= 2; offset += 1) {
-        const fault = status !== null && offset === 2 ? { status, attempts: 0 } : null;
-        if (fault) issueFaults.set(member.sessionId, fault);
+      const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
+        1,
+        mode === 'shared' ? {} : { wrapper: 'legacy' }
+      );
+      const [member] = members;
+      if (!member) throw new Error('Expected a scope member');
+      const original = jwt.decode(member.handle);
+      const originalUts = RuntimeHandleClaimsSchema.safeParse(original);
+      const ordinal =
+        originalUts.success && originalUts.data.fence.plane === 'control'
+          ? originalUts.data.fence.connectionOrdinal
+          : 0;
+      let activeWrapper = wrapper;
+      let activeHandle = member.handle;
+      const { credential, allocationId } = launchIdentity(provider);
+      try {
+        for (let offset = 1; offset <= 2; offset += 1) {
+          const fault = status !== null && offset === 2 ? { status, attempts: 0 } : null;
+          if (fault) issueFaults.set(member.sessionId, fault);
+          activeWrapper.close();
+          activeWrapper = await FakeWrapper.connect({
+            sandboxId,
+            credential,
+            ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
+          });
+          expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+            type: 'welcome',
+          });
+          if (fault?.status === 'denied') {
+            const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+            expect(fault.attempts).toBe(1);
+            expect(frame).toBeNull();
+            continue;
+          }
+          const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
+          if (fault) expect(fault.attempts).toBe(2);
+          if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
+            throw new Error(`Expected credentials, got ${frame?.type}`);
+          }
+          const current = await sandbox.getAllocationState();
+          const previousExpiry =
+            original !== null && typeof original === 'object' ? original.exp : undefined;
+          expect(frame.proxy.handle).not.toBe(activeHandle);
+          expect(jwt.decode(frame.proxy.handle)).toMatchObject({
+            fence: { connectionId: current.connectionId, connectionOrdinal: ordinal + offset },
+            exp: previousExpiry,
+          });
+          activeHandle = frame.proxy.handle;
+        }
+      } finally {
+        issueFaults.delete(member.sessionId);
         activeWrapper.close();
-        activeWrapper = await FakeWrapper.connect({
-          sandboxId,
-          credential,
-          ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
-        });
-        expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
-          type: 'welcome',
-        });
-        if (fault?.status === 'denied') {
-          const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
-          expect(fault.attempts).toBe(1);
-          expect(frame).toBeNull();
-          continue;
-        }
-        const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
-        if (fault) expect(fault.attempts).toBe(2);
-        if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
-          throw new Error(`Expected credentials, got ${frame?.type}`);
-        }
-        const current = await sandbox.getAllocationState();
-        const previousExpiry =
-          original !== null && typeof original === 'object' ? original.exp : undefined;
-        expect(frame.proxy.handle).not.toBe(activeHandle);
-        expect(jwt.decode(frame.proxy.handle)).toMatchObject({
-          fence: { connectionId: current.connectionId, connectionOrdinal: ordinal + offset },
-          exp: previousExpiry,
-        });
-        activeHandle = frame.proxy.handle;
       }
     } finally {
-      issueFaults.delete(member.sessionId);
-      activeWrapper.close();
-      await runInDurableObject(sandbox, instance => {
-        delete instance.env.RUNTIME_HANDLE_ISSUER;
-      });
-      await runInDurableObject(member.stub, instance => {
-        const bindings: unknown = Reflect.get(instance, 'env');
-        if (typeof bindings === 'object' && bindings !== null) {
-          Reflect.deleteProperty(bindings, 'RUNTIME_HANDLE_ISSUER');
-        }
-      });
+      if (priorRuntime === undefined) delete issuerEnv.RUNTIME_HANDLE_ISSUER;
+      else issuerEnv.RUNTIME_HANDLE_ISSUER = priorRuntime;
+      if (priorGrant === undefined) delete issuerEnv.SANDBOX_GRANT_ISSUER;
+      else issuerEnv.SANDBOX_GRANT_ISSUER = priorGrant;
     }
   }
 );
+
+it('keeps ready credentials on a plain legacy reconnect', async () => {
+  const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(1);
+  const [member] = members;
+  if (!member) throw new Error('Expected a scope member');
+  const { credential, allocationId } = launchIdentity(provider);
+  let activeWrapper = wrapper;
+  try {
+    activeWrapper.close();
+    activeWrapper = await FakeWrapper.connect({ sandboxId, credential });
+    expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+      type: 'welcome',
+    });
+    // A same-wrapper reconnect keeps the Worker-signed canonical grant: nothing is minted.
+    const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+    expect(frame).toBeNull();
+    expect(await sandbox.getAllocationState()).toMatchObject({ kind: 'connected' });
+  } finally {
+    activeWrapper.close();
+  }
+});
 
 describe('adopted-handle proxy scope view', () => {
   it('reads only member identities without parsing unrelated routes or credentials', async () => {

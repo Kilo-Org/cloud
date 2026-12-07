@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { identityStoreSubjects } from '../../src/subjects/store';
 import { FEED_MAX_ENTRIES, StoredFeedEntrySchema } from '../../src/revocation/entries';
 import { type FeedEntriesRead, readFeedEntries } from '../../src/revocation/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 /**
  * The feed objects' backfill reads (`src/revocation/store.ts`) as the app login, and the entry
@@ -198,5 +200,66 @@ describe('a feed past its size limit', () => {
     } finally {
       await crowded.drop();
     }
+  });
+});
+
+describe('the retained revocation guards', () => {
+  it('keeps live revocations monotonic and requires a covering unblock before shortening a block', async () => {
+    const accountId = await insertAccount(owner);
+    const app = await db.connect('uts_app_a');
+    await app.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+      VALUES ('subject', $1, now(), now() + interval '1 hour'),
+        ('blocked_account', $1, NULL, now() + interval '1 hour')`,
+      [accountId]
+    );
+    expect(await sqlStateOf(() => app.query('DELETE FROM uts.revocations'))).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query(`UPDATE uts.revocations
+      SET revoked_before = revoked_before - interval '1 minute' WHERE kind = 'subject'`)
+      )
+    ).toBe('23514');
+    const shorten = sql`UPDATE uts.revocations SET feed_expires_at = now() + interval '10 minutes'
+      WHERE kind = 'blocked_account' AND subject_id = ${accountId}`;
+    await expect(
+      new IdentityStore(app).transaction(tx => tx.execute(shorten))
+    ).rejects.toMatchObject({ sqlState: '23514' });
+    await expect(
+      new IdentityStore(app).transaction(async tx => {
+        await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+          VALUES ('unblocked_account', ${accountId}, now() + interval '5 minutes')`);
+        await tx.execute(shorten);
+      })
+    ).rejects.toMatchObject({ sqlState: '23514' });
+    await new IdentityStore(app).transaction(async tx => {
+      await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+        VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
+      await tx.execute(shorten);
+    });
+    const shortened = await owner.query<{ minutes: number }>(
+      `SELECT round(extract(epoch FROM feed_expires_at - now()) / 60)::int AS minutes
+       FROM uts.revocations WHERE kind = 'blocked_account' AND subject_id = $1`,
+      [accountId]
+    );
+    expect(shortened.rows).toEqual([{ minutes: 10 }]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() - interval '61 seconds' WHERE id = $1",
+      [accountId]
+    );
+    const result = await identityStoreSubjects(new IdentityStore(app)).applyOperation({
+      environment: 'development',
+      workload: 'web',
+      operation: 'unblock',
+      operationId: 'c35fe7f3-d5db-4a21-983f-01054f960add',
+      actor: 'system:test',
+      reason: 'access_unblock',
+      sourceVersion: 1,
+      subject: accountId,
+    });
+    if (result.outcome !== 'applied') throw new Error('expected authority unblock');
+    const entries = result.feedEntries.toSorted((a, b) => a.kind.localeCompare(b.kind));
+    expect(entries.map(entry => entry.kind)).toEqual(['blocked_account', 'unblocked_account']);
+    expect(entries[1].expiresAt - entries[0].expiresAt).toBe(600_000);
   });
 });

@@ -1,10 +1,10 @@
-import { audienceOfScope, UtsScopeSchema, utsScopeEntry } from '@kilocode/uts-contracts';
+import { audienceOfScope, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/schema';
+import { authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -13,10 +13,9 @@ import {
   readSessionAuthority,
   subjectNotRevoked,
 } from './session-queries';
-import type { BridgeInput, BridgeResult, WebCodeInput, WebCodeResult, WebSession } from './store';
+import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
 const clock = z.object({ at: z.string() });
-const scopeSet = z.array(UtsScopeSchema).min(1).max(64);
 
 export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
   const current = z
@@ -135,10 +134,18 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   if (chosen.scopes.some(scope => utsScopeEntry(scope)?.stepUp))
     return { outcome: 'invalid_scope' };
+  if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
   const authority = await readSessionAuthority(tx, code.accountId, code.orgId);
   if (
     authority?.status !== 'active' ||
-    !orgRequirementMet(code.orgId, authority.membership, authority.enforcement, code.amr)
+    (code.orgId !== null &&
+      (authority.membership !== 'active' ||
+        !(await browserSessionSatisfiesOrgSso(
+          tx,
+          code.browserSessionId,
+          code.accountId,
+          code.orgId
+        ))))
   ) {
     return { outcome: 'invalid_grant' };
   }
@@ -159,6 +166,7 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
     )
     .for('update');
   if (!session) return { outcome: 'invalid_grant' };
+  if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
     await tx
@@ -210,65 +218,4 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
     },
   });
   return { outcome: 'issued', ...minted, orgRole: authority.role, orgId: code.orgId };
-}
-
-export async function bridgeLegacySession(tx: UtsDb, input: BridgeInput): Promise<BridgeResult> {
-  const { assertion, subjectToken } = input;
-  if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
-    return { outcome: 'assertion_replay' };
-  if (
-    !(await acceptClientAssertion(tx, subjectToken.jkt, subjectToken.jti, subjectToken.expiresAt))
-  )
-    return { outcome: 'invalid_grant' };
-  const legacyTime = sql`least(${input.authTime.toISOString()}::timestamptz, now())`;
-  const [live] = await tx
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(
-      and(
-        eq(accounts.id, input.accountId),
-        eq(accounts.status, 'active'),
-        subjectNotRevoked(tx, accounts.id, legacyTime)
-      )
-    );
-  if (!live) return { outcome: 'invalid_grant' };
-  if (
-    !scopeSet.safeParse(input.scopes).success ||
-    input.scopes.some(
-      (scope, index) =>
-        (index > 0 && input.scopes[index - 1] >= scope) || utsScopeEntry(scope)?.stepUp
-    ) ||
-    !roleAllowsScopes(input.scopes, null)
-  )
-    return { outcome: 'invalid_scope' };
-  const amr: (typeof browserSessions.$inferInsert)['amr'] =
-    input.sso === null ? ['legacy_session'] : ['legacy_session', 'sso'];
-  const hash = byteaParameter(input.handleHash);
-  await tx.execute(sql`INSERT INTO ${browserSessions} (account_id, auth_time, amr, idle_expires_at,
-    expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr, sso_connection_id, sso_organization_id)
-    VALUES (${input.accountId}, ${legacyTime}, ${sql.param(amr)}::uts.auth_method[], now() + interval '14 days',
-      now() + interval '30 days', ${hash}, now(), ${legacyTime}, ${sql.param(amr)}::uts.auth_method[],
-      ${input.sso?.connection ?? null}, ${input.sso?.organization ?? null})`);
-  const [created] = await tx
-    .select()
-    .from(browserSessions)
-    .where(eq(browserSessions.handleHash, hash));
-  const { attributes, minted } = await tokenDetails(tx, created, [...input.scopes]);
-  await writeSessionAudit(tx, {
-    environment: input.environment,
-    type: 'ai.kilo.uts.session.created',
-    classUid: 3002,
-    activity: 1,
-    accountId: input.accountId,
-    attributes: {
-      ...attributes,
-      method: 'legacy_session',
-      sessionKind: 'browser',
-      sessionId: created.id,
-      clientId: 'kilo-web',
-      ssoVerified: input.sso !== null,
-      handleRef: hash.toString('base64url').slice(0, 8),
-    },
-  });
-  return { outcome: 'issued', ...minted, orgId: null, orgRole: null };
 }

@@ -18,10 +18,12 @@ import {
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   ownsBrowserReservation,
   consumeBrowserContinuation,
   hasBrowserBinding,
+  isUtsRolloutRefusal,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
@@ -55,7 +57,7 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 export async function POST(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   const issuance = browserSessionSetup();
-  const reauth = issuance === null;
+  const requireReauth = issuance === null;
   const setup =
     issuance ??
     (hasBrowserBinding(cookieHeader)
@@ -82,7 +84,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return unavailable();
-    if (reauth && selected.kind !== 'ended') return refused(409, 'fresh_sign_in_required');
+    if (requireReauth && selected.kind !== 'ended') return refused(409, 'fresh_sign_in_required');
     if (
       selected.kind === 'unbound' ||
       selected.kind === 'missing_credential' ||
@@ -107,24 +109,24 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     }
     const facts = legacyBrowserFactsSchema.safeParse(proof.facts);
-    if (!facts.success || (facts.data.scopedReauth === true) !== reauth)
+    if (!facts.success) return refused(409, 'fresh_sign_in_required');
+    const reauth = facts.data.scopedReauth === true;
+    // A scoped reauth runs on the NextAuth path only where the ramp does not serve this browser
+    // UTS; there it finishes from any ended generation. A browser UTS serves finishes a legacy
+    // reauth only after a rollout refusal.
+    if (
+      (requireReauth && !reauth) ||
+      (reauth &&
+        (selected.kind !== 'ended' ||
+          (!requireReauth && !isUtsRolloutRefusal(authority) && servesUtsBrowserSignIn())))
+    ) {
       return refused(409, 'fresh_sign_in_required');
+    }
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
-    const signup = facts.data.signup === true;
-    if (
-      signup &&
-      (reauth ||
-        (selected.kind !== 'initial' && selected.kind !== 'ended') ||
-        provider === 'fake-login' ||
-        provider === 'workos' ||
-        !verifiedEmail)
-    ) {
-      return refused(409, 'fresh_sign_in_required');
-    }
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
@@ -135,8 +137,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       : await getBrowserSessionState();
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
-    if (signup && browserState.status === 'signed_in')
-      return refused(409, 'fresh_sign_in_required');
     if (browserState.status === 'signed_in' && browserState.family === 'uts') {
       const current = await getUserFromAuth({ adminOnly: false });
       if (current.sessionCheckUnavailable)
@@ -303,11 +303,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       trackingContext,
       true,
       undefined,
-      signup
-        ? { newAccountOnly: true }
-        : githubMailboxProof === null
-          ? {}
-          : { resolveEmailProof: async () => githubMailboxProof }
+      githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
     );
     if (!result.success) {
       const pending =
@@ -332,17 +328,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(403, result.error, legacyBrowserReturnPath(failure, setup.appOrigin));
     }
     if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
-    if (signup) {
-      await releaseBrowserAuthority(authority, receipt);
-      claim = undefined;
-      await recordAcceptedUtsAccountImport(result.user.id, account, handoffId);
-      const returnUrl = new URL(location, setup.appOrigin);
-      returnUrl.searchParams.delete('signup');
-      return browserSessionResponse({
-        status: 201,
-        json: { outcome: 'account_created', location: `/users/sign_in${returnUrl.search}` },
-      });
-    }
     const response = await publishLegacyBrowserSignIn(
       request,
       authority,

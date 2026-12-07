@@ -6,24 +6,7 @@ import { bundleFolder } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 
 const AUDIENCE = 'https://sts.test';
-const REPOSITORY = 'Kilo-Org/kilocode-landing';
-const WORKFLOW = `${REPOSITORY}/.github/workflows/kilo-review.yml@refs/heads/main`;
-const CI_WORKLOAD = 'ci-kilocode-landing-review';
 const VERCEL_WORKLOAD = 'kilocode-landing';
-
-const githubClaims = {
-  sub: 'repo:Kilo-Org@201822503/kilocode-landing@1033243276:environment:production',
-  repository: REPOSITORY,
-  repository_owner: 'Kilo-Org',
-  repository_id: '1033243276',
-  repository_owner_id: '201822503',
-  environment: 'production',
-  ref: 'refs/heads/main',
-  event_name: 'workflow_dispatch',
-  job_workflow_ref: WORKFLOW,
-  workflow_ref: WORKFLOW,
-  run_id: '4242',
-};
 
 function vercelClaims() {
   return {
@@ -37,14 +20,10 @@ function vercelClaims() {
   };
 }
 
-let github: TestProvider;
 let vercel: TestProvider;
 
 beforeAll(async () => {
-  [github, vercel] = await Promise.all([
-    createProvider('https://token.actions.githubusercontent.com', AUDIENCE),
-    createProvider('https://oidc.vercel.com/kilocode', AUDIENCE),
-  ]);
+  vercel = await createProvider('https://oidc.vercel.com/kilocode', AUDIENCE);
 });
 
 function verifier(environment: 'production' | 'staging' = 'production') {
@@ -52,33 +31,29 @@ function verifier(environment: 'production' | 'staging' = 'production') {
     policies: policyIndex.all(),
     environment,
     audience: AUDIENCE,
-    fetch: providerFetch([github, vercel]).fetch,
+    fetch: providerFetch([vercel]).fetch,
   });
 }
 
 describe('shipped landing policies', () => {
-  it.each([
-    [CI_WORKLOAD, '/ci', ['KILO_ORG_ID', 'KILO_TOKEN']],
-    [
-      VERCEL_WORKLOAD,
-      '/workloads',
-      [
-        'ENTERPRISE_WEBHOOK_URL',
-        'IMPACT_ACCOUNT_SID',
-        'IMPACT_AUTH_TOKEN',
-        'LAUNCH_PARTNER_WEBHOOK_URL',
-        'PYLON_API_TOKEN',
-      ],
-    ],
-  ])('grants %s only the named production bundle', (workload, root, secrets) => {
-    const policy = policyIndex.get('production', workload);
+  it('grants kilocode-landing only the named production bundle', () => {
+    const policy = policyIndex.get('production', VERCEL_WORKLOAD);
     expect(policy).not.toBeNull();
     if (policy === null) throw new Error('Expected a production policy');
-    expect(bundleFolder(policy)).toEqual({ root, path: `${root}/${workload}` });
-    expect(policy.secrets).toEqual(secrets);
+    expect(bundleFolder(policy)).toEqual({
+      root: '/workloads',
+      path: `/workloads/${VERCEL_WORKLOAD}`,
+    });
+    expect(policy.secrets).toEqual([
+      'ENTERPRISE_WEBHOOK_URL',
+      'IMPACT_ACCOUNT_SID',
+      'IMPACT_AUTH_TOKEN',
+      'LAUNCH_PARTNER_WEBHOOK_URL',
+      'PYLON_API_TOKEN',
+    ]);
     expect(policy.audiences).toEqual([]);
     expect(policy.scopes).toEqual([]);
-    expect(policyIndex.get('staging', workload)).toBeNull();
+    expect(policyIndex.get('staging', VERCEL_WORKLOAD)).toBeNull();
   });
 
   it('serves only literal landing-local webhook values but keeps the shared Impact fallback', () => {
@@ -117,28 +92,6 @@ describe('shipped landing policies', () => {
       secrets: { ENTERPRISE_WEBHOOK_URL: { value: 'local-fixture', source: 'own' } },
       missing: ['LAUNCH_PARTNER_WEBHOOK_URL'],
     });
-  });
-
-  it('admits the immutable main review dispatch and refuses it on staging STS', async () => {
-    const token = await signToken(github, githubClaims);
-    expect(await verifier().verify(token)).toMatchObject({
-      status: 'verified',
-      workload: CI_WORKLOAD,
-    });
-    expect(await verifier('staging').verify(token)).toMatchObject({ status: 'denied' });
-  });
-
-  it.each([
-    { sub: `repo:${REPOSITORY}:environment:production` },
-    { repository_id: '1033243277' },
-    { repository_owner_id: '201822504' },
-    { ref: 'refs/heads/topic', job_workflow_ref: WORKFLOW.replace('/main', '/topic') },
-    { job_workflow_ref: WORKFLOW.replace('kilo-review.yml', 'lint.yml') },
-    { event_name: 'pull_request_target' },
-    { environment: 'Preview', sub: githubClaims.sub.replace(':production', ':Preview') },
-  ])('denies a different GitHub identity or invocation: %j', async overrides => {
-    const token = await signToken(github, { ...githubClaims, ...overrides });
-    expect(await verifier().verify(token)).toMatchObject({ status: 'denied' });
   });
 
   it('admits the exchanged production project token, not a staging STS read', async () => {

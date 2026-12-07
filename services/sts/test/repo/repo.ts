@@ -20,16 +20,11 @@ export const policyDir = join(serviceRoot, 'policy');
 export const SHARED_SECRET_NAMES: readonly string[] = [
   'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
-  'AI_ATTRIBUTION_ADMIN_SECRET',
   'CALLBACK_TOKEN_SECRET',
   'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-  'CODE_REVIEW_WORKER_AUTH_TOKEN',
   // Held by several Workloads (auto-routing and o11y, auto-routing and its benchmark Worker).
   'O11Y_CF_AE_API_TOKEN',
   'OPENROUTER_API_KEY',
-  // Single holder, but the value is already shared outside STS: apps/web's bot-token mint
-  // authenticates with it too, so it cannot live in one Workload's folder.
-  'BOT_TOKEN_MINT_SECRET',
   'AUTO_ROUTING_DECISION_SECRET',
   // Held by git-token-service and apps/web; the D115 shared value is the only copy.
   'GITHUB_APP_CLIENT_SECRET',
@@ -37,6 +32,10 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // One value for the Vercel community dashboard and its own GitHub cron job
   // (community-contributions-dashboard and ci-community-dashboard-cron).
   'COMMUNITY_CONTRIBUTIONS_CRON_SECRET',
+  // The EU read replica of the Kilo database: Web and AI Gateway read it, and bouncer-watch's
+  // `BOUNCER_WATCH_REPLICA_URL` alias approves the same `/shared` row (services/sts/policy/
+  // bouncer-watch.yaml).
+  'POSTGRES_REPLICA_EU_URL',
 ];
 
 export function policyFileNames(): string[] {

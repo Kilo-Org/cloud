@@ -40,11 +40,9 @@ async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifi
 
 export async function handleInternalBotAccount(
   request: Request,
-  mode: string | undefined,
   verify: ServiceTokenVerifier,
   ensure: InternalBotEnsure | null
 ): Promise<Response> {
-  if (mode !== 'on') return jsonResponse({ error: 'not_found' }, 404);
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
   const input = InternalBotAccountInputSchema.safeParse(await request.json().catch(() => null));

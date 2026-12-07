@@ -51,6 +51,7 @@ async function attributionAdminRequestInit(
   // production origin, without following a redirect. The Worker has no staging STS verifier, so
   // `sts` is refused outside Vercel production.
   const sender = resolveServiceSenderAuth({
+    // Confirmed Vercel production resolves `sts` itself, so it never sends the admin secret.
     auth: process.env.AI_ATTRIBUTION_ADMIN_SENDER_AUTH,
     url: AI_ATTRIBUTION_SERVICE_URL,
     productionOrigin: AI_ATTRIBUTION_PRODUCTION_ORIGIN,

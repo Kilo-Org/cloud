@@ -33,6 +33,7 @@ import {
   primaryKey,
   decimal,
   serial,
+  bigserial,
   vector,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -147,6 +148,7 @@ import type {
   VercelModelIdOverridesConfig,
   LatestAliasTargetsConfig,
   PreferredProviderOrderConfig,
+  ByokOnlyProvidersConfig,
   CustomPricingConfig,
   KiloClawAdminAuditAction,
   AdminActionAuditAction,
@@ -160,6 +162,9 @@ import type {
   KiloClawScheduledActionNotificationStatus,
   KiloClawScheduledActionNotificationChannel,
   KiloClawScheduledActionNotificationKind,
+  MaintenanceWindowAudience,
+  MaintenanceWindowNotificationKind,
+  MaintenanceWindowStatus,
   DirectByokModel,
   ByokApiKeySettings,
 } from './schema-types';
@@ -212,6 +217,7 @@ import type {
   GatewayApiKind,
   RoutingCandidate,
 } from '@kilocode/usage-contracts';
+import type { CodeReviewThreadResolutionBinding } from './schema-types';
 import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
@@ -2899,7 +2905,9 @@ export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
 // `autovacuum_vacuum_insert_scale_factor = 0` and
 // `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
 // keeps the newest pages all-visible for index-only scans such as the
-// spend-alert hourly rollup. `schema.test.ts` asserts them.
+// spend-alert hourly rollup. Migration 0436 adds `autovacuum_freeze_min_age = 0`
+// and `autovacuum_vacuum_cost_delay = 20` so those vacuums also freeze, in
+// throttled steps. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
   'microdollar_usage',
   {
@@ -3045,6 +3053,8 @@ export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs
 //
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
 // insert) under an advisory lock instead.
+//
+// Read "Usage rollups" in `packages/db/AGENTS.md` before changing this table.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
@@ -3166,6 +3176,11 @@ export const usage_daily_days = pgTable('usage_daily_days', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// Storage parameters that Drizzle cannot declare: migration 0436 sets an
+// insert-triggered vacuum every 500000 rows, `autovacuum_freeze_min_age = 0`,
+// and `autovacuum_vacuum_cost_delay = 20`, so rows are frozen in small,
+// throttled steps instead of one aggressive vacuum that outruns the read
+// replicas. `schema.test.ts` asserts them.
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
@@ -3413,6 +3428,17 @@ export const usage_project = pgTable(
     usage_project: text().notNull(),
   },
   table => [uniqueIndex('UQ_usage_project').on(table.usage_project)]
+);
+
+// Session ids, such as `x-kilocode-taskid`, as compact numbers. Unlike the dictionaries above it
+// grows with every session, so its id is a bigint.
+export const usage_session = pgTable(
+  'usage_session',
+  {
+    session_numeric_id: bigserial({ mode: 'number' }).notNull().primaryKey(),
+    session_id: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_usage_session').on(table.session_id)]
 );
 
 // Routing identities stay distinct from request tiers and rollup dictionaries.
@@ -3783,6 +3809,14 @@ export const organizations = pgTable(
     directory_id: text(),
     directory_group_id: text(),
     directory_idp_id: text(),
+    /**
+     * When directory sync adopted this pre-existing organization, or an
+     * administrator bound it, rather than directory sync creating it. A
+     * disconnect or group deletion releases the bindings of a marked
+     * organization instead of soft-deleting it, because the organization and
+     * its records predate the directory.
+     */
+    directory_adopted_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Identifier for this organization in the customer's own system.
     external_org_id: text(),
     /**
@@ -3852,6 +3886,34 @@ export const organizations = pgTable(
 );
 
 export type Organization = typeof organizations.$inferSelect;
+
+/**
+ * The mail domains whose users must authenticate through the owning
+ * organization's SSO. `organizations.sso_domain` is deprecated: it holds the
+ * single pre-migration value and is no longer read or written.
+ */
+export const organization_sso_domains = pgTable(
+  'organization_sso_domains',
+  {
+    id: idPrimaryKeyColumn,
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    domain: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    created_by_kilo_user_id: text(),
+  },
+  table => [
+    unique('UQ_organization_sso_domains_domain').on(table.domain),
+    index('IDX_organization_sso_domains_organization_id').on(table.organization_id),
+    check(
+      'organization_sso_domains_normalized_check',
+      sql`${table.domain} = lower(btrim(${table.domain})) AND length(${table.domain}) > 0`
+    ),
+  ]
+);
+
+export type OrganizationSsoDomain = typeof organization_sso_domains.$inferSelect;
 
 export const kilo_pass_org_term_versions = pgTable(
   'kilo_pass_org_term_versions',
@@ -5271,6 +5333,41 @@ export const github_installation_webhook_receipts = pgTable(
     ),
   ]
 );
+
+/**
+ * Which organization in the GitHub installation's family reviews a repository.
+ *
+ * A GitHub App installation has one workflow holder. A repository may instead
+ * be reviewed on behalf of a sibling or child organization that shares the
+ * installation, so the assignment names the organization the review belongs
+ * to. One row per repository keeps a pull request from fanning out to several
+ * tenants; unassigned repositories keep the workflow holder's behavior.
+ */
+export const github_review_repository_assignments = pgTable(
+  'github_review_repository_assignments',
+  {
+    id: idPrimaryKeyColumn,
+    github_installation_id: uuid()
+      .notNull()
+      .references(() => github_app_installations.id, { onDelete: 'cascade' }),
+    repository_id: bigint({ mode: 'number' }).notNull(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    created_by: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_github_review_repository_assignments_installation_repository').on(
+      table.github_installation_id,
+      table.repository_id
+    ),
+    index('IDX_github_review_repository_assignments_organization_id').on(table.organization_id),
+  ]
+);
+
+export type GitHubReviewRepositoryAssignment =
+  typeof github_review_repository_assignments.$inferSelect;
 
 export const provider_oauth_attempts = pgTable(
   'provider_oauth_attempts',
@@ -6767,6 +6864,8 @@ export const ai_gateway_config = pgTable(
     vercel_model_id_overrides: jsonb().$type<VercelModelIdOverridesConfig>(),
     latest_alias_targets: jsonb().$type<LatestAliasTargetsConfig>(),
     preferred_provider_order: jsonb().$type<PreferredProviderOrderConfig>(),
+    /** Null means the built-in default, `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. */
+    byok_only_providers: jsonb().$type<ByokOnlyProvidersConfig>(),
     /** Per-model custom pricing configured in the admin UI was removed in
      * https://github.com/Kilo-Org/cloud/pull/13568; revert that PR to restore it. */
     custom_pricing: jsonb().$type<CustomPricingConfig>(),
@@ -7179,6 +7278,16 @@ export const cloud_agent_code_review_attempts = pgTable(
     started_at: timestamp({ withTimezone: true, mode: 'string' }),
     completed_at: timestamp({ withTimezone: true, mode: 'string' }),
     publication_status: text(),
+    /**
+     * Dispatch-time binding for the default-off "resolve fixed review threads"
+     * feature. It pins the review's integration, immutable repository identity,
+     * pull/merge request, prior reviewed head and this attempt's head, plus the
+     * bounded shortlist of prior Kilo thread roots. The completion callback may
+     * resolve only a thread named in this list, and only after live rechecks.
+     * Null when the owner has the setting off, the review is manual, or the
+     * platform does not support resolution.
+     */
+    thread_resolution: jsonb('thread_resolution').$type<CodeReviewThreadResolutionBinding>(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -8449,10 +8558,10 @@ export const app_shell_handoff_tokens = pgTable(
     /** The allow-listed shell path this token opens, including its query. */
     target_path: text().notNull(),
     /**
-     * The UTS browser session the hand-off was minted from, when the mint
-     * required one (`APP_SHELL_HANDOFF_ISSUER=uts`). Null for a hand-off
-     * minted before that, or by a legacy web session. The consume refuses
-     * unless the request still carries this live session for the same account.
+     * The UTS browser session the hand-off was minted from. Null for a hand-off
+     * minted before the shell required one, or by a legacy web session. The
+     * consume refuses unless the request still carries this live session for
+     * the same account.
      */
     uts_session_id: text(),
     // The account's web-session pepper when the token was minted. Any rotation
@@ -8501,9 +8610,10 @@ export const passkey_management_authorizations = pgTable(
     kilo_user_id: text()
       .notNull()
       .references(() => kilocode_users.id, { onDelete: 'cascade' }),
-    device_session_id: uuid()
-      .notNull()
-      .references(() => device_sessions.id, { onDelete: 'cascade' }),
+    // Exactly one session binding names the grant: the legacy device session,
+    // or the UTS grant (`sid`) behind a verified UTS bearer.
+    device_session_id: uuid().references(() => device_sessions.id, { onDelete: 'cascade' }),
+    uts_sid: text(),
     operation: text().notNull().$type<'enroll' | 'rename' | 'remove'>(),
     state: text().notNull().default('issued').$type<'pending' | 'approved' | 'issued'>(),
     // The WorkOS organization the approving browser session must be signed in
@@ -8555,6 +8665,11 @@ export const passkey_management_authorizations = pgTable(
     check(
       'check_passkey_management_authorizations_consumed_at',
       sql`${table.state} = 'issued' OR ${table.consumed_at} IS NULL`
+    ),
+    // Exactly one session binding per grant.
+    check(
+      'check_passkey_management_authorizations_binding',
+      sql`num_nonnulls(${table.device_session_id}, ${table.uts_sid}) = 1`
     ),
   ]
 );
@@ -11013,6 +11128,101 @@ export const kiloclaw_version_pins = pgTable('kiloclaw_version_pins', {
 
 export type KiloClawVersionPin = typeof kiloclaw_version_pins.$inferSelect;
 
+// ─── Maintenance Windows ───────────────────────────────────────────────
+//
+// Platform-wide planned maintenance. Admins create a window; a cron sends one
+// transactional notice per active owner/admin of each organization in the
+// audience when the lead time opens, and one cancellation per recipient that
+// already received a notice. `maintenance_window_notifications` is both the
+// send log and the dedupe key, so a retried or overlapping cron tick cannot
+// email the same recipient twice for the same window and kind.
+
+export const maintenance_windows = pgTable(
+  'maintenance_windows',
+  {
+    id: uuid()
+      .default(sql`gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+
+    starts_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    ends_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+
+    affected_services: text().array().notNull(),
+    title: text().notNull(),
+    body: text().notNull(),
+
+    notice_lead_hours: integer().notNull().default(72),
+    audience: text().$type<MaintenanceWindowAudience>().notNull().default('all'),
+
+    status: text().$type<MaintenanceWindowStatus>().notNull().default('scheduled'),
+
+    created_by: text()
+      .notNull()
+      .references(() => kilocode_users.id),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+    cancelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set once a notice pass had no failures and no eligible recipient was
+    // left, so later ticks stop rescanning the window.
+    notices_completed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Same, for the cancellation pass of a cancelled window.
+    cancellations_completed_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    check('maintenance_windows_window_order_check', sql`${table.ends_at} > ${table.starts_at}`),
+    check('maintenance_windows_notice_lead_hours_check', sql`${table.notice_lead_hours} >= 0`),
+    check('maintenance_windows_audience_check', sql`${table.audience} IN ('all', 'enterprise')`),
+    check(
+      'maintenance_windows_status_check',
+      sql`${table.status} IN ('scheduled', 'cancelled', 'completed')`
+    ),
+    index('IDX_maintenance_windows_status_starts_at').on(table.status, table.starts_at),
+  ]
+);
+
+export type MaintenanceWindow = typeof maintenance_windows.$inferSelect;
+export type NewMaintenanceWindow = typeof maintenance_windows.$inferInsert;
+
+export const maintenance_window_notifications = pgTable(
+  'maintenance_window_notifications',
+  {
+    id: uuid()
+      .default(sql`gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    window_id: uuid()
+      .notNull()
+      .references(() => maintenance_windows.id, { onDelete: 'cascade' }),
+    organization_id: uuid().references(() => organizations.id, { onDelete: 'cascade' }),
+    kind: text().$type<MaintenanceWindowNotificationKind>().notNull(),
+    recipient: text().notNull(),
+    // Claim time. A row whose send never finished is re-taken once stale.
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    // Null while the send is in flight; the row stays as the claim. A failed
+    // send deletes it so the next tick can retry.
+    sent_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Terminal delivery refusal (rejected address or unconfigured provider).
+    // Such rows are never retried and do not block window completion.
+    failed_reason: text(),
+  },
+  table => [
+    // One email per person per window and kind, even when the person is an
+    // owner/admin of several organizations in the audience.
+    uniqueIndex('UQ_maintenance_window_notifications_window_kind_recipient').on(
+      table.window_id,
+      table.kind,
+      table.recipient
+    ),
+  ]
+);
+
+export type MaintenanceWindowNotification = typeof maintenance_window_notifications.$inferSelect;
+export type NewMaintenanceWindowNotification = typeof maintenance_window_notifications.$inferInsert;
+
 // ─── Scheduled Admin Actions ───────────────────────────────────────────
 //
 // Generic scheduled-action framework with `action_type` discriminator.
@@ -12363,55 +12573,64 @@ export const enkrypt_usage_detector = pgTable(
   table => [uniqueIndex('UQ_enkrypt_usage_detector').on(table.detector)]
 );
 
-// Monthly created_at partitioning is defined in the migration; Drizzle cannot express it.
-export const enkrypt_usage = pgTable(
-  'enkrypt_usage',
+// One row per Enkrypt guardrail call. Monthly range partitions on `created_at`, named
+// `enkrypt_usage_v2_YYYY_MM`, are created by the migration and kept ahead by the
+// `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
+//
+// Columns are ordered widest alignment first so rows carry no padding. Null means unknown or
+// absent; a null costs no column space once a row has any. Ids are logical references without
+// foreign keys, like `usage_hourly`'s: `organization_numeric_id` to `organizations`,
+// `user_numeric_id` to `kilocode_users`, `requested_model_id` to `usage_model`, `project_id` to
+// `usage_project`, `session_numeric_id` to `usage_session`, `decision_id` to
+// `enkrypt_usage_decision` and `guardrail_id` to `enkrypt_usage_guardrail`.
+//
+// Read "Enkrypt usage ledger" in `packages/db/AGENTS.md` before adding a column.
+export const enkrypt_usage_v2 = pgTable(
+  'enkrypt_usage_v2',
   {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`),
-    organization_id: uuid().notNull(),
-    kilo_user_id: text().notNull(),
-    session_id: text(),
-    // Scans can commit before inference accounting, or reject a request without inference usage.
-    microdollar_usage_id: uuid(),
-    api_kind_id: integer()
-      .notNull()
-      .references(() => api_kind.api_kind_id),
-    decision_id: integer()
-      .notNull()
-      .references(() => enkrypt_usage_decision.decision_id),
-    enkrypt_credits_cost: real(),
-    charged_microdollars: bigint({ mode: 'number' }).notNull(),
-    // How long this Enkrypt call took, from sending the request until the response was read or the
-    // call failed.
-    added_latency_ms: integer(),
-    // Null on rows recorded before the output guardrail existed, which are all input guardrail calls.
-    guardrail_id: integer().references(() => enkrypt_usage_guardrail.guardrail_id),
-    // `enkrypt_usage_detector` ids of the detectors that fired on this call, blocking or log-only;
-    // null when none fired, the call failed, or the row predates the column. A log-only detection
-    // is an `allowed` row with detectors here. PostgreSQL cannot enforce foreign keys on array
-    // elements, so the writer resolves every id through the lookup table.
-    fired_detector_ids: integer().array(),
-    // Sizes in UTF-16 code units. `total_characters` is the text the scan covers: one of the
-    // request's tool definitions, its system prompt, or its conversation, each scanned by its own
-    // call, or the response. `scanned_characters` is what this call sent to Enkrypt: segments no
-    // cached verdict covers, packed into one call, with their separators and the headers of split
-    // segments. Parts that the verdict cache covers entirely make no call and have no row. Null on
-    // rows that predate them.
-    scanned_characters: integer(),
-    total_characters: integer(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    charged_microdollars: bigint({ mode: 'number' }).notNull(),
+    // Null when the request had no session id.
+    session_numeric_id: bigint({ mode: 'number' }),
+    id: uuid().notNull(),
+    // The request's `microdollar_usage` id, which a request the guardrail blocked has no row for.
+    // Null only on migrated rows recorded without one.
+    microdollar_usage_id: uuid(),
+    organization_numeric_id: integer().notNull(),
+    user_numeric_id: integer().notNull(),
+    // Null when unknown: writes from a gateway that predates it, and migrated rows whose request
+    // has no `microdollar_usage` row.
+    requested_model_id: integer(),
+    // Null when the request had no project id.
+    project_id: integer(),
+    // Enkrypt's `X-Enkrypt-Credits-Cost` header; null when the call returned none.
+    enkrypt_credits_cost: real(),
+    // How long this Enkrypt call took, from sending the request until the response was read or the
+    // call failed. Null when not measured.
+    latency_ms: integer(),
+    // UTF-16 code units this call sent to Enkrypt: segments no cached verdict covers, packed into
+    // one call, with their separators and the headers of split segments. Parts that the verdict
+    // cache covers entirely make no call and have no row. Null on rows that predate it.
+    scanned_characters: integer(),
+    decision_id: smallint().notNull(),
+    guardrail_id: smallint().notNull(),
+    // `enkrypt_usage_detector` ids of the detectors that fired on this call, blocking or log-only;
+    // null when none fired or the call failed, which is nearly every row. A log-only detection is
+    // an `allowed` row with detectors here.
+    fired_detector_ids: smallint().array(),
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    index('IDX_enkrypt_usage_organization_created_at').on(table.organization_id, table.created_at),
-    index('IDX_enkrypt_usage_user_created_at').on(table.kilo_user_id, table.created_at),
-    index('IDX_enkrypt_usage_microdollar_usage_id').on(table.microdollar_usage_id),
+    index('IDX_enkrypt_usage_v2_organization_created_at').on(
+      table.organization_numeric_id,
+      table.created_at
+    ),
+    index('IDX_enkrypt_usage_v2_user_created_at').on(table.user_numeric_id, table.created_at),
+    index('IDX_enkrypt_usage_v2_microdollar_usage_id').on(table.microdollar_usage_id),
   ]
 );
 
-export type EnkryptUsage = typeof enkrypt_usage.$inferSelect;
+export type EnkryptUsageV2 = typeof enkrypt_usage_v2.$inferSelect;
 
 // ============ SECURITY ADVISOR SCANS ============
 // Per-scan usage tracking for the security advisor feature.
@@ -13965,25 +14184,6 @@ export const uts_account_import_outbox = web_uts_import_schema.table(
   ]
 );
 
-export const uts_account_import_checkpoint = web_uts_import_schema.table(
-  'uts_account_import_checkpoint',
-  {
-    mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
-    scan: text().notNull(),
-    cursor: integer(),
-    high_water: integer(),
-    finished: boolean().notNull().default(false),
-    candidate_count: bigint({ mode: 'number' }).notNull().default(0),
-    eligible_count: bigint({ mode: 'number' }).notNull().default(0),
-    queued_count: bigint({ mode: 'number' }).notNull().default(0),
-    refusal_counts: jsonb().$type<Record<string, number>>().notNull().default({}),
-  },
-  table => [
-    primaryKey({ columns: [table.mode, table.scan] }),
-    check('uts_import_checkpoint_mode_check', sql`${table.mode} IN ('dry-run', 'canary', 'all')`),
-  ]
-);
-
 export const uts_account_import_drain_state = web_uts_import_schema.table(
   'uts_account_import_drain_state',
   {
@@ -14053,17 +14253,4 @@ export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
       foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
     }).onDelete('cascade'),
   ]
-);
-
-export const uts_guided_subject_reservations = pgTable(
-  'uts_guided_subject_reservations',
-  {
-    subject_digest: text().primaryKey(),
-    kilo_user_id: text(),
-    attempt_id: uuid(),
-    dispatch_replayed: boolean().notNull().default(false),
-    confirmed_at: timestamp({ withTimezone: true, mode: 'string' }),
-    quarantined_at: timestamp({ withTimezone: true, mode: 'string' }),
-  },
-  table => [index('idx_uts_guided_subject_reservations_user').on(table.kilo_user_id)]
 );

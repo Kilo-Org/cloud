@@ -14,7 +14,6 @@ const config: UtsConfig = {
   endpoints: UTS_ENDPOINTS.production,
   jurisdiction: 'eu',
   relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };

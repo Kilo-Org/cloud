@@ -1,3 +1,4 @@
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
@@ -18,10 +19,9 @@ import {
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
-import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
+import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
-  SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
@@ -29,14 +29,13 @@ import {
   SessionIngestRootSessionIdSchema,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
-import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
+import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
 import { liveRosterEnabled } from '../services/live-roster';
-import { deleteScopeEnabled } from '../services/session-delete-policy';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
@@ -58,6 +57,7 @@ export type TicketSession = { sub: string; sid: string; issuedAt: number; expire
 
 export type KiloJwtAuthVariables = {
   user_id: string;
+  device_session_id?: string;
   deletionAudience?: boolean;
   utsRoute?: SessionIngestUtsRoute;
   userBearer?: 'uts';
@@ -85,14 +85,13 @@ type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
  * mode, or an STS receiver mode that cannot verify the workload proof), which must never fall
  * back to the legacy path.
  */
-export function renameArm(env: Env): 'off' | 'ready' | 'refuse' {
-  if (env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return 'off';
-  const user = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  if (user === null || !user.uts) return 'refuse';
+export function renameArm(env: Env): 'ready' | 'refuse' {
   // The receiver must verify the route's STS workload proof; a dual receiver additionally keeps
   // the shared-secret arm for senders that have not migrated, while the strict one admits only
   // STS. Both can serve the scoped arm.
-  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT);
+  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, {
+    production: env.STS_ENVIRONMENT === 'production',
+  });
   if (sts === null || !sts.sts) return 'refuse';
   // The same validated STS configuration that admission uses: mode, environment and canonical
   // origin. A receiver that would answer `server_misconfigured` is not advertised as ready.
@@ -114,7 +113,6 @@ export function checkCliRelayGrant(
 }
 
 export async function userBearerMetadata(env: Env): Promise<Response | null> {
-  if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
   const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
   const response = gate.metadata(userBearerEnv(env));
   if (!response.ok) return null;
@@ -124,7 +122,6 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
   // Advertise each mutation scope exactly when its own route accepts the scoped bearer.
   const rosterEnabled = liveRosterEnabled(env);
   metadata.scopes_supported = metadata.scopes_supported.filter(scope => {
-    if (scope === SESSION_INGEST_DELETE_SCOPE) return deleteScopeEnabled(env);
     if (scope === SESSION_INGEST_RENAME_NOTIFY_SCOPE) return renameArm(env) === 'ready';
     if (
       scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
@@ -144,10 +141,7 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
  */
 export function selectUtsActiveSessionsRoute() {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    const mode = c.env.USER_BEARER_ACCEPT;
-    if (mode && mode !== 'legacy-only' && c.req.raw.method === 'GET') {
-      c.set('utsRoute', 'active-sessions');
-    }
+    if (c.req.raw.method === 'GET') c.set('utsRoute', 'active-sessions');
     return next();
   });
 }
@@ -156,27 +150,15 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
   const method =
     route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'renameNotify') {
       if (renameArm(c.env) !== 'ready' || c.req.raw.method !== method) return next();
-      // In a mixed receiver only a UTS-family bearer is claimed here; the grandfathered
-      // callers keep the legacy path, whose handler applies the personal cutover policy. A
-      // UTS-only receiver claims every rename so the legacy path cannot reopen.
-      const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-      if (
-        acceptance?.legacy === true &&
-        !isUtsFamily(extractBearerToken(c.req.header('Authorization')))
-      ) {
-        return next();
-      }
+      // Only a UTS-family bearer is claimed here; the grandfathered callers keep the legacy
+      // path, whose handler applies the personal cutover policy.
+      if (!isUtsFamily(extractBearerToken(c.req.header('Authorization')))) return next();
       c.set('utsRoute', route);
       return next();
     }
-    if (route === 'title' && c.env.SESSION_INGEST_UTS_TITLE !== 'legacy-and-uts') return next();
-
-    const mode = c.env.USER_BEARER_ACCEPT;
-    if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();
-    if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
+    if (c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });
 }
@@ -190,11 +172,7 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
 export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     // Hono matches HEAD on a GET route; only the route's own method selects the runtime route.
-    if (
-      c.req.raw.method !== method ||
-      c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on' ||
-      userBearerAcceptance(c.env.USER_BEARER_ACCEPT)?.uts !== true
-    ) {
+    if (c.req.raw.method !== method || c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on') {
       return next();
     }
     const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
@@ -211,15 +189,7 @@ export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
  */
 export function selectUtsCliRoute() {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    const mode = c.env.USER_BEARER_ACCEPT;
-    if (
-      !mode ||
-      mode === 'legacy-only' ||
-      c.req.raw.method !== 'GET' ||
-      c.req.header('Upgrade') !== 'websocket'
-    ) {
-      return next();
-    }
+    if (c.req.raw.method !== 'GET' || c.req.header('Upgrade') !== 'websocket') return next();
     const token = extractBearerToken(c.req.header('Authorization')) ?? c.req.query('token');
     const fixture =
       c.env.WORKER_ENV === 'development' &&
@@ -251,15 +221,6 @@ const RELAY_TICKET_MINT_PATHS: readonly string[] = [
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
-}
-
-function namesAccountDeletionAudience(token: string | null): boolean {
-  if (token === null || token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) return false;
-  try {
-    return decodeJwt(token).aud === SESSION_INGEST_USER_DELETION_AUDIENCE;
-  } catch {
-    return false;
-  }
 }
 
 // The CLI client (kilocode packages/opencode/src/kilo-sessions/remote-ws.ts)
@@ -296,9 +257,6 @@ function namesUtsCredential(token: string): boolean {
 }
 
 export const rejectUtsBearerOnInvalidation = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
-  const mode = c.env.USER_BEARER_ACCEPT;
-  if (!mode || mode === 'legacy-only') return next();
-
   const token = extractBearerToken(c.req.header('Authorization'));
   return token && namesUtsCredential(token) ? refuseUtsBearer() : next();
 });
@@ -308,8 +266,7 @@ function isUtsFamily(token: string | null | undefined): boolean {
 }
 
 export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
-  const mode = c.env.USER_BEARER_ACCEPT;
-  if (!mode || mode === 'legacy-only' || c.get('utsRoute') !== undefined) return next();
+  if (c.get('utsRoute') !== undefined) return next();
 
   const upgrade = c.req.header('Upgrade') === 'websocket';
   const headerToken = extractBearerToken(c.req.header('Authorization'));
@@ -345,11 +302,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
     const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, ticket);
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
-    const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
     if (
       !resolved ||
       !consumed ||
-      !acceptance?.[consumed.session ? 'uts' : 'legacy'] ||
       (consumed.session &&
         (consumed.session.sub !== consumed.userId ||
           consumed.session.expiresAt * 1000 <= Date.now()))
@@ -390,6 +345,36 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       c.set('ticketSession', { ...consumed.session, confirmedAt: check.feedHeadAt });
     }
 
+    if (consumed.deviceSessionId) {
+      let active: boolean;
+      try {
+        active = await findActiveDeviceSession(
+          c.env.HYPERDRIVE.connectionString,
+          consumed.deviceSessionId,
+          consumed.userId
+        );
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      }
+      if (!active) {
+        console.warn(
+          JSON.stringify({
+            event: 'device_session_revoked',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      c.set('device_session_id', consumed.deviceSessionId);
+    }
     c.set('user_id', consumed.userId);
     if (resolved.subscriptionOnly) c.set('webSubscriptionOnly', true);
     return next();
@@ -401,17 +386,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   if (token === null && cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
     token = c.req.query('token') ?? null;
   }
-  // This audience hint only selects the account deletion verifier. Strict
-  // mode never falls back to the legacy user credential verifier.
-  const strictAccountDeletion =
-    route === 'delete' &&
-    c.env.USER_BEARER_ACCEPT === 'uts-only' &&
-    namesAccountDeletionAudience(token);
-  if (
-    route !== undefined &&
-    !strictAccountDeletion &&
-    (route !== 'ingest' || (token && isUtsFamily(token)))
-  ) {
+  if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
@@ -529,12 +504,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   // The rename route never falls back: an opted-in arm the Worker cannot serve refuses, and a
   // UTS-only user receiver closes the legacy path even while the scoped selector is off.
   const renamePost = c.req.raw.method === 'POST' && SESSION_RENAME_NOTIFY_PATH.test(c.req.path);
-  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-  if (
-    renamePost &&
-    route === undefined &&
-    (renameArm(c.env) === 'refuse' || (acceptance !== null && !acceptance.legacy))
-  ) {
+  if (renamePost && route === undefined && renameArm(c.env) === 'refuse' && isUtsFamily(token)) {
     return refuseUtsBearer();
   }
   if (!token && websocketUpgrade) {
@@ -578,17 +548,34 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       auth = deletionAuth;
       deletionAudience = true;
-    } else if (!strictAccountDeletion) {
+    } else {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
         nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
-        onRefusal: activeRead
-          ? reason => {
-              activeReadRefusal.reason = reason;
-            }
-          : undefined,
+        getActiveDeviceSession: async (...args) => {
+          try {
+            return await findActiveDeviceSession(...args);
+          } catch {
+            console.error(
+              JSON.stringify({
+                event: 'device_session_check_failed',
+                receiver: 'session-ingest',
+                stage: 'legacy_auth',
+              })
+            );
+            throw new Error('Device session check failed');
+          }
+        },
+        onRefusal: reason => {
+          if (activeRead) activeReadRefusal.reason = reason;
+          if (reason === 'device_session_revoked') {
+            console.warn(
+              JSON.stringify({ event: reason, receiver: 'session-ingest', stage: 'legacy_auth' })
+            );
+          }
+        },
       });
     }
   } catch (error) {
@@ -673,6 +660,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
   }
   c.set('user_id', auth.userId);
+  if (auth.deviceSessionId !== undefined) {
+    c.set('device_session_id', auth.deviceSessionId);
+  }
   c.set('deletionAudience', deletionAudience);
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.

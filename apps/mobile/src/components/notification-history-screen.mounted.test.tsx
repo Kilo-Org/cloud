@@ -125,7 +125,7 @@ vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshCont
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/tab-screen', () => ({ useTabBarBottomPadding: () => 24 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'jwt' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ hasSession: true, token: 'jwt' }) }));
 vi.mock('@/lib/hooks/use-now-ticker', () => ({ useRelativeTimeNow: () => NOW }));
 vi.mock('@/lib/hooks/use-notification-master-gate', () => ({
   useNotificationMasterGate: () => state.gate,

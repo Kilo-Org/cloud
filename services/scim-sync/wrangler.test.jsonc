@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration - stripped down for vitest-pool-workers
+  // Test configuration - stripped down for @cloudflare/vitest-plugin
   "name": "cloudflare-scim-sync-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-03",
@@ -31,7 +31,7 @@
   // test of the legacy arm cannot select.
   "vars": {
     "ENVIRONMENT": "development",
-    "BACKEND_API_URL": "https://app.test",
+    "BACKEND_API_URL": "https://app.kilo.ai",
     "SCIM_POLL_INTERVAL_SECONDS": "60",
     "WORKOS_EVENT_CURSOR": "",
     "WEB_INTERNAL_AUTH": "legacy",

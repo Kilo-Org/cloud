@@ -4,7 +4,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 }));
 
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -67,12 +67,24 @@ describe('UTS deployment selection', () => {
     expect(utsDeploymentEnvironment(env)).toBe(expected);
   });
 
-  test.each(['', STS_ISSUERS.production, 'http://sts.localhost.test'])(
+  test.each([STS_ISSUERS.production, 'http://sts.localhost.test'])(
     'refuses a development feed transport with noncanonical STS issuer %s',
     stsUrl => {
       expect(utsEnvironmentTransportFor('development', stsUrl).status).toBe('unconfigured');
     }
   );
+
+  test('defaults an unset development STS_URL to the loopback issuer and mints against it', () => {
+    const config = utsEnvironmentTransportFor('development', '');
+    expect(config.status).toBe('configured');
+    readTokenFrom.mockResolvedValue(FEED_TOKEN);
+    if (config.status === 'configured') config.transport.prewarmFeedToken(() => {});
+    expect(readTokenFrom).toHaveBeenCalledWith(LOCAL_STS_ISSUER, {
+      audience: UTS_FEED_AUDIENCE,
+      scope: UTS_FEED_READ_SCOPE,
+    });
+    expect(readToken).not.toHaveBeenCalled();
+  });
 
   test("accepts the local feed config's loopback issuer and mints against it", () => {
     const wrangler = readFileSync(
@@ -116,22 +128,24 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    if (
-      scope === KILO_API_UTS_SCOPES.deliveryManage ||
-      scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate
-    ) {
-      // Mobile-only authorities: no CLI, extension or web client is named.
+    if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
+      // A mobile-only authority: no CLI, extension or web client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
+    } else if (scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate) {
+      // History hydration is a mobile and extension authority; never the CLI or the web BFF.
+      expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID, KILO_EXTENSION_CLIENT_ID]);
     } else {
-      // The CLI, the browser extension and the web BFF hold Web-app scopes; no third-party
-      // client can. The five code-indexing operation scopes are minted by the web BFF only.
+      // Other scopes either name their Web client (the CLI, the browser extension or the web
+      // BFF) or are mobile-only authorities that name only the app.
+      const clients = entry?.allowedClients ?? [];
       expect(
-        entry?.allowedClients.some(
-          client =>
-            client === 'kilo-cli' ||
-            client === KILO_EXTENSION_CLIENT_ID ||
-            client === KILO_WEB_CLIENT_ID
-        )
+        (clients.length > 0 && clients.every(client => client === KILO_MOBILE_CLIENT_ID)) ||
+          clients.some(
+            client =>
+              client === 'kilo-cli' ||
+              client === KILO_EXTENSION_CLIENT_ID ||
+              client === KILO_WEB_CLIENT_ID
+          )
       ).toBe(true);
     }
     expect(entry?.delegable).toBe(false);

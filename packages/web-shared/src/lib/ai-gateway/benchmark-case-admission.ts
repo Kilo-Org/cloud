@@ -170,7 +170,8 @@ async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | n
  * Not one of the shared auto-routing senders: `/internal/case-admit` is the benchmark Worker's own
  * `caseAdmit` route family and this callback has its own switch,
  * `AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH` (ENVIRONMENT.md): `legacy` or unset sends the
- * internal secret, `sts` the `auto-routing-benchmark:case-inference` token.
+ * internal secret, `sts` the `auto-routing-benchmark:case-inference` token. Confirmed Vercel
+ * production pins `sts` (`config.server.ts`), because the Worker's route accepts only that token.
  */
 export async function requestBenchmarkAdmission(
   assignment: BenchmarkGatewayAssignment,

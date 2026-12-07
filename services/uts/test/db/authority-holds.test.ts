@@ -6,7 +6,8 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
+import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
@@ -91,7 +92,7 @@ function changeEmail(subject: string, primary_email: string, source_version: num
   } as const;
 }
 
-async function deliverEmail(body: EmailEffect['body'], revokeEmailAccess = true) {
+async function deliverEmail(body: EmailEffect['body']) {
   return await subjects.syncPrimaryEmail({
     ...caller,
     operationId: body.operation_id,
@@ -99,7 +100,6 @@ async function deliverEmail(body: EmailEffect['body'], revokeEmailAccess = true)
     sourceVersion: body.source_version,
     subject: body.subject,
     primaryEmail: body.primary_email,
-    revokeEmailAccess,
   });
 }
 
@@ -132,37 +132,24 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
       subject,
     ])
   ).rejects.toMatchObject({ code: '23514' });
-  await expect(
-    app.query(
-      `UPDATE uts.authority_hold_effects SET settled_result = '{"outcome":"applied","feed_entries":[]}'
-       WHERE operation_id = $1`,
-      [block.body.operation_id]
-    )
-  ).rejects.toMatchObject({ code: '23514' });
-  await expect(
-    app.query('UPDATE uts.authority_holds SET applied_count = 1 WHERE intent_id = $1', [
-      ref.intent_id,
-    ])
-  ).rejects.toMatchObject({ code: '23514' });
-  await expect(
-    app.query(
-      `UPDATE uts.authority_holds AS hold SET saved_status = 'blocked', saved_blocked_at = account.blocked_at
-       FROM uts.accounts AS account WHERE hold.intent_id = $1 AND account.id = hold.subject`,
-      [ref.intent_id]
-    )
-  ).rejects.toThrow('a held account status can change only through its next authority effect');
   expect(await workingPat(hash)).toBe(false);
-  const attempt = await owner.query(
-    `SELECT outcome FROM uts.sign_in_with_method('development', 'google', $1, $2, true, NULL, 'oauth',
-      $3, NULL, NULL, NULL, NULL, NULL, $4)`,
-    [
-      fixture.verified_identities[0].provider_subject,
-      fixture.primary_email,
-      randomBytes(32),
-      `uts_${'b'.repeat(26)}`,
-    ]
-  );
-  expect(attempt.rows).toEqual([{ outcome: 'account_blocked' }]);
+  expect(
+    await signInWithMethod(
+      createUtsDb(app),
+      {
+        environment: 'development',
+        network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+        sessionTokenHash: randomBytes(32),
+      },
+      {
+        provider: 'google',
+        subject: fixture.verified_identities[0].provider_subject,
+        email: fixture.primary_email,
+        connectionId: null,
+      },
+      'oauth'
+    )
+  ).toEqual({ outcome: 'account_blocked' });
   await expect(
     importer.importAccount({ ...caller, rpId: 'localhost', request: fixture })
   ).rejects.toMatchObject({ sqlState: '40001' });
@@ -176,7 +163,6 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
     error: 'intent_conflict',
   });
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
-  await expect(deliverEmail(email.body, false)).rejects.toMatchObject({ sqlState: '40001' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
   const deliverBlock = () =>
     subjects.applyOperation({
@@ -197,19 +183,6 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   expect(await act('abort', ref)).toEqual({ outcome: 'refused', error: 'effects_started' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
   expect(await workingPat(hash)).toBe(false);
-  await app.query('BEGIN');
-  try {
-    await app.query(
-      `UPDATE uts.authority_hold_effects SET settled_result = '{"outcome":"applied","feed_entries":[]}'
-       WHERE operation_id = $1`,
-      [block.body.operation_id]
-    );
-    await expect(
-      app.query('SET CONSTRAINTS uts.authority_hold_effects_guard_revoke_result IMMEDIATE')
-    ).rejects.toMatchObject({ constraint: 'authority_hold_effects_guard_revoke_result' });
-  } finally {
-    await app.query('ROLLBACK');
-  }
   expect(await deliverBlock()).toMatchObject({ outcome: 'applied' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 2 });
   expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 2 });
@@ -462,7 +435,7 @@ it('does not commit a stale membership removal or change the newer access', asyn
   expect(await workingPat(hash)).toBe(true);
 });
 
-it('lets unknown-method sign-in finish while a held mailbox move waits on the address lock', async () => {
+it('applies a held mailbox move after the address lock it waits on is released', async () => {
   const { subject, primary_email } = await subjectFixture();
   const email = changeEmail(subject, `z-${primary_email}`, 9);
   const ref = await heldReference({
@@ -496,11 +469,6 @@ it('lets unknown-method sign-in finish while a held mailbox move waits on the ad
       },
       { timeout: 2000, interval: 20 }
     );
-    const refused = await signin.query(
-      "SELECT outcome FROM uts.settle_new_method('development', 'github', $1, $2, true, NULL, $3)",
-      [randomUUID(), primary_email, 'uts_abcdefghijklmnopqrstuvwxyz']
-    );
-    expect(refused.rows).toEqual([{ outcome: 'account_blocked' }]);
     await signin.query('COMMIT');
     expect(await pending).toMatchObject({ outcome: 'applied' });
     expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });

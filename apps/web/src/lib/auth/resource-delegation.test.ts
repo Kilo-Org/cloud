@@ -34,6 +34,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 jest.mock('@/lib/organizations/organization-auth', () => ({ getAuthorizedOrgContext: jest.fn() }));
+jest.mock('@/lib/auth/browser-resource-token', () => ({
+  mintBrowserResourceToken: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),
 }));
@@ -55,6 +58,7 @@ import {
   getResourceDelegationAuthority,
 } from './resource-delegation';
 import * as kiloTokenSigning from '@/lib/auth/kilo-token-signing';
+import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getUserFromAuth,
@@ -65,13 +69,13 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 const secret = 'resource-delegation-test-secret';
 const originalEnv = process.env;
 const cleanups: string[] = [];
-const { validateKiloToken } = jest.requireActual<{
-  validateKiloToken: (header: string, secret: string) => Promise<{ success: boolean }>;
-}>('../../../../../services/ai-attribution/src/util/auth');
 
 test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
-  'real attribution route and reader agree for organization role %s',
+  'organization UTS attribution issuance for role %s',
   async role => {
+    process.env.VERCEL_ENV = 'development';
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_TARGET_ENV;
     const current = await user();
     const organization = await organizationFor(current.id);
     await db
@@ -83,45 +87,72 @@ test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
       .mockResolvedValue({ user: current, authFailedResponse: null });
     jest.mocked(getAuthorizedOrgContext).mockResolvedValue({
       success: true,
-      data: { user: { ...current, role }, organization, access: { kind: 'member', role } },
+      data: {
+        user: { ...current, role },
+        organization,
+        access: { kind: 'member', role },
+        webSessionId: 'session-1',
+        browserSessionFamily: 'uts',
+        membershipSso: { status: 'not_required' },
+      },
     });
-    const request = () =>
+    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      expiresAt: 'expiry',
+    });
+    const legacyRequest = () =>
       new NextRequest('https://example.test/api/auth/resource-token', {
         method: 'POST',
         headers: { origin: 'https://example.test' },
         body: JSON.stringify({ resource: 'attribution' }),
       });
-    const personal = await personalResourcePost(request());
-    expect(personal.status).toBe(403);
-    expect(await personal.json()).not.toHaveProperty('token');
-    const response = await organizationResourcePost(request(), {
+    const scopedRequest = () =>
+      new NextRequest('https://example.test/api/auth/resource-token', {
+        method: 'POST',
+        headers: { origin: 'https://example.test' },
+        body: JSON.stringify({ scope: 'ai-attribution:identity.read' }),
+      });
+    const personal = await personalResourcePost(legacyRequest());
+    expect(personal.status).toBe(400);
+    expect(await personal.json()).toMatchObject({ error: 'scope_required' });
+    const legacyOrg = await organizationResourcePost(legacyRequest(), {
+      params: Promise.resolve({ id: organization.id }),
+    });
+    expect(legacyOrg.status).toBe(400);
+    expect(await legacyOrg.json()).toMatchObject({ error: 'scope_required' });
+    const response = await organizationResourcePost(scopedRequest(), {
       params: Promise.resolve({ id: organization.id }),
     });
     if (role === 'admin' || role === 'billing_manager') {
       expect(response.status).toBe(403);
       expect(await response.json()).not.toHaveProperty('token');
+      expect(mintBrowserResourceToken).not.toHaveBeenCalled();
       return;
     }
     expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(await validateKiloToken(`Bearer ${body.token}`, secret)).toMatchObject({
-      success: true,
+    expect(await response.json()).toEqual({
+      token: 'uts-token',
+      expiresAt: 'expiry',
       organizationId: organization.id,
-      organizationRole: role,
-      kiloUserId: current.id,
+      scope: 'ai-attribution:identity.read',
     });
-    const claims = jwt.verify(body.token, secret) as jwt.JwtPayload;
-    expect(claims).toMatchObject({
-      aud: 'ai-attribution',
-      apiTokenPepper: current.api_token_pepper,
-      tokenPurpose: 'delegated-workload',
-      credentialExchange: false,
+    expect(mintBrowserResourceToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webSessionId: 'session-1',
+        scope: 'ai-attribution:identity.read',
+        org: organization.id,
+      })
+    );
+    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+      kind: 'refused',
+      reason: 'unavailable',
+      error: 'resource_token_unavailable',
+      retryAfterSeconds: null,
     });
-    expect(claims.exp! - claims.iat!).toBe(900);
-    shared.enabled = false;
     expect(
       (
-        await organizationResourcePost(request(), {
+        await organizationResourcePost(scopedRequest(), {
           params: Promise.resolve({ id: organization.id }),
         })
       ).status
@@ -146,16 +177,16 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
       headers: { origin: 'https://example.test' },
       body: JSON.stringify({ resource: 'html-deploy' }),
     });
-  const responses = [
+  const [personal, organizationResponse] = [
     await personalResourcePost(request()),
     await organizationResourcePost(request(), {
       params: Promise.resolve({ id: organization.id }),
     }),
   ];
-  for (const response of responses) {
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'Unsupported resource' });
-  }
+  expect(personal.status).toBe(400);
+  expect(await personal.json()).toMatchObject({ error: 'scope_required' });
+  expect(organizationResponse.status).toBe(400);
+  expect(await organizationResponse.json()).toMatchObject({ error: 'scope_required' });
 });
 
 beforeEach(() => {
@@ -334,6 +365,33 @@ describe('resource delegation authority', () => {
       ).rejects.toThrow('Unauthorized resource delegation request');
     }
   );
+
+  test('does not widen Cloud Agent control-token organization authorization to an inherited membership', async () => {
+    shared.enabled = true;
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    const parent = await organizationFor(current.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: current.id,
+      role: 'owner',
+    });
+
+    await expect(
+      createControlTokenForRequest(current, 'cloud-agent-next', {
+        headers: bearer(
+          await kiloTokenSigning.generateApiToken(current, undefined, {
+            expiresIn: 30 * 24 * 60 * 60,
+          })
+        ),
+        organizationId: organization.id,
+      })
+    ).rejects.toThrow('Unauthorized resource delegation request');
+  });
 
   test('accepts an exchangeable modern human API credential and preserves its provenance', async () => {
     const current = await user();

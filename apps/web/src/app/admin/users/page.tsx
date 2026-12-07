@@ -1,5 +1,6 @@
 import { Suspense } from 'react';
 import { UsersTable } from '../components/UsersTable';
+import { UtsOnlyAccountRetire } from '../components/UtsOnlyAccountRetire';
 import AdminPage from '../components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 
@@ -14,9 +15,12 @@ const breadcrumbs = (
 export default async function UsersPage() {
   return (
     <AdminPage breadcrumbs={breadcrumbs}>
-      <Suspense fallback={<div>Loading users...</div>}>
-        <UsersTable />
-      </Suspense>
+      <div className="flex w-full flex-col gap-y-4">
+        <UtsOnlyAccountRetire />
+        <Suspense fallback={<div>Loading users...</div>}>
+          <UsersTable />
+        </Suspense>
+      </div>
     </AdminPage>
   );
 }

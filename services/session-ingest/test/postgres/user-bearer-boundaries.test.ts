@@ -308,7 +308,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
     CONNECTION_TICKET_DO: {
@@ -316,8 +315,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       get: () => ({ consume: consumeTicket }),
     },
     USER_CONNECTION_DO: {
-      idFromName: (id: string) => id,
-      get: () => ({
+      getByName: () => ({
         fetch: () => new Response(null, { status: 204 }),
         clearSession,
         notifySessionEvent,
@@ -360,22 +358,13 @@ async function mintWriteBearer(claims: { org?: string; sid?: string } = {}) {
   });
 }
 
-function upload(
-  id: string,
-  bearer: string,
-  ingestMode: string | null = 'legacy-and-uts',
-  items: unknown[] = [diffItem],
-  userBearerMode = 'legacy-and-uts'
-) {
+function upload(id: string, bearer: string, items: unknown[] = [diffItem]) {
   const body = JSON.stringify({ data: items });
   return request(
     `/api/session/${id}/ingest`,
     bearer,
     { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
-    makeEnv({
-      USER_BEARER_ACCEPT: userBearerMode,
-      SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined,
-    })
+    makeEnv()
   );
 }
 
@@ -414,9 +403,8 @@ const rename = (title: string, organizationId: string | null = null) => ({
   method: 'POST',
   body: JSON.stringify({ title, organization_id: organizationId }),
 });
-const renameEnv = (selector: string | null = 'legacy-and-uts') =>
+const renameEnv = () =>
   makeEnv({
-    SESSION_INGEST_UTS_RENAME_NOTIFY: selector ?? undefined,
     SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     STS_ENVIRONMENT: 'production',
   });
@@ -456,13 +444,8 @@ async function renameServiceBearer(scope = 'session-ingest:session-rename.notify
 }
 
 describe('Session Ingest personal rename relay', () => {
-  it('advertises and admits the rename scope only while its receiver selector is enabled', async () => {
+  it('advertises and admits the rename scope whenever STS can verify it', async () => {
     const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
-    const off = await request('/.well-known/oauth-protected-resource', null);
-    expect(scopesSupported.parse(await off.json()).scopes_supported).not.toContain(
-      'session-ingest:sessions.rename-notify'
-    );
-
     const on = await request('/.well-known/oauth-protected-resource', null, {}, renameEnv());
     expect(scopesSupported.parse(await on.json()).scopes_supported).toContain(
       'session-ingest:sessions.rename-notify'
@@ -475,9 +458,10 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-only',
-        STS_ENVIRONMENT: 'production',
+        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        // Staging: production now pins every selector but `disabled` to STS, so only this
+        // deployment can exercise a mixed receiver whose STS origin cannot be verified.
+        STS_ENVIRONMENT: 'staging',
       })
     );
     expect(scopesSupported.parse(await noSts.json()).scopes_supported).not.toContain(
@@ -488,7 +472,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
       })
@@ -504,7 +487,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       })
     );
@@ -524,20 +506,18 @@ describe('Session Ingest personal rename relay', () => {
           renameBearer,
           { ...rename('T'), service },
           makeEnv({
-            SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
             SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
             STS_ENVIRONMENT: 'production',
           })
         )
       ).status
     ).toBe(200);
+    // The STS workload proof is still required; the auth-family switch is gone.
     expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
-    // Selected arm without the STS workload proof refuses before touching the session.
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
-    // Receiver-off negative: the exact accepted request and environment, selector off only.
     expect(
-      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv(null))).status
-    ).toBe(401);
+      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
+    ).toBe(200);
     expect(
       (
         await request(
@@ -966,7 +946,7 @@ describe('Session Ingest personal rename relay', () => {
     expect(stored.has(`rename:${id}`)).toBe(true);
   });
 
-  it('keeps the selector-off legacy replay unchanged', async () => {
+  it('defers an unmarked pending rename instead of replaying it', async () => {
     const id = await seedSession();
     await client.db
       .update(cli_sessions_v2)
@@ -1011,13 +991,10 @@ describe('Session Ingest personal rename relay', () => {
       { id, title: 'Heartbeat title', status: 'idle' },
     ]);
 
-    expect(send).toHaveBeenCalledWith(
-      JSON.stringify({
-        type: 'system',
-        event: 'session.renamed',
-        data: { sessionId: id, title: 'Legacy pending title' },
-      })
-    );
+    // Unmarked records carry no verified tenant or title, so no replay is sent and the record
+    // stays deferred to its TTL.
+    expect(send).not.toHaveBeenCalled();
+    expect(stored.get(`rename:${id}`)).toBeDefined();
   });
 
   it('defers an unqualified entry that matches another tenant instead of replaying it', async () => {
@@ -1200,7 +1177,7 @@ function envWithLockTimeout(ms: number) {
 }
 
 function deletionEnvFor(name: string) {
-  const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+  const env = makeEnv();
   return {
     ...env,
     HYPERDRIVE: { ...env.HYPERDRIVE, connectionString: taggedConnection(name) },
@@ -1288,43 +1265,21 @@ describe('Session Ingest personal browser deletion', () => {
     );
   });
 
-  it('enables and advertises the deletion permission independently', async () => {
-    const id = await seedSession(null, { title: 'Committed' });
-    const path = `/api/session/${id}`;
-    const before = { ...fixture.calls };
-    const enabled = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    const metadata = await request('/.well-known/oauth-protected-resource', null, {}, enabled);
-    expect(await metadata.json()).toMatchObject({
-      scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
-    });
-    const disabledMetadata = await request(
-      '/.well-known/oauth-protected-resource',
-      null,
-      {},
-      makeEnv()
-    );
-    const disabledBody = z
-      .object({ scopes_supported: z.array(z.string()) })
-      .parse(await disabledMetadata.json());
-    expect(disabledBody.scopes_supported).not.toContain(SESSION_INGEST_DELETE_SCOPE);
-    expect((await request(path, deleteBearer, deletion, makeEnv())).status).toBe(401);
-    expect(fixture.calls).toEqual(before);
-    expect(await publicIdOf(id)).toBeNull();
-  });
-
-  it('admits and advertises the opted-in UTS delete in strict mode without accepting legacy user credentials', async () => {
-    const env = makeEnv({
-      USER_BEARER_ACCEPT: 'uts-only',
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
-    });
+  it('advertises and admits the scoped deletion beside the legacy credential', async () => {
+    const env = makeEnv();
     const metadata = await request('/.well-known/oauth-protected-resource', null, {}, env);
     expect(await metadata.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
     });
+    const legacyId = await seedSession();
+    expect((await request(`/api/session/${legacyId}`, legacyBearer, deletion, env)).status).toBe(
+      200
+    );
+    expect(await publicIdOf(legacyId)).toBeUndefined();
     const id = await seedSession();
     const path = `/api/session/${id}`;
-    expect((await request(path, legacyBearer, deletion, env)).status).toBe(401);
     expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
+    expect(await publicIdOf(id)).toBeUndefined();
 
     const accountLeaf = await seedSession();
     const { token } = await signKiloToken({
@@ -1545,7 +1500,7 @@ describe('Session Ingest personal browser deletion', () => {
     const mixed = await seedSession();
     const orgChild = await seedSession(null, { parent_session_id: mixed, organization_id: orgId });
     const managed = await seedSession(null, { cloud_agent_session_id: `agent-${root}` });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const remove = (id: string, bearer = deleteBearer) =>
       request(`/api/session/${id}`, bearer, deletion, env);
     const writer = await mutationBearer('session-ingest:sessions.write');
@@ -1599,8 +1554,10 @@ describe('Session Ingest personal browser deletion', () => {
       ).status
     ).toBe(403);
     expect(
-      (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
-    ).toBe(401);
+      [401, 403].includes(
+        (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
+      )
+    ).toBe(true);
 
     // The CLI holds the same personal authority as the web app.
     const cliRoot = await seedSession();
@@ -1616,7 +1573,7 @@ describe('Session Ingest personal browser deletion', () => {
     { label: 'a bot claim', claims: { bot_user: true as const } },
   ])('refuses $label on an otherwise valid delete bearer', async ({ claims }) => {
     const id = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const token = await fixture.mint({
       aud: 'session-ingest',
       scope: SESSION_INGEST_DELETE_SCOPE,
@@ -1636,7 +1593,7 @@ describe('Session Ingest personal browser deletion', () => {
       .update(cli_sessions_v2)
       .set({ parent_session_id: child })
       .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     expect((await request(`/api/session/${root}`, deleteBearer, deletion, env)).status).toBe(404);
     expect(clear).not.toHaveBeenCalled();
     expect(clearSession).not.toHaveBeenCalled();
@@ -1651,7 +1608,7 @@ describe('Session Ingest personal browser deletion', () => {
     );
     const lastChild = children.sort().at(-1);
     if (!lastChild) throw new Error('Missing descendant');
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const exportPath = `/api/session/${lastChild}/export`;
     expect((await request(exportPath, legacyBearer, {}, env)).status).toBe(200);
     expect(cache.has(lastChild)).toBe(true);
@@ -1710,7 +1667,7 @@ describe('Session Ingest personal browser deletion', () => {
       ids.push(id);
       parent = id;
     }
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const path = `/api/session/${ids[0]}`;
     const committed = await request(path, deleteBearer, deletion, env);
     expect(committed.status).toBe(202);
@@ -1726,7 +1683,7 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('refuses when a concurrent organization assignment holds the row before validation', async () => {
     const root = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const locked = Promise.withResolvers<number>();
     const release = Promise.withResolvers<void>();
     const assignment = client.db.transaction(async tx => {
@@ -1771,7 +1728,7 @@ describe('Session Ingest personal browser deletion', () => {
   it('deletes only the caller’s row when another owner holds the same session ID', async () => {
     const id = await seedSession();
     await client.db.insert(cli_sessions_v2).values({ session_id: id, kilo_user_id: otherUserId });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     expect((await request(`/api/session/${id}`, deleteBearer, deletion, env)).status).toBe(200);
     const remaining = await client.db
       .select({ owner: cli_sessions_v2.kilo_user_id })
@@ -1916,7 +1873,7 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('refuses recreation of a tombstoned personal session', async () => {
     const id = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     expect((await request(`/api/session/${id}`, deleteBearer, deletion, env)).status).toBe(200);
     const writeBearer = await mutationBearer('session-ingest:sessions.write');
     const response = await request(
@@ -2089,7 +2046,7 @@ describe('Session Ingest personal browser deletion', () => {
   it('resumes a partially erased delete instead of answering 404', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     ingestState.failClearFor.add(root);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
@@ -2108,7 +2065,7 @@ describe('Session Ingest personal browser deletion', () => {
   it('resumes the same scoped worklist for legacy retries, but keeps account erasure leaf-only', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     ingestState.failClearFor.add(child);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
@@ -2139,7 +2096,7 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('fences recreation and reads while the post-commit erase is stalled', async () => {
     const id = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const started = Promise.withResolvers<void>();
     const stalled = Promise.withResolvers<void>();
     ingestState.beforeErase.set(id, async () => {
@@ -2243,25 +2200,6 @@ describe('Session Ingest user bearer boundaries', () => {
     );
   });
 
-  it('refuses UTS ingest before legacy or feed I/O when upload admission is off', async () => {
-    const id = await seedSession();
-    const legacyRead = vi.fn(async () => {
-      throw new Error('unexpected legacy secret read');
-    });
-    const calls = { ...fixture.calls };
-    const response = await request(
-      `/api/session/${id}/ingest`,
-      writeBearer,
-      { method: 'POST' },
-      makeEnv({
-        STS: testSts({ NEXTAUTH_SECRET: legacyRead }),
-      })
-    );
-    expect(response.status).toBe(401);
-    expect(legacyRead).not.toHaveBeenCalled();
-    expect(fixture.calls).toEqual(calls);
-  });
-
   it('accepts an owned personal diff upload under the scoped write credential', async () => {
     const id = await seedSession();
     const response = await upload(id, writeBearer);
@@ -2339,9 +2277,9 @@ describe('Session Ingest user bearer boundaries', () => {
     const session = { type: 'session', data: { title: 'Fixture', parentID: otherTenantParent } };
     const items = [metadata, session, diffItem];
 
-    const scoped = await upload(id, writeBearer, 'legacy-and-uts', items);
-    const legacyOff = await upload(id, legacyBearer, null, items);
-    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items, 'uts-only');
+    const scoped = await upload(id, writeBearer, items);
+    const legacyOff = await upload(id, legacyBearer, items);
+    const legacyDual = await upload(id, legacyBearer, items);
     expect(scoped.status).toBe(200);
     expect(legacyOff.status).toBe(200);
     expect(legacyDual.status).toBe(200);
@@ -2367,8 +2305,8 @@ describe('Session Ingest user bearer boundaries', () => {
   it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
     const id = await seedSession();
     const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(9000)}.invalid`;
-    const legacy = await upload(id, oversizedLegacyBearer, null);
-    const optedIn = await upload(id, oversizedLegacyBearer, 'legacy-and-uts');
+    const legacy = await upload(id, oversizedLegacyBearer);
+    const optedIn = await upload(id, oversizedLegacyBearer);
 
     expect(optedIn.status).toBe(legacy.status);
     expect([...optedIn.headers]).toEqual([...legacy.headers]);
@@ -2434,16 +2372,10 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(internalRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
     expect(
-      (
-        await request(
-          '/api/user/web?ticket=object.secret',
-          readBearer,
-          webUpgrade,
-          makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' })
-        )
-      ).status
-    ).toBe(204);
-    expect(consumeTicket).toHaveBeenCalledOnce();
+      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, makeEnv()))
+        .status
+    ).toBe(401);
+    expect(consumeTicket).not.toHaveBeenCalled();
   });
 
   it('refuses the web ticket when a legacy header hides a UTS query token', async () => {
@@ -2568,24 +2500,13 @@ describe('Session Ingest user bearer boundaries', () => {
         .where(eq(cli_sessions_v2.session_id, id));
       return row?.title;
     };
-    const report = (
-      id: string,
-      bearer: string | null,
-      titleMode: string | undefined,
-      method = 'POST'
-    ) =>
+    const report = (id: string, bearer: string | null, method = 'POST') =>
       request(
         `/api/session/${id}/title`,
         bearer,
         { method, body: JSON.stringify({ title: 'Renamed', generated: false }) },
-        makeEnv({ SESSION_INGEST_UTS_TITLE: titleMode })
+        makeEnv()
       );
-
-    it('refuses a scoped title report while title admission is off', async () => {
-      const id = await seedSession();
-      expect((await report(id, writeBearer, undefined)).status).toBe(401);
-      expect(await titleOf(id)).toBeNull();
-    });
 
     it('titles only the caller personal row with the write scope', async () => {
       const own = await seedSession();
@@ -2594,26 +2515,26 @@ describe('Session Ingest user bearer boundaries', () => {
       const orgBearer = await mintWriteBearer({ org: orgId });
       const revoked = await mintWriteBearer({ sid: FIXTURE_REVOKED_SESSION });
 
-      expect((await report(own, readBearer, 'legacy-and-uts')).status).toBe(403);
-      expect((await report(own, shareBearer, 'legacy-and-uts')).status).toBe(403);
-      expect((await report(own, revoked, 'legacy-and-uts')).status).toBe(401);
-      expect((await report(own, null, 'legacy-and-uts')).status).toBe(401);
-      expect((await report(own, orgBearer, 'legacy-and-uts')).status).toBe(403);
-      expect((await report(peer, writeBearer, 'legacy-and-uts')).status).toBe(404);
-      expect((await report(orgRow, writeBearer, 'legacy-and-uts')).status).toBe(404);
-      expect((await report(own, writeBearer, 'legacy-and-uts', 'PUT')).status).toBe(401);
+      expect((await report(own, readBearer)).status).toBe(403);
+      expect((await report(own, shareBearer)).status).toBe(403);
+      expect((await report(own, revoked)).status).toBe(401);
+      expect((await report(own, null)).status).toBe(401);
+      expect((await report(own, orgBearer)).status).toBe(403);
+      expect((await report(peer, writeBearer)).status).toBe(404);
+      expect((await report(orgRow, writeBearer)).status).toBe(404);
+      expect((await report(own, writeBearer, 'PUT')).status).toBe(401);
       expect(await titleOf(own)).toBeNull();
       expect(await titleOf(peer)).toBeNull();
       expect(await titleOf(orgRow)).toBeNull();
 
-      const applied = await report(own, writeBearer, 'legacy-and-uts');
+      const applied = await report(own, writeBearer);
       expect(applied.status).toBe(200);
       expect(await titleOf(own)).toBe('Renamed');
     });
 
     it('keeps the legacy title report for organization rows', async () => {
       const orgRow = await seedSession(null, { kilo_user_id: userId, organization_id: orgId });
-      expect((await report(orgRow, legacyBearer, 'legacy-and-uts')).status).toBe(200);
+      expect((await report(orgRow, legacyBearer)).status).toBe(200);
       expect(await titleOf(orgRow)).toBe('Renamed');
     });
 

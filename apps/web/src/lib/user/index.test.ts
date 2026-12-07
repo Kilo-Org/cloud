@@ -19,7 +19,6 @@ import {
   platform_bot_grants,
   uts_web_authority_outbox,
   uts_web_authority_versions,
-  uts_guided_subject_reservations,
   credit_transactions,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -62,6 +61,8 @@ import {
   kiloclaw_image_catalog,
   security_findings,
   security_finding_notifications,
+  maintenance_window_notifications,
+  maintenance_windows,
   support_access_grants,
   support_access_grant_events,
   security_remediation_attempts,
@@ -100,9 +101,10 @@ import {
   spend_alert_deliveries,
   user_data_export_object_deletions,
   security_advisor_scans,
-  enkrypt_usage,
+  enkrypt_usage_v2,
   enkrypt_usage_decision,
-  api_kind,
+  enkrypt_usage_guardrail,
+  usage_session,
   credit_campaigns,
   agent_environment_profiles,
   agent_environment_profile_mcp_servers,
@@ -185,10 +187,13 @@ import {
   assertUserCanBeSoftDeleted,
   SoftDeletePreconditionError,
   findUsersByIds,
+  findExistingUserByAuthProvider,
+  findAndSyncExistingUser,
   createOrUpdateUser,
   getAllUserProviders,
   getCrossAccountEmailConflicts,
   getUserAuthProviders,
+  linkAccountToExistingUser,
   linkAuthProviderToUser,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
@@ -275,6 +280,7 @@ jest.mock<typeof PostHogModule>('@kilocode/web-shared/lib/posthog', () => {
       debug: jest.fn(),
       isFeatureEnabled: jest.fn(),
       getFeatureFlag: jest.fn(),
+      getFeatureFlagPayload: jest.fn(),
     })),
     flushPostHog: jest.fn(async () => {}),
     shutdownPosthog: jest.fn(async () => {}),
@@ -432,6 +438,8 @@ describe('User', () => {
     await db.delete(security_agent_repository_sync_state);
     await db.delete(security_finding_notifications);
     await db.delete(security_findings);
+    await db.delete(maintenance_window_notifications);
+    await db.delete(maintenance_windows);
     await db.delete(security_analysis_owner_state);
     await db.delete(organization_invitations);
     await db.delete(organization_user_usage);
@@ -474,7 +482,7 @@ describe('User', () => {
     await db.delete(platform_integrations);
     await db.delete(github_app_installations);
     await db.delete(byoc_connections);
-    await db.delete(enkrypt_usage);
+    await db.delete(enkrypt_usage_v2);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -987,6 +995,180 @@ describe('User', () => {
           workosHostedDomain: undefined,
         },
       });
+    });
+  });
+
+  describe('findAndSyncExistingUser', () => {
+    it('updates google_user_image_url and provider avatar_url when incoming image is non-empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-photo-update@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/old-photo',
+        hosted_domain: 'example.com',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/fresh-photo',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+        display_name: 'Ada Lovelace',
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/fresh-photo');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/fresh-photo'
+      );
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/fresh-photo');
+      expect(providerRow?.display_name).toBe('Ada Lovelace');
+    });
+
+    it('preserves existing google_user_image_url and provider avatar_url when incoming image is empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-photo-preserve@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/keep-me',
+        hosted_domain: 'example.com',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+        display_name: 'Updated Name',
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/keep-me');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/keep-me'
+      );
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/keep-me');
+      expect(providerRow?.display_name).toBe('Updated Name');
+    });
+
+    it('updates avatar_url without overwriting display_name when display_name is omitted', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-avatar-only@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/initial',
+        hosted_domain: 'example.com',
+      });
+      await db
+        .update(user_auth_provider)
+        .set({ display_name: 'Existing Display' })
+        .where(
+          and(
+            eq(user_auth_provider.kilo_user_id, existingUser.id),
+            eq(user_auth_provider.provider, 'google')
+          )
+        );
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/updated',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/updated');
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/updated');
+      expect(providerRow?.display_name).toBe('Existing Display');
+    });
+
+    it('rejects email local-part fallbacks and placeholder names when backfilling display name', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'localpart.test@example.com',
+        google_user_name: '',
+        google_user_image_url: '',
+      });
+
+      const localPartSync = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'localpart.test',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(localPartSync?.google_user_name).toBe('');
+
+      const placeholderSync = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'undefined undefined',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(placeholderSync?.google_user_name).toBe('');
+
+      // Distinct linked-identity email whose local-part equals the incoming name
+      // must also be rejected (exercises the second backfillSearchableDisplayName check).
+      const linkedLocalPartSync = await findAndSyncExistingUser({
+        google_user_email: 'linked.alias@other.example',
+        google_user_name: 'linked.alias',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(linkedLocalPartSync?.google_user_name).toBe('');
+
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+    });
+
+    it('findExistingUserByAuthProvider reads the user without mutating profile fields', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'readonly-lookup@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/original',
+        hosted_domain: 'example.com',
+      });
+
+      const found = await findExistingUserByAuthProvider({
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(found?.id).toBe(existingUser.id);
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original'
+      );
     });
   });
 
@@ -2192,6 +2374,240 @@ describe('User', () => {
         where: eq(user_auth_provider.kilo_user_id, existingUser.id),
       });
       expect(providers.map(row => row.provider)).toEqual(['workos']);
+    });
+
+    it('preserves existing google_user_image_url on WorkOS relink when incoming image is empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-keep-photo@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/existing-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS No Photo',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-no-photo-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/existing-photo'
+      );
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/existing-photo'
+      );
+    });
+
+    it('updates google_user_image_url on WorkOS relink when incoming image is non-empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-update-photo@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/old-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS New Photo',
+          google_user_image_url: 'https://idp.example.com/avatars/new-photo.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-new-photo-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_image_url).toBe(
+        'https://idp.example.com/avatars/new-photo.png'
+      );
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.google_user_image_url).toBe(
+        'https://idp.example.com/avatars/new-photo.png'
+      );
+      expect(updatedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('refuses a blocked user before WorkOS relink without mutating provider rows, pepper, or profile', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-blocked-relink@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/original',
+        hosted_domain: null,
+        blocked_reason: 'abuse',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'Blocked Person',
+          google_user_image_url: 'https://idp.example.com/avatars/new.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-blocked-stale-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result).toEqual({ success: false, error: 'BLOCKED' });
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original'
+      );
+      expect(persistedUser?.hosted_domain).toBeNull();
+      expect(persistedUser?.web_session_pepper).toBe(existingUser.web_session_pepper);
+      const providers = await getUserAuthProviders(existingUser.id);
+      expect(providers.map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('syncs hosted_domain on first email-settled link through linkAccountToExistingUser', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'legacy-hosted-domain@example.com',
+        hosted_domain: null,
+      });
+
+      const result = await linkAccountToExistingUser(existingUser.id, {
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'github',
+        provider_account_id: `github-legacy-${existingUser.id}`,
+      });
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.hosted_domain).toBe('example.com');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('ignores non-HTTPS incoming image URLs and backfills blank or email-shaped names on WorkOS relink', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-backfill@example.com',
+        google_user_name: 'workos-backfill@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/good-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: '  Greg Jennings  ',
+          google_user_image_url: 'http://insecure.example.com/pixel.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-backfill-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_name).toBe('Greg Jennings');
+      expect(result.user.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/good-photo'
+      );
+
+      // A subsequent sign-in on an account that already has a searchable name preserves it
+      // and ignores invalid image URLs.
+      const second = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Different Name',
+        google_user_image_url: 'javascript:alert(1)',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-backfill-id',
+      });
+      expect(second?.google_user_name).toBe('Greg Jennings');
+      expect(second?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/good-photo');
+    });
+
+    it('backfills blank google_user_name on existing-user sign-in without clobbering real names', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'blank-name-sync@example.com',
+        google_user_name: '   ',
+        google_user_image_url: '',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Martin Chilvers',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/martin',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(synced?.google_user_name).toBe('Martin Chilvers');
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+      const fromDb = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(fromDb?.google_user_name).toBe('Martin Chilvers');
+      expect(fromDb?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+    });
+
+    it('sanitizes non-HTTPS and local image URLs on new-user insert and provider link', async () => {
+      const email = `sanitize-new-user-${randomUUID()}@example.com`;
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Sanitized User',
+          google_user_image_url: 'http://insecure.example.com/avatar.png',
+          hosted_domain: null,
+          provider: 'google',
+          provider_account_id: `google-sanitize-${randomUUID()}`,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.99' })
+      );
+      expect(created.success).toBe(true);
+      if (!created.success) return;
+      expect(created.user.google_user_image_url).toBe('');
+
+      const initialProvider = await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.kilo_user_id, created.user.id),
+      });
+      expect(initialProvider?.avatar_url).toBe('');
+
+      const linkResult = await linkAuthProviderToUser({
+        kilo_user_id: created.user.id,
+        provider: 'github',
+        provider_account_id: `github-sanitize-${randomUUID()}`,
+        email,
+        avatar_url: 'https://127.0.0.1/internal.png',
+        display_name: 'Sanitized User',
+        hosted_domain: null,
+      });
+      expect(linkResult.success).toBe(true);
+      const githubProvider = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, created.user.id),
+          eq(user_auth_provider.provider, 'github')
+        ),
+      });
+      expect(githubProvider?.avatar_url).toBe('');
     });
 
     it('returns deferredSignInEvent when deferSignInAnalytics is true and user is existing', async () => {
@@ -3546,44 +3962,6 @@ describe('User', () => {
       }
     });
 
-    it('anonymizes the deleted account reservation while preserving its ownership fence', async () => {
-      const user = await insertTestUser({ id: `oauth/github:guided-${randomUUID()}` });
-      const other = await insertTestUser();
-      const mine = {
-        subject_digest: randomUUID(),
-        kilo_user_id: user.id,
-        attempt_id: randomUUID(),
-      };
-      const theirs = {
-        subject_digest: randomUUID(),
-        kilo_user_id: other.id,
-        attempt_id: randomUUID(),
-      };
-      await db.insert(uts_guided_subject_reservations).values([mine, theirs]);
-      try {
-        await softDeleteUser(user.id);
-        expect(
-          await db.query.uts_guided_subject_reservations.findFirst({
-            where: eq(uts_guided_subject_reservations.subject_digest, mine.subject_digest),
-          })
-        ).toMatchObject({ ...mine, kilo_user_id: null, attempt_id: null });
-        expect(
-          await db.query.uts_guided_subject_reservations.findFirst({
-            where: eq(uts_guided_subject_reservations.subject_digest, theirs.subject_digest),
-          })
-        ).toMatchObject(theirs);
-      } finally {
-        await db
-          .delete(uts_guided_subject_reservations)
-          .where(
-            inArray(uts_guided_subject_reservations.subject_digest, [
-              mine.subject_digest,
-              theirs.subject_digest,
-            ])
-          );
-      }
-    });
-
     it('anonymizes the matching signup settings editor without changing the settings', async () => {
       const editor = await insertTestUser({ id: `oauth/github:signup-settings-${randomUUID()}` });
       const otherUser = await insertTestUser();
@@ -4739,6 +5117,43 @@ describe('User', () => {
       expect(notificationRows).toHaveLength(0);
       expect(findingRows).toHaveLength(1);
       expect(findingRows[0]?.owned_by_organization_id).toBe(organization.id);
+    });
+
+    it('deletes maintenance notice log rows addressed to the user', async () => {
+      const author = await insertTestUser();
+      const recipient = await insertTestUser({
+        google_user_email: 'maintenance-recipient@example.com',
+      });
+      const organization = await createTestOrganization('Maintenance Cleanup Org', author.id, 0);
+      const [window] = await db
+        .insert(maintenance_windows)
+        .values({
+          title: 'Database upgrade',
+          body: '',
+          affected_services: ['Web app'],
+          starts_at: '2026-12-03T12:00:00.000Z',
+          ends_at: '2026-12-03T14:00:00.000Z',
+          created_by: author.id,
+        })
+        .returning();
+      const [notification] = await db
+        .insert(maintenance_window_notifications)
+        .values({
+          window_id: window.id,
+          organization_id: organization.id,
+          kind: 'notice',
+          recipient: recipient.google_user_email!,
+          sent_at: '2026-12-02T12:00:00.000Z',
+        })
+        .returning();
+
+      await softDeleteUser(recipient.id);
+
+      const notificationRows = await db
+        .select()
+        .from(maintenance_window_notifications)
+        .where(eq(maintenance_window_notifications.id, notification.id));
+      expect(notificationRows).toHaveLength(0);
     });
 
     it('should anonymize the user row and preserve it', async () => {
@@ -5958,22 +6373,14 @@ describe('User', () => {
         else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
-      it('does not read the import relation when scrubbing is unset', async () => {
+      it('scrubs the import relation even when the issuer flag is unset', async () => {
         delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-        const neverEnabled = await insertTestUser();
-        const optedIn = await insertTestUser();
+        const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
         );
         try {
-          await softDeleteUser(neverEnabled.id);
-          const [deleted] = await db
-            .select()
-            .from(kilocode_users)
-            .where(eq(kilocode_users.id, neverEnabled.id));
-          expect(deleted.google_user_name).toBe('Deleted User');
-          process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-          await expect(softDeleteUser(optedIn.id)).rejects.toThrow(
+          await expect(softDeleteUser(user.id)).rejects.toThrow(
             'UTS account import cleanup failed'
           );
         } finally {
@@ -8067,15 +8474,10 @@ describe('User', () => {
       expect(scans[0].findings_critical).toBe(1);
     });
 
-    it('should retain enkrypt_usage billing rows and attribution when the user is soft-deleted', async () => {
+    it('should retain enkrypt_usage_v2 billing rows and attribution when the user is soft-deleted', async () => {
       const user = await insertTestUser({ id: `oauth/${randomUUID()}` });
       const otherUser = await insertTestUser();
       const organization = await createTestOrganization('Enkrypt usage retention', otherUser.id, 0);
-      const [apiKind] = await db
-        .insert(api_kind)
-        .values({ api_kind: 'chat_completions' })
-        .onConflictDoUpdate({ target: api_kind.api_kind, set: { api_kind: 'chat_completions' } })
-        .returning();
       const [decision] = await db
         .insert(enkrypt_usage_decision)
         .values({ decision: 'allowed' })
@@ -8084,29 +8486,65 @@ describe('User', () => {
           set: { decision: 'allowed' },
         })
         .returning();
-      if (!apiKind || !decision) throw new Error('Failed to create Enkrypt usage dimensions');
+      const [guardrail] = await db
+        .insert(enkrypt_usage_guardrail)
+        .values({ guardrail: 'input' })
+        .onConflictDoUpdate({
+          target: enkrypt_usage_guardrail.guardrail,
+          set: { guardrail: 'input' },
+        })
+        .returning();
+      const sessions = await db
+        .insert(usage_session)
+        .values([
+          { session_id: `deleted-user-session-${randomUUID()}` },
+          { session_id: `retained-user-session-${randomUUID()}` },
+        ])
+        .returning();
+      if (!decision || !guardrail || sessions.length !== 2) {
+        throw new Error('Failed to create Enkrypt usage dimensions');
+      }
 
       const usageFields = {
-        organization_id: organization.id,
-        api_kind_id: apiKind.api_kind_id,
+        organization_numeric_id: organization.organization_numeric_id,
+        requested_model_id: null,
+        project_id: null,
         decision_id: decision.decision_id,
+        guardrail_id: guardrail.guardrail_id,
+        fired_detector_ids: null,
         enkrypt_credits_cost: 1.5,
         charged_microdollars: 15_000,
-        added_latency_ms: 42,
+        latency_ms: 42,
+        scanned_characters: 1_000,
       };
       const originalRows = await db
-        .insert(enkrypt_usage)
+        .insert(enkrypt_usage_v2)
         .values([
-          { ...usageFields, kilo_user_id: user.id, session_id: 'deleted-user-session' },
           {
             ...usageFields,
-            kilo_user_id: user.id,
-            session_id: null,
+            id: randomUUID(),
+            microdollar_usage_id: randomUUID(),
+            user_numeric_id: user.user_numeric_id,
+            session_numeric_id: sessions[0].session_numeric_id,
+          },
+          {
+            ...usageFields,
+            id: randomUUID(),
+            user_numeric_id: user.user_numeric_id,
+            microdollar_usage_id: null,
+            session_numeric_id: null,
             enkrypt_credits_cost: null,
             charged_microdollars: 0,
-            added_latency_ms: null,
+            latency_ms: null,
+            scanned_characters: null,
           },
-          { ...usageFields, kilo_user_id: otherUser.id, session_id: 'retained-user-session' },
+          {
+            ...usageFields,
+            id: randomUUID(),
+            microdollar_usage_id: randomUUID(),
+            user_numeric_id: otherUser.user_numeric_id,
+            session_numeric_id: sessions[1].session_numeric_id,
+          },
         ])
         .returning();
 
@@ -8114,10 +8552,10 @@ describe('User', () => {
 
       const retainedRows = await db
         .select()
-        .from(enkrypt_usage)
+        .from(enkrypt_usage_v2)
         .where(
           inArray(
-            enkrypt_usage.id,
+            enkrypt_usage_v2.id,
             originalRows.map(row => row.id)
           )
         );
@@ -8125,6 +8563,8 @@ describe('User', () => {
       for (const originalRow of originalRows) {
         expect(retainedRows.find(row => row.id === originalRow.id)).toEqual(originalRow);
       }
+      const softDeletedUser = await findUserById(user.id);
+      expect(softDeletedUser?.user_numeric_id).toBe(user.user_numeric_id);
     });
 
     it('should preserve credit transactions and creator attribution', async () => {

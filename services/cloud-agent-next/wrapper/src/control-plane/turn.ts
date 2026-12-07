@@ -7,8 +7,10 @@ import {
   type AssistantFailureClassification,
 } from '../../../src/shared/assistant-failure.js';
 import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
   controlPlaneFailureReasonSchema,
+  type CodeReviewPublicationResult,
   type ControlPlaneAnswerReply,
   type ControlPlaneOutcome,
   type ControlPlanePromptPayload,
@@ -397,6 +399,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
     ]);
   }
 
+  /**
+   * Sends one countable GitHub publication result. The Sandbox DO logs it and
+   * drops it from the forwarded batch, so it never becomes session content.
+   */
+  function emitReviewPublicationResult(
+    sessionId: string,
+    result: CodeReviewPublicationResult
+  ): void {
+    emitEvents(sessionId, [
+      {
+        type: CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+        properties: { ...result },
+      },
+    ]);
+  }
+
   /** The runtime's current execution for this route's root, or undefined when none is live. */
   function liveNativeState(turn: Turn): ReturnType<TurnKiloRuntime['sessionState']> {
     return deps.runtimes.get(turn.route.runtimeKey)?.sessionState(turn.route.kiloSessionId);
@@ -479,6 +497,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
     reason?: string,
     facts?: Pick<ControlPlaneOutcome, 'assistantReason' | 'providerOwnership'>
   ): void {
+    // A turn can settle without another recovery decision; report the final
+    // result before the outcome so a failed recovery never leaves only a prompt.
+    turn.publication?.finalizeResult();
     // Name the last prompt the wrapper RECEIVED. For a failure that settles a
     // queued-but-unsent prompt too, so it cannot sit accepted until the
     // backstop; for `completed` this is safe because completion requires every
@@ -662,6 +683,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           });
         },
         warn: (message, reason) => emitWarning(route.sessionId, message, reason),
+        report: result => emitReviewPublicationResult(route.sessionId, result),
       });
     }
     ensureTick();
@@ -799,6 +821,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ...(message.prompt === undefined ? {} : { prompt: message.prompt }),
           ...(message.parts === undefined ? {} : { parts: message.parts }),
           ...(pending.payload.context === undefined ? {} : { context: pending.payload.context }),
+          ...(pending.payload.wakeup === undefined ? {} : { wakeup: pending.payload.wakeup }),
           ...(model === undefined ? {} : { model }),
         });
       } else if (pending.payload.turn.command === 'compact') {
@@ -1843,8 +1866,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     },
 
     onFeedInterrupted(nativeRuntimeId: string, key: string): void {
-      for (const turn of turnsForRuntimeKey(key))
+      for (const turn of turnsForRuntimeKey(key)) {
+        // A hidden publish call cannot be ruled out after the feed gap; the
+        // recovery decision still uses only the signal it actually observed.
+        turn.publication?.observeIncompleteObservation();
         turn.completion?.onFeedInterrupted(nativeRuntimeId);
+      }
     },
 
     onRuntimeRestart(info: KiloRestartInfo & { key: string }): void {

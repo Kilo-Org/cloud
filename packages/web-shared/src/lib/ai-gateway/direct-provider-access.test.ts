@@ -60,7 +60,7 @@ describe('checkDirectProviderAccess', () => {
   it('reads paid balance from the replica with usage funding', async () => {
     const result = await checkDirectProviderAccess(params());
     expect(mockedIsFreeModel).toHaveBeenCalledWith('vendor/model');
-    expect(mockedGetBalance.mock.calls).toEqual([['org-1', user, readDb, 'usage']]);
+    expect(mockedGetBalance.mock.calls).toEqual([['org-1', user, readDb, 'usage', false]]);
     const [decisionParams] = mockedDecision.mock.calls[0];
     expect(decisionParams.fromDb).toBe(readDb);
     expect(decisionParams).toMatchObject({
@@ -74,7 +74,7 @@ describe('checkDirectProviderAccess', () => {
   it('omits usage funding for free models', async () => {
     mockedIsFreeModel.mockResolvedValue(true);
     await checkDirectProviderAccess(params({ organizationId: undefined }));
-    expect(mockedGetBalance.mock.calls).toEqual([[undefined, user, readDb, undefined]]);
+    expect(mockedGetBalance.mock.calls).toEqual([[undefined, user, readDb, undefined, false]]);
   });
 
   it('rejects insufficient paid balance with a plain 402 before the model decision', async () => {

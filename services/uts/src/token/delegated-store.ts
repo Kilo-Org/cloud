@@ -18,7 +18,7 @@ import {
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
-import { selectedOrgSsoIsCurrent } from '../subjects/selected-sso';
+import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
 const account = accounts;
@@ -85,6 +85,7 @@ export async function exchangeDelegated(
     return { outcome: 'invalid_grant' };
   }
   if (clientKind === 'first_party' && input.clientId === 'kilo-extension' && input.orgId !== null) {
+    const orgId = input.orgId;
     const [source] = await tx
       .select({
         connection: grant.selectedSsoConnection,
@@ -97,20 +98,10 @@ export async function exchangeDelegated(
           eq(grant.id, grantId),
           eq(grant.accountId, accountId),
           eq(grant.clientId, input.clientId),
-          eq(grant.orgId, input.orgId)
+          eq(grant.orgId, orgId)
         )
       );
-    if (
-      !source ||
-      !(await selectedOrgSsoIsCurrent(
-        tx,
-        accountId,
-        input.orgId,
-        source.connection,
-        source.organization,
-        source.activation
-      ))
-    )
+    if (!source || !(await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, source)))
       return { outcome: 'invalid_grant' };
   }
   if (

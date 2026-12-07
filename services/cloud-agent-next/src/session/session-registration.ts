@@ -96,7 +96,8 @@ import {
   ByocCredentialMissingError,
 } from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { withCallScope } from '@kilocode/worker-utils';
+import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
 import type { RegistrationRejectionReason } from '../control-plane/session/registration-rejection.js';
@@ -429,7 +430,7 @@ const SESSION_CREATE_LEDGER_LEASE_SECONDS = 120;
  * conflicting with `creation_in_progress`.
  *
  * 900 seconds is 7.5x the 120-second create lease and far longer than any
- * Durable Object RPC (or its `withDORetry` budget) can survive, so a merely slow
+ * Durable Object RPC (or its retry budget) can survive, so a merely slow
  * or in-flight create is never abandoned. One call site, one value: do not make
  * it configurable.
  */
@@ -911,18 +912,11 @@ async function recordParentChildSession(
   const parentSessionId = input.parentCloudAgentSessionId;
   if (parentSessionId === undefined) return;
   try {
-    await withDORetry(
-      () => getWorkspaceStub(ctx.env, ctx.userId, parentSessionId),
-      stub =>
-        stub.recordChild({
-          cloudAgentSessionId: child.cloudAgentSessionId,
-          ...(child.initialMessageId === undefined
-            ? {}
-            : { initialMessageId: child.initialMessageId }),
-          ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-        }),
-      'recordChild'
-    );
+    await getWorkspaceStub(ctx.env, ctx.userId, parentSessionId).recordChild({
+      cloudAgentSessionId: child.cloudAgentSessionId,
+      ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
+      ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+    });
   } catch (error) {
     logger
       .withFields({
@@ -964,24 +958,25 @@ async function issueSessionRuntimeAuthorization(
   }
   if (ctx.cloudAgentAuthority) {
     const authority = ctx.cloudAgentAuthority;
-    const runtimeAuthorization = await withDORetry(
-      () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-      stub =>
-        stub.authorizeChild({
-          authority,
-          childSessionId: cloudAgentSessionId,
-          stackOnWorktreeId: input.parentWorktreeId,
-        }),
-      'authorizeChild'
-    ).catch((error: unknown) => {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message:
-          error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
-            ? CLOUD_AGENT_STACK_TARGET_DENIED
-            : 'Cloud Agent parent authorization unavailable',
+    const runtimeAuthorization = await getWorkspaceStub(
+      ctx.env,
+      ctx.userId,
+      authority.parentSessionId
+    )
+      .authorizeChild({
+        authority,
+        childSessionId: cloudAgentSessionId,
+        stackOnWorktreeId: input.parentWorktreeId,
+      })
+      .catch((error: unknown) => {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message:
+            error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
+              ? CLOUD_AGENT_STACK_TARGET_DENIED
+              : 'Cloud Agent parent authorization unavailable',
+        });
       });
-    });
     await assertKiloModelAvailable({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -1013,7 +1008,7 @@ async function issueSessionRuntimeAuthorization(
       resourceId: cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
-      audienceMode: runtimeTokenAudienceMode(ctx.env),
+      audienceMode: runtimeTokenAudienceMode(),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
       ...(orgId ? { organizationId: orgId } : {}),
@@ -1073,6 +1068,10 @@ async function filterUnavailableBuiltinAgentModels(
         filtered[slug] = override;
         return;
       }
+      const modelId = dispatchedKilocodeModelId(model) ?? model;
+      const procedure = ctx.botWorkGrant
+        ? 'builtin_agent_model_bot_grant'
+        : 'builtin_agent_model_validation';
       let validation = availability.get(model);
       if (!validation) {
         const grant = ctx.botWorkGrant;
@@ -1083,7 +1082,7 @@ async function filterUnavailableBuiltinAgentModels(
               binding: grant.binding,
               sessionId,
               phase: 'prepare',
-              modelId: dispatchedKilocodeModelId(model) ?? model,
+              modelId,
               ...('scope' in grant.binding
                 ? { repository: automationRepositoryIdentity(input.repository) }
                 : {}),
@@ -1100,7 +1099,7 @@ async function filterUnavailableBuiltinAgentModels(
                 : ctx.authToken,
               originalOrganizationId: organizationId,
               createdOnPlatform: input.options?.createdOnPlatform,
-              procedure: 'builtin_agent_model_validation',
+              procedure,
             });
         validation = check.then(
           () => true,
@@ -1110,6 +1109,8 @@ async function filterUnavailableBuiltinAgentModels(
                 userId: ctx.userId,
                 orgId: organizationId,
                 slug,
+                model: modelId,
+                procedure,
                 errorClass: error instanceof Error ? error.name : typeof error,
                 ...(error instanceof TRPCError ? { errorCode: error.code } : {}),
               })
@@ -1238,10 +1239,9 @@ async function allocateNewSession(
       initialMessageId: initialTurn.messageId,
       intentFingerprint,
     };
-    const result = await withDORetry(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      async stub => await stub.reserveBotRuntime(reservation, grant.token),
-      'reserveBotRuntime'
+    const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).reserveBotRuntime(
+      reservation,
+      grant.token
     );
     if (result.kind === 'denied') throw botGrantDenied();
     if (result.kind === 'unavailable') throw botDependencyUnavailable();
@@ -1873,17 +1873,15 @@ async function registerSplitSessionWithReplay(
     }
     const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
     try {
-      const replay = await withDORetry(
-        getStub,
-        async stub => {
-          await new Promise(resolve => setTimeout(resolve, 25 + Math.random() * 75));
-          signal?.throwIfAborted();
-          if (Date.now() >= deadlineAt)
-            throw new Error('Split registration replay deadline exceeded');
-          return register(stub);
-        },
-        'registerSessionFromMetadata replay',
-        { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0, scope: { deadlineAt, signal } }
+      const replay = await withCallScope(
+        { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+        async scopeSignal => {
+          const waited = Promise.withResolvers<void>();
+          setTimeout(waited.resolve, 25 + Math.random() * 75);
+          await waited.promise;
+          scopeSignal.throwIfAborted();
+          return register(getStub());
+        }
       );
       if (replay.success) return replay;
     } catch (replayError) {
@@ -1976,7 +1974,7 @@ export async function registerNewSession(
       ctx,
       allocation,
       ctx.botWorkGrant !== undefined
-        ? (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+        ? (getStub, register) => register(getStub())
         : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
       ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
     );
@@ -2206,7 +2204,7 @@ async function registerAllocatedSession(
       command,
       ctx,
       allocation,
-      (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+      (getStub, register) => register(getStub())
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -3205,11 +3203,7 @@ async function readSessionMetadata(
 ): Promise<SessionMetadata | null> {
   let metadata: SessionMetadata | null;
   try {
-    metadata = await withDORetry<SessionStub, SessionMetadata | null>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      s => s.getMetadata(),
-      'getMetadata'
-    );
+    metadata = await readSessionStubMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
     throw creationInProgressError();
   }
@@ -3460,11 +3454,11 @@ async function confirmInitialMessageAdmitted(args: {
 
   let messageResult: MessageResultRPCResponse;
   try {
-    messageResult = await withDORetry<SessionStub, MessageResultRPCResponse>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, ids.cloudAgentSessionId),
-      stub => stub.getMessageResult(initialMessageId),
-      'getMessageResult'
-    );
+    messageResult = await getSandboxSessionStub(
+      ctx.env,
+      ctx.userId,
+      ids.cloudAgentSessionId
+    ).getMessageResult(initialMessageId);
   } catch {
     throw creationInProgressError();
   }

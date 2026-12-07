@@ -9,6 +9,7 @@ export const CURRENT_CAPABILITY_PREFIX = {
 /** Issued only when the caller supplies a GitHub task policy. */
 export const GITHUB_TASK_CAPABILITY_PREFIX = 'kgh3.';
 export const MAX_GITHUB_TASK_JSON_BYTES = 256 * 1024;
+export const MAX_GITHUB_LEGACY_GRAPHQL_BYTES = 6 * 1024 * 1024;
 
 export const LEGACY_CAPABILITY_PREFIX = {
   github: 'kgh1.',

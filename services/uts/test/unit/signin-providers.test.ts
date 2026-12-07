@@ -70,6 +70,21 @@ describe('authorization request', () => {
       expect(url.searchParams.has('nonce')).toBe(false);
     }
   });
+
+  it('asks Anaconda for exactly what Web asks it for', () => {
+    const url = authorizationUrl(PROVIDER_SPECS.anaconda, 'client-1', REDIRECT, FLOW);
+    expect(url.origin + url.pathname).toBe('https://anaconda.com/api/auth/oauth2/authorize');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      response_type: 'code',
+      client_id: 'client-1',
+      redirect_uri: REDIRECT,
+      scope: 'openid profile email',
+      state: 'state-value',
+      nonce: 'nonce-value',
+      code_challenge: 'challenge-value',
+      code_challenge_method: 'S256',
+    });
+  });
 });
 
 describe('flow values', () => {
@@ -378,10 +393,33 @@ describe('OpenID Connect identity', () => {
           emailProven: proven,
           workosConnectionId: null,
           workosOrganizationId: null,
+          profile: {
+            clientId: 'client-1',
+            ...(typeof claims.hd === 'string' ? { hostedDomain: claims.hd } : {}),
+          },
         },
       });
       vi.restoreAllMocks();
     }
+  });
+
+  it('keeps a valid name when the picture is unusable', async () => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@gmail.com',
+        email_verified: true,
+        name: 'New Person',
+        picture: `https://example.test/${'x'.repeat(2048)}`,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name: 'New Person' } },
+    });
   });
 
   it('sends the code with PKCE and the client secret in the body', async () => {
@@ -489,7 +527,7 @@ describe('OpenID Connect identity', () => {
     });
   });
 
-  it('answers a provider outage as retryable and a refused code as final', async () => {
+  it('answers an outage as retryable, a refused code as a denial and a redirect as final', async () => {
     const spec = testSpec();
     oidcStandIn(spec, '', 503);
     expect(await providerIdentity(spec, secret, callback)).toEqual({
@@ -500,7 +538,14 @@ describe('OpenID Connect identity', () => {
     oidcStandIn(spec, '', 400);
     expect(await providerIdentity(spec, secret, callback)).toEqual({
       status: 'failed',
-      failure: { kind: 'refused', reason: 'token_400' },
+      failure: { kind: 'denied', reason: 'token_400' },
+    });
+    vi.restoreAllMocks();
+    // A redirect is never followed: the upstream breaks its contract, not the sign-in.
+    oidcStandIn(spec, '', 302);
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_302' },
     });
     vi.restoreAllMocks();
     standIn({});
@@ -508,6 +553,223 @@ describe('OpenID Connect identity', () => {
       status: 'failed',
       failure: { kind: 'retryable', reason: 'token_unreachable' },
     });
+  });
+
+  it('retries a rate limit with its delay', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        Response.json({ error: 'slow_down' }, { status: 429, headers: { 'Retry-After': '20' } }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'token_429_slow_down', retryAfterSeconds: 20 },
+    });
+  });
+
+  it('treats a client-auth error as a refusal, never a denial', async () => {
+    const spec = testSpec();
+    const cases: [Response, string][] = [
+      [
+        Response.json({ error: 'incorrect_client_credentials' }),
+        'token_200_incorrect_client_credentials',
+      ],
+      [Response.json({ error: 'invalid_client' }, { status: 401 }), 'token_401_invalid_client'],
+      [new Response(null, { status: 401 }), 'token_401'],
+    ];
+    for (const [answer, reason] of cases) {
+      standIn({ [spec.endpoints.token]: () => answer });
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'refused', reason },
+      });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('keeps a redirect carrying an OAuth error a refusal', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () => Response.json({ error: 'invalid_grant' }, { status: 302 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_302_invalid_grant' },
+    });
+  });
+
+  it('retries a spent rate limit with its clamped delay', async () => {
+    const spec = testSpec();
+    const cases: [Record<string, string>, number | undefined][] = [
+      [{ 'x-ratelimit-remaining': '0', 'Retry-After': '30' }, 30],
+      // Secondary throttling: budget left, but the answer still asks for a wait.
+      [{ 'x-ratelimit-remaining': '10', 'Retry-After': '45' }, 45],
+      [{ 'x-ratelimit-remaining': '0', 'Retry-After': '9999' }, 300],
+      [{ 'x-ratelimit-remaining': '0', 'Retry-After': 'soon' }, undefined],
+    ];
+    for (const [headers, delay] of cases) {
+      standIn({
+        [spec.endpoints.token]: () =>
+          new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+            status: 403,
+            headers,
+          }),
+      });
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: {
+          kind: 'retryable',
+          reason: 'token_403',
+          ...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+        },
+      });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reads an HTTP-date Retry-After', async () => {
+    const spec = testSpec();
+    const inNinety = new Date((Math.floor(Date.now() / 1000) + 90) * 1000).toUTCString();
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response('', { status: 429, headers: { 'Retry-After': inNinety } }),
+    });
+    const result = await providerIdentity(spec, secret, callback);
+    if (result.status !== 'failed') throw new Error('expected a refusal');
+    expect(result.failure).toMatchObject({ kind: 'retryable', reason: 'token_429' });
+    expect(result.failure.retryAfterSeconds).toBeGreaterThanOrEqual(85);
+    expect(result.failure.retryAfterSeconds).toBeLessThanOrEqual(90);
+  });
+
+  it('keeps an ordinary forbidden 403 a denial even with a rate-limit reset', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response(JSON.stringify({ message: 'Forbidden' }), {
+          status: 403,
+          headers: {
+            'x-ratelimit-remaining': '4999',
+            'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+          },
+        }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'denied', reason: 'token_403' },
+    });
+  });
+
+  it('treats a redirect_uri_mismatch as a refusal', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        Response.json({ error: 'redirect_uri_mismatch' }, { status: 400 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'token_400_redirect_uri_mismatch' },
+    });
+  });
+
+  it('retries GitHub secondary throttling named only in the message', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        Response.json(
+          { message: 'You have exceeded a secondary rate limit.' },
+          {
+            status: 403,
+            headers: { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': '9999999999' },
+          }
+        ),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'retryable', reason: 'token_403', retryAfterSeconds: 60 },
+    });
+  });
+
+  it('reads the rate-limit reset when the answer names no Retry-After', async () => {
+    const spec = testSpec();
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+          status: 403,
+          headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 60),
+          },
+        }),
+    });
+    const result = await providerIdentity(spec, secret, callback);
+    if (result.status !== 'failed') throw new Error('expected a refusal');
+    expect(result.failure).toMatchObject({ kind: 'retryable', reason: 'token_403' });
+    expect(result.failure.retryAfterSeconds).toBeGreaterThanOrEqual(55);
+    expect(result.failure.retryAfterSeconds).toBeLessThanOrEqual(61);
+  });
+
+  it("names the provider's OAuth error code, never its description", async () => {
+    const spec = testSpec();
+    const answers: [Response, string][] = [
+      [
+        Response.json({ error: 'invalid_grant', error_description: 'code-1 shh' }, { status: 400 }),
+        'token_400_invalid_grant',
+      ],
+      // Anaconda nests the code.
+      [
+        Response.json(
+          { error: { code: 'flow_error', message: 'Authorization code was invalid' } },
+          { status: 400 }
+        ),
+        'token_400_flow_error',
+      ],
+      // A value that is no error code stays out of the reason.
+      [Response.json({ error: 'code-1 was refused' }, { status: 400 }), 'token_400'],
+      [Response.json({ error: 'x'.repeat(65) }, { status: 400 }), 'token_400'],
+      // Cloudflare's block page in front of Anaconda.
+      [
+        new Response('<title>Attention Required! | Cloudflare</title>', { status: 403 }),
+        'token_403',
+      ],
+    ];
+    for (const [answer, reason] of answers) {
+      standIn({ [spec.endpoints.token]: () => answer });
+      expect(await providerIdentity(spec, secret, callback)).toEqual({
+        status: 'failed',
+        failure: { kind: 'denied', reason },
+      });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('sends Anaconda a form POST with the secret, PKCE and a user agent, and no resource', async () => {
+    const spec = PROVIDER_SPECS.anaconda;
+    if (spec.protocol !== 'oidc') throw new Error('not OpenID Connect');
+    const calls = standIn({
+      [spec.endpoints.token]: () =>
+        Response.json({ error: { code: 'flow_error' } }, { status: 400 }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'denied', reason: 'token_400_flow_error' },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://anaconda.com/api/auth/oauth2/token');
+    expect(calls[0].init?.method).toBe('POST');
+    // Without a user agent, Anaconda's edge answers 403 before the token endpoint.
+    expect(Object.fromEntries(new Headers(calls[0].init?.headers))).toEqual({
+      accept: 'application/json',
+      'content-type': 'application/x-www-form-urlencoded',
+      'user-agent': 'kilo-uts',
+    });
+    expect([...new URLSearchParams(bodyOf(calls[0]))]).toEqual([
+      ['grant_type', 'authorization_code'],
+      ['code', 'code-1'],
+      ['redirect_uri', REDIRECT],
+      ['code_verifier', 'verifier-1'],
+      ['client_id', 'client-1'],
+      ['client_secret', 'shh'],
+    ]);
   });
 
   it('signs Apple a short ES256 client secret', async () => {
@@ -598,6 +860,7 @@ describe('GitHub and Discord identity', () => {
         emailProven: false,
         workosConnectionId: null,
         workosOrganizationId: null,
+        profile: { clientId: 'client-1' },
       },
     });
     const userCall = calls.find(call => call.url === 'https://api.gh.test/user');
@@ -610,7 +873,7 @@ describe('GitHub and Discord identity', () => {
     standIn({ 'https://gh.test/token': () => Response.json({ error: 'bad_verification_code' }) });
     expect(await providerIdentity(github, secret, callback)).toEqual({
       status: 'failed',
-      failure: { kind: 'refused', reason: 'token_response' },
+      failure: { kind: 'denied', reason: 'token_200_bad_verification_code' },
     });
   });
 

@@ -42,10 +42,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { NextRequest } from 'next/server';
 import { KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
-import {
-  KILO_API_BEARER_ACCEPT_ENV,
-  KILO_API_UTS_SCOPES,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   UTS_FIXTURE_ISSUER,
   UTS_FIXTURE_RESOURCE,
@@ -64,7 +61,6 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { POST } from './route';
 
 const SID = 'synthetic-live-sid';
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 const mockGetExaMonthlyUsage = jest.mocked(getExaMonthlyUsage);
 const mockGetExaFreeAllowanceMicrodollars = jest.mocked(getExaFreeAllowanceMicrodollars);
@@ -91,7 +87,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts-additive';
   feed = { list: emptyRevocationList(), available: true };
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({
@@ -112,8 +107,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
   globalThis.fetch = originalFetch;
 });
 

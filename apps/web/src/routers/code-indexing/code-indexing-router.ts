@@ -12,10 +12,18 @@ import { code_indexing_search, code_indexing_manifest, organizations } from '@ki
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, getTableName, sql } from 'drizzle-orm';
 import {
-  ensureOrganizationAccessAndFetchOrg,
+  resolveOrganizationAccessAndFetchOrg,
   StaffRequestRefusal,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
+  userActionTarget,
+  type AdminActionTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   ORGANIZATION_MANAGE_ROLES,
   type OrganizationRole,
@@ -238,11 +246,22 @@ function accountNotEnabledError(): TRPCError {
   });
 }
 
-export async function getCodeIndexOrganizationId(
+type CodeIndexAccessResolution = {
+  organizationId: string;
+  /**
+   * The staff bypass that admitted the call: an organization target for a
+   * staff or support admission over a real organization, or the caller's user
+   * target for the personal-index staff path. Null for a member and for a
+   * personal index enabled by configuration.
+   */
+  staffTarget: AdminActionTarget | null;
+};
+
+async function resolveCodeIndexOrganization(
   ctx: CodeIndexContext,
   input: Input,
   access: CodeIndexAccess
-) {
+): Promise<CodeIndexAccessResolution> {
   if (!isCodeIndexingEnabled()) {
     throw codeIndexingNotAvailable();
   }
@@ -255,26 +274,65 @@ export async function getCodeIndexOrganizationId(
       ? (ctx.organizationId ?? input.organizationId)
       : input.organizationId;
   if (organizationId) {
-    const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId, access.roles);
-    if (org.settings.code_indexing_enabled === false) {
+    const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
+      roles: access.roles,
+      auditReason: 'organization_fetch',
+      membershipRows: await loadEffectiveMembershipRowsWithOrganization(
+        ctx.user.id,
+        organizationId
+      ),
+    });
+    if (resolved.organization.settings.code_indexing_enabled === false) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Code indexing is not enabled for this organization',
         cause: new CodeIndexingNotEnabled(),
       });
     }
-    return organizationId;
+    return {
+      organizationId,
+      staffTarget:
+        resolved.access.kind === 'member' ? null : organizationActionTarget(organizationId),
+    };
   }
 
   if (isManuallyEnabledForUser(ctx.user.id)) {
-    return getUserUUID(ctx.user);
+    return { organizationId: getUserUUID(ctx.user), staffTarget: null };
   }
 
   if (personalIndexingNeedsStaffAuthority(ctx, input.organizationId)) {
-    return admitStaffPersonalIndex(ctx, access.actionClass);
+    return {
+      organizationId: await admitStaffPersonalIndex(ctx, access.actionClass),
+      staffTarget: userActionTarget(ctx.user.id),
+    };
   }
 
   throw accountNotEnabledError();
+}
+
+export async function getCodeIndexOrganizationId(
+  ctx: CodeIndexContext,
+  input: Input,
+  access: CodeIndexAccess
+): Promise<string> {
+  return (await resolveCodeIndexOrganization(ctx, input, access)).organizationId;
+}
+
+async function recordCodeIndexStaffAction(
+  ctx: CodeIndexContext,
+  target: AdminActionTarget | null,
+  action: 'code_index.delete' | 'code_index.delete_before_date',
+  message: string,
+  metadata: Record<string, unknown>,
+  failureCode?: string
+): Promise<void> {
+  if (target === null) return;
+  await recordAdminAction(
+    ctx,
+    failureCode === undefined
+      ? { action, target, message, metadata }
+      : { action, target, message, metadata, outcome: 'failure', errorCode: failureCode }
+  );
 }
 
 /**
@@ -289,11 +347,16 @@ export async function deleteCodeIndexFiles(
 ): Promise<{ success: boolean; deletedFiles: number }> {
   // Resolved once: a second resolution would ask a REST staff caller for a
   // second proof and record a second elevation.
-  let organizationId: string | undefined;
+  let resolution: CodeIndexAccessResolution | undefined;
+  const auditMetadata = {
+    projectId: input.projectId,
+    gitBranch: input.gitBranch,
+  };
   try {
-    organizationId = await getCodeIndexOrganizationId(ctx, input, {
+    resolution = await resolveCodeIndexOrganization(ctx, input, {
       actionClass: 'platform_write',
     });
+    const organizationId = resolution.organizationId;
 
     const deletedFiles = await getStorage().delete({
       organizationId,
@@ -313,6 +376,14 @@ export async function deleteCodeIndexFiles(
       success: true,
     });
 
+    await recordCodeIndexStaffAction(
+      ctx,
+      resolution.staffTarget,
+      'code_index.delete',
+      'Deleted code index files',
+      auditMetadata
+    );
+
     return { success: true, deletedFiles };
   } catch (e) {
     // A staff guard refusal reaches the client as a typed error; the
@@ -324,10 +395,19 @@ export async function deleteCodeIndexFiles(
       errorLogger('error deleting files');
     }
 
-    if (organizationId !== undefined) {
+    await recordCodeIndexStaffAction(
+      ctx,
+      resolution?.staffTarget ?? null,
+      'code_index.delete',
+      'Failed to delete code index files',
+      auditMetadata,
+      adminAuditErrorCode(e)
+    );
+
+    if (resolution?.organizationId !== undefined) {
       trackCodeIndexingDelete({
         distinctId: ctx.user.google_user_email,
-        organizationId,
+        organizationId: resolution.organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
         gitBranch: input.gitBranch,
@@ -710,23 +790,44 @@ export const codeIndexingRouter = createTRPCRouter({
   deleteBeforeDate: codeIndexingProcedure
     .input(CodebaseIndexingDeleteBeforeDateRequestSchema)
     .mutation(async ({ ctx, input }) => {
-      const organizationId = await getCodeIndexOrganizationId(ctx, input, {
+      const resolution = await resolveCodeIndexOrganization(ctx, input, {
         actionClass: 'platform_write',
         roles: ORGANIZATION_MANAGE_ROLES,
       });
+      const auditMetadata = { beforeDate: input.beforeDate.toISOString() };
 
-      await getStorage().deleteByOrganizationBeforeDate({
-        organizationId,
-        beforeDate: input.beforeDate,
-      });
+      try {
+        await getStorage().deleteByOrganizationBeforeDate({
+          organizationId: resolution.organizationId,
+          beforeDate: input.beforeDate,
+        });
+      } catch (e) {
+        await recordCodeIndexStaffAction(
+          ctx,
+          resolution.staffTarget,
+          'code_index.delete_before_date',
+          'Failed to delete code index files before a date',
+          auditMetadata,
+          adminAuditErrorCode(e)
+        );
+        throw e;
+      }
 
       trackCodeIndexingDeleteBeforeDate({
         distinctId: ctx.user.google_user_email,
-        organizationId,
+        organizationId: resolution.organizationId,
         userId: ctx.user.id,
         beforeDate: input.beforeDate.toISOString(),
         success: true,
       });
+
+      await recordCodeIndexStaffAction(
+        ctx,
+        resolution.staffTarget,
+        'code_index.delete_before_date',
+        'Deleted code index files before a date',
+        auditMetadata
+      );
 
       return { success: true };
     }),

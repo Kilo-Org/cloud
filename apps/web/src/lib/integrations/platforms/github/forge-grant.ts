@@ -13,18 +13,9 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  createGitForgeGrant,
-  gitForgeIssuer,
-  gitForgeUtsConnection,
-  type GitForgeIssuer,
-} from '../git-forge-grants';
+import { createGitForgeGrant, gitForgeUtsConnection } from '../git-forge-grants';
 
 export const GITHUB_USER_TOKEN_SCOPE = 'git-token-service:github-user-authorizations.read';
-
-export function githubUserTokenIssuer(): GitForgeIssuer {
-  return gitForgeIssuer('GITHUB_USER_TOKEN_ISSUER');
-}
 
 type Consent = { grantId: string; environment: UtsEnvironment };
 export type GitHubForgeGrantConsent = () => Promise<Consent | null>;
@@ -32,9 +23,7 @@ export type GitHubForgeGrantConsent = () => Promise<Consent | null>;
 export function githubForgeGrantConsent(
   headers: Headers | undefined,
   userId: string
-): GitHubForgeGrantConsent | undefined {
-  const issuer = githubUserTokenIssuer();
-  if (issuer === 'legacy') return undefined;
+): GitHubForgeGrantConsent {
   return async () => {
     const environment = utsBrowserSessionServingEnvironment();
     if (headers !== undefined && environment !== null) {
@@ -46,8 +35,7 @@ export function githubForgeGrantConsent(
         JSON.stringify({ event: 'github_forge_grant.not_created', reason: created.kind })
       );
     }
-    if (issuer === 'uts') throw new Error('GitHub forge consent unavailable');
-    return null;
+    throw new Error('GitHub forge consent unavailable');
   };
 }
 

@@ -96,7 +96,7 @@ describe('repository Worker configs', () => {
     expect(paths).toContain('services/sts/wrangler.jsonc');
     expect(paths).toContain('services/o11y/wrangler.jsonc');
     expect(paths).toContain('services/sts/wrangler.test.jsonc');
-    // cloud-agent-e2e.yml deploys this one to the account.
+    // The manual e2e deploy script deploys this one to the account.
     expect(paths).toContain('services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc');
     expect(paths.filter(path => path.includes('node_modules/'))).toEqual([]);
   });
@@ -158,13 +158,21 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
-  it('deploys the ai-attribution admin receiver on the production dual credential', () => {
+  it('routes production STS GitHub App calls through the GitHub relay and keeps staging/local direct', () => {
+    const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
+    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
+      'https://github-app-relay.kiloapps.io/sts-github-app'
+    );
+    expect(sts?.config.env?.staging?.vars?.GITHUB_APP_RELAY_URL).toBe('');
+    expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
+  });
+
+  it('deploys the ai-attribution admin receiver on sts-only', () => {
     const worker = repoConfigs().find(candidate => candidate.config.name === 'kilo-ai-attribution');
     expect(worker?.path).toBe('services/ai-attribution/wrangler.jsonc');
     // Wrangler inherits no vars into a named environment, so the top level is production's.
     expect(worker?.config.vars).toMatchObject({
       ENVIRONMENT: 'production',
-      AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://ai-attribution.kiloapps.io',
     });
@@ -177,10 +185,11 @@ describe('repository Worker configs', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
   });
 
-  it('deploy the benchmark Web mint on an STS proof, not the shared secret', () => {
-    // Unsetting this var is the rollback to BOT_TOKEN_MINT_SECRET; production must send the proof.
+  it('deploy the benchmark bot mint without a Web-mint selector', () => {
     const { config } = readWorkerConfig(repoRoot, 'services/auto-routing-benchmark/wrangler.jsonc');
-    expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBe('sts');
+    expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBeUndefined();
+    expect(config.vars?.BENCHMARK_BOT_TOKEN_SOURCE).toBeUndefined();
+    expect(config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER).toBeUndefined();
   });
 
   it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {
@@ -567,14 +576,13 @@ describe('worker config rules', () => {
       STS_ISSUER: 'https://sts-staging.kiloapps.io',
       MANAGER_BASE_URL: 'https://eu.infisical.com',
       MANAGER_PROJECT_ID: 'project',
-      MANAGER_PROJECT_SLUG: '',
       MANAGER_ENVIRONMENT_SLUG: 'staging',
       MANAGER_IDENTITY_ID: 'identity',
+      MINTING_MANAGER_IDENTITY_ID: 'minting-identity',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
+      GITHUB_APP_RELAY_URL: '',
       CF_DEPLOY_ACCOUNT_ID: '',
-      LEASE_REPLICA_SWEEP_BINDINGS: '',
     };
     const sts = (blockVars: Record<string, string>) =>
       parseWorkerConfig('services/sts/wrangler.jsonc', { name: 'sts', vars: blockVars });
@@ -593,19 +601,16 @@ describe('worker config rules', () => {
       stsVarProblems([
         sts({
           ...vars,
-          MANAGER_PROJECT_SLUG: 'kilo-project',
-          MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
+          GITHUB_APP_RELAY_URL: 'https://github-app-relay.kiloapps.io/sts-github-app',
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
     ).toEqual([]);
     for (const bad of [
-      { MANAGER_PROJECT_SLUG: 'Kilo Project' },
-      { MIGRATION_PROXY_AUDIENCE: 'http://migration-proxy-staging.kiloapps.io' },
-      { MIGRATION_PROXY_AUDIENCE: 'migration-proxy-staging' },
+      { GITHUB_APP_RELAY_URL: 'http://github-app-relay.kiloapps.io/sts-github-app' },
+      { GITHUB_APP_RELAY_URL: 'github-app-relay' },
       { CF_DEPLOY_ACCOUNT_ID: 'cfat_not-an-account-id' },
-      { LEASE_REPLICA_SWEEP_BINDINGS: 'REPLICA' },
-      { LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_A,LEASE_SWEEP_A' },
+      { MINTING_MANAGER_IDENTITY_ID: '' },
     ]) {
       expect(stsVarProblems([sts({ ...vars, ...bad })]), JSON.stringify(bad)).toEqual([
         expect.stringContaining('vars do not pass EnvVarsSchema'),
@@ -617,33 +622,6 @@ describe('worker config rules', () => {
     // Only the local block names the loopback issuer; a deployed block never does.
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
-    ]);
-  });
-
-  it('refuses an STS block that sweeps a replica it has no Hyperdrive binding for', () => {
-    const vars = {
-      STS_ENVIRONMENT: 'staging',
-      STS_ISSUER: 'https://sts-staging.kiloapps.io',
-      MANAGER_BASE_URL: 'https://eu.infisical.com',
-      MANAGER_PROJECT_ID: 'project',
-      MANAGER_PROJECT_SLUG: '',
-      MANAGER_ENVIRONMENT_SLUG: 'staging',
-      MANAGER_IDENTITY_ID: 'identity',
-      DO_JURISDICTION: 'eu',
-      TOKEN_SIGNING_KIDS_REVOKED: '',
-      MIGRATION_PROXY_AUDIENCE: '',
-      CF_DEPLOY_ACCOUNT_ID: '',
-      LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_EU_WEST, LEASE_SWEEP_EU_NORTH',
-    };
-    const sts = (hyperdrive: string[]) =>
-      parseWorkerConfig('services/sts/wrangler.jsonc', {
-        name: 'sts',
-        vars,
-        hyperdrive: hyperdrive.map(binding => ({ binding, id: `${binding.toLowerCase()}-id` })),
-      });
-    expect(stsVarProblems([sts(['LEASE_SWEEP_EU_WEST', 'LEASE_SWEEP_EU_NORTH'])])).toEqual([]);
-    expect(stsVarProblems([sts(['LEASE_SWEEP_EU_WEST'])])).toEqual([
-      'services/sts/wrangler.jsonc (top level): LEASE_REPLICA_SWEEP_BINDINGS names LEASE_SWEEP_EU_NORTH, which is no Hyperdrive binding of this block',
     ]);
   });
 

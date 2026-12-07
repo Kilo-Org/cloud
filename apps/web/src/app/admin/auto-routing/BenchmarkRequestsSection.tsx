@@ -40,7 +40,7 @@ import {
 } from '@/components/ui/table';
 import { useConfirm } from '@/components/ui/confirm';
 import { cn } from '@/lib/utils';
-import { parseAdminResponse } from './admin-fetch';
+import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
 
@@ -271,6 +271,7 @@ export function BenchmarkRequestsSection({
     queryFn: ({ pageParam }) => fetchRequestsPage(router, filter, pageParam ?? undefined),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.nextCursor ?? undefined,
+    retryDelay: adminRetryDelay,
     // Live refresh is bounded to the situation where it is useful and cheap: the first page
     // is all the operator is looking at, and it holds a request that is still spending. Once
     // they page back through history, polling stops instead of re-scanning every page.
@@ -849,6 +850,7 @@ export function RequestDetail({ request }: { request: PaidBenchmarkAdminRequest 
     initialPageParam: null as string | null,
     getNextPageParam: page =>
       page.status === 'empty' ? undefined : (page.nextCursor ?? undefined),
+    retryDelay: adminRetryDelay,
   });
 
   const loadMoreCases = useCallback(() => {
@@ -859,6 +861,7 @@ export function RequestDetail({ request }: { request: PaidBenchmarkAdminRequest 
   const routingQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-request-routing-table', request.id],
     enabled: showRouting,
+    retryDelay: adminRetryDelay,
     queryFn: async () => {
       const response = await adminFetch(
         `/admin/api/auto-routing/benchmark-requests/${encodeURIComponent(request.id)}/routing-table`,

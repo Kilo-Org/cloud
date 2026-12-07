@@ -26,8 +26,47 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
     mockReadCachedRepositories(input),
 }));
 
+jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/bitbucket/code-review-grant'),
+  liveBitbucketCodeReviewGrant: jest.fn(async () => ({ grantId: 'grant-fixture' })),
+}));
+
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-grants'),
+  mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-fixture-token' })),
+}));
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
+}));
+
+// The sender resolution itself is covered by the wire suites; here it only has to admit the
+// fixture service origin so the read logic reaches its mocked transport.
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(async () => ({
+    headers: { Authorization: 'Bearer svc-mock-token' },
+  })),
+}));
+
+// The workspace grant read is the authorization layer's one DB lookup; the fixture ids in
+// this suite are not UUIDs, so it resolves from a stub row instead of the test database.
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [
+            {
+              metadata: {
+                displayName: 'Fixture',
+                workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+              },
+            },
+          ],
+        }),
+      }),
+    }),
+  },
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({

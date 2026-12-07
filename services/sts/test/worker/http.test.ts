@@ -1,11 +1,19 @@
-import { SELF, runInDurableObject } from 'cloudflare:test';
+import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import { getBundleStub, getDenialStub, getRefresherStub } from '../../src/dos/stubs';
-import { bundleResponse, readCappedText } from '../../src/http';
-import { workloadPolicyHash } from '../../src/policy';
+import {
+  bundleResponse,
+  dbMigrationLeaseResponse,
+  deployTokenResponse,
+  handleRequest,
+  mintResponse,
+  readCappedText,
+} from '../../src/http';
+import { IdentityVerifier } from '../../src/identity/verify';
+import { policyIndex } from '../../src/policy';
 import { installManager, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
@@ -48,8 +56,35 @@ describe('bundle HTTP route', () => {
   it('refuses a request without a bearer token', async () => {
     const response = await SELF.fetch(`${config.issuer}/v1/bundle`, { method: 'POST' });
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it.each(['bearer', 'BEARER'])('accepts the %s scheme case-insensitively', async scheme => {
+    const response = await SELF.fetch(`${config.issuer}/v1/bundle`, {
+      method: 'POST',
+      headers: {
+        authorization: `${scheme} ${unsignedToken({
+          iss: 'https://oidc.fly.io/acme',
+          aud: config.issuer,
+        })}`,
+      },
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'unknown_workload' });
+  });
+
+  it('answers each 401 OIDC result with a Bearer challenge', () => {
+    for (const response of [
+      bundleResponse({ status: 'denied', reason: 'identity_rejected' }),
+      mintResponse({ status: 'identity_rejected' }),
+      deployTokenResponse({ status: 'denied', reason: 'identity_rejected' }),
+      dbMigrationLeaseResponse({ status: 'denied', reason: 'identity_rejected' }),
+    ]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    }
   });
 
   it('refuses a token whose issuer no policy names', async () => {
@@ -61,6 +96,49 @@ describe('bundle HTTP route', () => {
     });
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ status: 'denied', reason: 'unknown_workload' });
+  });
+
+  it('refuses a request whose attestation expires while the body is read', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const exp = Math.floor(start / 1000);
+    vi.spyOn(IdentityVerifier.prototype, 'verify').mockResolvedValue({
+      status: 'verified',
+      workload: 'web',
+      provider: 'vercel',
+      attestationExp: exp,
+      attestationIat: exp,
+      run: null,
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        // `pull`, so the clock moves only once `handleRequest` starts reading the body.
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode('{}'));
+          // The upload itself outlived the attestation: exactly `exp` plus the verifier's
+          // tolerance, the first instant `jose` refuses the claim.
+          now.mockReturnValue(start + 60_000);
+          controller.close();
+        },
+      },
+      // A pull runs only when the reader asks for bytes, never on construction.
+      { highWaterMark: 0 }
+    );
+
+    const response = await handleRequest(
+      new Request(`${config.issuer}/v1/bundle`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer verified-by-the-spy' },
+        body,
+      }),
+      env,
+      createExecutionContext()
+    );
+
+    // The same refusal a verification one minute later would give, before any bundle work.
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
   });
 
   it('recognizes a Vercel team slug issuer that no policy names and refuses the team id form', async () => {
@@ -164,13 +242,31 @@ describe('request body limits', () => {
       body: chunkedBody(1_000, 16 * 1024),
     });
     expect(request.headers.get('content-length')).toBeNull();
-    expect(await readCappedText(request, 64 * 1024)).toBeNull();
+    expect(await readCappedText(request, 64 * 1024)).toEqual({ status: 'too_large' });
 
     const small = new Request('https://sts.test/manager-webhook', {
       method: 'POST',
       body: chunkedBody(2, 1024),
     });
-    expect(await readCappedText(small, 64 * 1024)).toBe('a'.repeat(2048));
+    expect(await readCappedText(small, 64 * 1024)).toEqual({
+      status: 'ok',
+      text: 'a'.repeat(2048),
+    });
+  });
+
+  it('cancels a body that does not finish arriving before the deadline', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues and never closes: the upload stalls with the request open.
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const request = new Request('https://sts.test/manager-webhook', { method: 'POST', body });
+    expect(await readCappedText(request, 64 * 1024, 20)).toEqual({ status: 'timed_out' });
+    expect(cancelled).toBe(true);
   });
 
   it('answers 413 to an oversized chunked webhook without a Content-Length', async () => {
@@ -188,17 +284,25 @@ describe('request body limits', () => {
 describe('worker-binding entry', () => {
   it('serves the caller named in props after its policy check', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    await stub.putBundle({
+    await stub.putBundleV2({
       workload: 'o11y',
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await workloadPolicyHash('staging', 'o11y'),
+      policyHash: await policyIndex.workloadHash('staging', 'o11y'),
       stale: false,
+      generation: 1,
     });
 
     const pending: Promise<unknown>[] = [];
-    const result = await serveWorkerCall(env, config, 'o11y', {}, promise => pending.push(promise));
+    const result = await serveWorkerCall(
+      env,
+      config,
+      'o11y',
+      {},
+      promise => pending.push(promise),
+      'worker_rpc'
+    );
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.workload).toBe('o11y');
     expect(result.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'ae-token', version: 7 });
@@ -208,7 +312,14 @@ describe('worker-binding entry', () => {
   it('denies a caller with no policy and records the denial for the audit stream', async () => {
     const pending: Promise<unknown>[] = [];
     expect(
-      await serveWorkerCall(env, config, 'unknown-worker', {}, promise => pending.push(promise))
+      await serveWorkerCall(
+        env,
+        config,
+        'unknown-worker',
+        {},
+        promise => pending.push(promise),
+        'worker_rpc'
+      )
     ).toEqual({ status: 'denied', reason: 'unknown_workload' });
     await Promise.all(pending);
     expect(await pendingDenials()).toEqual([
@@ -217,19 +328,36 @@ describe('worker-binding entry', () => {
 
     // Repeats in the same minute are counted in the isolate and cost no denial-object hop.
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      await serveWorkerCall(env, config, 'unknown-worker', {}, promise => pending.push(promise));
+      await serveWorkerCall(
+        env,
+        config,
+        'unknown-worker',
+        {},
+        promise => pending.push(promise),
+        'worker_rpc'
+      );
     }
     expect(pending).toHaveLength(1);
   });
 
   it('answers unavailable with a retry when the bundle object call fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     // An invalid workload name makes the bundle object's own input check throw.
-    expect(await serveBundle(env, config, 'Not A Workload', {})).toEqual({
+    expect(await serveBundle(env, config, 'Not A Workload', {}, { channel: 'http' })).toEqual({
       status: 'unavailable',
       reason: 'internal',
       retryAfterSeconds: 30,
     });
+    expect(errors).toHaveBeenCalledWith(
+      'sts: bundle object call failed',
+      expect.objectContaining({
+        workload: 'Not A Workload',
+        channel: 'http',
+        reason: expect.any(String),
+        detail: expect.any(String),
+        elapsedMs: expect.any(Number),
+      })
+    );
   });
 });
 
@@ -245,6 +373,44 @@ describe('HTTP denials', () => {
     expect(await pendingDenials()).toEqual([]);
     const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).toContain('token not verified');
+    expect(logged).not.toContain(token);
+  });
+
+  it('logs an empty bearer on a CI route with its stage, outcome and issuer', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: no bearer token',
+      { stage: 'authorization', outcome: 'missing', issuer: config.issuer }
+    );
+  });
+
+  it('logs a provider lookup failure on a CI route before answering 503', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = unsignedToken({
+      iss: 'https://token.actions.githubusercontent.com',
+      aud: config.issuer,
+    });
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(503);
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: provider lookup failed',
+      {
+        stage: 'discovery',
+        outcome: 'unavailable',
+        issuer: config.issuer,
+        elapsedMs: expect.any(Number),
+        retryAfterSeconds: 30,
+      }
+    );
+    const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).not.toContain(token);
   });
 });

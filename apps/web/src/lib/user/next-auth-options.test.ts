@@ -23,6 +23,9 @@ jest.mock('@/lib/user', () => ({
   findAndSyncExistingUser: jest.fn(
     jest.requireActual<typeof userModule>('@/lib/user').findAndSyncExistingUser
   ),
+  findExistingUserByAuthProvider: jest.fn(
+    jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
+  ),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<typeof userServerModule>('@kilocode/web-shared/lib/user/server'),
@@ -77,7 +80,9 @@ import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import {
   auth_audit_logs,
   blacklisted_domains,
+  kilocode_users,
   openai_chatgpt_connections,
+  organization_sso_domains,
   organizations,
   passkey_sign_in_tickets,
   user_auth_provider,
@@ -896,16 +901,16 @@ describe('WorkOS sign-in callback', () => {
     jest.mocked(headers).mockResolvedValue(requestHeaders as Awaited<ReturnType<typeof headers>>);
     jest.mocked(getAccountLinkingSession).mockResolvedValue(null);
     jest.mocked(processSSOUserLogin).mockResolvedValue(true);
-    jest.mocked(userLib.findAndSyncExistingUser).mockResolvedValue(null);
+    jest.mocked(userLib.findExistingUserByAuthProvider).mockResolvedValue(null);
     jest.mocked(domainGates.isBlockedTLD).mockResolvedValue(false);
   });
 
   afterEach(() => {
     delete process.env.VERCEL_TARGET_ENV;
     jest
-      .mocked(userLib.findAndSyncExistingUser)
+      .mocked(userLib.findExistingUserByAuthProvider)
       .mockImplementation(
-        jest.requireActual<typeof userModule>('@/lib/user').findAndSyncExistingUser
+        jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
       );
     jest.clearAllMocks();
   });
@@ -1060,9 +1065,9 @@ describe('Sign-in verification address', () => {
     jest.mocked(headers).mockResolvedValue(requestHeaders as Awaited<ReturnType<typeof headers>>);
     jest.mocked(getAccountLinkingSession).mockResolvedValue(null);
     jest
-      .mocked(userLib.findAndSyncExistingUser)
+      .mocked(userLib.findExistingUserByAuthProvider)
       .mockImplementation(
-        jest.requireActual<typeof userModule>('@/lib/user').findAndSyncExistingUser
+        jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
       );
     jest.mocked(domainGates.isBlockedTLD).mockResolvedValue(false);
 
@@ -1368,7 +1373,7 @@ describe('passkey provider', () => {
   test('a jwt callback that fails after the account resolved writes one failure row and rethrows', async () => {
     // A WorkOS session needs the domain's SSO authority, which this domain lacks.
     const user = await insertTestUser();
-    jest.mocked(userLib.findAndSyncExistingUser).mockResolvedValueOnce(user);
+    jest.mocked(userLib.findExistingUserByAuthProvider).mockResolvedValueOnce(user);
 
     await expect(
       authOptions.callbacks!.jwt!({
@@ -1486,5 +1491,120 @@ describe('new sign-in check on browser sign-in', () => {
     expect(token?.webSessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mockRecordSignInContext).toHaveBeenCalledTimes(1);
     expect(scheduleSecurityNotice).not.toHaveBeenCalled();
+  });
+});
+
+describe('refused sign-in profile mutation isolation', () => {
+  const priorEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+    jest.mocked(cookies).mockResolvedValue({
+      get: () => undefined,
+      delete: jest.fn(),
+    } as unknown as Awaited<ReturnType<typeof cookies>>);
+    jest.mocked(headers).mockResolvedValue(new Headers() as Awaited<ReturnType<typeof headers>>);
+    jest.mocked(getAccountLinkingSession).mockResolvedValue(null);
+    jest.mocked(domainGates.isBlockedTLD).mockResolvedValue(false);
+    jest
+      .mocked(userLib.findExistingUserByAuthProvider)
+      .mockImplementation(
+        jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
+      );
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+    jest.restoreAllMocks();
+  });
+
+  test('leaves profile fields untouched when a blocked account attempts sign-in', async () => {
+    const user = await insertTestUserAndGoogleAuth({
+      google_user_email: `blocked-profile-${crypto.randomUUID()}@gmail.com`,
+      google_user_name: '',
+      google_user_image_url: 'https://lh3.googleusercontent.com/a/original-blocked',
+      blocked_reason: 'abuse',
+    });
+
+    const result = await authOptions.callbacks!.signIn!({
+      user: {
+        id: user.id,
+        email: user.google_user_email,
+        name: 'Blocked Updated Name',
+        image: 'https://lh3.googleusercontent.com/a/mutated-blocked',
+      },
+      account: { provider: 'google', providerAccountId: `google-${user.id}`, type: 'oauth' },
+      profile: {
+        sub: `google-${user.id}`,
+        email: user.google_user_email,
+        email_verified: true,
+        name: 'Blocked Updated Name',
+        picture: 'https://lh3.googleusercontent.com/a/mutated-blocked',
+      } as Profile,
+    });
+
+    expect(result).toContain('error=BLOCKED');
+    const persistedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    const providerRow = await db.query.user_auth_provider.findFirst({
+      where: and(
+        eq(user_auth_provider.kilo_user_id, user.id),
+        eq(user_auth_provider.provider, 'google')
+      ),
+    });
+    expect(persistedUser?.google_user_name).toBe('');
+    expect(persistedUser?.google_user_image_url).toBe(
+      'https://lh3.googleusercontent.com/a/original-blocked'
+    );
+    expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/original-blocked');
+  });
+
+  test('leaves profile fields untouched when an SSO-enforced domain refuses a non-WorkOS sign-in', async () => {
+    const domain = `sso-refused-${crypto.randomUUID().slice(0, 8)}.example`;
+    const user = await insertTestUserAndGoogleAuth({
+      google_user_email: `employee@${domain}`,
+      google_user_name: '',
+      google_user_image_url: 'https://lh3.googleusercontent.com/a/original-sso',
+    });
+    const org = await createTestOrganization(`SSO Org ${domain}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({ organization_id: org.id, domain });
+
+    try {
+      const result = await authOptions.callbacks!.signIn!({
+        user: {
+          id: user.id,
+          email: user.google_user_email,
+          name: 'SSO Updated Name',
+          image: 'https://lh3.googleusercontent.com/a/mutated-sso',
+        },
+        account: { provider: 'google', providerAccountId: `google-${user.id}`, type: 'oauth' },
+        profile: {
+          sub: `google-${user.id}`,
+          email: user.google_user_email,
+          email_verified: true,
+          name: 'SSO Updated Name',
+          picture: 'https://lh3.googleusercontent.com/a/mutated-sso',
+        } as Profile,
+      });
+
+      expect(result).toBe(`/users/sign_in?domain=${encodeURIComponent(domain)}`);
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, user.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original-sso'
+      );
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/original-sso');
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, org.id));
+    }
   });
 });

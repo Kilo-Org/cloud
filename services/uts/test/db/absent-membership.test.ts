@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
-import { TestDatabase } from './harness';
+import { insertAccount, TestDatabase } from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -106,7 +106,6 @@ it('preserves the initial absence across import and exact replay until account e
       operationId: emailId,
       primaryEmail,
       sourceVersion: 4,
-      revokeEmailAccess: true,
     })
   ).toMatchObject({ outcome: 'already_applied' });
   expect(await subjects.authorityHold({ ...caller, action: 'commit', request: ref })).toMatchObject(
@@ -165,4 +164,92 @@ it('preserves the initial absence across import and exact replay until account e
   expect((await receipts()).rowCount).toBe(0);
   await expect(subjects.syncMembership(missing)).rejects.toMatchObject({ sqlState: '40001' });
   expect((await receipts()).rowCount).toBe(0);
+});
+
+it('distinguishes missing accounts from blocked accounts without projecting their memberships', async () => {
+  const orgId = randomUUID();
+  const blocked = await insertAccount(owner);
+  await subjects.syncMembership({
+    ...caller,
+    subject: blocked,
+    orgId,
+    actor: 'system:test',
+    role: 'member',
+    sourceVersion: 1,
+    operationId: randomUUID(),
+  });
+  await owner.query(
+    "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
+    [blocked]
+  );
+
+  await expect(
+    subjects.readMembershipProjection({
+      subject: `membership:${randomUUID()}`,
+      organization_ids: [orgId],
+    })
+  ).resolves.toEqual({ outcome: 'absent' });
+  await expect(
+    subjects.readMembershipProjection({ subject: blocked, organization_ids: [orgId] })
+  ).resolves.toEqual({ outcome: 'inactive' });
+});
+
+it('repairs an absent membership or the exact active revision but never reactivates a removal', async () => {
+  const subject = await insertAccount(owner);
+  const orgId = randomUUID();
+  const unrelatedOrgId = randomUUID();
+  const project = () => subjects.readMembershipProjection({ subject, organization_ids: [orgId] });
+  const membership = { ...caller, subject, orgId, actor: 'system:test' };
+  const sync = (
+    input: Pick<Parameters<SubjectStore['syncMembership']>[0], 'role' | 'sourceVersion' | 'repair'>
+  ) => subjects.syncMembership({ ...membership, ...input, operationId: randomUUID() });
+
+  await subjects.syncMembership({
+    ...membership,
+    orgId: unrelatedOrgId,
+    role: 'member',
+    sourceVersion: 1,
+    operationId: randomUUID(),
+  });
+  await expect(project()).resolves.toEqual({ outcome: 'active', memberships: [] });
+  const first = {
+    ...membership,
+    operationId: randomUUID(),
+    role: 'member',
+    sourceVersion: 2,
+    repair: { kind: 'missing' },
+  } as const;
+  await expect(subjects.syncMembership(first)).resolves.toMatchObject({ outcome: 'applied' });
+  await expect(subjects.syncMembership(first)).resolves.toMatchObject({
+    outcome: 'already_applied',
+  });
+  await expect(project()).resolves.toEqual({
+    outcome: 'active',
+    memberships: [{ organization_id: orgId, role: 'member', status: 'active', source_version: 2 }],
+  });
+
+  await expect(
+    sync({ role: 'admin', sourceVersion: 3, repair: { kind: 'role', source_version: 2 } })
+  ).resolves.toMatchObject({ outcome: 'applied' });
+  await expect(
+    sync({ role: 'owner', sourceVersion: 4, repair: { kind: 'role', source_version: 2 } })
+  ).resolves.toMatchObject({ outcome: 'already_applied' });
+  await expect(project()).resolves.toEqual({
+    outcome: 'active',
+    memberships: [{ organization_id: orgId, role: 'admin', status: 'active', source_version: 3 }],
+  });
+
+  await expect(sync({ role: null, sourceVersion: 5 })).resolves.toMatchObject({
+    outcome: 'applied',
+  });
+  await expect(
+    sync({ role: 'owner', sourceVersion: 6, repair: { kind: 'missing' } })
+  ).resolves.toMatchObject({ outcome: 'already_applied' });
+  await expect(
+    sync({ role: 'owner', sourceVersion: 7, repair: { kind: 'role', source_version: 5 } })
+  ).resolves.toMatchObject({ outcome: 'already_applied' });
+  await expect(project()).resolves.toEqual({
+    outcome: 'active',
+    memberships: [{ organization_id: orgId, role: 'admin', status: 'removed', source_version: 5 }],
+  });
 });

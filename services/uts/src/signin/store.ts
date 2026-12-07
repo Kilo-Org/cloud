@@ -1,11 +1,12 @@
 import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
-import { readIssuerBrowserSession } from '../bff/issuer-session';
+import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
+import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
 import {
@@ -25,7 +26,17 @@ export type BrowserSession = {
   accountId: string;
   authTime: Date;
   amr: AuthMethod[];
+  /** The WorkOS connection the session signed in through; the issuer's own read supplies it. */
+  ssoConnectionId?: string | null;
+  ssoOrganizationId?: string | null;
 };
+
+export type CliOrgPreflight =
+  | { kind: 'anonymous' }
+  | { kind: 'not_member' }
+  | { kind: 'invalid_sso' }
+  | { kind: 'eligible'; session: BrowserSession; hasSelectedProof: boolean }
+  | { kind: 'needs_sso'; session: BrowserSession; activation: string };
 
 /** Where a request came from, for a browser session's row (design 8.2 network fields). */
 export type NetworkContext = {
@@ -98,7 +109,9 @@ export type SignInInput = PasskeyUse & {
 
 export type SignInResult =
   | { outcome: 'signed_in'; session: BrowserSession }
-  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' | 'sso_required' };
+  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' }
+  // Only after the assertion verified: the page names the address its organization requires.
+  | { outcome: 'sso_required'; email: string };
 
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
@@ -241,14 +254,15 @@ export type DeviceExchangeResult =
         | 'invalid_scope'
         | 'invalid_target'
         | 'dpop_replay';
-      feedEntries?: FeedEntry[];
+      feedEntries: FeedEntry[];
     };
 
 export type SignInStore = {
   readSession(
     sessionTokenHash: Uint8Array,
-    selectedOrganizationId?: string
+    selectedOrganization?: SelectedOrganizationSession
   ): Promise<BrowserSession | null>;
+  cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
@@ -281,10 +295,30 @@ export function signInAccess(connectionString: string, context: WaitUntil): Sign
 /** Every sign-in statement over one identity-store connection. */
 export function identityStoreSignIn(store: IdentityStore): SignInStore {
   return {
-    readSession: (sessionTokenHash, selectedOrganizationId) =>
-      store.transaction(tx =>
-        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganizationId)
-      ),
+    readSession: (sessionTokenHash, selectedOrganization) =>
+      store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
+    cliOrgPreflight: (sessionTokenHash, orgId) =>
+      store.transaction(async tx => {
+        const session = await readIssuerBrowserSession(tx, sessionTokenHash);
+        if (session === null) return { kind: 'anonymous' };
+        const authority = await selectedCliOrgAuthority(tx, session.accountId, orgId);
+        if (authority.kind === 'not_member' || authority.kind === 'invalid_sso')
+          return { kind: authority.kind };
+        if (authority.kind === 'open')
+          return { kind: 'eligible', session, hasSelectedProof: false };
+        const proof = await selectedOrgSsoFromBrowser(
+          tx,
+          session.sessionId,
+          session.accountId,
+          orgId,
+          session.authTime.toISOString()
+        );
+        return proof?.activation === authority.activation &&
+          proof.connection === authority.connection &&
+          proof.organization === authority.organization
+          ? { kind: 'eligible', session, hasSelectedProof: true }
+          : { kind: 'needs_sso', session, activation: authority.activation };
+      }),
     endSession: (environment, sessionTokenHash) =>
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 

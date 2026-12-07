@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. Every value is local and synthetic.
+  // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "session-sync-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-15",
@@ -14,7 +14,6 @@
   ],
   "vars": {
     "ENVIRONMENT": "development",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
     "UTS_SESSION_SYNC_ENABLED": "true",
   },
   "ratelimits": [

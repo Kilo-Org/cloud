@@ -5,18 +5,18 @@ import { Sidebar, SidebarProvider, SidebarInset } from '@/components/ui/sidebar'
 import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
 import { PageTitleProvider } from '@/contexts/PageTitleContext';
 import { EventServiceProvider } from '@/contexts/EventServiceContext';
-import { kiloChatTokenIssuer } from '@/lib/kilo-chat/token';
 import { AdminOmnibox } from '@/components/admin-omnibox';
 import { AppShellSkipLink } from '@/components/AppShellSkipLink';
 import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
+import { MaintenanceBanner } from './components/MaintenanceBanner';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
       <PageTitleProvider>
-        <EventServiceProvider chatIssuer={kiloChatTokenIssuer()}>
+        <EventServiceProvider>
           <PlatformPresenceMount />
           <LegacySessionDatabasePurge />
           {/*
@@ -34,6 +34,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 </Suspense>
                 <SidebarInset>
                   <AppTopbar />
+                  <MaintenanceBanner />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
                     {children}
                   </main>

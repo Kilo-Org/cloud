@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -16,6 +17,42 @@ import {
   verifyKiloTokenForPolicy,
   verifyKiloTokenForResource,
 } from '@kilocode/worker-utils/kilo-token-policy';
+
+jest.mock('@/lib/integrations/platforms/github/forge-grant', () => ({
+  GITHUB_USER_TOKEN_SCOPE: 'git-token-service:github-user-access-token',
+  boundGitHubForgeGrant: jest.fn(async () => 'bounded-grant'),
+}));
+
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-bounded-proof' })),
+}));
+
+jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
+  liveBitbucketCodeReviewGrant: jest.fn(async () => ({ grantId: 'bounded-grant' })),
+}));
+
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => {
+  const actual = jest.requireActual('@/lib/integrations/platforms/git-token-service-auth');
+  return {
+    ...actual,
+    gitTokenServiceAuth: async (
+      path: string,
+      userId: string,
+      org?: string,
+      body?: string,
+      utsBearer?: string
+    ) =>
+      utsBearer === undefined
+        ? actual.gitTokenServiceAuth(path, userId, org, body)
+        : {
+            headers: {
+              Authorization: `Bearer sts-${userId}`,
+              'x-kilo-git-user-assertion': utsBearer,
+            },
+            redirect: 'error',
+          },
+  };
+});
 
 const mockConfig = {
   gitTokenServiceUrl: 'https://git-token-service.example.test',
@@ -40,6 +77,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
+  fetchBitbucketCodeReviewSummaryFromTokenService,
   fetchBitbucketPullRequestFromTokenService,
   fetchBitbucketRepositoriesFromTokenService,
   fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService,
@@ -65,6 +103,8 @@ const repositoryUuid = '44444444-4444-4444-8444-444444444444';
 
 type WorkerOperation = {
   name: string;
+  /** Mints the user assertion from a bound `git-forge` grant instead of signing the legacy one. */
+  utsArm?: true;
   audience: string;
   legacyAudience: boolean;
   organizationId?: string;
@@ -123,6 +163,7 @@ const operations: WorkerOperation[] = [
   },
   {
     name: 'Bitbucket pull-request code review',
+    utsArm: true,
     audience: BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
     legacyAudience: true,
     organizationId,
@@ -157,7 +198,27 @@ const operations: WorkerOperation[] = [
       }),
   },
   {
+    name: 'Bitbucket pull-request summary code review',
+    utsArm: true,
+    audience: BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
+    legacyAudience: true,
+    organizationId,
+    url: `${mockConfig.gitTokenServiceUrl}/internal/bitbucket/code-review/pull-request-summary`,
+    body: { ...workspace, ...repository, pullRequestId: 17 },
+    response: () => jsonResponse({ success: true, summary: null }),
+    expectedResult: { success: true, summary: null },
+    invoke: () =>
+      fetchBitbucketCodeReviewSummaryFromTokenService({
+        botUserId: userId,
+        organizationId,
+        workspace,
+        repository,
+        pullRequestId: 17,
+      }),
+  },
+  {
     name: 'Bitbucket webhook ensure code review',
+    utsArm: true,
     audience: BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
     legacyAudience: true,
     organizationId,
@@ -193,6 +254,7 @@ const operations: WorkerOperation[] = [
   },
   {
     name: 'Bitbucket webhook delete code review',
+    utsArm: true,
     audience: BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
     legacyAudience: true,
     organizationId,
@@ -236,6 +298,7 @@ const operations: WorkerOperation[] = [
   },
   {
     name: 'GitHub user access-token fetch',
+    utsArm: true,
     audience: GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
     legacyAudience: true,
     url: `${mockConfig.gitTokenServiceUrl}/internal/github-user-authorizations/token`,
@@ -361,66 +424,72 @@ describe('bounded Worker assertions', () => {
           expect(new Headers(init?.headers).get(name)).toBe(value);
         }
 
-        const token = authorizationFrom(init);
-        const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
-          algorithms: ['HS256'],
-        });
-        if (
-          typeof claims === 'string' ||
-          typeof claims.exp !== 'number' ||
-          typeof claims.iat !== 'number'
-        ) {
-          throw new Error('Expected an object payload with numeric token timestamps');
-        }
-        expect(claims.kiloUserId).toBe(userId);
-        expect(claims.exp - claims.iat).toBe(300);
-        expect(claims.apiTokenPepper).toBeUndefined();
-        expect(claims.env).toBeUndefined();
-        expect(claims.organizationId).toBe(operation.organizationId);
-
-        if (enabled) {
-          expect(claims).toMatchObject({
-            aud: operation.audience,
-            tokenPurpose: 'internal-service',
-            credentialExchange: false,
+        if (operation.utsArm) {
+          expect(new Headers(init?.headers).get('x-kilo-git-user-assertion')).toBe(
+            'uts-bounded-proof'
+          );
+        } else {
+          const token = authorizationFrom(init);
+          const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
+            algorithms: ['HS256'],
           });
-          await expect(
-            verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
+          if (
+            typeof claims === 'string' ||
+            typeof claims.exp !== 'number' ||
+            typeof claims.iat !== 'number'
+          ) {
+            throw new Error('Expected an object payload with numeric token timestamps');
+          }
+          expect(claims.kiloUserId).toBe(userId);
+          expect(claims.exp - claims.iat).toBe(300);
+          expect(claims.apiTokenPepper).toBeUndefined();
+          expect(claims.env).toBeUndefined();
+          expect(claims.organizationId).toBe(operation.organizationId);
+
+          if (enabled) {
+            expect(claims).toMatchObject({
+              aud: operation.audience,
+              tokenPurpose: 'internal-service',
+              credentialExchange: false,
+            });
+            await expect(
+              verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
+                audience: operation.audience,
+                mode: 'required',
+              })
+            ).resolves.toMatchObject({ kiloUserId: userId });
+            const auth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
               audience: operation.audience,
               mode: 'required',
-            })
-          ).resolves.toMatchObject({ kiloUserId: userId });
-          const auth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
-            audience: operation.audience,
-            mode: 'required',
-          });
-          expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(false);
-          for (const otherAudience of ['kilo-api', 'kilo-gateway']) {
-            await expect(
-              verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
-                audience: otherAudience,
-                mode: 'allow-legacy',
-              })
-            ).rejects.toThrow();
-          }
-        } else {
-          expect(claims.tokenPurpose).toBeUndefined();
-          expect(claims.credentialExchange).toBeUndefined();
-          if (operation.legacyAudience) {
-            expect(claims.aud).toBe(operation.audience);
-            await expect(
-              verifyKiloToken(token, getEnvVariable('NEXTAUTH_SECRET'), {
-                audience: operation.audience,
-              })
-            ).resolves.toMatchObject({ kiloUserId: userId });
+            });
+            expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(false);
+            for (const otherAudience of ['kilo-api', 'kilo-gateway']) {
+              await expect(
+                verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
+                  audience: otherAudience,
+                  mode: 'allow-legacy',
+                })
+              ).rejects.toThrow();
+            }
           } else {
-            expect(claims.aud).toBeUndefined();
-            await expect(
-              verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
-                audience: operation.audience,
-                mode: 'allow-legacy',
-              })
-            ).resolves.toMatchObject({ kiloUserId: userId });
+            expect(claims.tokenPurpose).toBeUndefined();
+            expect(claims.credentialExchange).toBeUndefined();
+            if (operation.legacyAudience) {
+              expect(claims.aud).toBe(operation.audience);
+              await expect(
+                verifyKiloToken(token, getEnvVariable('NEXTAUTH_SECRET'), {
+                  audience: operation.audience,
+                })
+              ).resolves.toMatchObject({ kiloUserId: userId });
+            } else {
+              expect(claims.aud).toBeUndefined();
+              await expect(
+                verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
+                  audience: operation.audience,
+                  mode: 'allow-legacy',
+                })
+              ).resolves.toMatchObject({ kiloUserId: userId });
+            }
           }
         }
 

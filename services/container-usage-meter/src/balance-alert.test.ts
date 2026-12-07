@@ -1,42 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { notifyOrganizationBalanceAlert } from './balance-alert';
-import { STS_SOURCE_READ_EVENT } from './secrets';
 
 type AlertEnv = Parameters<typeof notifyOrganizationBalanceAlert>[0];
 type MintTokens = NonNullable<WebInternalAuthEnv['STS']>['mintTokens'];
 
-const BUNDLE = 'bundle-internal-value';
 const LEGACY = 'legacy-internal-value';
 // The generated Env pins the production base URL; every test stubs `fetch`, so nothing is sent.
 const ALERT_URL = 'https://api.kilo.ai/api/internal/organizations/compute-balance-alert';
 
-function okBundle(value: string) {
-  return {
-    status: 'ok' as const,
-    workload: 'container-usage-meter',
-    environment: 'production' as const,
-    etag: '"0123456789abcdef"',
-    stale: false,
-    fetchedAt: '2026-11-28T00:00:00.000Z',
-    secrets: { INTERNAL_API_SECRET: { value, version: 1 } },
-    missing: [],
-  };
-}
-
 type Fixture = {
   env: AlertEnv;
-  ctx: SecretsExecutionContext;
   store: MockInstance<() => Promise<string>>;
-  getBundle: MockInstance<BundleBinding['getBundle']>;
-  settle: () => Promise<unknown[]>;
 };
 
 /** Uses the production secret source and defaults to the legacy sender. */
-function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {}): Fixture {
+function fixture(
+  vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string; baseUrl?: string } = {}
+): Fixture {
+  const { baseUrl, ...overrides } = vars;
   const store = vi.fn(async () => LEGACY);
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(BUNDLE));
   const mintTokens = vi.fn<MintTokens>(async request => ({
     status: 'ok',
     tokens: request.tokens.map(({ audience, scope }) => ({
@@ -48,19 +31,15 @@ function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {})
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
   }));
-  const pending: Promise<unknown>[] = [];
   return {
     env: {
-      KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+      KILOCODE_BACKEND_BASE_URL: baseUrl ?? 'https://api.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: store },
       WORKER_ENV: 'production',
-      STS: { getBundle, mintTokens },
-      ...vars,
-    },
-    ctx: { waitUntil: promise => void pending.push(promise) },
+      STS: { mintTokens },
+      ...overrides,
+    } as AlertEnv,
     store,
-    getBundle,
-    settle: () => Promise.all(pending),
   };
 }
 
@@ -70,16 +49,10 @@ function logged(spy: MockInstance<typeof console.log>, event: string) {
     .filter(line => line?.event === event);
 }
 
-function markerLines(spy: MockInstance<typeof console.log>) {
-  return spy.mock.calls.filter(([event]) => event === STS_SOURCE_READ_EVENT);
-}
-
-let log: MockInstance<typeof console.log>;
 let error: MockInstance<typeof console.error>;
 
 beforeEach(() => {
   vi.resetModules();
-  log = vi.spyOn(console, 'log').mockImplementation(() => {});
   error = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -88,10 +61,10 @@ afterEach(() => {
 });
 
 async function notify(f: Fixture, organizationId = 'org-1') {
-  // A fresh module per test gives each test a fresh isolate (the STS client and the once-per-isolate
-  // source marker), which a static import would share across tests.
+  // A fresh module per test gives each test a fresh isolate (the held STS token), which a static
+  // import would share across tests.
   const alert = await import('./balance-alert');
-  await alert.notifyOrganizationBalanceAlert(f.env, organizationId, f.ctx);
+  await alert.notifyOrganizationBalanceAlert(f.env, organizationId);
 }
 
 function stubFetch() {
@@ -106,20 +79,19 @@ describe('balance alert in production', () => {
     await notify(f);
     // A second alert from the same module (isolate) reuses the held token.
     await notify(f, 'org-2');
-    await f.settle();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
+      expect(init?.redirect).toBe('manual');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
       expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
     }
     expect(f.store).not.toHaveBeenCalled();
-    expect(f.getBundle).not.toHaveBeenCalled();
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
   });
 
-  it('sends nothing and reads neither source when the mint is unavailable', async () => {
+  it('sends nothing and reads no store when the mint is unavailable', async () => {
     const f = fixture();
     vi.spyOn(f.env.STS!, 'mintTokens').mockResolvedValue({
       status: 'unavailable',
@@ -128,22 +100,34 @@ describe('balance alert in production', () => {
     const fetchMock = stubFetch();
 
     await notify(f);
-    await f.settle();
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(f.store).not.toHaveBeenCalled();
-    expect(f.getBundle).not.toHaveBeenCalled();
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
       { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
     ]);
   });
 
-  it('sends an STS token instead of the secret and reads neither source', async () => {
+  it('mints nothing and sends nothing when the base URL is outside the web origins', async () => {
+    const f = fixture({ baseUrl: 'https://not-the-web.example' });
+    const fetchMock = stubFetch();
+    const mint = vi.spyOn(f.env.STS!, 'mintTokens');
+
+    await notify(f);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(f.store).not.toHaveBeenCalled();
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
+    ]);
+  });
+
+  it('sends an STS token instead of the secret and reads no store', async () => {
     const f = fixture({ WEB_INTERNAL_AUTH: 'sts' });
     const fetchMock = stubFetch();
 
     await notify(f);
-    await f.settle();
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
@@ -152,40 +136,33 @@ describe('balance alert in production', () => {
     expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
     expect(f.store).not.toHaveBeenCalled();
-    expect(f.getBundle).not.toHaveBeenCalled();
-    expect(markerLines(log)).toEqual([]);
   });
 });
 
 describe('balance alert outside production', () => {
-  it('sends the local Secrets Store value in development and never reads a bundle', async () => {
+  it('sends the local Secrets Store value in development', async () => {
     const f = fixture({ WORKER_ENV: 'development' });
     const fetchMock = stubFetch();
 
     await notify(f);
-    await f.settle();
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const [, init] = fetchMock.mock.calls[0];
     expect(new Headers(init?.headers).get('X-Internal-Secret')).toBe(LEGACY);
     expect(f.store).toHaveBeenCalledOnce();
-    expect(f.getBundle).not.toHaveBeenCalled();
-    expect(markerLines(log)).toEqual([]);
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
   });
 
   it.each([undefined, 'staging', 'secrets-store'])(
-    'sends nothing and reads neither source when WORKER_ENV is %s',
+    'sends nothing and reads no store when WORKER_ENV is %s',
     async workerEnv => {
       const f = fixture({ WORKER_ENV: workerEnv });
       const fetchMock = stubFetch();
 
       await notify(f);
-      await f.settle();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(f.store).not.toHaveBeenCalled();
-      expect(f.getBundle).not.toHaveBeenCalled();
       expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
         { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
       ]);

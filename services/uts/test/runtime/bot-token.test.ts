@@ -140,7 +140,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('provisions a fixed internal bot only when on, for the signed Web caller and exact scope', async () => {
+it('provisions a fixed internal bot for the signed Web caller and exact scope', async () => {
   const ensure = vi.fn(async () => ({
     outcome: 'ensured' as const,
     accountCreated: true,
@@ -149,23 +149,17 @@ it('provisions a fixed internal bot only when on, for the signed Web caller and 
   const verify = vi.fn(
     deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens
   );
-  const invoke = async (workload: string, scope: string, body: unknown, mode = 'on') =>
+  const invoke = async (workload: string, scope: string, body: unknown) =>
     handleInternalBotAccount(
       new Request(`${config.endpoints.issuer}${UTS_INTERNAL_BOT_ACCOUNT_PATH}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${await stsToken(workload, scope)}` },
         body: JSON.stringify(body),
       }),
-      mode,
       verify,
       ensure
     );
 
-  for (const mode of ['off', '', 'ON']) {
-    const off = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, { bot: 'benchmark' }, mode);
-    expect(off.status).toBe(404);
-  }
-  expect(verify).not.toHaveBeenCalled();
   expect(
     (await invoke(WORKLOAD, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, { bot: 'benchmark' })).status
   ).toBe(403);
@@ -252,14 +246,13 @@ it.each([
   const verify = (requestedOrganizationId: string | null) =>
     verifyGatewayUtsAccess(`Bearer ${receipt.access_token}`, verifier, ctx, {
       allowCi: true,
-      payer: undefined,
       requestedOrganizationId,
     });
   expect(await verify(null)).toMatchObject({ kind: 'uts-ci-bot', organizationId: org });
   expect(await verify(crypto.randomUUID())).toMatchObject({ status: 403, error: 'org_mismatch' });
 });
 
-it('serves CI bot provisioning only at the internal bot route, and hides it while off', async () => {
+it('serves CI bot provisioning only at the internal bot route', async () => {
   const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
   const options = {
     authorizationHandoff: null,
@@ -285,16 +278,12 @@ it('serves CI bot provisioning only at the internal bot route, and hides it whil
       createExecutionContext(),
       options
     );
-  const onEnv = { ...env, UTS_INTERNAL_BOT_ENSURE_MODE: 'on' };
   // The test identity store points at an unreachable database: admission shows as 503, never 403.
   expect(
-    (await provision(onEnv, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
+    (await provision(env, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
   ).toBe(503);
   expect(
-    (await provision(env, UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot: 'ci-kilo-bench-eval' })).status
-  ).toBe(404);
-  expect(
-    (await provision(onEnv, '/internal/ci-bot-account', { bot: 'ci-kilo-bench-eval' })).status
+    (await provision(env, '/internal/ci-bot-account', { bot: 'ci-kilo-bench-eval' })).status
   ).toBe(404);
 });
 

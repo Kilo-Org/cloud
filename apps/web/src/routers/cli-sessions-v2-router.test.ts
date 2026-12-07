@@ -57,6 +57,10 @@ import {
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  SessionIngestCredentialUnavailableError,
+  isExpectedSessionIngestCredentialFailure,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -65,6 +69,14 @@ function enableSupportAccess(enabled: boolean) {
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
+// The nullable read mirrors the real client: a caller that treats absence as a
+// value delegates to `getSession`, and a test that covers the absent-session
+// answer resolves null explicitly.
+const readSessionIfPresent = (sessionId: string, organizationId?: string) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId);
+const mockGetSessionIfPresent = jest.fn(readSessionIfPresent);
 const mockGetPreparationAttempts = jest.fn().mockResolvedValue([]);
 const mockDeleteCloudAgentSession = jest.fn().mockResolvedValue({ success: true });
 const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
@@ -76,6 +88,7 @@ const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPreparationAttempts: mockGetPreparationAttempts,
     deleteSession: mockDeleteCloudAgentSession,
     deleteHostedWorkspaceSession: mockDeleteHostedWorkspaceSession,
@@ -2101,7 +2114,7 @@ describe('cli-sessions-v2-router', () => {
         message: 'Cloud Agent could not confirm session deletion',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).not.toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -2273,7 +2286,7 @@ describe('cli-sessions-v2-router', () => {
         cleanup: 'complete',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -2969,6 +2982,8 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
       mockGetSession.mockReset();
       mockGetSession.mockRejectedValue(new Error('not mocked'));
+      mockGetSessionIfPresent.mockReset();
+      mockGetSessionIfPresent.mockImplementation(readSessionIfPresent);
     });
 
     it.each([
@@ -3109,9 +3124,19 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('returns metadata without runtime state when the worker no longer keeps the session', async () => {
+      await insertWorkspaceSession();
+      mockGetSessionIfPresent.mockResolvedValueOnce(null);
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    });
+
     it('returns metadata without runtime state when the worker reports NOT_FOUND', async () => {
       await insertWorkspaceSession();
-      mockGetSession.mockRejectedValue(workerTrpcError('NOT_FOUND', 404, false));
+      mockGetSessionIfPresent.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
       const caller = await createCallerForUser(regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
@@ -5360,6 +5385,38 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, sessionId));
       expect(persisted?.title).toBe('still renamed');
+    });
+
+    it('reports a rate-limited credential as its own error instead of the dropped caller answer', async () => {
+      const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+      jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.rename({
+        session_id: sessionId,
+        title: 'rate limited rename',
+      });
+
+      expect(result).toEqual({ title: 'rate limited rename' });
+      await flushAfterCallbacks();
+
+      expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      expect((captured as Error).name).toBe('SessionIngestRenameNotifySkippedError');
+      expect((captured as Error).cause).toBe(rateLimited);
+      expect(context).toEqual({
+        tags: {
+          source: 'cli-sessions-v2-router',
+          endpoint: 'rename-notify',
+          credential_stage: 'mint',
+          credential_reason: 'rate_limited',
+        },
+        extra: { sessionId },
+      });
+      // The server Sentry beforeSend evaluates this value: the report is not the class
+      // it drops for the caller's expected answer.
+      expect(isExpectedSessionIngestCredentialFailure(captured)).toBe(false);
     });
 
     it('does not notify when the session is not found', async () => {

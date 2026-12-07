@@ -49,9 +49,22 @@ export function lookupPat(store: IdentityStore, tokenHash: Uint8Array, target?: 
   );
 }
 
-export function lookupBotKey(store: IdentityStore, tokenHash: Uint8Array) {
+export function lookupBotKey(
+  store: IdentityStore,
+  tokenHash: Uint8Array,
+  target?: PatLookupTarget
+) {
+  const hash = TokenHashSchema.parse(tokenHash);
+  // The HTTPS record must name the one inference target, exactly as the PAT lookup does.
   return store.maybeOne(
-    { text: 'SELECT * FROM uts.lookup_bot_key($1)', values: [TokenHashSchema.parse(tokenHash)] },
+    target === undefined
+      ? { text: 'SELECT * FROM uts.lookup_bot_key($1)', values: [hash] }
+      : {
+          text: `SELECT * FROM uts.lookup_bot_key($1)
+                 WHERE audience = $2 AND scope = $3
+                   AND valid_until >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
+          values: [hash, target.audience, target.scope],
+        },
     BotKeyLookupRowSchema
   );
 }

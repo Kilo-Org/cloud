@@ -4,7 +4,11 @@ import { useChatStackInfo } from './useChatStackInfo';
 
 const currentWorktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
 const parentWorktreeId = 'worktree_12345678-1234-4234-9234-123456789abd';
+const parentSessionId = 'ses_12345678901234567890123456';
+const agentCloudSessionId = 'agent_12345678-1234-4234-9234-123456789abc';
+const workspaceCloudSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
 let mockParentWorktreeId: string | null = null;
+let mockSessionLookup: { session_id: string; cloud_agent_session_id: string } | null = null;
 const mockUseQuery = jest.fn<{ data: undefined }, [unknown]>(() => ({ data: undefined }));
 const mockQueryOptions = (input: unknown) => ({ queryKey: ['options', input] });
 
@@ -30,6 +34,7 @@ jest.mock('@tanstack/react-query', () => ({
                     parentWorktreeId: null,
                     gitUrl: 'https://github.com/example/repo.git',
                     branch: 'main',
+                    latestSessionId: parentSessionId,
                   },
                 ]
               : []),
@@ -38,7 +43,8 @@ jest.mock('@tanstack/react-query', () => ({
       ],
     },
   }),
-  useQueries: ({ combine }: { combine: (results: unknown[]) => unknown }) => combine([]),
+  useQueries: ({ combine }: { combine: (results: unknown[]) => unknown }) =>
+    combine(mockSessionLookup ? [{ data: mockSessionLookup }] : []),
 }));
 jest.mock('jotai', () => ({ atom: jest.fn(), useSetAtom: () => jest.fn() }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({}), usePathname: () => '/cloud/chat' }));
@@ -68,6 +74,7 @@ function Probe() {
 beforeEach(() => {
   mockUseQuery.mockClear();
   mockParentWorktreeId = null;
+  mockSessionLookup = null;
 });
 
 it('does not fetch git changes just to open a standalone workspace', () => {
@@ -86,6 +93,33 @@ it('still compares a stacked workspace with its parent', () => {
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', currentWorktreeId]],
+      enabled: true,
+    })
+  );
+});
+
+it('does not read parent saved changes through a legacy agent session id', () => {
+  mockParentWorktreeId = parentWorktreeId;
+  mockSessionLookup = { session_id: parentSessionId, cloud_agent_session_id: agentCloudSessionId };
+  renderToStaticMarkup(createElement(Probe));
+  expect(mockUseQuery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      queryKey: ['chat-stack-parent-changes', 'user-1', null, agentCloudSessionId, 0],
+      enabled: false,
+    })
+  );
+});
+
+it('reads parent saved changes through a control-plane session id', () => {
+  mockParentWorktreeId = parentWorktreeId;
+  mockSessionLookup = {
+    session_id: parentSessionId,
+    cloud_agent_session_id: workspaceCloudSessionId,
+  };
+  renderToStaticMarkup(createElement(Probe));
+  expect(mockUseQuery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      queryKey: ['chat-stack-parent-changes', 'user-1', null, workspaceCloudSessionId, 0],
       enabled: true,
     })
   );

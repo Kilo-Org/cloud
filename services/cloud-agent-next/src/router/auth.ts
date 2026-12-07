@@ -5,7 +5,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { observeCodeReviewBinding } from '../internal-caller-auth.js';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
@@ -15,9 +15,9 @@ import {
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
-  credentialAcceptance,
   logMisconfigured,
   logStsRefusal,
+  serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
 import { botGrantDenied } from '../bot-work-grant.js';
@@ -54,8 +54,22 @@ const utsCustomerIdentities = {
 } as const;
 type UtsCustomerPath = keyof typeof utsCustomerIdentities | 'environment-build';
 
+/** The read procedures the middleware admits under `sessions.read` for a forwarded UTS grant. */
+const KILO_API_READ_PROCEDURES: Readonly<Record<string, true>> = {
+  getSession: true,
+  getSandboxStatus: true,
+  getWorktreeChanges: true,
+  getWorktreeFile: true,
+  listPreviewServices: true,
+  getWorkspaceSnapshotRecovery: true,
+};
+
 function utsIdentityFor(path: string, customerPath?: string): boolean {
-  return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
+  return (
+    customerPath === path ||
+    kiloApiWriteSessionKey(path) !== undefined ||
+    KILO_API_READ_PROCEDURES[path] === true
+  );
 }
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
@@ -190,10 +204,7 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
   }
 );
 
-type InternalAdmission =
-  | { method: 'legacy_shared_secret' }
-  | { method: 'binding' }
-  | { method: 'sts'; workload: string };
+type InternalAdmission = { method: 'legacy_shared_secret' } | { method: 'sts'; workload: string };
 
 const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
   403: 'FORBIDDEN',
@@ -202,18 +213,13 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
 };
 
 /**
- * Consume trusted binding admission, or decide the service header under
- * `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this procedure's scope;
- * an STS refusal is final. The user always comes from `Authorization` alone.
+ * Decide the service header under `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this
+ * procedure's scope; an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
-  if (ctx.codeReviewBindingAction !== undefined) {
-    if (ctx.codeReviewBindingAction !== path) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal binding action refused' });
-    }
-    return { method: 'binding' };
-  }
-  const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: ctx.env.ENVIRONMENT === 'production',
+  });
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Server misconfigured' });
@@ -261,6 +267,7 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
     throw new TRPCError({
       code: STS_REFUSAL_CODES[verdict.status] ?? 'UNAUTHORIZED',
       message: 'Service token refused',
+      cause: serviceTokenRefusalCause(verdict.response),
     });
   }
   return { method: 'sts', workload: verdict.workload };
@@ -280,17 +287,13 @@ export const internalApiProtectedProcedure = t.procedure.use(
             : platform === 'webhook'
               ? 'cloudflare-webhook-agent-ingest'
               : 'kilo-code-review-worker';
-        const allowed =
-          admission.method === 'sts'
-            ? admission.workload === workload
-            : admission.method === 'binding' && platform === 'code-review';
         if (
-          !allowed ||
+          admission.method !== 'sts' ||
+          admission.workload !== workload ||
           (path !== 'prepareSession' && (platform !== 'code-review' || path !== 'updateSession'))
         )
           throw botGrantDenied();
-        if (admission.method === 'binding') observeCodeReviewBinding(path);
-        else observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
+        observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
         return next({ ctx: { ...ctx, internalServiceWorkload: workload } });
       }
       if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web')
@@ -298,13 +301,8 @@ export const internalApiProtectedProcedure = t.procedure.use(
       observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
       return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
     }
-    if (
-      ctx.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
-      admission.method === 'sts' &&
-      (admission.workload === 'security-auto-analysis' ||
-        admission.workload === 'cloudflare-webhook-agent-ingest')
-    )
-      throw botGrantDenied();
+    // Security Auto Analysis and Webhook Agent Ingest still send the STS + legacy control bearer
+    // pair until they migrate to UTS work grants, so both admissions stay valid here.
     // Preparation may carry the caller's verified UTS write grant instead of a Kilo token; the
     // grant is never ctx.authToken, so code that verifies a Kilo credential cannot receive it.
     if (!ctx.userId || (!ctx.authToken && ctx.utsPrepareBearer === undefined)) {
@@ -327,10 +325,6 @@ export const internalApiProtectedProcedure = t.procedure.use(
       }
     }
 
-    if (admission.method === 'binding') {
-      observeCodeReviewBinding(path);
-      return next({ ctx });
-    }
     // Every credential passed. Legacy observations use the header label; STS uses its workload.
     if (admission.method === 'legacy_shared_secret') {
       observeInternalAuth(

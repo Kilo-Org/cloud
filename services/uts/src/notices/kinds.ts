@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { NOTICE_KINDS } from '../db/enums';
+import { emailHtml } from './email-layout';
 
 /**
  * What each security notice says, and on which channels (design 5.13). Every notice row is the
@@ -224,19 +225,39 @@ export function renderNotice(
 }
 
 /** What every email adds below the notice text. */
-const EMAIL_FOOTER = [
-  'If this was you, there is nothing to do.',
-  'If it was not you, sign in to Kilo as usual and open the security page in your account settings. There you can see your sessions and credentials and sign out what you do not know. You can also contact Kilo support from the app.',
-  'Kilo never asks for your password, sign-in codes or tokens. This email holds no links.',
-].join('\n');
+const IF_YOU = 'If this was you, there is nothing to do.';
+const IF_NOT_YOU_LEAD = 'If it was not you,';
+const IF_NOT_YOU =
+  'sign in to Kilo as usual and open the security page in your account settings. There you can see your sessions and credentials and sign out what you do not know. You can also contact Kilo support from the app.';
+const NEVER_ASKS =
+  'Kilo never asks for your password, sign-in codes or tokens. This email holds no links.';
 
-export type NoticeEmail = { subject: string; text: string };
+export type NoticeEmail = { subject: string; text: string; html: string };
 export type NoticePush = { title: string; body: string };
 
-export function noticeEmail(rendered: RenderedNotice): NoticeEmail {
+/**
+ * The notice as plain text and as HTML in Web's email layout. The HTML holds the same words and
+ * no anchor: the layout renders a link only from a `link` block, which a notice never uses.
+ */
+export function noticeEmail(rendered: RenderedNotice, year: number): NoticeEmail {
+  // The event line, then its facts (the time always, the place and the device when known).
+  const [line, ...facts] = rendered.text.split('\n');
   return {
     subject: plainText(`Kilo security notice: ${rendered.title}`),
-    text: plainText(`${rendered.text}\n\n${EMAIL_FOOTER}`),
+    text: plainText(
+      `${rendered.text}\n\n${[IF_YOU, `${IF_NOT_YOU_LEAD} ${IF_NOT_YOU}`, NEVER_ASKS].join('\n')}`
+    ),
+    html: emailHtml({
+      title: rendered.title,
+      body: [
+        { kind: 'paragraph', text: line },
+        { kind: 'details', lines: facts },
+        { kind: 'paragraph', text: IF_YOU },
+      ],
+      note: { lead: IF_NOT_YOU_LEAD, text: IF_NOT_YOU },
+      footer: [NEVER_ASKS],
+      year,
+    }),
   };
 }
 

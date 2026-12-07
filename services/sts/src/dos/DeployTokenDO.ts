@@ -2,7 +2,6 @@ import {
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CloudflareTokenIdSchema,
   StsEnvironmentSchema,
-  WorkloadNameSchema,
   type AuditEvent,
   type DeployTokenLimitedReason,
 } from '@kilocode/sts-contracts';
@@ -24,7 +23,7 @@ import {
   type DeployTokenDeleteCause,
   type DeployTokenDeletionResult,
 } from '../audit/events';
-import { AuditLog } from '../audit/log';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import {
   CloudflareTokens,
   cloudflareTime,
@@ -56,30 +55,28 @@ import {
   DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK,
   DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS,
   DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS,
-  MINTING_CREDENTIAL_CACHE_MS,
   MINTING_FOLDER,
-  RELAY_DELAY_MS,
   RELAY_RETRY_MS,
   type CloudflareDeployPins,
 } from '../constants';
 import * as schema from '../db/deploy-token-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
-import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
+import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../policy/schema';
+import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
 
-const CallerSchema = z.strictObject({
-  workload: WorkloadNameSchema,
-  identity: z.literal('github'),
-  channel: z.literal('http'),
-  run: GithubRunSchema,
-});
+/**
+ * A staging Worker's name ends in this and it shares the account with production, so the window
+ * check labels its rows `scriptEnvironment: 'staging'`; every script is still audited.
+ */
+const STAGING_SCRIPT_SUFFIX = '-staging';
 
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
@@ -93,7 +90,7 @@ export type DeployTokenMintRequest = {
 
 const DeployTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
-  caller: CallerSchema,
+  caller: GithubHttpCallerSchema,
   grant: CloudflareDeployGrantSchema,
   requestedAt: z.number().int().positive(),
 });
@@ -114,7 +111,7 @@ export type DeployTokenRevokeRequest = {
 
 const DeployTokenRevokeRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
-  caller: CallerSchema,
+  caller: GithubHttpCallerSchema,
   tokenId: CloudflareTokenIdSchema,
 });
 
@@ -124,8 +121,6 @@ export type DeployTokenRevokeOutcome =
   | { status: 'not_found'; reason: 'not_owner' | 'other_run' | 'unknown_token' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
-type CredentialRead = { status: 'ok'; value: string } | { status: 'unavailable'; detail: string };
-
 /** Why one deletion attempt could not reach Cloudflare, or Cloudflare refused it. */
 type FailedAttempt = { detail: string; credentialRefused: boolean; retryAfterMs: number | null };
 
@@ -133,19 +128,6 @@ const UNAVAILABLE = {
   status: 'unavailable',
   retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
 } as const;
-
-function retryAfterSeconds(ms: number): number {
-  return Math.min(3600, Math.max(1, Math.ceil(ms / 1000)));
-}
-
-/** One GitHub run attempt, for `maxPerRun` counting; a token without an attempt is attempt 1. */
-function runKey(runId: string, runAttempt: string | null | undefined): string {
-  return `${runId}:${runAttempt ?? '1'}`;
-}
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
-}
 
 /** Every token STS mints in `environment` carries this name prefix; the sweep matches on it. */
 export function deployTokenNamePrefix(environment: string): string {
@@ -278,7 +260,8 @@ class WindowCheckFailure extends Error {
 
 /**
  * One object per environment (design 6.1 job 3, 4.4): it mints Cloudflare account API tokens for
- * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, keeps one row per token
+ * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, read as its own `minting`
+ * manager identity (README "Cloudflare deploy tokens"), keeps one row per token
  * with its owner (never the token or the credential), enforces each workload's active and hourly
  * limits, deletes tokens on revoke and at expiry, and owns the `sts:<environment>:deploy-tokens`
  * audit stream. A token is returned only with its `deploy_token.minted` row committed; one STS
@@ -298,14 +281,24 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #db: DeployTokenDatabase;
   readonly #audit: AuditLog;
   readonly #stream: string;
+  /** The `/ci/minting` read's client, logged in as the minting identity. */
   readonly #manager: InfisicalClient;
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
   /** The slots of the creations this instance is running; a `pending` row outside it was cut off. */
   readonly #creating = new Set<number>();
-  /** The minting credential and when it was read; memory only, never storage. */
-  #credential: { value: string; readAt: number } | null = null;
-  #pendingCredential: Promise<CredentialRead> | null = null;
+  /** The minting credential, read through the manager at most once per cache period. */
+  readonly #credential = new MintingSecretCache<string>(async () => {
+    const read = await this.#manager.readMintingSecret(CLOUDFLARE_MINTING_TOKEN_SECRET);
+    if (read.status === 'ok') return { status: 'ok', value: read.value };
+    if (read.status === 'missing') {
+      return {
+        status: 'missing',
+        detail: `${CLOUDFLARE_MINTING_TOKEN_SECRET} is missing in ${MINTING_FOLDER}`,
+      };
+    }
+    return { status: 'unavailable', detail: read.detail };
+  });
   /** No Cloudflare call before this time: Cloudflare answered 429 with `Retry-After`. */
   #cloudflareHoldUntil = 0;
   /**
@@ -321,7 +314,9 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
-    this.#manager = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
+    this.#manager = new InfisicalClient(config.minting, () =>
+      signManagerAssertion(env, config, 'minting')
+    );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
       const hold = this.#db
@@ -421,8 +416,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     try {
       this.#ensureSweepScheduled(callStartedAt);
       // Should this instance stop during the creation, the alarm finds the row past its budget.
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > deadline) await this.ctx.storage.setAlarm(deadline);
+      await scheduleAlarmAt(this.ctx.storage, deadline);
       return await this.#create(slot, caller, grant, accountId, deadline);
     } finally {
       this.#creating.delete(slot);
@@ -437,7 +431,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     accountId: string,
     deadline: number
   ): Promise<DeployTokenMintResult> {
-    const credential = await this.#mintingCredential();
+    const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       console.error('sts: deploy token refused: no minting credential', {
         workload: caller.workload,
@@ -451,6 +445,13 @@ export class DeployTokenDO extends DurableObject<Env> {
     const policies = deployTokenPolicies(accountId, grant);
     const notBefore = Date.now();
     const requestedExpiry = Date.parse(cloudflareTime(notBefore + grant.ttlSeconds * 1000));
+    if (Date.now() >= deadline) {
+      // The credential read may have spent the budget: make no token, and give the slot back.
+      console.error('sts: deploy token budget ran out before the token was created', {
+        workload: caller.workload,
+      });
+      return await this.#releaseCreation(slot);
+    }
     const created = await new CloudflareTokens(accountId).create(credential.value, {
       name,
       policies,
@@ -747,7 +748,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         .where(eq(schema.deployToken.slot, row.slot))
         .run();
       await this.#auditMintFailed(
-        CallerSchema.parse(JSON.parse(row.caller)),
+        GithubHttpCallerSchema.parse(JSON.parse(row.caller)),
         row.permissionSet,
         row.slot,
         'unknown',
@@ -978,44 +979,13 @@ export class DeployTokenDO extends DurableObject<Env> {
   }
 
   /**
-   * The minting credential, read from the manager when the copy in memory is older than
-   * `MINTING_CREDENTIAL_CACHE_MS` or was dropped after Cloudflare refused it. Concurrent reads
-   * merge into one.
-   */
-  async #mintingCredential(): Promise<CredentialRead> {
-    const cached = this.#credential;
-    if (cached !== null && Date.now() - cached.readAt < MINTING_CREDENTIAL_CACHE_MS) {
-      return { status: 'ok', value: cached.value };
-    }
-    this.#pendingCredential ??= this.#readMintingCredential().finally(() => {
-      this.#pendingCredential = null;
-    });
-    return await this.#pendingCredential;
-  }
-
-  async #readMintingCredential(): Promise<CredentialRead> {
-    const read = await this.#manager.readMintingSecret(CLOUDFLARE_MINTING_TOKEN_SECRET);
-    if (read.status === 'ok') {
-      this.#credential = { value: read.value, readAt: Date.now() };
-      return { status: 'ok', value: read.value };
-    }
-    if (read.status === 'missing') {
-      return {
-        status: 'unavailable',
-        detail: `${CLOUDFLARE_MINTING_TOKEN_SECRET} is missing in ${MINTING_FOLDER}`,
-      };
-    }
-    return { status: 'unavailable', detail: read.detail };
-  }
-
-  /**
    * Drops a refused credential and starts or doubles the stored credential hold, so the alarm
    * reads no new credential and calls Cloudflare no more before it ends; honours a `Retry-After`.
    * Logs nothing of the credential.
    */
   #noteFailure(failure: { credentialRefused: boolean; retryAfterMs: number | null }): void {
     if (failure.credentialRefused) {
-      this.#credential = null;
+      this.#credential.invalidate();
       const holdMs =
         this.#credentialHold.holdMs === 0
           ? DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS
@@ -1078,7 +1048,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const row = this.#rowFor(tokenId);
     if (row === undefined || row.deleteCause === null) return 'gone';
     const cause = row.deleteCause;
-    const caller: DeployTokenAuditCaller = CallerSchema.parse(JSON.parse(row.caller));
+    const caller: DeployTokenAuditCaller = GithubHttpCallerSchema.parse(JSON.parse(row.caller));
     const now = Date.now();
     const backoff = Math.min(
       DEPLOY_TOKEN_DELETE_RETRY_CAP_MS,
@@ -1173,7 +1143,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         retryAfterMs: this.#cloudflareHoldUntil - Date.now(),
       };
     }
-    const credential = await this.#mintingCredential();
+    const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       return { detail: credential.detail, credentialRefused: false, retryAfterMs: null };
     }
@@ -1256,7 +1226,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       this.#setSweep(this.#cloudflareResumeAt(), state.page);
       return;
     }
-    const credential = await this.#mintingCredential();
+    const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       console.error('sts: deploy token sweep has no minting credential', {
         detail: credential.detail,
@@ -1363,7 +1333,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     if (batch.length === 0) return;
     try {
-      const credential = await this.#mintingCredential();
+      const credential = await this.#credential.get();
       if (credential.status !== 'ok') throw new WindowCheckFailure(credential.detail);
       const client = new CloudflareTokens(accountId);
       const scripts = await client.listScripts(credential.value);
@@ -1453,6 +1423,9 @@ export class DeployTokenDO extends DurableObject<Env> {
         deployTokenUnexpectedScriptEvent({
           environment: this.#config.environment,
           script: script.name,
+          // A staging Worker shares the account: label it so a production deploy can filter it
+          // out of its own review without dropping it from the audit trail.
+          scriptEnvironment: script.name.endsWith(STAGING_SCRIPT_SUFFIX) ? 'staging' : 'production',
           modifiedAt: script.modifiedAt,
           ...liveTokens(live),
           unexpectedInCheck: unexpected.length,
@@ -1573,7 +1546,7 @@ export class DeployTokenDO extends DurableObject<Env> {
             this.#stream,
             deployTokenScriptCheckFailedEvent({
               environment: this.#config.environment,
-              caller: CallerSchema.parse(JSON.parse(row.caller)),
+              caller: GithubHttpCallerSchema.parse(JSON.parse(row.caller)),
               permissionSet: row.permissionSet,
               tokenId: row.tokenId,
               attempts,
@@ -1781,12 +1754,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * owed tokens. Deletions and the window check wait out the credential hold.
    */
   async #scheduleAlarm(now: number, failed: boolean, afterAlarm = false): Promise<void> {
-    let target = Number.POSITIVE_INFINITY;
-    if (this.#audit.hasUnrelayed()) {
-      target = now + (failed ? RELAY_RETRY_MS : RELAY_DELAY_MS);
-    } else if (this.#audit.hasRows()) {
-      target = Math.max(now + 1_000, this.#audit.nextPruneAt());
-    }
+    let target = this.#audit.nextAlarmAt(now, failed) ?? Number.POSITIVE_INFINITY;
     const [nextDeletion] = this.#owedDeletions(Number.MAX_SAFE_INTEGER, 1);
     if (nextDeletion !== undefined) {
       const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#credentialHold.until);
@@ -1826,8 +1794,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     const rowPrune = this.#nextRowPruneAt();
     if (rowPrune !== null) target = Math.min(target, rowPrune);
     if (target === Number.POSITIVE_INFINITY) return;
-    target = Math.max(target, now + 1_000);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    await scheduleAlarmAt(this.ctx.storage, Math.max(target, now + 1_000));
   }
 }

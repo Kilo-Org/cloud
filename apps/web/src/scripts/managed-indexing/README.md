@@ -1,6 +1,6 @@
 # Managed indexing smoke test
 
-Use this command only with an isolated local Web app, index, and UTS issuer. Do not run the collection setup script against production. Set `NEXT_PUBLIC_BASE_URL` to the local Web origin, enable managed indexing there, and admit UTS on its kilo-api routes (`KILO_API_BEARER_ACCEPT=legacy-and-uts`; `uts-only` also works once the legacy clients are gone).
+Use this command only with an isolated local Web app, index, and UTS issuer. Do not run the collection setup script against production. Set `NEXT_PUBLIC_BASE_URL` to the local Web origin, enable managed indexing there, and mint UTS tokens for its kilo-api routes (the routes accept both bearer families).
 
 Use one synthetic account with a live UTS browser session. Supply the following short-lived tokens from that session in the process environment. Keep them out of shell history and logs.
 

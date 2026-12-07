@@ -1,5 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import {
+  acceptFolderRead,
+  resolveWorkloadSecrets,
+  sharedReferenceTargets,
+  type FolderCopy,
+} from '../../src/bundle/resolve';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
@@ -20,14 +25,17 @@ const ENVIRONMENT = 'community-dashboard-cron';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/cron-sync.yml@refs/heads/main`;
 
 const CRON_SECRET = 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET';
-const LOCAL_SECRETS = [
-  'GITHUB_TOKEN',
-  'SUPABASE_SECRET_KEY',
-  'TRIAGE_PASSWORD',
-  'AGENT_API_TOKEN',
-  'SYNC_SECRET',
+/** The run's two own-folder rows; only the App key is local-only after the Supabase cutover. */
+const CI_LOCAL_SECRETS = [
+  'COMMUNITY_CONTRIBUTIONS_APP_KEY',
+  'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY',
 ];
+const CI_LOCAL_ONLY = ['COMMUNITY_CONTRIBUTIONS_APP_KEY'];
+const CI_SECRETS = [...CI_LOCAL_SECRETS, CRON_SECRET];
+const LOCAL_SECRETS = ['SUPABASE_SECRET_KEY', 'TRIAGE_PASSWORD', 'AGENT_API_TOKEN', 'SYNC_SECRET'];
+const LOCAL_ONLY = ['TRIAGE_PASSWORD', 'AGENT_API_TOKEN', 'SYNC_SECRET'];
 const DASHBOARD_SECRETS = [...LOCAL_SECRETS, CRON_SECRET];
+const SUPABASE_CANONICAL = 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY';
 
 const DEPLOY_WORKLOAD = 'ci-deploy-community-dashboard';
 const DEPLOY_ENVIRONMENT = 'production-vercel-community-dashboard';
@@ -94,9 +102,11 @@ function verifier(environment: 'production' | 'staging' = 'production') {
 }
 
 describe('shipped community dashboard policies', () => {
+  const DASHBOARD_ALIASES = { SUPABASE_SECRET_KEY: SUPABASE_CANONICAL };
+
   it.each([
     [DASHBOARD_WORKLOAD, '/workloads', DASHBOARD_SECRETS],
-    [CI_WORKLOAD, '/ci', [CRON_SECRET]],
+    [CI_WORKLOAD, '/ci', CI_SECRETS],
     [DEPLOY_WORKLOAD, '/ci', [DEPLOY_TOKEN]],
   ])('grants %s only the named production bundle', (workload, root, secrets) => {
     const policy = policyIndex.get('production', workload);
@@ -108,6 +118,7 @@ describe('shipped community dashboard policies', () => {
     expect(policy.scopes).toEqual([]);
     expect(policy.dynamic).toEqual([]);
     expect(policy.environmentGrants).toEqual({});
+    expect(policy.aliases).toEqual(workload === DASHBOARD_WORKLOAD ? DASHBOARD_ALIASES : undefined);
     expect(policyIndex.get('staging', workload)).toBeNull();
   });
 
@@ -145,33 +156,42 @@ describe('shipped community dashboard policies', () => {
     });
   });
 
-  it('reads the shared cron secret from /shared and never falls back for the local names', () => {
+  it('serves the plain own row, then only the approved /shared reference, and keeps the local-only names home', () => {
     const policy = policyIndex.get('production', DASHBOARD_WORKLOAD);
     if (policy === null) throw new Error('Expected a production policy');
-    expect(policy.localOnlySecrets).toEqual(LOCAL_SECRETS);
+    expect(policy.localOnlySecrets).toEqual(LOCAL_ONLY);
+    expect(policy.aliases).toEqual({ SUPABASE_SECRET_KEY: SUPABASE_CANONICAL });
 
     const path = bundleFolder(policy).path;
+    const aliases = policy.aliases ?? {};
     const shared: FolderCopy = {
-      entries: DASHBOARD_SECRETS.map(name => ({
+      entries: [...LOCAL_ONLY, SUPABASE_CANONICAL, CRON_SECRET].map(name => ({
         path: '/shared',
         name,
-        value: `shared:${name}`,
+        value: `shared-value:${name}`,
         id: `/shared/${name}`,
         version: 1,
       })),
       refused: [],
     };
-    const own: FolderCopy = {
-      entries: LOCAL_SECRETS.map(name => ({
-        path,
-        name,
-        value: `local:${name}`,
-        id: `${path}/${name}`,
-        version: 1,
-      })),
-      refused: [],
-    };
-    const resolve = () =>
+    const row = (name: string, value: string) => ({
+      path,
+      name,
+      value,
+      id: `${path}/${name}`,
+      version: 1,
+    });
+    const reference = (name: string, target: string) =>
+      row(name, `\${production.shared.${target}}`);
+    const accept = (entries: FolderCopy['entries']) =>
+      acceptFolderRead(
+        entries,
+        null,
+        'production',
+        sharedReferenceTargets(shared),
+        new Map([[path, aliases]])
+      );
+    const resolve = (own: FolderCopy) =>
       resolveWorkloadSecrets(
         path,
         DASHBOARD_SECRETS,
@@ -181,49 +201,144 @@ describe('shipped community dashboard policies', () => {
         policy.localOnlySecrets
       );
 
-    const both = resolve();
+    // Wave 2 rollout: every own row is a distinct plain value, so nothing switches to /shared.
+    const plain = resolve({
+      entries: LOCAL_SECRETS.map(name => row(name, `own-value:${name}`)),
+      refused: [],
+    });
+    expect(plain.missing).toEqual([]);
+    expect(plain.secrets[CRON_SECRET]).toMatchObject({
+      value: `shared-value:${CRON_SECRET}`,
+      source: 'shared',
+    });
+    for (const name of LOCAL_SECRETS) {
+      expect(plain.secrets[name]).toMatchObject({ value: `own-value:${name}`, source: 'own' });
+    }
+
+    // Wave 3 cutover: the raw reference resolves to the canonical /shared value.
+    const referenced = resolve(
+      accept([
+        ...LOCAL_ONLY.map(name => row(name, `own-value:${name}`)),
+        reference('SUPABASE_SECRET_KEY', SUPABASE_CANONICAL),
+      ]).copy
+    );
+    expect(referenced.missing).toEqual([]);
+    expect(referenced.secrets['SUPABASE_SECRET_KEY']).toMatchObject({
+      value: `shared-value:${SUPABASE_CANONICAL}`,
+      source: 'own',
+      sharedTarget: SUPABASE_CANONICAL,
+    });
+
+    // A reference to another /shared row the policy does not approve is refused.
+    const wrongTarget = resolve(
+      accept([
+        ...LOCAL_ONLY.map(name => row(name, `own-value:${name}`)),
+        reference('SUPABASE_SECRET_KEY', CRON_SECRET),
+      ]).copy
+    );
+    expect(wrongTarget.secrets).not.toHaveProperty('SUPABASE_SECRET_KEY');
+    expect(wrongTarget.missing).toEqual(['SUPABASE_SECRET_KEY']);
+
+    // The three local-only names never fall through to a same-named /shared row; the Supabase
+    // name has no same-named /shared row, so only the cron secret resolves.
+    const sharedOnly = resolve({ entries: [], refused: [] });
+    for (const name of LOCAL_ONLY) {
+      expect(sharedOnly.secrets).not.toHaveProperty(name);
+    }
+    expect(sharedOnly.secrets).toHaveProperty(CRON_SECRET);
+    expect(sharedOnly.missing).toEqual(['SUPABASE_SECRET_KEY', ...LOCAL_ONLY]);
+  });
+
+  it('refuses a same-name /shared row for an aliased name even without localOnlySecrets', () => {
+    const policy = policyIndex.get('production', DASHBOARD_WORKLOAD);
+    if (policy === null) throw new Error('Expected a production policy');
+    expect(policy.localOnlySecrets).not.toContain('SUPABASE_SECRET_KEY');
+    const path = bundleFolder(policy).path;
+    const shared: FolderCopy = {
+      entries: [
+        {
+          path: '/shared',
+          name: 'SUPABASE_SECRET_KEY',
+          value: 'same-name-collision',
+          id: '/shared/SUPABASE_SECRET_KEY',
+          version: 1,
+        },
+      ],
+      refused: [],
+    };
+    const result = resolveWorkloadSecrets(
+      path,
+      ['SUPABASE_SECRET_KEY'],
+      { entries: [], refused: [] },
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(result.secrets).not.toHaveProperty('SUPABASE_SECRET_KEY');
+    expect(result.missing).toEqual(['SUPABASE_SECRET_KEY']);
+  });
+
+  it('keeps only the App key on its own /ci row and resolves the Supabase and cron secrets from /shared', () => {
+    const policy = policyIndex.get('production', CI_WORKLOAD);
+    if (policy === null) throw new Error('Expected a production policy');
+    expect(policy.localOnlySecrets).toEqual(CI_LOCAL_ONLY);
+
+    const path = bundleFolder(policy).path;
+    const shared: FolderCopy = {
+      entries: CI_SECRETS.map(name => ({
+        path: '/shared',
+        name,
+        value: `shared:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const own: FolderCopy = {
+      entries: CI_LOCAL_SECRETS.map(name => ({
+        path,
+        name,
+        value: `local:${name}`,
+        id: `${path}/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const both = resolveWorkloadSecrets(
+      path,
+      CI_SECRETS,
+      own,
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
     expect(both.missing).toEqual([]);
-    expect(Object.keys(both.secrets).sort()).toEqual([...DASHBOARD_SECRETS].sort());
+    expect(Object.keys(both.secrets).sort()).toEqual([...CI_SECRETS].sort());
+    for (const name of CI_LOCAL_SECRETS) {
+      expect(both.secrets[name]).toMatchObject({ value: `local:${name}`, source: 'own' });
+    }
     expect(both.secrets[CRON_SECRET]).toMatchObject({
       value: `shared:${CRON_SECRET}`,
       source: 'shared',
     });
-    for (const name of LOCAL_SECRETS) {
-      expect(both.secrets[name]).toMatchObject({ value: `local:${name}`, source: 'own' });
-    }
 
-    // Without its own folder every local name is missing even though /shared holds that name:
-    // a local-only grant never falls through.
+    // Without its own folder the App key is missing even though /shared holds that name: a
+    // local-only grant never falls through. The Supabase key and the cron secret resolve from
+    // /shared, which is the rows Wave 3 keeps.
     own.entries = [];
-    const sharedOnly = resolve();
-    expect(Object.keys(sharedOnly.secrets)).toEqual([CRON_SECRET]);
-    expect(sharedOnly.missing).toEqual(LOCAL_SECRETS);
-  });
-
-  it('resolves the cron job key from /shared, not from its own /ci folder', () => {
-    const policy = policyIndex.get('production', CI_WORKLOAD);
-    if (policy === null) throw new Error('Expected a production policy');
-    const path = bundleFolder(policy).path;
-    const shared: FolderCopy = {
-      entries: [
-        { path: '/shared', name: CRON_SECRET, value: 'shared-fixture', id: 'shared', version: 1 },
-      ],
-      refused: [],
-    };
-    const own: FolderCopy = { entries: [], refused: [] };
-    expect(
-      resolveWorkloadSecrets(
-        path,
-        [CRON_SECRET],
-        own,
-        shared,
-        policy.aliases,
-        policy.localOnlySecrets
-      )
-    ).toMatchObject({
-      secrets: { [CRON_SECRET]: { value: 'shared-fixture', source: 'shared' } },
-      missing: [],
-    });
+    const sharedOnly = resolveWorkloadSecrets(
+      path,
+      CI_SECRETS,
+      own,
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(Object.keys(sharedOnly.secrets).sort()).toEqual(
+      [CRON_SECRET, 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'].sort()
+    );
+    expect(sharedOnly.secrets[CRON_SECRET]).toMatchObject({ source: 'shared' });
+    expect(sharedOnly.missing).toEqual(CI_LOCAL_ONLY);
   });
 
   it('serves the deploy token only from its own /ci folder, never /shared', () => {

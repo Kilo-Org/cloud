@@ -9,7 +9,7 @@ import type { FeedEntry } from '../revocation/entries';
 import { mintBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
-import { bridgeLegacySession, currentHandleSession, exchangeWebCode } from './session-exchange';
+import { currentHandleSession, exchangeWebCode } from './session-exchange';
 import { acceptClientAssertion, liveWebSession } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
@@ -41,10 +41,12 @@ export type WebCodeInput = {
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
   recovery?: { subject: string; freshAfter: Date };
+  inspect?: true;
 };
 
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
+  | { outcome: 'inspected'; subject: string }
   | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
 
 export type HandleInput = {
@@ -95,22 +97,6 @@ export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
-export type BridgeInput = {
-  environment: UtsEnvironment;
-  accountId: string;
-  authTime: Date;
-  /** Null unless the authority check confirmed the WorkOS ids. */
-  sso: { connection: string; organization: string | null } | null;
-  assertion: JtiUse;
-  subjectToken: JtiUse;
-  handleHash: Uint8Array;
-  /** A canonical scope set: unique and in ascending byte order. */
-  scopes: readonly string[];
-};
-export type BridgeResult =
-  | ({ outcome: 'issued' } & SessionTokens)
-  | { outcome: 'invalid_grant' | 'invalid_scope' | 'assertion_replay' };
-
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
@@ -119,7 +105,6 @@ export type WebSessionStore = {
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
   revokeDevice(input: HandleInput & { sid: string }): Promise<DeviceRevokeResult>;
-  bridge(input: BridgeInput): Promise<BridgeResult>;
 };
 
 /** Runs `work` with the statements of one request's identity-store connection. */
@@ -161,7 +146,5 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
     endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
 
     revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
-
-    bridge: input => store.transaction(tx => bridgeLegacySession(tx, input)),
   };
 }

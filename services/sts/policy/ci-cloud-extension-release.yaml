@@ -9,4 +9,14 @@ identity:
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/extension-store-release.yml@refs/heads/main]
   events: [workflow_dispatch]
-secrets: [KILOCODE_MAINTAINER_APP_KEY]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 6
+    maxPerRun: 4

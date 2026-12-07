@@ -66,12 +66,22 @@ export const UTS_EMAIL_LINK_PATH = '/signin/email/link';
 /** Where a sign-in that names no other destination lands. */
 export const UTS_SIGNED_IN_PATH = '/signin/done';
 
-/** Design 5.3: a sign-in email's link and code live 10 minutes; a code takes 5 wrong entries. */
-export const UTS_EMAIL_SIGN_IN_LIFETIME_SECONDS = 600;
-export const UTS_EMAIL_CODE_ENTRIES = 5;
+/** The one-click confirmation of a new account's creation; its page and its same-origin post. */
+export const UTS_SIGNUP_PATH = '/signin/create';
+
+/**
+ * The sign-in page's display mode: `signup` asks for the create copy ("Create your Kilo
+ * account"). It is display context only, never authority; UTS validates it and ignores others.
+ */
+export const UTS_SIGNIN_MODE_PARAM = 'mode';
+export const UTS_SIGNIN_MODE_SIGNUP = 'signup';
 
 export const UTS_SIGN_IN_RESOLVE_SCOPE = 'web:uts-sign-in.resolve';
 export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
+
+/** The first-time Web account creation a sign-up asks UTS to run before it signs the user in. */
+export const UTS_SIGN_IN_CREATE_SCOPE = 'web:uts-sign-in.create';
+export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
 
 const ExactSubject = z.string().min(1).max(1024);
 export const UtsSignInResolveRequestSchema = z.union([
@@ -105,6 +115,8 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
   z.object({ outcome: z.literal('email_in_use') }),
   z.object({ outcome: z.literal('refused') }),
+  /** The proven method belongs to an account whose organization requires SSO sign-in. */
+  z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),
   z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
   z.object({
@@ -116,3 +128,54 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 export type UtsSignInResolveResponse = z.output<typeof UtsSignInResolveResponseSchema>;
+
+const ClientIp = z.union([z.ipv4(), z.ipv6()]);
+const Ja4 = z.string().min(1).max(128);
+
+/**
+ * A sign-up's request to create the Web account its proven identity signs in to. The OAuth branch
+ * carries the provider's profile facts; the email branch carries the mailbox the code or link
+ * proved and no profile, because no provider answered.
+ */
+export const UtsSignInCreateRequestSchema = z.union([
+  z.strictObject({
+    provider: UtsOAuthProviderSchema,
+    subject: ExactSubject,
+    email: z.email().max(320),
+    emailVerified: z.boolean(),
+    admissionId: z.uuid(),
+    /** The OAuth client the provider authenticated this signup under, as UTS observed it. */
+    clientId: z.string().min(1).max(512),
+    name: z.string().max(256).optional(),
+    imageUrl: z.string().max(2048).optional(),
+    hostedDomain: z.string().min(1).max(253).optional(),
+    clientIp: ClientIp,
+    ja4: Ja4.optional(),
+  }),
+  z.strictObject({
+    provider: z.literal('email'),
+    email: z.email().max(254),
+    admissionId: z.uuid(),
+    clientIp: ClientIp,
+    ja4: Ja4.optional(),
+  }),
+]);
+export type UtsSignInCreateRequest = z.output<typeof UtsSignInCreateRequestSchema>;
+
+/**
+ * The answer to a sign-up: `ready` names the account the mirror now carries, and every other
+ * outcome names the one gate that stopped the create, so UTS can show the matching step and
+ * choose whether to retry.
+ */
+export const UtsSignInCreateResponseSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
+  z.object({ outcome: z.literal('email_in_use') }),
+  z.object({ outcome: z.literal('sso_required') }),
+  z.object({ outcome: z.literal('email_signup_disabled') }),
+  z.object({ outcome: z.literal('rate_limited') }),
+  z.object({ outcome: z.literal('step_up'), methods: z.array(z.string().min(1)).max(16) }),
+  z.object({ outcome: z.literal('invalid_email') }),
+  z.object({ outcome: z.literal('refused') }),
+  z.object({ outcome: z.literal('retry') }),
+]);
+export type UtsSignInCreateResponse = z.output<typeof UtsSignInCreateResponseSchema>;

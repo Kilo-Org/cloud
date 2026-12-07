@@ -1,14 +1,22 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHolds, browserSessions } from '../db/schema';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { selectedOrgSsoFromBrowser, selectedOrgSsoRequirement } from '../subjects/selected-sso';
 import { byteaParameter } from './session-queries';
+
+/**
+ * The selected organization the request names. `requireSso` makes the SSO proof unconditional
+ * (mobile and MCP selected-org scopes); without it the organization's own policy decides, and a
+ * non-SSO organization accepts any live session with an active membership.
+ */
+export type SelectedOrganizationSession = { organizationId: string; requireSso: boolean };
 
 export async function readIssuerBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  selectedOrganizationId?: string
+  selected?: SelectedOrganizationSession
 ) {
+  const selectedOrganizationId = selected?.organizationId;
   const match = and(
     eq(browserSessions.tokenHash, byteaParameter(tokenHash)),
     eq(browserSessions.status, 'active'),
@@ -49,6 +57,8 @@ export async function readIssuerBrowserSession(
       accountId: browserSessions.accountId,
       authTime: browserSessions.authTime,
       amr: browserSessions.amr,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
       refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`,
     })
     .from(browserSessions)
@@ -70,16 +80,31 @@ export async function readIssuerBrowserSession(
       );
   }
   const authTime = new Date(live.authTime);
-  if (
-    selectedOrganizationId !== undefined &&
-    !(await selectedOrgSsoFromBrowser(
+  if (selected !== undefined) {
+    const requirement = await selectedOrgSsoRequirement(
       tx,
-      live.sessionId,
       live.accountId,
-      selectedOrganizationId,
-      authTime.toISOString()
-    ))
-  )
-    return null;
-  return { sessionId: live.sessionId, accountId: live.accountId, authTime, amr: live.amr };
+      selected.organizationId
+    );
+    if (requirement === 'not_member') return null;
+    if (
+      (selected.requireSso || requirement === 'required') &&
+      (await selectedOrgSsoFromBrowser(
+        tx,
+        live.sessionId,
+        live.accountId,
+        selected.organizationId,
+        authTime.toISOString()
+      )) === null
+    )
+      return null;
+  }
+  return {
+    sessionId: live.sessionId,
+    accountId: live.accountId,
+    authTime,
+    amr: live.amr,
+    ssoConnectionId: live.ssoConnectionId,
+    ssoOrganizationId: live.ssoOrganizationId,
+  };
 }

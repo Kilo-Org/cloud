@@ -31,13 +31,18 @@
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     // Production pins `WEB_INTERNAL_AUTH=sts` on every web /api/internal/* call; the switch
     // governs local development only and is declared in dev/local/auth/worker.ts.
-    // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
-    // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
-    // auto-routing read grants and corresponding UTS receivers. Restore Web minting before
-    // rolling either selector back; see the README for activation order.
-    // The Web mint sends an STS proof for its dedicated scope and never reads
-    // BOT_TOKEN_MINT_SECRET; unset this switch to roll back to the shared secret.
-    "BENCHMARK_BOT_MINT_SENDER_AUTH": "sts",
+    // Catalog and split-debug mints go directly to UTS over the Worker's
+    // `uts:bot-token.mint` STS token (`services/sts/policy/auto-routing-benchmark.yaml`),
+    // limited there to `bot-internal-benchmark` and the default organization. There is no
+    // Web-mint fallback and no switch left to roll back to one.
+    // Paid case inference presents the AI Gateway a scoped
+    // `ai-gateway:benchmark-case.inference` STS token instead of the shared capability
+    // secret (services/sts/policy/auto-routing-benchmark.yaml). Production's Gateway
+    // receiver is sts-only, so rolling this switch back to the shared secret needs a
+    // Gateway deployment that admits it again first; the local renderer
+    // (dev/local/auth/worker.ts) keeps the shared secret because the local STS grant has
+    // no ai-gateway scope.
+    "BENCHMARK_CASE_GATEWAY_AUTH": "sts",
     // Gateway base URL injected into the benchmark container as the kilo
     // CLI's KILO_API_URL. Local dev overrides both vars via .dev.vars (see
     // .dev.vars.example) so the decider benchmark runs fully locally.
@@ -46,13 +51,14 @@
     // example during a version rollout). Local dev overrides it via .dev.vars.
     "BENCH_RESULT_URL": "https://auto-routing-benchmark.kiloapps.io/container/case-result",
     // Every runtime secret read goes through the `STS` binding, in production and under
-    // `pnpm dev` (whose local renderer binds a local STS). The Secrets Store bindings below stay
-    // bound but no longer serve a read.
+    // `pnpm dev` (whose local renderer binds a local STS).
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing-benchmark.yaml grants INTERNAL_API_SECRET, BOT_TOKEN_MINT_SECRET and
-  // OPENROUTER_API_KEY, each resolved from /shared. The Secrets Store bindings remain for rollback.
+  // auto-routing-benchmark.yaml grants BENCHMARK_CASE_CAPABILITY_SECRET and OPENROUTER_API_KEY,
+  // the latter resolved from /shared. INTERNAL_API_SECRET serves only the non-production legacy
+  // gateway arm and BOT_TOKEN_MINT_SECRET only the non-production legacy Web mint, so the policy
+  // no longer grants either. A shared-key rollback must restore the grant first.
   "services": [
     {
       "binding": "STS",
@@ -113,23 +119,5 @@
     // cache over this worker's D1. On publish we only DELETE the cached keys
     // (routing table + classifier winner) so the next read repopulates.
     { "binding": "AUTO_ROUTING_CONFIG", "id": "4316b8db31e347e19cfadad1b6386ad5" },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      // Authenticates only apps/web's POST /api/internal/bot-token mint.
-      "binding": "BOT_TOKEN_MINT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "BOT_TOKEN_MINT_SECRET",
-    },
-    {
-      "binding": "OPENROUTER_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "OPENROUTER_API_KEY",
-    },
   ],
 }

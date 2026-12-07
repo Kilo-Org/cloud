@@ -1,9 +1,14 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -22,6 +27,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { BalancePayer } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
+  resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
   type EffectiveModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -202,7 +208,7 @@ export async function handleUsageEndpointRequest<Body>(
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
 
@@ -231,21 +237,31 @@ export async function handleUsageEndpointRequest<Body>(
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
   let organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined;
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const principalKiloUserId =
+    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
   const organizationDecision = () =>
     (organizationDecisionPromise ??=
       caller.kind === 'signed-in' && organizationId
-        ? resolveOrganizationMemberModelDecision({
-            organizationId,
-            kiloUserId: user.id,
-            modelId: requestedModelLowerCased,
-            fromDb: readDb,
-          }).then(({ decision }) => decision)
+        ? organizationBot
+          ? resolveOrganizationDefaultModelDecision({
+              organizationId,
+              modelId: requestedModelLowerCased,
+            })
+          : resolveOrganizationMemberModelDecision({
+              organizationId,
+              kiloUserId: user.id,
+              modelId: requestedModelLowerCased,
+              fromDb: readDb,
+            }).then(({ decision }) => decision)
         : Promise.resolve(undefined));
 
   // Anonymous callers can only use free models, so they have no balance or organization to check.
   const account =
     caller.kind === 'signed-in'
-      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased)
+      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased, {
+          organizationBot: isOrganizationBot(caller.botId),
+        })
       : undefined;
   const gatewaySettings = await resolveOrganizationGatewaySettings({
     organizationId,
@@ -270,7 +286,7 @@ export async function handleUsageEndpointRequest<Body>(
       ? signedInBouncerRequest({
           ip: bouncerIp,
           ja4Digest,
-          userId: user.id,
+          userId: principalKiloUserId,
           organizationId,
           feature,
         })
@@ -323,6 +339,7 @@ export async function handleUsageEndpointRequest<Body>(
       organizationId,
       account,
       exempt: usageContext.is_free || !!userByok,
+      organizationBot: caller.botId !== undefined && isOrganizationBot(caller.botId),
     });
     if (creditsBlocked) return await creditsBlocked();
 
@@ -358,7 +375,7 @@ export async function handleUsageEndpointRequest<Body>(
     provider,
     userByok,
     // Always set the hashed identifier for upstream abuse attribution / safety scoping.
-    safetyIdentifier: generateProviderSpecificHash(user.id, provider),
+    safetyIdentifier: generateProviderSpecificHash(principalKiloUserId, provider),
     requestProvider: parsed.requestProvider,
     organizationProvider,
     organizationSettings,

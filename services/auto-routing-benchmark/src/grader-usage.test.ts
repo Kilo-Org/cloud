@@ -42,14 +42,13 @@ describe('writeGraderUsage', () => {
     fetchMock.mockResolvedValueOnce(recorded(usage));
     const outcome = await writeGraderUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.test',
-        INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' } as SecretsStoreSecret,
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
       },
       usage
     );
     expect(outcome.kind).toBe('recorded');
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://web.test/api/internal/usage/record');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://app.kilo.ai/api/internal/usage/record');
     expect(headersOfCall(0).get('x-internal-api-key')).toBe('secret');
     expect(headersOfCall(0).has('authorization')).toBe(false);
   });
@@ -61,32 +60,26 @@ describe('writeGraderUsage', () => {
       status: 'denied',
       reason: 'environment_mismatch',
     });
-    await expect(
-      writeGraderUsage(
-        {
-          KILO_WEB_API_BASE_URL: 'https://web.test',
-          INTERNAL_API_SECRET_PROD: {
-            get: async () => 'legacy-only-fixture',
-          } as SecretsStoreSecret,
-          STS,
-        },
-        usage
-      )
-    ).rejects.toMatchObject({ reason: 'denied' });
+    const env = {
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+      INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' },
+      STS,
+    };
+    await expect(writeGraderUsage(env, usage)).rejects.toMatchObject({ reason: 'denied' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('presents a web:usage.benchmark-grader.record STS token under sts, never the secret', async () => {
     const usage = await graderUsage();
     fetchMock.mockResolvedValueOnce(recorded(usage));
-    const secret = vi.fn(async () => 'secret');
+    const readBundle = vi.fn();
     const minted: unknown[] = [];
     const outcome = await writeGraderUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.test',
-        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
+          getBundle: readBundle,
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -108,7 +101,7 @@ describe('writeGraderUsage', () => {
     expect(outcome.kind).toBe('recorded');
     expect(headersOfCall(0).get('authorization')).toBe('Bearer sts-grader-token');
     expect(headersOfCall(0).has('x-internal-api-key')).toBe(false);
-    expect(secret).not.toHaveBeenCalled();
+    expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       { tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }] },
     ]);
@@ -117,15 +110,15 @@ describe('writeGraderUsage', () => {
   it('mints the grader token in production whatever WEB_INTERNAL_AUTH says', async () => {
     const usage = await graderUsage();
     fetchMock.mockResolvedValueOnce(recorded(usage));
-    const secret = vi.fn(async () => 'secret');
+    const readBundle = vi.fn();
     const minted: unknown[] = [];
     const outcome = await writeGraderUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.test',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         STS_ENVIRONMENT: 'production',
         WEB_INTERNAL_AUTH: 'legacy',
-        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: readBundle,
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -147,7 +140,7 @@ describe('writeGraderUsage', () => {
     expect(outcome.kind).toBe('recorded');
     expect(headersOfCall(0).get('authorization')).toBe('Bearer sts-grader-token');
     expect(headersOfCall(0).has('x-internal-api-key')).toBe(false);
-    expect(secret).not.toHaveBeenCalled();
+    expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       { tokens: [{ audience: 'web', scope: 'web:usage.benchmark-grader.record' }] },
     ]);
@@ -159,8 +152,7 @@ describe('writeGraderUsage', () => {
     await expect(
       writeGraderUsage(
         {
-          KILO_WEB_API_BASE_URL: 'https://web.test',
-          INTERNAL_API_SECRET_PROD: { get: async () => 'unused' } as unknown as SecretsStoreSecret,
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
           WEB_INTERNAL_AUTH: 'sts',
         },
         usage

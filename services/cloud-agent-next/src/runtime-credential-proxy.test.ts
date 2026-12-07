@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
+  backingTokenGrantScope,
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
@@ -32,6 +33,19 @@ const targets = {
   sessionIngestBaseUrl: 'https://ingest.example.test',
 };
 
+describe('backingTokenGrantScope', () => {
+  it('keeps a draining Worker-signed handle off the UTS grant', () => {
+    expect(backingTokenGrantScope('legacy', 'kilo-gateway:inference')).toBeNull();
+  });
+
+  it('keeps the grant for UTS handles and for callers without an admitted issuer', () => {
+    expect(backingTokenGrantScope('uts', 'kilo-gateway:inference')).toBe('kilo-gateway:inference');
+    expect(backingTokenGrantScope(undefined, 'kilo-gateway:inference')).toBe(
+      'kilo-gateway:inference'
+    );
+  });
+});
+
 describe('runtime credential proxy', () => {
   it('issues a bounded strict handle for an active runtime proxy grant', async () => {
     const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
@@ -48,7 +62,7 @@ describe('runtime credential proxy', () => {
       leaseExpiresAt: now + 60_000,
       state: 'active',
     });
-    const handle = await issueRuntimeCredentialProxyHandle(env, grant);
+    const handle = await issueRuntimeCredentialProxyHandle(env, grant, undefined, undefined, true);
 
     const claims = await verifyRuntimeCredentialProxyHandle(env, handle);
     expect(claims).toMatchObject({
@@ -163,7 +177,7 @@ describe('runtime credential proxy', () => {
     if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, control)
+      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
     );
     expect(claims).not.toBeNull();
     expect(
@@ -218,7 +232,7 @@ describe('runtime credential proxy', () => {
     if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, control)
+      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
     );
     if (!claims) throw new Error('Expected control handle claims');
     const context = {
@@ -281,7 +295,7 @@ describe('runtime credential proxy', () => {
     });
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, legacyV2)
+      await issueRuntimeCredentialProxyHandle(env, legacyV2, undefined, undefined, true)
     );
     if (!claims) throw new Error('Expected legacy v2 handle claims');
     const context = {

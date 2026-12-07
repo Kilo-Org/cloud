@@ -6,9 +6,9 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { logger } from './logger';
-import { readAiAttributionSecret, requestContext } from '../secrets';
+import { readAiAttributionSecret } from '../secrets';
 import type { HonoContext } from '../ai-attribution.worker';
 import {
   ADMIN_SECRET_HEADER,
@@ -39,7 +39,7 @@ export function validateAdminSecret(
  */
 async function legacyAdminCheck(c: Context<HonoContext>) {
   const secretHeader = c.req.header(ADMIN_SECRET_HEADER);
-  const ctx = requestContext(c);
+  const ctx = honoExecutionCtx(c);
   const expectedSecret = await readAiAttributionSecret(c.env, 'AI_ATTRIBUTION_ADMIN_SECRET', ctx);
 
   const result = validateAdminSecret(secretHeader ?? null, expectedSecret);
@@ -76,7 +76,7 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
         // Hono's `executionCtx` getter throws outside a request context, which is how unit tests
         // call the routes; a missing context only drops the verifier's waitUntil keep-alive.
         waitUntil: promise => {
-          const ctx = requestContext(c);
+          const ctx = honoExecutionCtx(c);
           if (ctx !== undefined) ctx.waitUntil(promise);
           else void promise.catch(() => undefined);
         },
@@ -87,13 +87,10 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
     return;
   }
 
-  // `/admin/*` routes outside the two the web app calls have no STS contract: they keep the
-  // legacy check, and an STS mode that no longer admits the legacy secret refuses them.
-  const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
-  if (acceptance === null) {
-    return c.json({ success: false, error: 'server_misconfigured' }, 500);
-  }
-  if (!acceptance.legacy) {
+  // Every `/admin/*` route the Worker serves has an STS contract, so this branch sees only a
+  // method/path pair the receiver does not register. Production admits only STS
+  // (`adminReceiverEnv`), so it refuses; a local development request keeps the legacy secret.
+  if (c.env.ENVIRONMENT === 'production') {
     return c.json({ success: false, error: 'Unauthorized' }, 401, NO_STORE);
   }
   const refusal = await legacyAdminCheck(c);

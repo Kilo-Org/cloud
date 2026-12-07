@@ -426,46 +426,24 @@ export const SignInFlowRowSchema = z.strictObject({
   method_proof_hash: sha256.nullable(),
 });
 
-const GuidedProviderAttemptRowSchema = z.strictObject({
-  environment: z.string(),
-  intent_id: uuid,
+export const SignInPendingSignUpRowSchema = z.strictObject({
+  id: uuid,
+  admission_id: uuid,
   provider: z.enum(enums.SIGN_IN_PROVIDERS),
-  registration: z.string(),
-  launch_hash: sha256,
-  state_hash: sha256.nullable(),
-  binder_hash: sha256.nullable(),
-  expires_at: timestamp,
-  callback_started_at: timestamp.nullable(),
-  settled_at: timestamp.nullable(),
-  subject: z.string().nullable(),
-  issuer: z.string().nullable(),
-  verified_email: z.string().nullable(),
-  app_organization_id: uuid.nullable(),
-  workos_organization_id: z.string().nullable(),
-  workos_connection_id: z.string().nullable(),
-  sso_verified_domain: z.string().nullable(),
-  completion_hash: sha256.nullable(),
-  claimed_at: timestamp.nullable(),
-  flow_id: uuid.nullable(),
-  import_account_id: z.string().nullable(),
-  import_web_flow_id: uuid.nullable(),
-  import_legacy_provider_subject: z.string().nullable(),
-});
-
-const GuidedSigninContinuationRowSchema = z.strictObject({
-  environment: z.string(),
-  flow_id: uuid,
-  binder_hash: sha256,
+  subject: z.string(),
+  email: z.string(),
+  email_proven: z.boolean(),
+  method: z.enum(enums.AUTH_METHODS),
+  turnstile_passed: z.boolean(),
+  client_id: z.string().nullable(),
+  hosted_domain: z.string().nullable(),
+  name: z.string().nullable(),
+  image_url: z.string().nullable(),
   return_to: z.string(),
+  cookie_hash: sha256,
+  created_at: timestamp,
   expires_at: timestamp,
-});
-
-const GuidedResumeGrantRowSchema = z.strictObject({
-  environment: z.string(),
-  intent_id: uuid,
-  flow_id: uuid,
-  account_id: z.string(),
-  resume_hash: sha256,
+  consumed_at: timestamp.nullable(),
 });
 
 export const AccountUserCodeFailureRowSchema = z.strictObject({
@@ -649,14 +627,6 @@ export const AuthorityHoldEffectRowSchema = z.strictObject({
   effect_kind: z.string(),
   effect_digest: sha256,
   settled_result: z.json().nullable(),
-});
-
-export const AppAccountEventRowSchema = z.strictObject({
-  event_id: uuid,
-  event_type: z.literal('user.created'),
-  account_id: z.string(),
-  primary_email: z.string(),
-  occurred_at: timestamp,
 });
 
 export const DpopProofRowSchema = z.strictObject({
@@ -853,9 +823,7 @@ export const IDENTITY_STORE_TABLES = {
   }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
-  guided_provider_attempts: GuidedProviderAttemptRowSchema,
-  guided_signin_continuations: GuidedSigninContinuationRowSchema,
-  guided_resume_grants: GuidedResumeGrantRowSchema,
+  sign_in_pending_signups: SignInPendingSignUpRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,
@@ -931,11 +899,6 @@ export const IDENTITY_STORE_TABLES = {
     primary_email: z.string(),
     source_version: z.bigint(),
   }),
-  guided_mailbox_import_proofs: z.strictObject({
-    account_id: z.string(),
-    mailbox_fingerprint: sha256,
-    email_version: z.bigint(),
-  }),
   unconfirmed_mailbox_receipts: z.strictObject({
     operation_id: uuid,
     subject: z.string(),
@@ -976,7 +939,6 @@ export const IDENTITY_STORE_TABLES = {
     state: z.enum(['prepared', 'committed', 'aborted']),
   }),
   web_organization_authority_domains: z.strictObject({ domain: z.string(), intent_id: uuid }),
-  app_account_events: AppAccountEventRowSchema,
   audit_events: AuditEventRowSchema,
   audit_relay_watermarks: AuditRelayWatermarkRowSchema,
   app_attest_keys: AppAttestKeyRowSchema,

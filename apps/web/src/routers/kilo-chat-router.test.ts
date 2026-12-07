@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { JWT_TOKEN_VERSION } from '@kilocode/web-shared/lib/tokens';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import type { User } from '@kilocode/db/schema';
 
 const mockBrowserSessionSetup = jest.fn();
@@ -41,7 +41,7 @@ describe('kiloChat router - getToken', () => {
     expect(Object.keys(result).sort()).toEqual(['expiresAt', 'token', 'userId']);
     expect(payload.kiloUserId).toBe(testUser.id);
     expect(payload.tokenSource).toBe('kilo-chat');
-    expect(payload.version).toBe(JWT_TOKEN_VERSION);
+    expect(payload.version).toBe(KILO_TOKEN_VERSION);
 
     const expiresAtMs = Date.parse(result.expiresAt);
     expect(Number.isNaN(expiresAtMs)).toBe(false);

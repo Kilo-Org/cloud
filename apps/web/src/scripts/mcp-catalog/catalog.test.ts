@@ -147,7 +147,8 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('githubApps.provideUserToken')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
-      expect(isDenylistedPath('activeSessions.getToken')).toBe(false);
+      expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
+      expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
@@ -155,6 +156,7 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.reportTerminalClientFailure')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportSandboxStatusStreamFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(false);
       expect(isDenylistedPath('organizations.cloudAgentNext.listWorkspaceArtifacts')).toBe(false);

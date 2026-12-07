@@ -96,7 +96,7 @@ const handler = async (req: Request): Promise<Response> => {
               };
         const uts =
           orgPendingInteractionsUtsPolicy(req, opts.info) ??
-          (await kiloApiUtsRequestPolicy(info, req.headers.get('authorization'), req.method));
+          (await kiloApiUtsRequestPolicy(info, req.headers.get('authorization')));
         const ctx = await createTRPCContext({ ...opts, uts });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;

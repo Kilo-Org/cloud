@@ -1,3 +1,9 @@
+import {
+  closeDeviceSessionsBatch,
+  deviceCloseBatchBody,
+} from '@kilocode/worker-utils/device-session-close';
+import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
+import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
@@ -36,7 +42,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   bindingCallerAcceptance,
   serviceBindingProps,
@@ -246,21 +251,17 @@ app.get('/session/:shareToken', async c => {
     });
   }
 
-  const stream = await withDORetry(
-    () =>
-      getSessionIngestDO(c.env, {
-        kiloUserId: sharedSession.kiloUserId,
-        sessionId: sharedSession.sessionId,
-      }),
-    s =>
-      sharedSession.contentCutoffMs === null
-        ? s.getLiveSharedSessionStream()
-        : s.getSharedSessionStream({
-            publicId: sharedSession.publicId,
-            ingestedBeforeMs: sharedSession.contentCutoffMs,
-          }),
-    'SessionIngestDO.getSharedSessionStream'
-  );
+  const session = getSessionIngestDO(c.env, {
+    kiloUserId: sharedSession.kiloUserId,
+    sessionId: sharedSession.sessionId,
+  });
+  const stream =
+    sharedSession.contentCutoffMs === null
+      ? await session.getLiveSharedSessionStream()
+      : await session.getSharedSessionStream({
+          publicId: sharedSession.publicId,
+          ingestedBeforeMs: sharedSession.contentCutoffMs,
+        });
 
   return c.body(stream, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -295,6 +296,76 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
+const deviceSessionCloseRoute = {
+  label: 'device_session_close',
+  scope: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-Secret',
+};
+const deviceSessionCloseReceiver = createInternalServiceReceiver({
+  receiver: 'session-ingest',
+  audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
+  resourcePath: '/internal',
+  routes: [deviceSessionCloseRoute],
+});
+const deviceSessionCloseSchema = z.union([
+  deviceCloseBatchBody,
+  z.object({
+    kiloUserId: z.string().min(1),
+    deviceSessionId: z.uuid().optional(),
+    userIds: z.never().optional(),
+  }),
+]);
+
+app.get(
+  deviceSessionCloseReceiver.metadataPath,
+  c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
+);
+
+app.post('/internal/device-session/revoke', async c => {
+  const ctx = requestContext(c);
+  const refusal = await deviceSessionCloseReceiver.admitSts(
+    c.req.raw,
+    c.env,
+    deviceSessionCloseRoute,
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+  if (refusal) return refusal;
+
+  const parsed = deviceSessionCloseSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    console.warn(
+      JSON.stringify({ event: 'device_session_close_invalid_request', receiver: 'session-ingest' })
+    );
+    return c.json({ error: 'Invalid request' }, 400);
+  }
+
+  if (parsed.data.userIds) {
+    return c.json(
+      await closeDeviceSessionsBatch('session-ingest', parsed.data.userIds, async kiloUserId =>
+        getUserConnectionDO(c.env, { kiloUserId }).closeAllSockets()
+      )
+    );
+  }
+  const { kiloUserId, deviceSessionId } = parsed.data;
+  try {
+    const stub = getUserConnectionDO(c.env, { kiloUserId });
+    if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);
+    else await stub.closeAllSockets();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'device_session_close_failed',
+        receiver: 'session-ingest',
+        mode: deviceSessionId ? 'device' : 'all',
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
+    );
+    return c.json({ error: 'Service temporarily unavailable' }, 503);
+  }
+  return c.body(null, 204);
+});
+
 app.post(
   '/internal/session-access/invalidate',
   rejectUtsBearerOnInvalidation,
@@ -305,11 +376,9 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    await withDORetry(
-      () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-      sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-      'SessionAccessCacheDO.invalidateOrganization'
-    );
+    await getSessionAccessCacheDO(c.env, {
+      kiloUserId: parsed.data.kiloUserId,
+    }).invalidateOrganization(parsed.data.organizationId);
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 

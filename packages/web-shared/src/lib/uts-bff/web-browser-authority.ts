@@ -43,6 +43,8 @@ const MAX_BINDING_CANDIDATES = 8;
 // A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
 const BROWSER_START_RECOVERY = 'browser-start-recovery';
+const UTS_BROWSER_START_RECOVERY = 'uts-browser-start-recovery';
+const UTS_ROLLOUT_REFUSED = 'uts-rollout-refused';
 
 export type BrowserAuthority = typeof web_browser_authorities.$inferSelect;
 export type BrowserContinuation = typeof web_browser_continuations.$inferSelect;
@@ -687,13 +689,25 @@ const idleReservation = {
   reservation_expires_at: null,
 };
 
-export function isBrowserStartRecovery(authority: BrowserAuthority): boolean {
-  return authority.state === 'ended' && authority.last_end_hash === BROWSER_START_RECOVERY;
+export function isUtsRolloutRefusal(authority: BrowserAuthority): boolean {
+  return authority.state === 'ended' && authority.last_end_hash === UTS_ROLLOUT_REFUSED;
 }
 
-/** A same-origin start can reconcile a dead generation without issuing a new binding. */
+export function isBrowserStartRecovery(authority: BrowserAuthority, family?: 'uts'): boolean {
+  return (
+    authority.state === 'ended' &&
+    (authority.last_end_hash === UTS_BROWSER_START_RECOVERY ||
+      (family === undefined && authority.last_end_hash === BROWSER_START_RECOVERY))
+  );
+}
+
+/**
+ * A same-origin start can reconcile a dead generation without issuing a new binding. A `current`
+ * read is dead only once the caller has confirmed that the server answers its NextAuth session as
+ * signed out (a rotated pepper, a removed account); only a NextAuth generation can end this way.
+ */
 export async function recoverBrowserAuthority(
-  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }>,
+  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' | 'current' }>,
   cookieHeader: string | null,
   secure: boolean,
   startState?: string
@@ -708,11 +722,15 @@ export async function recoverBrowserAuthority(
   if (
     credential !== undefined &&
     (read.kind === 'ended' ||
-      read.retirement === 'local' ||
+      (read.kind === 'recoverable' && read.retirement === 'local') ||
       hash(credential) !== authority.credential_hash)
   ) {
     return undefined;
   }
+  const recoveryMarker =
+    authority.family === 'uts' || isBrowserStartRecovery(authority, 'uts')
+      ? UTS_BROWSER_START_RECOVERY
+      : BROWSER_START_RECOVERY;
   const recover = async (connection: DrizzleConnection) => {
     const [ended] = await connection
       .update(web_browser_authorities)
@@ -723,7 +741,7 @@ export async function recoverBrowserAuthority(
         family: null,
         user_id: null,
         credential_hash: null,
-        ...(startState === undefined ? {} : { last_end_hash: BROWSER_START_RECOVERY }),
+        ...(startState === undefined ? {} : { last_end_hash: recoveryMarker }),
       })
       .where(
         and(
@@ -733,8 +751,8 @@ export async function recoverBrowserAuthority(
           gt(web_browser_authorities.binding_expires_at, sql`now()`),
           claimableReservation('end'),
           read.kind === 'ended'
-            ? eq(web_browser_authorities.last_end_hash, BROWSER_START_RECOVERY)
-            : read.retirement === 'expired'
+            ? eq(web_browser_authorities.last_end_hash, recoveryMarker)
+            : read.kind === 'recoverable' && read.retirement === 'expired'
               ? lte(web_browser_authorities.expires_at, sql`now()`)
               : eq(web_browser_authorities.family, 'nextauth')
         )
@@ -898,7 +916,7 @@ export async function consumeBrowserContinuation(
     | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
   replaceOperation?: string
 ): Promise<BrowserContinuation | undefined> {
-  // Match deletion's authority → continuation lock order; an absent proof rolls back the claim.
+  // Match deletion's user → authority → continuation lock order for owned conversions.
   const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
   return db
     .transaction(async tx => {
@@ -914,21 +932,17 @@ export async function consumeBrowserContinuation(
         ))
       )
         return undefined;
-      const [claimed] = await tx
-        .delete(web_browser_continuations)
-        .where(
-          and(
-            eq(web_browser_continuations.proof_hash, hash(proof)),
-            eq(web_browser_continuations.binding_hash, expected.binding_hash),
-            eq(web_browser_continuations.generation, expected.generation),
-            eq(web_browser_continuations.kind, kind),
-            gt(web_browser_continuations.expires_at, sql`now()`),
-            ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
-              ? [eq(web_browser_continuations.user_id, expected.user_id)]
-              : [])
-          )
-        )
-        .returning();
+      const claimable = and(
+        eq(web_browser_continuations.proof_hash, hash(proof)),
+        eq(web_browser_continuations.binding_hash, expected.binding_hash),
+        eq(web_browser_continuations.generation, expected.generation),
+        eq(web_browser_continuations.kind, kind),
+        gt(web_browser_continuations.expires_at, sql`now()`),
+        ...((kind === 'passkey_current' || kind === 'sign_out') && expected.user_id !== null
+          ? [eq(web_browser_continuations.user_id, expected.user_id)]
+          : [])
+      );
+      const [claimed] = await tx.delete(web_browser_continuations).where(claimable).returning();
       if (claimed === undefined) throw claimLost;
       // Select the final operation under the same lock; refusal rolls back both writes.
       const claimedOperation =
@@ -1046,7 +1060,13 @@ export async function publishBrowserAuthority(
   if (firstPublication && parsed.credentials.size !== 0) return null;
   if (expected.state === 'live') {
     const observed = parsed.credentials.get(expected.generation);
-    if (observed === undefined || hash(observed) !== expected.credential_hash) return null;
+    if (observed === undefined) {
+      // The credential cookie is gone but the binding and the authority row remain. The exchange
+      // is the proof: publishing is safe only for the row's own account, never another subject.
+      if (expected.user_id === null || expected.user_id !== publication.userId) return null;
+    } else if (hash(observed) !== expected.credential_hash) {
+      return null;
+    }
   }
   const binding = firstPublication ? originalBinding : undefined;
   const bindingExpiry = new Date(
@@ -1083,7 +1103,9 @@ export async function publishBrowserAuthority(
         state: 'live',
         expires_at: new Date(authorityExpiry).toISOString(),
         ...(firstPublication ? { binding_expires_at: bindingExpiry.toISOString() } : {}),
-        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED || isBrowserStartRecovery(expected)
+        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED ||
+        isBrowserStartRecovery(expected) ||
+        isUtsRolloutRefusal(expected)
           ? { last_end_hash: null }
           : {}),
         ...idleReservation,
@@ -1185,7 +1207,7 @@ export async function retireBrowserAuthority(
   operation: string,
   secure: boolean,
   cookieHeader: string | null,
-  settlement: 'issuer_expiry' | 'confirmed'
+  settlement: 'issuer_expiry' | 'confirmed' | 'rollout_refusal'
 ): Promise<readonly string[] | null> {
   const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
   if (!parsed?.bindings.has(expected.binding_hash)) return null;
@@ -1201,7 +1223,7 @@ export async function retireBrowserAuthority(
       credential_hash: null,
       expires_at: deadline(COOKIE_LIFETIME_SECONDS),
       ...idleReservation,
-      last_end_hash: hash(operation),
+      last_end_hash: settlement === 'rollout_refusal' ? UTS_ROLLOUT_REFUSED : hash(operation),
     })
     .where(
       and(
@@ -1209,10 +1231,25 @@ export async function retireBrowserAuthority(
         settlement === 'issuer_expiry'
           ? lte(web_browser_authorities.expires_at, sql`now()`)
           : undefined,
-        or(
-          eq(web_browser_authorities.reservation_action, 'end'),
-          eq(web_browser_authorities.reservation_action, 'end_all')
-        )
+        settlement === 'rollout_refusal'
+          ? and(
+              or(
+                and(
+                  eq(web_browser_authorities.state, 'live'),
+                  eq(web_browser_authorities.family, 'uts')
+                ),
+                and(
+                  eq(web_browser_authorities.state, 'ended'),
+                  eq(web_browser_authorities.last_end_hash, UTS_BROWSER_START_RECOVERY)
+                )
+              ),
+              eq(web_browser_authorities.reservation_action, 'issue'),
+              gt(web_browser_authorities.reservation_expires_at, sql`now()`)
+            )
+          : or(
+              eq(web_browser_authorities.reservation_action, 'end'),
+              eq(web_browser_authorities.reservation_action, 'end_all')
+            )
       )
     )
     .returning({ generation: web_browser_authorities.generation });

@@ -14,7 +14,7 @@ beforeAll(async () => {
 });
 afterAll(async () => db?.drop());
 
-async function runRace(arms: readonly ['old' | 'new', 'old' | 'new']) {
+it('returns exactly one ticket to two queued Drizzle writers', async () => {
   const user = await insertAccount(owner);
   const hash = randomHash();
   const {
@@ -41,49 +41,6 @@ async function runRace(arms: readonly ['old' | 'new', 'old' | 'new']) {
       return row.pid;
     })
   );
-  await owner.query('BEGIN');
-  await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [
-    hash,
-  ]);
-  async function redeem(client: pg.Client, arm: 'old' | 'new') {
-    if (arm === 'new') {
-      const result = await identityStoreTickets(new IdentityStore(client)).redeem(
-        'development',
-        hash,
-        'cloud-agent-preview',
-        'preview',
-        '/fixture'
-      );
-      return result.outcome === 'unknown'
-        ? null
-        : {
-            user: result.accountId,
-            parent: result.grantId,
-            purpose: result.purpose,
-            resource: result.resource,
-            client: result.clientId,
-            org: result.orgId,
-          };
-    }
-    const {
-      rows: [result],
-    } = await client.query(
-      `SELECT * FROM uts.redeem_ticket(
-      'development', $1, 'cloud-agent-preview', 'preview', '/fixture')`,
-      [hash]
-    );
-    return result.outcome === 'unknown'
-      ? null
-      : {
-          user: result.ticket_account,
-          parent: result.ticket_grant,
-          purpose: result.ticket_purpose,
-          resource: result.ticket_resource,
-          client: result.ticket_client,
-          org: result.ticket_org,
-        };
-  }
-  const first = Promise.allSettled([redeem(racers[0], arms[0])]);
   const deadline = performance.now() + 700;
   async function waitForLock(pid: number) {
     for (;;) {
@@ -97,35 +54,49 @@ async function runRace(arms: readonly ['old' | 'new', 'old' | 'new']) {
       if (performance.now() > deadline) throw new Error('redemption did not wait on the ticket');
     }
   }
-  let second;
+  await owner.query('BEGIN');
+  await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [
+    hash,
+  ]);
+  const first = identityStoreTickets(new IdentityStore(racers[0])).redeem(
+    'development',
+    hash,
+    'cloud-agent-preview',
+    'preview',
+    '/fixture'
+  );
+  let second: Promise<unknown> | undefined;
   try {
     await waitForLock(pids[0]);
-    second = Promise.allSettled([redeem(racers[1], arms[1])]);
+    second = identityStoreTickets(new IdentityStore(racers[1])).redeem(
+      'development',
+      hash,
+      'cloud-agent-preview',
+      'preview',
+      '/fixture'
+    );
     await waitForLock(pids[1]);
   } finally {
     await owner.query('ROLLBACK');
-    await first;
-    await second;
   }
-  expect([...(await first), ...(await second)]).toEqual([
-    {
-      status: 'fulfilled',
-      value: {
-        user,
-        parent: browser.id,
-        purpose: 'preview',
-        resource: '/fixture',
-        client: 'kilo-web',
-        org: null,
-      },
-    },
-    { status: 'fulfilled', value: null },
-  ]);
+  if (second === undefined) throw new Error('the second redemption did not start');
+  const [one, two] = await Promise.all([first, second]);
+  expect(one).toEqual({
+    outcome: 'redeemed',
+    accountId: user,
+    grantId: browser.id,
+    purpose: 'preview',
+    resource: '/fixture',
+    clientId: 'kilo-web',
+    orgId: null,
+  });
+  expect(two).toEqual({ outcome: 'unknown' });
   const { rows: state } = await owner.query(
     `SELECT status, consumed_at IS NOT NULL AS consumed,
     denied_audited_at IS NOT NULL AS reuse_marked FROM uts.tickets WHERE ticket_hash = $1`,
     [hash]
   );
+  expect(state).toEqual([{ status: 'consumed', consumed: true, reuse_marked: true }]);
   const { rows: audit } = await owner.query(
     `SELECT event_type,
     event #>> '{data,outcome}' AS outcome,
@@ -134,30 +105,18 @@ async function runRace(arms: readonly ['old' | 'new', 'old' | 'new']) {
     FROM uts.audit_events WHERE account_id = $1 ORDER BY id`,
     [user, browser.id]
   );
-  return { state, audit };
-}
-
-it('returns exactly one ticket under old, Drizzle and rolling-deploy contention', async () => {
-  const old = await runRace(['old', 'old']);
-  expect(old).toEqual({
-    state: [{ status: 'consumed', consumed: true, reuse_marked: true }],
-    audit: [
-      {
-        event_type: 'ai.kilo.uts.ticket.redeemed',
-        outcome: 'success',
-        detail: null,
-        retained_parent: true,
-      },
-      {
-        event_type: 'ai.kilo.uts.ticket.reused',
-        outcome: 'denied',
-        detail: 'ticket used before',
-        retained_parent: true,
-      },
-    ],
-  });
-  expect(await runRace(['old', 'old'])).toEqual(old);
-  expect(await runRace(['new', 'new'])).toEqual(old);
-  expect(await runRace(['old', 'new'])).toEqual(old);
-  expect(await runRace(['new', 'old'])).toEqual(old);
+  expect(audit).toEqual([
+    {
+      event_type: 'ai.kilo.uts.ticket.redeemed',
+      outcome: 'success',
+      detail: null,
+      retained_parent: true,
+    },
+    {
+      event_type: 'ai.kilo.uts.ticket.reused',
+      outcome: 'denied',
+      detail: 'ticket used before',
+      retained_parent: true,
+    },
+  ]);
 });

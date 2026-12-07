@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { diagnostic, phase, syncPhase } from './metrics';
-import { failureCause, rpcError, ServiceOverloaded } from './overload';
+import { failureCause } from './overload';
 import { app } from './app';
 import type { Env } from './env';
 import { batch, client, grant, newSessionID, personal, testEnv } from '../test/helpers';
@@ -133,7 +133,6 @@ it('records raw RPC overload provenance before conversion and retains generic cl
         point.blobs[4] === 'queued_bytes' && point.doubles[4] === 1 && point.doubles[5] === 1
     )
   ).toBe(true);
-  expect(rpcError(error)).toBeInstanceOf(ServiceOverloaded);
 });
 
 it('emits a newly observed cause after the bounded failure map fills', () => {

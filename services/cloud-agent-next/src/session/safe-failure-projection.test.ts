@@ -879,6 +879,16 @@ describe('projectSafeFailure', () => {
     });
   });
 
+  it('names the IP allow list and AWS compute for a blocked clone', () => {
+    const failure = projectSafeFailure({
+      failureCode: 'workspace_setup_failed',
+      failureSubtype: 'git_ip_allow_list_blocked',
+    });
+
+    expect(failure?.message).toContain('IP allow list');
+    expect(failure?.message).toContain('AWS compute');
+  });
+
   it('includes bounded safe detail without duplicating the generic message', () => {
     expect(
       projectSafeFailure({

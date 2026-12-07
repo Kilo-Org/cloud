@@ -457,9 +457,8 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   }
 
   const envLocalPath = path.join(repoRoot, '.env.local');
-  const envLocalExists = fs.existsSync(envLocalPath);
-  if (!envLocalExists) {
-    console.warn('⚠ .env.local not found — worker secrets will use defaults.');
+  if (!fs.existsSync(envLocalPath)) {
+    throw new Error('.env.local not found. Run pnpm dev:setup-env.');
   }
 
   // Always start core (always-on) groups; additional targets are merged in
@@ -474,6 +473,22 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     }
     for (const [name, missing] of exclusion.dependents) {
       console.warn(`⚠ ${name} runs without ${missing.join(', ')}; calls to them will fail.`);
+    }
+  }
+
+  const skipStripe = process.env.SKIP_STRIPE_API ?? readEnvValue(envLocalPath, 'SKIP_STRIPE_API');
+  const stripeKey =
+    process.env.STRIPE_SECRET_KEY ?? readEnvValue(envLocalPath, 'STRIPE_SECRET_KEY');
+  if (skipStripe === 'true' || !stripeKey) {
+    serviceNames = serviceNames.filter(name => name !== 'stripe');
+  }
+  if (serviceNames.includes('stripe')) {
+    try {
+      execSync('stripe --version', { stdio: 'ignore' });
+    } catch {
+      console.warn('⚠ stripe CLI not found on PATH — skipping Stripe webhook forwarder.');
+      console.warn('  Install it with: brew install stripe/stripe-cli/stripe');
+      serviceNames = serviceNames.filter(name => name !== 'stripe');
     }
   }
 
@@ -647,16 +662,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     }
   }
 
-  if (serviceNames.includes('stripe')) {
-    try {
-      execSync('stripe --version', { stdio: 'ignore' });
-    } catch {
-      console.warn('⚠ stripe CLI not found on PATH — skipping Stripe webhook forwarder.');
-      console.warn('  Install it with: brew install stripe/stripe-cli/stripe');
-      serviceNames = serviceNames.filter(name => name !== 'stripe');
-    }
-  }
-
   // Grafana boots fine without the token; only dashboard queries fail. Treat
   // this as advisory so devs poking around the repo don't get blocked. Check
   // .env.local in addition to the shell so the warning doesn't fire when the
@@ -664,7 +669,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   // compose secrets env file built from .env.local).
   if (serviceNames.includes('grafana')) {
     const tokenFromShell = process.env.CF_AE_TOKEN;
-    const tokenFromFile = envLocalExists ? readEnvValue(envLocalPath, 'CF_AE_TOKEN') : undefined;
+    const tokenFromFile = readEnvValue(envLocalPath, 'CF_AE_TOKEN');
     if (!tokenFromShell && !tokenFromFile) {
       console.warn('⚠ CF_AE_TOKEN not set — Grafana will boot but AE queries will fail.');
       console.warn('  Create a CF user API token with "All accounts → Account Analytics: Read",');

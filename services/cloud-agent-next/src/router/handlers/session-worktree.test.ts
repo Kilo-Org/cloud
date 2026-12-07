@@ -35,7 +35,6 @@ const {
   assertOrganizationMembershipMock,
   generateSessionIdMock,
   generateKiloSessionIdMock,
-  withDORetryMock,
   createSessionForCloudAgentMock,
   deleteSessionForCloudAgentMock,
   createRuntimeAuthorizationMock,
@@ -51,7 +50,6 @@ const {
   assertOrganizationMembershipMock: vi.fn(),
   generateSessionIdMock: vi.fn(),
   generateKiloSessionIdMock: vi.fn(),
-  withDORetryMock: vi.fn(),
   createSessionForCloudAgentMock: vi.fn(),
   deleteSessionForCloudAgentMock: vi.fn(),
   createRuntimeAuthorizationMock: vi.fn(),
@@ -87,14 +85,6 @@ vi.mock('../../session-identity.js', async importOriginal => {
 
 vi.mock('../../utils/kilo-session-id.js', () => ({
   generateKiloSessionId: () => generateKiloSessionIdMock(),
-}));
-
-vi.mock('../../utils/do-retry.js', () => ({
-  withDORetry: (
-    getStub: () => unknown,
-    operation: (stub: unknown) => Promise<unknown>,
-    operationName: string
-  ) => withDORetryMock(getStub, operation, operationName),
 }));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', () => ({
@@ -450,18 +440,6 @@ beforeEach(() => {
         resource_key: input.resourceKey ?? null,
       }),
     })
-  );
-  withDORetryMock.mockImplementation(
-    async (getStub: () => unknown, operation: (stub: unknown) => Promise<unknown>) => {
-      try {
-        return await operation(getStub());
-      } catch (error) {
-        if (error instanceof Error && 'retryable' in error && error.retryable === true) {
-          return operation(getStub());
-        }
-        throw error;
-      }
-    }
   );
 });
 
@@ -1323,7 +1301,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         token: controlToken,
         resourceKind: 'cloud-agent-next',
         resourceId: DESTINATION_WORKSPACE_ID,
-        audienceMode: 'combined',
+        audienceMode: 'per-destination',
       })
     );
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledWith(
@@ -1497,7 +1475,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
         kiloSessionId: DESTINATION_KILO_SESSION_ID,
       });
-      expect(sourceStub.getAvailableCommands).toHaveBeenCalledTimes(retryable ? 2 : 1);
+      expect(sourceStub.getAvailableCommands).toHaveBeenCalledTimes(1);
       expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledWith(
         expect.objectContaining({ initialCommands: undefined })
       );
@@ -2007,7 +1985,7 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     }
   );
 
-  it('reads committed metadata before retrying a retryable registration transport failure', async () => {
+  it('reads committed metadata to recover a retryable registration failure without registering again', async () => {
     const { caller, input, metadata, destinationStub } = fixture();
     const transportError = Object.assign(new Error('retryable transport failure'), {
       retryable: true,
@@ -2024,6 +2002,10 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
     expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
     expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'completed' })
+    );
   });
 
   it('resumes the recorded IDs when ownership exists but destination metadata is absent', async () => {
@@ -2192,6 +2174,13 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
       );
       expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
       expect(settleOperationMock).not.toHaveBeenCalled();
+      if (path === 'transport retry') {
+        expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.anything(), {
+          rowId: LEDGER_ROW_ID,
+        });
+      } else {
+        expect(markReconcilePendingMock).not.toHaveBeenCalled();
+      }
     });
   });
 

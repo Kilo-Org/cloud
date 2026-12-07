@@ -22,10 +22,7 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { getDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import {
-  getIgnoredProviders,
-  remainingOnlyProviders,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { kiloRoutesExhaustedFor } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
   isKeyPlanStep,
@@ -35,6 +32,7 @@ import {
   allowsInferenceProviderUserByok,
   getEffectiveModelDecision,
   isModelAllowedForProviderKey,
+  resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
   type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
@@ -92,26 +90,6 @@ export async function collectDeniedAutoRoutingModelIds(
 }
 
 /**
- * Whether the providers the policy lets serve a model are all providers Kilo does not route that
- * model to on its own accounts (see `getIgnoredProviders`), so only one of the caller's keys can
- * serve it. Whether the organization is a non-trial enterprise is read only when that decides it.
- */
-function kiloRoutesExhaustedFor(organizationId: string) {
-  let isNonTrialEnterprise: Promise<boolean> | undefined;
-  return async (modelId: string, decision: EffectiveModelDecision): Promise<boolean> => {
-    if (!decision.eligibleProviderRoutes) return false;
-    const only = withoutVirtualProvider([...decision.eligibleProviderRoutes]);
-    const exhaustedBy = (nonTrialEnterprise: boolean) =>
-      remainingOnlyProviders(only, getIgnoredProviders(modelId, nonTrialEnterprise))?.length === 0;
-    // A non-trial enterprise has the fewest ignored providers.
-    if (exhaustedBy(true)) return true;
-    if (!exhaustedBy(false)) return false;
-    isNonTrialEnterprise ??= isNonTrialEnterpriseOrganization(organizationId, readDb);
-    return !(await isNonTrialEnterprise);
-  };
-}
-
-/**
  * Whether one of the organization's keys serves an allowed model under the policy's provider
  * routes, as `getProvider` would route it. The keys are read once, and only when asked. Without the
  * request's API, a key that serves the model over any API counts.
@@ -163,14 +141,17 @@ export async function deniedAutoRoutingCandidates(
   const denied: string[] = [];
   const allowedForInferenceProviderUserByok: string[] = [];
   const organizationId = policy.customLlmGrantee.organizationId;
-  const kiloRoutesExhausted = kiloRoutesExhaustedFor(organizationId);
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  const kiloRoutesExhausted = kiloRoutesExhaustedFor(
+    () => (isNonTrialEnterprise ??= isNonTrialEnterpriseOrganization(organizationId, readDb))
+  );
   const keyServing = organizationKeyServing(policy, organizationId);
   await Promise.all(
     uniqueCandidates.map(async modelId => {
       const decision = await getEffectiveModelDecision(policy, modelId);
       if (decision.allowed) {
         if (
-          !(await kiloRoutesExhausted(modelId, decision)) ||
+          !(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
           (await keyServing(modelId, decision))
         ) {
           allowed.add(modelId);
@@ -247,14 +228,22 @@ export async function collectDataCollectionRequiredAutoRoutingModelIds(
 // The gateway evaluation for named candidates, served to the auto-routing worker's CLI path.
 // A CLI request carries no provider privacy of its own, so only the organization's
 // data-collection setting can deny data-collection-required models.
+/** The wire request plus a local-only flag for the Gateway's organization bot principal. */
+export type GatewayDeniedModelsRequest = AutoRoutingDeniedModelsRequest & {
+  organizationBot?: boolean;
+};
+
 export async function deniedAutoRoutingModelIdsForMember(
-  request: AutoRoutingDeniedModelsRequest
+  request: GatewayDeniedModelsRequest
 ): Promise<string[]> {
-  const policy = await resolveOrganizationMemberModelPolicy({
-    organizationId: request.organizationId,
-    kiloUserId: request.userId,
-    fromDb: readDb,
-  });
+  // An organization bot key is not a member: organization-level policy only.
+  const policy = request.organizationBot
+    ? await resolveOrganizationDefaultModelPolicy({ organizationId: request.organizationId })
+    : await resolveOrganizationMemberModelPolicy({
+        organizationId: request.organizationId,
+        kiloUserId: request.userId,
+        fromDb: readDb,
+      });
   const candidateIds = [...new Set(request.modelIds.filter(id => !isVirtualAutoModelId(id)))];
   const [deniedByPolicy, deniedByPrivacy, deniedByGatewaySettings] = await Promise.all([
     deniedAutoRoutingCandidates(policy, candidateIds),

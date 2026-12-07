@@ -8,6 +8,7 @@ import {
   identityStoreAttestations,
 } from '../../src/attest/store';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import { maintainAttestationRows } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
@@ -249,15 +250,6 @@ describe('settle_code_attestation', () => {
         [fixture.codeHash, randomUUID()]
       )
     ).rejects.toMatchObject({ code: '23514', constraint: 'attestation_claim' });
-    const settle = (hash: Buffer) =>
-      app.query(
-        `UPDATE uts.code_attestations SET state = 'attested', settled_at = now() WHERE code_hash = $1`,
-        [hash]
-      );
-    await expect(settle(fixture.codeHash)).rejects.toMatchObject({
-      code: '23514',
-      constraint: 'attestation_key_use',
-    });
     expect(
       await attestations.settle({
         environment,
@@ -270,10 +262,6 @@ describe('settle_code_attestation', () => {
     const assertion = await mobileCode();
     const claimed = await claimAs(assertion, { type: 'app_attest_assertion', keyId });
     expect(claimed.result.outcome).toBe('claimed');
-    await expect(settle(assertion.codeHash)).rejects.toMatchObject({
-      code: '23514',
-      constraint: 'attestation_key_use',
-    });
     expect(
       await attestations.settle({
         environment,
@@ -371,12 +359,6 @@ describe('settle_code_attestation', () => {
   it('kills the code on a refusal and writes one denied audit row without credential values', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
-    await expect(
-      app.query(
-        "UPDATE uts.code_attestations SET state = 'refused', settled_at = now() WHERE code_hash = $1",
-        [fixture.codeHash]
-      )
-    ).rejects.toMatchObject({ constraint: 'code_attestations_guard_refusal_audit' });
     expect(
       await attestations.settle({
         environment,
@@ -411,18 +393,15 @@ describe('settle_code_attestation', () => {
     }
   });
 
-  it('retains a live claim and lets a rollback worker reclaim and settle a released code', async () => {
+  it('lets a rollback worker reclaim and settle a released code', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
-    await expect(
-      app.query('DELETE FROM uts.code_attestations WHERE code_hash = $1', [fixture.codeHash])
-    ).rejects.toMatchObject({ constraint: 'code_attestations_guard_retention' });
     await expect(
       app.query(
         "UPDATE uts.code_attestations SET claimed_at = now() - interval '15 seconds' WHERE code_hash = $1",
         [fixture.codeHash]
       )
-    ).rejects.toMatchObject({ constraint: 'attestation_claim' });
+    ).rejects.toMatchObject({ code: '23514', constraint: 'attestation_claim' });
     expect(
       await attestations.settle({
         environment,
@@ -431,33 +410,17 @@ describe('settle_code_attestation', () => {
         result: { kind: 'released' },
       })
     ).toBe('released');
-    const settleLegacy = `SELECT outcome FROM uts.settle_code_attestation(
-      $1, $2, $3, 'attested', NULL, NULL, NULL)`;
+    const retried = await claimAs(fixture, { type: 'play_integrity', keyId: null });
+    expect(retried.result.outcome).toBe('claimed');
     expect(
-      (await app.query(settleLegacy, [environment, fixture.codeHash, claimed.claimId])).rows
-    ).toEqual([{ outcome: 'stale' }]);
-    const retryId = randomUUID();
-    const retry = await app.query(
-      `SELECT outcome FROM uts.claim_code_attestation(
-        $1, 'kilo-mobile', $2, $3, $4, $5, 'play_integrity', NULL)`,
-      [fixture.codeHash, REDIRECT, fixture.challenge, fixture.jkt, retryId]
-    );
-    expect(retry.rows).toEqual([{ outcome: 'claimed' }]);
-    expect((await app.query(settleLegacy, [environment, fixture.codeHash, retryId])).rows).toEqual([
-      { outcome: 'attested' },
-    ]);
+      await attestations.settle({
+        environment,
+        codeHash: fixture.codeHash,
+        claimId: retried.claimId,
+        result: { kind: 'attested', publicKey: null, signCount: null },
+      })
+    ).toBe('attested');
     expect(await claim(fixture, null)).toEqual({ outcome: 'attested' });
-    const stale = await mobileCode();
-    await claimAs(stale, { type: 'play_integrity', keyId: null });
-    await owner.query(
-      `UPDATE uts.authorization_codes SET created_at = now() - interval '62 minutes',
-         expires_at = now() - interval '61 minutes' WHERE code_hash = $1`,
-      [stale.codeHash]
-    );
-    expect(
-      (await app.query('DELETE FROM uts.code_attestations WHERE code_hash = $1', [stale.codeHash]))
-        .rowCount
-    ).toBe(1);
   });
 });
 
@@ -544,10 +507,8 @@ describe('maintain_attestation_rows', () => {
        VALUES ($1, $2, 3, now() - interval '401 days'), ($3, $4, 3, now() - interval '399 days')`,
       [stale.keyId, stale.point, fresh.keyId, fresh.point]
     );
-    const result = await app.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_attestation_rows()'
-    );
-    expect(result.rows).toEqual([{ kind: 'app_attest_keys', deleted: 1 }]);
+    const result = await new IdentityStore(app).drizzle(db => maintainAttestationRows(db));
+    expect(result).toEqual([{ kind: 'app_attest_keys', deleted: 1 }]);
     const left = await owner.query<{ key_id: Buffer }>(
       'SELECT key_id FROM uts.app_attest_keys WHERE key_id = ANY($1)',
       [[stale.keyId, fresh.keyId]]

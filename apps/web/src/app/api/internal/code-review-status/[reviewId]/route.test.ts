@@ -5,6 +5,7 @@ import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
 import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
+import type * as gitlabAdapterModule from '@/lib/integrations/platforms/gitlab/adapter';
 import type {
   CloudAgentCodeReview,
   CloudAgentCodeReviewAttempt,
@@ -27,6 +28,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
+import { GitLabCommitStatusPermissionError } from '@/lib/integrations/platforms/gitlab/adapter';
 
 // --- Mock functions ---
 
@@ -121,6 +123,11 @@ const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
 const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockResolveConfirmedReviewThreads = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
+const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
 
 // --- Module mocks ---
@@ -147,10 +154,14 @@ beforeEach(() => {
 });
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  logExceptInTest: jest.fn(),
+  logExceptInTest: mockLogExceptInTest,
   errorExceptInTest: jest.fn(),
   warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
   sentryLogger: () => (): void => {},
+}));
+
+jest.mock('@/lib/code-reviews/thread-resolution/completion', () => ({
+  resolveConfirmedReviewThreads: (...args: unknown[]) => mockResolveConfirmedReviewThreads(...args),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
@@ -200,15 +211,21 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   updateKiloReviewComment: mockUpdateKiloReviewComment,
 }));
 
-jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
-  setCommitStatus: mockSetCommitStatus,
-  addReactionToMR: mockAddReactionToMR,
-  createMRNote: mockCreateMRNote,
-  hasMRNoteWithMarker: mockHasMRNoteWithMarker,
-  findKiloReviewNote: mockFindKiloReviewNote,
-  observeKiloReviewNotes: mockObserveKiloReviewNotes,
-  updateKiloReviewNote: mockUpdateKiloReviewNote,
-}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
+  const actual = jest.requireActual<typeof gitlabAdapterModule>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  );
+  return {
+    GitLabCommitStatusPermissionError: actual.GitLabCommitStatusPermissionError,
+    setCommitStatus: mockSetCommitStatus,
+    addReactionToMR: mockAddReactionToMR,
+    createMRNote: mockCreateMRNote,
+    hasMRNoteWithMarker: mockHasMRNoteWithMarker,
+    findKiloReviewNote: mockFindKiloReviewNote,
+    observeKiloReviewNotes: mockObserveKiloReviewNotes,
+    updateKiloReviewNote: mockUpdateKiloReviewNote,
+  };
+});
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: jest.fn<() => Promise<string>>().mockResolvedValue('mock-token'),
@@ -245,6 +262,11 @@ jest.mock('@/lib/code-reviews/summary/publication-status', () => {
 jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
   recordCodeReviewPublicationOutcome: (...args: unknown[]) =>
     mockRecordCodeReviewPublicationOutcome(...args),
+}));
+
+jest.mock('@/lib/code-reviews/summary/bitbucket-publication', () => ({
+  verifyBitbucketReviewSummaryForCompletion: (...args: unknown[]) =>
+    mockVerifyBitbucketReviewSummaryForCompletion(...args),
 }));
 
 jest.mock('@/lib/code-reviews/summary/usage-footer', () => {
@@ -387,6 +409,7 @@ function makeAttempt(
     started_at: '2025-01-01T00:00:00Z',
     completed_at: null,
     publication_status: null,
+    thread_resolution: null,
     created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-01T00:00:00Z',
     ...overrides,
@@ -545,6 +568,10 @@ beforeEach(async () => {
     if (observation.kind === 'not_applicable') return 'not_applicable';
     if (observation.kind === 'unknown') return 'unknown';
     return 'published';
+  });
+  mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+    kind: 'unknown',
+    reason: 'summary_read_failed',
   });
   mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({ outcome: 'applied' });
   mockAppendPreviousReviewSummaryHistory.mockImplementation((body: string) => body);
@@ -1553,6 +1580,68 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.objectContaining({ status: 'failed', terminalReason: 'assistant_rate_limited' })
       );
     });
+
+    it.each([
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'byok',
+        terminalReason: 'assistant_rate_limited_byok',
+      },
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'managed',
+        terminalReason: 'assistant_rate_limited_managed',
+      },
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'unknown',
+        terminalReason: 'assistant_rate_limited',
+      },
+      {
+        assistantReason: 'provider_authentication',
+        providerOwnership: 'byok',
+        terminalReason: 'byok_invalid_key',
+      },
+      {
+        assistantReason: 'provider_authentication',
+        providerOwnership: 'managed',
+        terminalReason: 'assistant_unauthorized',
+      },
+    ] as const)(
+      'records $terminalReason on the status-update event for $assistantReason/$providerOwnership',
+      async ({ assistantReason, providerOwnership, terminalReason }) => {
+        mockGetCodeReviewById.mockResolvedValue(makeReview());
+        const errorMessage =
+          assistantReason === 'provider_authentication'
+            ? 'Assistant request was not authorized'
+            : 'Assistant request was rate limited';
+
+        await POST(
+          makeRequest({
+            cloudAgentSessionId: 'agent_1',
+            status: 'failed',
+            errorMessage,
+            failure: {
+              code: 'assistant_error',
+              assistantReason,
+              providerOwnership,
+              message: errorMessage,
+            },
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        const logExceptInTest = (
+          jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+            logExceptInTest: jest.Mock;
+          }
+        ).logExceptInTest;
+        expect(logExceptInTest).toHaveBeenCalledWith(
+          '[code-review-status] Received status update',
+          expect.objectContaining({ status: 'failed', terminalReason })
+        );
+      }
+    );
 
     it.each(['byok', 'managed', 'unknown', undefined] as const)(
       'handles invalid-request callback ownership %s without disabling reviews',
@@ -3848,6 +3937,46 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
       );
     });
+
+    it('records a GitLab status permission refusal without a gate-check Sentry error', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockSetCommitStatus.mockRejectedValue(
+        new GitLabCommitStatusPermissionError(
+          42,
+          'abc123',
+          'failed',
+          '/api/v4/projects/42/statuses/abc123',
+          'permission_denied',
+          403
+        )
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'fail' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCaptureException).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
+      );
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_status_forbidden',
+        expect.objectContaining({
+          event: 'code_review_gitlab_status_forbidden',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          projectId: 42,
+          requestPath: '/api/v4/projects/42/statuses/abc123',
+          reason: 'permission_denied',
+        })
+      );
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+    });
   });
 
   describe('council decision gate', () => {
@@ -5191,6 +5320,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
   describe('publication recording', () => {
     const attemptId = '00000000-0000-0000-0000-000000000101';
+    const flushBackgroundTasks = () => new Promise(resolve => setImmediate(resolve));
 
     const makeKiloReview = (overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCodeReview =>
       makeReview({
@@ -5203,6 +5333,45 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             model_slug: 'base/model',
           },
         },
+        ...overrides,
+      });
+
+    const bitbucketOrganizationId = '00000000-0000-4000-8000-000000000077';
+
+    const makeBitbucketReview = (
+      overrides: Partial<CloudAgentCodeReview> = {}
+    ): CloudAgentCodeReview =>
+      makeReview({
+        platform: 'bitbucket',
+        owned_by_organization_id: bitbucketOrganizationId,
+        owned_by_user_id: null,
+        repo_full_name: 'acme/widgets',
+        pr_number: 42,
+        check_run_id: null,
+        provider_repository_id: '00000000-0000-4000-8000-000000000099',
+        ...overrides,
+      });
+
+    const makeBitbucketIntegration = (
+      overrides: Partial<PlatformIntegration> = {}
+    ): PlatformIntegration =>
+      makeIntegration({
+        platform: 'bitbucket',
+        integration_type: 'workspace_access_token',
+        owned_by_organization_id: bitbucketOrganizationId,
+        owned_by_user_id: null,
+        integration_status: 'active',
+        platform_installation_id: null,
+        platform_account_id: '{00000000-0000-4000-8000-000000000088}',
+        platform_account_login: 'acme',
+        repositories: [
+          {
+            id: '00000000-0000-4000-8000-000000000099',
+            name: 'widgets',
+            full_name: 'acme/widgets',
+            private: true,
+          },
+        ],
         ...overrides,
       });
 
@@ -5525,6 +5694,155 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('records published for a completed Bitbucket review verified through the broker', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'published',
+        commentId: 7,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledWith({
+        review: expect.objectContaining({ id: REVIEW_ID, platform: 'bitbucket' }),
+        integration: expect.objectContaining({ id: 'int-1' }),
+        attemptStartedAt: '2025-01-01T00:00:00Z',
+      });
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_publication_published',
+        expect.objectContaining({
+          event: 'code_review_bitbucket_publication_published',
+          provider: 'bitbucket',
+          outcome: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('records missing without failing the completed Bitbucket review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({ kind: 'missing' });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'missing'
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_summary_missing',
+        expect.objectContaining({
+          event: 'code_review_bitbucket_summary_missing',
+          provider: 'bitbucket',
+          outcome: 'failed',
+          reason: 'summary_missing',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('keeps a completed Bitbucket review completed when the summary read is unreadable', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'unknown',
+        reason: 'summary_read_failed',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+    });
+
+    it('does not re-verify or emit a second outcome on a duplicate Bitbucket completion', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'published',
+        commentId: 7,
+      });
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview({ status: 'completed' }));
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({ status: 'completed' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledTimes(1);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('acknowledges and dispatches while a stalled Bitbucket summary read is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockGetBotUserId.mockResolvedValue('bitbucket-review-bot');
+      let resolveVerification!: (value: unknown) => void;
+      mockVerifyBitbucketReviewSummaryForCompletion.mockReturnValue(
+        new Promise(resolve => {
+          resolveVerification = resolve;
+        })
+      );
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+
+      resolveVerification({ kind: 'published', commentId: 7 });
+      await flushBackgroundTasks();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+    });
+
     it('still runs provider effects then returns 500 when the publication write fails', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({
@@ -5664,6 +5982,41 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
       expect(mockAddReactionToPR).not.toHaveBeenCalled();
+    });
+
+    it('hands only a winning completion to fixed-thread resolution', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).toHaveBeenCalledTimes(1);
+      expect(mockResolveConfirmedReviewThreads).toHaveBeenCalledWith(
+        expect.objectContaining({ review: expect.objectContaining({ id: REVIEW_ID }) })
+      );
+    });
+
+    it('does not replay fixed-thread resolution for a terminal duplicate', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'completed' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
+
+      await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).not.toHaveBeenCalled();
+    });
+
+    it('does not resolve fixed threads for a failed completion', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      await POST(
+        makeRequest({ status: 'failed', errorMessage: 'Review failed' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).not.toHaveBeenCalled();
     });
   });
 

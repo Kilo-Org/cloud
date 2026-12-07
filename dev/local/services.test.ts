@@ -216,6 +216,7 @@ test('runs the AI gateway app with the core services', () => {
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
     'O11Y_API_METRICS_SENDER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=ai-gateway',
+    'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
     'pnpm',
     'run',
     'dev',
@@ -320,19 +321,16 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
     'O11Y_ALERTING_SENDER_AUTH=sts',
     'O11Y_API_METRICS_SENDER_AUTH=sts',
-    'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
-    'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
-    'KILO_CHAT_TOKEN_ISSUER=uts',
+    'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
     'USER_DATA_EXPORT_SENDER_AUTH=sts',
-    'MODEL_EVAL_INGEST_SENDER_AUTH=sts',
-    'SECURITY_AUTO_ANALYSIS_SENDER_AUTH=sts',
-    'SECURITY_SYNC_SENDER_AUTH=sts',
-    'SESSION_SYNC_SENDER_AUTH=sts',
     'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
     'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
     'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
     'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
     'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
+    'NOTIFICATIONS_SENDER_AUTH=sts',
+    'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
+    'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=web',
     'pnpm',
     'run',
@@ -566,7 +564,7 @@ test('starts the latency-ingest worker whenever the mobile stack starts', () => 
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/latency-ingest');
   assert.equal(worker.port, 8816 + portOffset);
-  assert.deepEqual(worker.dependsOn, []);
+  assert.deepEqual(worker.dependsOn, ['uts-feed']);
 });
 
 test('starts Storybook with Storybook v10 port flags', () => {
@@ -644,15 +642,6 @@ test('keeps existing deletion provider keys when injecting deletion-mock hosts',
 test('keeps the e2e internal secret out of the HTTP worker command string', () => {
   const command = getService('cloud-agent-next-http').command.join(' ');
   assert.doesNotMatch(command, /E2E_INTERNAL_API_SECRET/);
-});
-
-test('preserves auto routing backend auth secret name', () => {
-  const service = getService('auto-routing');
-  const wranglerConfig = fs.readFileSync(`${service.dir}/wrangler.jsonc`, 'utf-8');
-
-  assert.match(wranglerConfig, /"binding": "INTERNAL_API_SECRET_PROD"/);
-  assert.match(wranglerConfig, /"secret_name": "INTERNAL_API_SECRET_PROD"/);
-  assert.doesNotMatch(wranglerConfig, /BACKEND_AUTH_TOKEN/);
 });
 
 test('runs the HTTP e2e Worker from the rendered local config', () => {

@@ -223,6 +223,30 @@ describe('startBrowserSignIn', () => {
     expect(pending.state).not.toBe(pending.verifier);
   });
 
+  test("carries an IdP-initiated sign-in's connection as connection_id", () => {
+    const connection = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    const pending = startBrowserSignIn(setup, null, undefined, connection);
+    expect(new URL(pending.location).searchParams.get('connection_id')).toBe(connection);
+    // Every other start names no connection, so UTS selects as it always does.
+    expect(
+      new URL(startBrowserSignIn(setup, null).location).searchParams.has('connection_id')
+    ).toBe(false);
+  });
+
+  test('carries the sign-up mode into the authorize query only with the option', async () => {
+    expect(
+      new URL(
+        startBrowserSignIn(setup, '/profile', undefined, null, 'signup').location
+      ).searchParams.get('mode')
+    ).toBe('signup');
+    expect(new URL(startBrowserSignIn(setup, '/profile').location).searchParams.has('mode')).toBe(
+      false
+    );
+    const recovered = await startBrowserRecovery(setup, '/profile', undefined, null, 'signup');
+    if (recovered === null) throw new Error('expected a recovery start');
+    expect(new URL(recovered.location).searchParams.get('mode')).toBe('signup');
+  });
+
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
     const { setCookie, location } = startBrowserSignIn(setup, '/profile');
     expect(parseSetCookie(setCookie)).toMatchObject({
@@ -297,6 +321,33 @@ describe('completeBrowserSignIn', () => {
       })
     );
     expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
+  test('a reauth defers the prior end, so a failed publication leaves the old session usable', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      })
+    );
+    expect(outcome.kind).toBe('signed_in');
+    if (outcome.kind !== 'signed_in') throw new Error('expected signed_in');
+    const priorHandle = parseSetCookie(prior.sessionCookie).value.split('.')[0];
+    expect(outcome.priorHandlesToEnd).toEqual([priorHandle]);
+    // Publication has not happened yet; the old session is still the live one.
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
@@ -688,37 +739,14 @@ describe('completeBrowserSignIn', () => {
     expect(uts.calls.map(call => call.path)).toEqual(['/token', '/account/browser-sessions/end']);
   });
 
-  test('a new sign-in ends the session the browser held before', async () => {
+  test('a new sign-in defers the end of the session the browser held before', async () => {
     const first = await signIn();
     const second = await signIn(SUBJECT, first.sessionCookie);
     const [firstHandle] = first.session.value.split('.');
-    expect(uts.sessions.get(firstHandle)?.ended).toBe(true);
+    expect(second.outcome.priorHandlesToEnd).toEqual([firstHandle]);
+    expect(uts.sessions.get(firstHandle)?.ended).toBe(false);
+    expect(uts.calls.map(call => call.path)).not.toContain('/account/browser-sessions/end');
     expect(second.session.value).not.toBe(first.session.value);
-  });
-
-  test.each([
-    [403, { error: 'invalid_client' }],
-    [200, {}],
-  ] as const)('a non-authoritative prior end (%i) withholds all cookies', async (status, body) => {
-    const first = await signIn();
-    const pending = start();
-    uts.failNext('/account/browser-sessions/end', status, body);
-
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${first.sessionCookie}; next-auth.session-token=a`,
-      }),
-      admitAll
-    );
-
-    expect(outcome).toEqual({
-      kind: 'retry',
-      reason: 'prior_session_unresolved',
-      retryAfterSeconds: null,
-      setCookies: [],
-    });
   });
 
   test('an unconfirmed end of a refused new session withholds all cookies', async () => {

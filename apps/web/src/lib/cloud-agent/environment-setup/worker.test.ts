@@ -59,7 +59,7 @@ it('selects the UTS read only for a personal scoped UTS browser session', () => 
   expect(usesEnvironmentSetupUtsRead(context({ uts: false }), undefined)).toBe(false);
 
   delete process.env[flag];
-  expect(usesEnvironmentSetupUtsRead(context(), undefined)).toBe(false);
+  expect(usesEnvironmentSetupUtsRead(context(), undefined)).toBe(true);
 });
 
 it('reads the setup session through the scoped UTS helper', async () => {

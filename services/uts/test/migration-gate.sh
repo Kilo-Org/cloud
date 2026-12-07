@@ -9,7 +9,20 @@ policy="$operator_home/$policy_suffix"
 checkout_policy="$checkout_home/$policy_suffix"
 name="uts-migration-gate-${fixture##*.}"
 local_name="$name-local"
-image=postgres:17.12
+if [[ -n "${UTS_PG_IMAGE:-}" ]]; then
+  image="$UTS_PG_IMAGE"
+elif [[ -n "${UTS_PG_CONTAINER:-}" ]]; then
+  image=$(docker container inspect --format '{{.Config.Image}}' "$UTS_PG_CONTAINER")
+elif docker image inspect postgres:17.12 >/dev/null 2>&1; then
+  image=postgres:17.12
+else
+  pinned_image=$(awk '/^pinned_image=/{gsub(/^pinned_image="|"/, ""); print; exit}' scripts/local-db.sh)
+  if [[ -n "$pinned_image" ]] && docker image inspect "$pinned_image" >/dev/null 2>&1; then
+    image="$pinned_image"
+  else
+    image=postgres:17.12
+  fi
+fi
 project=abcdefghijklmnopqrst
 other_project=tsrqponmlkjihgfedcba
 host="db.$project.supabase.co"
@@ -349,7 +362,7 @@ write_target "$project" "$fixture/server.crt" "$policy"
 fixture_user=$pooler_user refuses 'pooler without a pinned pooler host' "$policy_error" /dev/null \
   run_gate "$pooler:5432" "$fixture/server.crt" --status
 
-UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 bash scripts/local-db.sh up >/dev/null
+UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 UTS_PG_IMAGE="$image" bash scripts/local-db.sh up >/dev/null
 local_address=$(docker port "$local_name" 5432/tcp)
 [[ $local_address == 127.0.0.1:* ]]
 local_cli() {

@@ -111,10 +111,10 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   assert.deepEqual(secrets_store_secrets, []);
 });
 
-// `notifications` is not migrated to the strict local profile, so the generic
+// `kiloclaw` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
-const annotatedSecretWorkerDir = 'services/notifications';
-const annotatedSecretService = 'notifications';
+const annotatedSecretWorkerDir = 'services/kiloclaw';
+const annotatedSecretService = 'kiloclaw';
 const annotatedCapabilitySecretBinding = `{
   "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
   "store_id": "store-id",
@@ -712,9 +712,6 @@ test('leaves the session share signing secret to the strict local profile', () =
     new URL(`../../../${sessionIngestDir}/wrangler.jsonc`, import.meta.url),
     'utf-8'
   );
-  // The Worker still declares the generated binding, but the strict profile
-  // takes it from the local STS instead of a local Secrets Store secret.
-  assert.match(wranglerConfig, /SESSION_SHARE_JWT_SECRET_PROD/);
 
   const repo = createRepo({
     '.env.local':

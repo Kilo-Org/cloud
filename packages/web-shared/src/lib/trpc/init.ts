@@ -149,7 +149,7 @@ export type TRPCContext = {
   userBearerFamily?: 'uts';
   orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
-  utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
   utsVerifiedScope?: KiloApiUtsScope;
   /**
    * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
@@ -161,6 +161,11 @@ export type TRPCContext = {
    * `userBearerFamily`, and only when the token carries one.
    */
   userBearerSid?: string;
+  /**
+   * The verified UTS user bearer's OAuth `client_id`: the same token the gate verified. Set only
+   * with `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerClientId?: string;
   /**
    * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
    * route's own organization. Absent for a personal UTS token and every legacy credential.
@@ -412,6 +417,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     orgPendingInteractionsGrant,
     organizationId,
     userBearerSid,
+    userBearerClientId,
     utsGrant,
     authFailedResponse,
     utsRefusal,
@@ -471,6 +477,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(userBearerSid !== undefined && { userBearerSid }),
+    ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&
       opts?.uts &&
@@ -495,6 +502,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
  */
 export type TRPCMeta = {
   adminAudit?: AdminAuditSpec;
+  uts?: KiloApiUtsScope;
+  utsAlternate?: KiloApiUtsScope;
+  /** The procedure compares its input organization with the verified token before access. */
+  utsOrganizationBound?: true;
 };
 
 // Avoid exporting the entire t-object

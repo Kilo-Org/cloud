@@ -75,7 +75,9 @@ export async function getBalanceAndOrgSettings(
   organizationId: string | undefined,
   user: User,
   fromDb: typeof db = db,
-  funding?: 'usage'
+  funding?: 'usage',
+  /** An organization bot key pays from the organization balance, never a member's allowance. */
+  organizationBot = false
 ): Promise<BalanceAndOrgSettings> {
   const balanceSpan = startInactiveSpan({ name: 'balance-check' });
   let result: BalanceAndOrgSettings;
@@ -83,6 +85,7 @@ export async function getBalanceAndOrgSettings(
     result = await getBalanceForOrganizationUser(organizationId, user.id, {
       fromDb,
       funding,
+      ...(organizationBot && { ignoreUserAllowance: true }),
     });
   } else {
     const { balance, microdollars_used, total_microdollars_acquired } =
@@ -123,6 +126,8 @@ export async function getBalanceForOrganizationUser(
     now?: Date;
     /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
     expiryJitterHours?: number;
+    /** Read the organization balance alone: a member's daily/monthly allowance does not apply. */
+    ignoreUserAllowance?: boolean;
   } = {}
 ): Promise<BalanceAndOrgSettings> {
   const {
@@ -131,6 +136,7 @@ export async function getBalanceForOrganizationUser(
     funding,
     now = new Date(),
     expiryJitterHours = 0,
+    ignoreUserAllowance = false,
   } = options;
   const startTime = performance.now();
   logExceptInTest(
@@ -175,7 +181,10 @@ export async function getBalanceForOrganizationUser(
   if (
     funding === 'usage' &&
     auto_top_up_enabled &&
-    (require_seats || microdollar_limit == null || microdollar_limit > (microdollar_usage || 0))
+    (require_seats ||
+      ignoreUserAllowance ||
+      microdollar_limit == null ||
+      microdollar_limit > (microdollar_usage || 0))
   ) {
     after(() =>
       maybePerformOrganizationAutoTopUp({
@@ -226,10 +235,12 @@ export async function getBalanceForOrganizationUser(
   );
 
   return {
-    balance: fromMicrodollars(balanceMicrodollars),
+    // An organization bot key pays from the organization balance: the account balance, not the
+    // member allowance, and the allowance flag stays false so no retry rule reads it.
+    balance: fromMicrodollars(ignoreUserAllowance ? organization_balance : balanceMicrodollars),
     settings,
     plan,
-    balanceLimitedByUserAllowance: limitedByUserAllowance,
+    balanceLimitedByUserAllowance: ignoreUserAllowance ? false : limitedByUserAllowance,
     payer,
   };
 }

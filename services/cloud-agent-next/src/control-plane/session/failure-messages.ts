@@ -24,6 +24,10 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
   repository_access_failed:
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
+  github_installation_token_rejected:
+    'GitHub did not issue a repository credential. Try again shortly.',
+  github_ip_allow_list:
+    'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.',
   agent_unavailable: 'The agent became unavailable',
   billing_blocked: 'Sandbox billing requires additional credits',
   billing_unavailable:
@@ -89,6 +93,8 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  */
 const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
   'byoc_aws_stack_outdated',
+  'github_installation_token_rejected',
+  'github_ip_allow_list',
 ]);
 
 export function immediateFailureText(reason: string): string {
@@ -106,14 +112,19 @@ export function messageFailureText(reason: string): string {
 }
 
 /**
- * The reviewed opt-in copy for the `commit_read_timeout` subtype, or `undefined`
- * for every other reason and subtype. This is the one specific-only decision:
- * all pre-existing workspace subtypes, and every gate-off case, keep the legacy
- * raw reason copy, so older clients and the existing generic path are unchanged.
- * The sentence stays owned by the shared failure contract.
+ * The reviewed opt-in copy for the subtypes whose sentence is safe and actionable in the live
+ * status. Every other subtype keeps the legacy raw reason copy, so older clients and the generic
+ * path are unchanged. The sentences stay owned by the shared failure contract.
  */
+const SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES: ReadonlySet<WorkspaceFailureSubtype> = new Set([
+  'commit_read_timeout',
+  'git_ip_allow_list_blocked',
+]);
+
 export function specificWorkspaceSubtypeMessage(
   subtype: WorkspaceFailureSubtype | undefined
 ): string | undefined {
-  return subtype === 'commit_read_timeout' ? workspaceFailureUserMessage(subtype) : undefined;
+  return subtype !== undefined && SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES.has(subtype)
+    ? workspaceFailureUserMessage(subtype)
+    : undefined;
 }

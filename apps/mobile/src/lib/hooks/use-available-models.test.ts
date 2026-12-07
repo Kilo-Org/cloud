@@ -14,14 +14,25 @@ import {
 // module graph when importing from use-available-models.ts.
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@tanstack/react-query', () => ({}));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'mock-token',
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve(null),
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('token-1'),
+}));
+vi.mock('@/lib/auth/uts-gateway', () => ({
+  fetchPersonalGatewayModels: () =>
+    fetch('https://api.example.com/api/v1/models', {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', Authorization: 'Bearer token-1' },
+    }),
 }));
 
 describe('toModelOptions', () => {

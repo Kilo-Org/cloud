@@ -34,24 +34,13 @@ export function bulkReadinessDeps(
   context: WaitUntil,
   importContinuity?: ImportContinuity
 ): BulkImportDeps | null {
-  if (
-    (env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER !== 'on' &&
-      env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE !== 'on') ||
-    env.UTS_AUTHORITY_SYNC_MODE !== 'on' ||
-    env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE !== 'on' ||
-    env.UTS_AUTHORITY_HOLD_MODE !== 'on' ||
-    env.UTS_WEB_AUTHORITY_CALLERS !== 'on' ||
-    !config.webBrowserSignIn
-  ) {
-    return null;
-  }
   const raw = env.UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?.trim();
   const providers = ProviderList.safeParse(raw ? raw.split(',').map(item => item.trim()) : []);
   if (!providers.success) return null;
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
   const subjects = accountImportDeps(env, context, config, importContinuity, providers.data);
-  if (env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on' && subjects === null) return null;
+  if (config.accountImportBulkReceiver === true && subjects === null) return null;
   return {
     subjects,
     async ready() {

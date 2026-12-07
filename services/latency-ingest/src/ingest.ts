@@ -1,5 +1,12 @@
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  createUtsUserGate,
+  userBearerFamily,
+  type UtsFeedBinding,
+} from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 
 /** Reject a request whose raw body is larger than this before parsing it. */
@@ -47,6 +54,21 @@ const LatencySampleSchema = z
 
 const LatencyBatchSchema = z.object({ samples: z.array(LatencySampleSchema) }).strict();
 
+/**
+ * The one user route: one telemetry batch. The token is a session-bound UTS access token; a
+ * legacy Kilo JWT is verified against the account's signing secret, exactly as the API routes do.
+ */
+const latencyUserGate = createUtsUserGate({
+  audience: 'latency-ingest',
+  routes: {
+    telemetryWrite: {
+      scope: 'latency-ingest:telemetry.write',
+      requiresSession: true,
+      org: 'optional',
+    },
+  },
+});
+
 export type LatencyRateLimiter = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 };
@@ -55,6 +77,14 @@ export type LatencyIngestDeps = {
   rateLimiter: LatencyRateLimiter;
   minAppVersion: string;
   log(line: Record<string, unknown>): void;
+  /** The Worker's own UTS environment (`production`, `staging` or `development`). */
+  environment: string | undefined;
+  /** The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
+  feed: UtsFeedBinding | undefined;
+  /** The account signing secret, from the STS bundle (or local `.dev.vars`). */
+  readNextAuthSecret(): Promise<string | undefined>;
+  /** The request's own lifetime, for the verifier's feed scheduling. */
+  waitUntil(promise: Promise<unknown>): void;
 };
 
 /**
@@ -83,6 +113,7 @@ type LatencyIngestOutcome =
   | 'rate_limited'
   | 'payload_too_large'
   | 'invalid_body'
+  | 'auth_unavailable'
   | 'internal_error';
 
 const OUTCOME_BY_STATUS: Record<number, LatencyIngestOutcome> = {
@@ -93,6 +124,7 @@ const OUTCOME_BY_STATUS: Record<number, LatencyIngestOutcome> = {
   404: 'not_found',
   413: 'payload_too_large',
   429: 'rate_limited',
+  503: 'auth_unavailable',
 };
 
 /**
@@ -133,11 +165,51 @@ function errorResponse(status: number): Response {
  * The trusted dimension for the rate limiter. Cloudflare sets
  * `cf-connecting-ip` at the edge and overwrites any caller-supplied value, so
  * a caller cannot mint a new limiter bucket by rotating a header the way it
- * can rotate the unverified bearer. The header is absent only on a local
+ * can rotate an unverified bearer. The header is absent only on a local
  * request, where every caller shares the one fallback bucket.
  */
 function clientKey(request: Request): string {
   return `${CLIENT_KEY_PREFIX}${request.headers.get('cf-connecting-ip') ?? 'unknown'}`;
+}
+
+/**
+ * Verify the bearer before any telemetry is read. A UTS access token is verified against the
+ * revocation feed; a legacy Kilo JWT against the account signing secret, with the mode that has
+ * always admitted an audience-less legacy token. Neither family falls back into the other.
+ * `503` means the check could not run, so the client may retry; every other refusal is a plain
+ * `401`.
+ */
+async function authenticateBearer(
+  request: Request,
+  deps: LatencyIngestDeps
+): Promise<number | null> {
+  const token = extractBearerToken(request.headers.get('authorization'));
+  if (token === null) return 401;
+  if (userBearerFamily(token) === 'uts') {
+    const decision = await latencyUserGate.decide(
+      token,
+      { environment: deps.environment, feed: deps.feed },
+      'telemetryWrite',
+      promise => deps.waitUntil(promise)
+    );
+    if (decision.kind === 'uts') return null;
+    if (decision.kind === 'refused') {
+      const status = decision.response.status;
+      return status === 503 ? 503 : 401;
+    }
+    return 401;
+  }
+  const secret = await deps.readNextAuthSecret();
+  if (secret === undefined || secret.length === 0) return 503;
+  try {
+    await verifyKiloTokenForResource(token, secret, {
+      audience: KILO_API_AUDIENCE,
+      mode: 'allow-legacy',
+    });
+    return null;
+  } catch {
+    return 401;
+  }
 }
 
 /**
@@ -205,13 +277,16 @@ async function routeLatencyIngest(
     return { response: errorResponse(404), dimensions: null };
   }
 
-  // The bearer is only the per-session identity: presence-checked as the
-  // caller's session signal and never logged. It is deliberately NOT the
-  // rate-limit key, because it is not verified here and a caller could rotate
-  // it to get a fresh bucket on every request.
-  const bearer = extractBearerToken(request.headers.get('authorization'));
-  if (!bearer) {
-    return { response: errorResponse(401), dimensions: null };
+  // The trusted edge-IP bound runs before any credential, feed or secret read, so an
+  // unauthenticated flood costs one limiter call and no verifier work.
+  const { success } = await deps.rateLimiter.limit({ key: clientKey(request) });
+  if (!success) {
+    return { response: errorResponse(429), dimensions: null };
+  }
+
+  const authFailure = await authenticateBearer(request, deps);
+  if (authFailure !== null) {
+    return { response: errorResponse(authFailure), dimensions: null };
   }
 
   const version = request.headers.get('x-kilo-app-version');
@@ -230,11 +305,6 @@ async function routeLatencyIngest(
       platformHeader === 'ios' || platformHeader === 'android' ? platformHeader : UNKNOWN_PLATFORM,
     version,
   };
-
-  const { success } = await deps.rateLimiter.limit({ key: clientKey(request) });
-  if (!success) {
-    return { response: errorResponse(429), dimensions };
-  }
 
   const declaredLength = request.headers.get('content-length');
   if (declaredLength !== null && Number(declaredLength) > MAX_PAYLOAD_BYTES) {

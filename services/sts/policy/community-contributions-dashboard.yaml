@@ -1,8 +1,11 @@
 # The community contributions dashboard (Vercel project community-contributions-dashboard,
-# Kilo-Org/community-contributions-dashboard), production only. The five dashboard-local
-# credentials live in /workloads/community-contributions-dashboard and never fall back to
-# /shared. COMMUNITY_CONTRIBUTIONS_CRON_SECRET is the one value its own GitHub cron job
-# (ci-community-dashboard-cron) reads too, so it resolves from /shared, never from a /ci copy.
+# Kilo-Org/community-contributions-dashboard), production only. TRIAGE_PASSWORD, AGENT_API_TOKEN and
+# SYNC_SECRET live in /workloads/community-contributions-dashboard and never fall back to /shared.
+# SUPABASE_SECRET_KEY is the same value the dashboard's own GitHub cron job
+# (ci-community-dashboard-cron) reads, so it aliases the one canonical
+# /shared/COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY row; COMMUNITY_CONTRIBUTIONS_CRON_SECRET
+# resolves from /shared directly. GitHub reads happen in that allow-listed cron job with a
+# dedicated read-only GitHub App key, so this Vercel runtime holds no GitHub credential.
 workload: community-contributions-dashboard
 environments: [production]
 identity:
@@ -14,11 +17,20 @@ identity:
   environments: [production]
 secrets:
   [
-    GITHUB_TOKEN,
     SUPABASE_SECRET_KEY,
     TRIAGE_PASSWORD,
     AGENT_API_TOKEN,
     SYNC_SECRET,
     COMMUNITY_CONTRIBUTIONS_CRON_SECRET,
   ]
-localOnlySecrets: [GITHUB_TOKEN, SUPABASE_SECRET_KEY, TRIAGE_PASSWORD, AGENT_API_TOKEN, SYNC_SECRET]
+# Transitional, Wave 2 -> 3 only: SUPABASE_SECRET_KEY is left out of localOnlySecrets because a
+# local-only grant with an alias requires its exact local reference (src/bundle/resolve.ts), and the
+# existing Infisical row is still a plain value until Wave 3 rewrites it to
+# ${production.shared.COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY}. The alias alone already blocks
+# any same-name /shared fallback, so the plain own row is the only source either way. The Wave 4
+# cleanup re-adds it to localOnlySecrets once the row is that reference.
+localOnlySecrets: [TRIAGE_PASSWORD, AGENT_API_TOKEN, SYNC_SECRET]
+environmentGrants:
+  production:
+    aliases:
+      SUPABASE_SECRET_KEY: COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY

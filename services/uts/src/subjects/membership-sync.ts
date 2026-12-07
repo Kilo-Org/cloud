@@ -162,12 +162,13 @@ async function revokeMemberCredentials(tx: UtsDb, input: MembershipSyncInput) {
 }
 
 export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
-  const { subject, orgId, actor, role, sourceVersion, workload } = input;
+  const { subject, orgId, actor, role, sourceVersion, workload, repair } = input;
   const operationId = input.operationId.toLowerCase();
   const eventVersion = String(sourceVersion);
   await lockSubject(tx, subject);
   const r = absentMembershipReceipts;
-  const digest = sql`sha256(convert_to(jsonb_build_array(${subject}::text, ${orgId}::uuid, ${role}::uts.org_role, ${actor}::text, ${eventVersion}::bigint)::text, 'UTF8'))`;
+  const digest = sql`sha256(convert_to((jsonb_build_array(${subject}::text, ${orgId}::uuid, ${role}::uts.org_role, ${actor}::text, ${eventVersion}::bigint)
+    ${repair ? sql`|| jsonb_build_array(${JSON.stringify(repair)}::jsonb)` : sql``})::text, 'UTF8'))`;
   const [absent] = await tx
     .select({ subject: r.subject, matches: sql<boolean>`${r.effectDigest} = ${digest}` })
     .from(r)
@@ -189,6 +190,7 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
       role,
       actor,
       source_version: sourceVersion,
+      ...(repair && { repair }),
     },
   });
   if (effect.kind === 'replay') {
@@ -205,9 +207,10 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
   }
   let result: { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[] };
   const repeated = await repeatedOperation(tx, operationId, membershipSync, subject, sourceVersion);
+  const [account] = repeated === null ? await lockAccount(tx, subject, 'update') : [];
   if (repeated !== null) {
     result = { outcome: 'already_applied', feedEntries: repeated };
-  } else if ((await lockAccount(tx, subject, 'update')).length === 0) {
+  } else if (!account) {
     const t = subjectTombstones;
     const [deleted] = await tx
       .select({ subject: t.subject })
@@ -229,14 +232,24 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
     result = { outcome: 'no_subject', feedEntries: [] };
     await recordOperation(tx, operationId, membershipSync, subject, sourceVersion, []);
     if (!deleted) await tx.insert(r).values({ operationId, subject, effectDigest: digest });
+  } else if (repair && account.status !== 'active') {
+    result = { outcome: 'already_applied', feedEntries: [] };
+    await recordOperation(tx, operationId, membershipSync, subject, sourceVersion, []);
   } else {
     const [current] = await tx
       .select({ role: m.role, status: m.status, eventVersion: m.eventVersion })
       .from(m)
       .where(target)
       .for('update');
+    const mayUpdate =
+      current &&
+      BigInt(current.eventVersion) < version &&
+      (!repair ||
+        (repair.kind === 'role' &&
+          current.status === 'active' &&
+          BigInt(current.eventVersion) === BigInt(repair.source_version)));
     let changed = false;
-    if (!current) {
+    if (!current && repair?.kind !== 'role') {
       if (role === null) {
         const inserted = await tx.execute(sql`
           INSERT INTO ${m} (account_id, org_id, role, event_version, status, removed_at)
@@ -251,7 +264,7 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
         `);
         changed = true;
       }
-    } else if (BigInt(current.eventVersion) < version) {
+    } else if (current && mayUpdate) {
       if (role === null) {
         changed = current.status === 'active';
         await tx
@@ -275,7 +288,7 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
           .where(target);
       }
     }
-    if (changed || (current && BigInt(current.eventVersion) < version))
+    if (changed || mayUpdate)
       await audit(tx, input, 'org_member.synced', {
         operationId,
         org: orgId,

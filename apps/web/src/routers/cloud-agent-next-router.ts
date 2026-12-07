@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { controlPersonalRuntime } from '@/lib/cloud-agent-next/personal-runtime-control';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { sandboxSelectionCapabilitiesSchema } from '@kilocode/worker-utils/sandbox-allocation';
@@ -15,6 +16,7 @@ import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
 import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
 import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { terminalClientFailureSchema } from '@/lib/cloud-agent-next/terminal-client-failure';
+import { sandboxStatusStreamFailureSchema } from '@/lib/cloud-agent-next/sandbox-status-stream-failure';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
@@ -280,6 +282,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * initiateFromPreparedSession.
    */
   prepareSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(personalPrepareSessionNextSchema)
     .output(basePrepareSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -290,7 +293,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         modelId: input.model,
       });
       const sidebarParentAdmission =
-        process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
         !ctx.cloudAgentAuthority &&
         !ctx.headersList?.has('authorization')
           ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE)
@@ -485,6 +488,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * The client connects to the streamUrl separately to receive events.
    */
   initiateFromPreparedSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseInitiateFromPreparedSessionNextSchema)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -529,6 +533,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * The client connects to the streamUrl separately to receive events.
    */
   sendMessage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseSendMessageNextSchema)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -614,11 +619,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         cloudAgentSessionId: input.cloudAgentSessionId,
         messageId: input.messageId,
       };
-      if (
-        process.env.CLOUD_AGENT_MESSAGE_RESULT_TOKEN_ISSUER === 'uts' &&
-        ctx.scopedUtsBrowserSession === true &&
-        ctx.cloudAgentAuthority === undefined
-      ) {
+      if (ctx.scopedUtsBrowserSession === true && ctx.cloudAgentAuthority === undefined) {
         return await queryScopedMessageResult(ctx, read, messageResultUnavailable, signal);
       }
       return await createCloudAgentNextClient(
@@ -627,6 +628,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeChanges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseWorktreeChangesNextSchema)
     .output(getWorktreeChangesOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -637,6 +639,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   refreshWorktreeChanges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseWorktreeChangesNextSchema)
     .output(refreshWorktreeChangesOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -647,6 +650,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeFile: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseWorktreeFileNextSchema)
     .output(getWorktreeFileOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -746,6 +750,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
       console.warn('cloud_agent_terminal_client_failure', { code: input.code });
     }),
 
+  reportSandboxStatusStreamFailure: baseProcedure
+    .input(sandboxStatusStreamFailureSchema)
+    .mutation(({ input }) => {
+      console.warn('cloud_agent_sandbox_status_stream_failure', { code: input.code });
+    }),
+
   createTerminal: baseProcedure
     .input(baseCreateTerminalNextSchema)
     .output(baseCreateTerminalNextOutputSchema)
@@ -782,6 +792,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   createPreview: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseCreatePreviewNextSchema)
     .output(baseCreatePreviewNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -821,7 +832,6 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const target = previewTargetFromInput(input);
       if (target === null) return { enabled: false };
       if (
-        process.env.CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER === 'uts' &&
         input.organizationId === undefined &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined
@@ -881,6 +891,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * propagate: a failed scan must not look like "no services".
    */
   listPreviewServices: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseListPreviewServicesNextSchema)
     .output(baseListPreviewServicesNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -954,6 +965,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * Generate a presigned URL for uploading a canonical Cloud Agent attachment.
    */
   getAttachmentUploadUrl: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(cloudAgentGetAttachmentUploadUrlSchema)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentUploadUrl({
@@ -972,6 +984,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * No org mirror — remote CLI sessions are personal.
    */
   getAttachmentDownloadUrl: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(cloudAgentGetAttachmentDownloadUrlSchema)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentDownloadUrl({
@@ -987,6 +1000,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * cleared them. Scoped to the caller's own pending rows only.
    */
   releasePendingUploads: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(cloudAgentReleasePendingUploadsSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -998,6 +1012,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * Interrupt a running session by killing all associated processes.
    */
   interruptSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseInterruptSessionNextSchema)
     .output(
       z.object({
@@ -1025,7 +1040,28 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * workspace has none. A non-null value is what makes "Start fresh" available
    * on the failure state of a workspace snapshot start.
    */
+  getWakeup: baseProcedure
+    .input(z.object({ sessionId: z.string().min(1) }).strict())
+    .query(async ({ ctx, input }) => {
+      await assertUserOwnsSession(ctx.user.id, input.sessionId);
+      const client = createCloudAgentNextClient(
+        await createCloudAgentControlToken(ctx.user, ctx.headersList)
+      );
+      return client.getWakeup(input.sessionId);
+    }),
+
+  cancelWakeup: baseProcedure
+    .input(z.object({ sessionId: z.string().min(1), id: z.string().min(1).max(128) }).strict())
+    .mutation(async ({ ctx, input }) => {
+      await assertUserOwnsSession(ctx.user.id, input.sessionId);
+      const client = createCloudAgentNextClient(
+        await createCloudAgentControlToken(ctx.user, ctx.headersList)
+      );
+      return client.cancelWakeup(input.sessionId, input.id);
+    }),
+
   getWorkspaceSnapshotRecovery: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ sessionId: z.string().min(1) }).strict())
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
@@ -1044,6 +1080,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * discard the workspace changes made since the snapshot was captured.
    */
   removeWorkspaceSnapshot: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(z.object({ sessionId: z.string().min(1) }).strict())
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
@@ -1060,6 +1097,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * `{ dropped: false }`.
    */
   cancelQueuedMessage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseCancelQueuedMessageNextSchema)
     .output(z.object({ dropped: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1080,6 +1118,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   answerQuestion: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseAnswerQuestionNextSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1101,6 +1140,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   rejectQuestion: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseRejectQuestionNextSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1122,6 +1162,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   answerPermission: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseAnswerPermissionNextSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1143,6 +1184,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * Returns sanitized session info (no secrets).
    */
   getSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetSessionNextSchema)
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1197,6 +1239,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getSessionMessagesPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate })
     .input(baseGetSessionMessagesPageNextSchema)
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
@@ -1208,18 +1251,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
       // Scoped hydration reads only the workspace root; a child session keeps the existing
       // child-history path, chosen here and never as a retry after a scoped refusal.
       const scoped =
-        process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER === 'uts' &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined &&
         (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
-      // A native UTS bearer forwards its own hydration-scoped token; with the selector off it
-      // is refused here and never falls back to the legacy control token.
+      // A native UTS bearer forwards its own hydration-scoped token; a delegated authority is
+      // refused here rather than falling back to the legacy control token.
       let client: Pick<CloudAgentNextClient, 'getSessionMessagesPage'> | null;
       if (ctx.userBearerFamily === 'uts') {
-        if (
-          process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER !== 'uts' ||
-          ctx.cloudAgentAuthority !== undefined
-        ) {
+        if (ctx.cloudAgentAuthority !== undefined) {
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
@@ -1287,6 +1326,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getSandboxStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetSandboxStatusNextSchema)
     .output(baseGetSandboxStatusNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1310,12 +1350,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * first, so a foreign session fails instead of reading an empty set.
    */
   getPendingInteractions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead })
     .input(baseGetPendingInteractionsNextSchema)
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
       if (
-        process.env.CLOUD_AGENT_PENDING_INTERACTIONS_TOKEN_ISSUER === 'uts' &&
         'scopedUtsBrowserSession' in ctx &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined
@@ -1336,6 +1376,10 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * List GitHub repositories available for cloud agent sessions.
    */
   listGitHubRepositories: baseProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    })
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
@@ -1385,6 +1429,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * List GitLab repositories available for cloud agent sessions.
    */
   listGitLabRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
@@ -1430,6 +1475,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * accepted field: the org endpoint owns that context.
    */
   listRepositoryBranches: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(
       z
         .object({

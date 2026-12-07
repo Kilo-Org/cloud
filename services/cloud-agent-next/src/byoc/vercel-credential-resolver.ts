@@ -205,6 +205,8 @@ async function byocRouteHeaders(
   const credential = await webInternalCredential({
     auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
     sts: env.STS,
+    stsIssuer: env.STS_ISSUER,
+    production: env.ENVIRONMENT === 'production',
     url,
     token,
     legacySecret: () => readCloudAgentNextStoreSecret(env, 'INTERNAL_API_SECRET', ctx),
@@ -215,7 +217,6 @@ async function byocRouteHeaders(
     .withFields({
       provider: 'vercel',
       credentialReason: credential.reason,
-      ...(credential.deniedReason === undefined ? {} : { deniedReason: credential.deniedReason }),
     })
     .warn('BYOC credential route request has no credential');
   throw new ByocCredentialResolverError();

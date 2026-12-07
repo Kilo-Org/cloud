@@ -12,13 +12,16 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import {
   EFFICIENT_DECISION_TIMEOUT_MS,
+  fetchAutoRoutingPreview,
   fetchCustomRouterDecision,
   fetchEfficientAutoDecision,
 } from './auto-routing-decision';
 import type { EfficientDecisionParams } from './auto-routing-decision';
+import { installAutoRoutingSender, type AutoRoutingSender } from './auto-routing-sender';
 import {
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  normalizeClassifierInput,
   type CustomRouterDefinition,
 } from '@kilocode/auto-routing-contracts';
 
@@ -53,8 +56,13 @@ function makeParams(): EfficientDecisionParams {
 
 const options = {
   workerUrl: 'https://auto-routing.example.com',
-  authToken: 'classifier-token',
 };
+
+/** The decide routes admit only an STS token, so a test installs this sender when it needs one. */
+const stsSender: AutoRoutingSender = async () => ({
+  kind: 'sts',
+  authorization: 'Bearer decide-test-sts',
+});
 
 const validDecision = {
   model: 'anthropic/claude-haiku-4',
@@ -70,6 +78,72 @@ const validResponse = {
   decision: validDecision,
   classifierResult: null,
 };
+
+describe('fetchAutoRoutingPreview', () => {
+  const originalSender = globalThis.__kilocodeAutoRoutingSender;
+  const sender = jest.fn<AutoRoutingSender>();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    globalThis.fetch = mockedFetch;
+    sender.mockResolvedValue({ kind: 'sts', authorization: 'Bearer preview-test-sts' });
+    installAutoRoutingSender(sender);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.__kilocodeAutoRoutingSender = originalSender;
+  });
+
+  const draft = () => {
+    const input = normalizeClassifierInput('chat_completions', makeParams().body);
+    if (!input) throw new Error('Expected normalized draft fixture');
+    return { input, userId: 'user-1', organizationId: null, router: 'efficient' as const };
+  };
+
+  it('never calls the live decide route when the worker is too old to preview', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    expect(mockedFetch).toHaveBeenCalledWith(
+      new URL('https://auto-routing.example.com/preview'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer preview-test-sts' }),
+        redirect: 'error',
+      })
+    );
+    expect(sender).toHaveBeenCalledWith(
+      'decide',
+      expect.objectContaining({ url: new URL(options.workerUrl) })
+    );
+  });
+
+  it('leaves the worker uncalled when the sender has no credential', async () => {
+    sender.mockResolvedValueOnce({ kind: 'unavailable', reason: 'misconfigured' });
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBeNull();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a prediction when the worker response omits comparison metadata', async () => {
+    const prediction = {
+      model: validDecision.model,
+      predictedVariant: null,
+      taskType: validDecision.taskType,
+      subtaskType: validDecision.subtaskType,
+      classifierAttributes: {
+        contextComplexity: 'medium',
+        reasoningComplexity: 'high',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: true,
+      },
+    };
+    mockedFetch.mockResolvedValueOnce(Response.json(prediction));
+
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toEqual(prediction);
+  });
+});
 
 const poolDefinition: CustomRouterDefinition = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -97,10 +171,12 @@ describe('fetchEfficientAutoDecision', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     globalThis.fetch = mockedFetch;
+    installAutoRoutingSender(stsSender);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    globalThis.__kilocodeAutoRoutingSender = undefined;
   });
 
   it('returns the decision on a 200 response with valid body', async () => {
@@ -113,7 +189,7 @@ describe('fetchEfficientAutoDecision', () => {
     expect(url).toBe('https://auto-routing.example.com/decide');
     expect(init).toMatchObject({ method: 'POST' });
     const headers = init?.headers as Headers;
-    expect(headers.get('authorization')).toBe('Bearer classifier-token');
+    expect(headers.get('authorization')).toBe('Bearer decide-test-sts');
     expect(headers.get('content-type')).toBe('application/json');
     expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
   });
@@ -632,11 +708,9 @@ describe('fetchEfficientAutoDecision', () => {
     expect(url).toBe('http://127.0.0.1:8799/decide');
   });
 
-  it('returns null when authToken is not configured', async () => {
-    const result = await fetchEfficientAutoDecision(makeParams(), {
-      ...options,
-      authToken: '',
-    });
+  it('returns null without calling the worker when the sender has no credential', async () => {
+    installAutoRoutingSender(async () => ({ kind: 'unavailable', reason: 'misconfigured' }));
+    const result = await fetchEfficientAutoDecision(makeParams(), options);
 
     expect(mockedFetch).not.toHaveBeenCalled();
     expect(result).toBeNull();
@@ -744,10 +818,12 @@ describe('fetchCustomRouterDecision', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     globalThis.fetch = mockedFetch;
+    installAutoRoutingSender(stsSender);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    globalThis.__kilocodeAutoRoutingSender = undefined;
   });
 
   function errorResponse(code: string, status: number) {

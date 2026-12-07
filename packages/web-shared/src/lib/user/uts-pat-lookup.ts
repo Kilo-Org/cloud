@@ -1,18 +1,22 @@
 import 'server-only';
 import {
+  BotKeyLookupRequestSchema,
   PatLookupRequestSchema,
+  UTS_BOT_KEY_LOOKUP_PATH,
   UTS_PAT_LOOKUP_PATH,
+  type BotKeyLookupBinding,
   type PatLookupBinding,
 } from '@kilocode/uts-contracts';
 
 /**
- * The HTTPS side of the PAT lookup: the mint Worker's `/internal/pats/lookup`, which answers only a
- * deployment whose STS workload token names a scope it maps to a PAT target. The verifier's own
- * lookup deadline is passed into every call this module makes — the credential wait, the fetch and
- * the body read — so a hung hop is the verifier's 503 and never the platform's request limit.
+ * The HTTPS side of the hash-only lookups: the mint Worker's `/internal/pats/lookup` and
+ * `/internal/bot-keys/lookup`, each of which answers only a deployment whose STS workload token
+ * names the scope it maps to a credential target. The verifier's own lookup deadline is passed into
+ * every call this module makes — the credential wait, the fetch and the body read — so a hung hop
+ * is the verifier's 503 and never the platform's request limit.
  *
- * The route answers a lookup at three statuses, each naming one status of the answer: `200` for a
- * found or missing PAT, `429` while its rate limit holds, and `503` while the store or this
+ * A route answers at three statuses, each naming one status of the answer: `200` for a found or
+ * missing credential, `429` while its rate limit holds, and `503` while the store or this
  * deployment's config is unavailable. The `Retry-After` time travels in the answer, so a 60-second
  * unprovisioned hint reaches the verifier instead of being flattened into a generic failure. Every
  * other status fails the lookup without reading its body.
@@ -27,6 +31,8 @@ async function boundedBy<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
+  // An abort leaves `work` unfinished, so its rejection must stay handled.
+  void work.catch(() => undefined);
   try {
     return await Promise.race([work, aborted.promise]);
   } finally {
@@ -86,8 +92,14 @@ async function boundedBody(response: Response, signal: AbortSignal): Promise<str
  * answer itself is not validated here beyond its status; the port parses it against the owner's
  * schema once.
  */
-export function httpsPatLookup(issuer: string, readToken: () => Promise<string>): PatLookupBinding {
-  const url = `${issuer.replace(/\/+$/, '')}${UTS_PAT_LOOKUP_PATH}`;
+function httpsHashedLookup(
+  path: string,
+  label: string,
+  request: (hash: string) => unknown,
+  issuer: string,
+  readToken: () => Promise<string>
+): PatLookupBinding {
+  const url = `${issuer.replace(/\/+$/, '')}${path}`;
   return {
     async lookup(hash: string, signal?: AbortSignal): Promise<unknown> {
       const deadline = signal ?? new AbortController().signal;
@@ -98,7 +110,7 @@ export function httpsPatLookup(issuer: string, readToken: () => Promise<string>)
         method: 'POST',
         signal: deadline,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify(PatLookupRequestSchema.parse({ hash })),
+        body: JSON.stringify(request(hash)),
         redirect: 'manual',
         cache: 'no-store',
       });
@@ -106,7 +118,7 @@ export function httpsPatLookup(issuer: string, readToken: () => Promise<string>)
       if (statuses === null) {
         // The body of a status this transport does not read is cancelled without being awaited.
         void response.body?.cancel().catch(() => undefined);
-        throw new Error(`the PAT lookup answered ${response.status}`);
+        throw new Error(`the ${label} lookup answered ${response.status}`);
       }
       // The body read is counted in bytes and runs inside the same deadline.
       const answer: unknown = JSON.parse(await boundedBody(response, deadline));
@@ -115,9 +127,34 @@ export function httpsPatLookup(issuer: string, readToken: () => Promise<string>)
           ? answer.status
           : undefined;
       if (typeof status !== 'string' || !statuses.includes(status)) {
-        throw new Error(`the PAT lookup answered ${response.status} for ${String(status)}`);
+        throw new Error(`the ${label} lookup answered ${response.status} for ${String(status)}`);
       }
       return answer;
     },
   };
+}
+
+/** The PAT lookup over HTTPS. */
+export function httpsPatLookup(issuer: string, readToken: () => Promise<string>): PatLookupBinding {
+  return httpsHashedLookup(
+    UTS_PAT_LOOKUP_PATH,
+    'PAT',
+    hash => PatLookupRequestSchema.parse({ hash }),
+    issuer,
+    readToken
+  );
+}
+
+/** The org bot key lookup over HTTPS. */
+export function httpsBotKeyLookup(
+  issuer: string,
+  readToken: () => Promise<string>
+): BotKeyLookupBinding {
+  return httpsHashedLookup(
+    UTS_BOT_KEY_LOOKUP_PATH,
+    'org bot key',
+    hash => BotKeyLookupRequestSchema.parse({ hash }),
+    issuer,
+    readToken
+  );
 }

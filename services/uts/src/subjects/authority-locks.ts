@@ -14,6 +14,17 @@ export function lockOrganizationAuthority(tx: UtsDb, orgId: string) {
   );
 }
 
+/**
+ * The shared half of `lockOrganizationAuthority`: authority sync holds the exclusive lock before
+ * it writes connections, domains or the policy, so a reader that takes this one sees one complete
+ * authority and no sync can commit between its reads and its own write.
+ */
+export function lockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
+  return tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`
+  );
+}
+
 export async function tryLockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     select pg_try_advisory_xact_lock_shared(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0)) as locked

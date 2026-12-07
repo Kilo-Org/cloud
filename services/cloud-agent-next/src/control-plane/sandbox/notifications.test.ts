@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withDORetry } from '@kilocode/worker-utils';
+import { withCallScope } from '@kilocode/worker-utils';
 import {
   createSandboxNotificationDispatcher,
   SANDBOX_NOTIFICATION_LIMITS,
@@ -47,15 +47,10 @@ function harness(hold = true) {
       liveSessions.set(sessionId, (liveSessions.get(sessionId) ?? 0) + 1);
       peakPerSession = Math.max(peakPerSession, liveSessions.get(sessionId) ?? 0);
       try {
-        await withDORetry(
-          () => ({}),
-          async () => {
-            calls.push({ sessionId, notification, deadlineAt });
-            if (hold) await new Promise<void>(resolve => releases.push(resolve));
-          },
-          'test.notification',
-          { maxAttempts: 3, baseBackoffMs: 10, maxBackoffMs: 10, scope: { deadlineAt, signal } }
-        );
+        await withCallScope({ deadlineAt, signal }, async () => {
+          calls.push({ sessionId, notification, deadlineAt });
+          if (hold) await new Promise<void>(resolve => releases.push(resolve));
+        });
       } finally {
         live--;
         liveSessions.set(sessionId, (liveSessions.get(sessionId) ?? 0) - 1);

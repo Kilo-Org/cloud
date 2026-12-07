@@ -156,8 +156,6 @@ it.each([
 );
 
 it.each([
-  ['unset flag', undefined, undefined, read],
-  ['nonexact selector', 'UTS', undefined, read],
   ['organization', 'uts', 'synthetic-org', read],
   ['unscoped browser session', 'uts', undefined, { webSessionId: sid, webSessionPepper: null }],
 ] as const)('keeps the customer control token for %s', async (_name, value, orgId, context) => {

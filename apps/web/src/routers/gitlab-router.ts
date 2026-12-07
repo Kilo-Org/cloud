@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -131,16 +132,19 @@ export const gitlabRouter = createTRPCRouter({
    * Disconnects GitLab integration.
    * Works for both user and org contexts via optional organizationId.
    */
-  disconnect: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+  disconnect: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const integration = await gitlabService.getGitLabIntegration(owner);
 
-    if (!integration) {
-      return { success: false, message: 'Integration not found' };
-    }
+      if (!integration) {
+        return { success: false, message: 'Integration not found' };
+      }
 
-    return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
-  }),
+      return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
+    }),
 
   refreshRepositories: baseProcedure
     .input(

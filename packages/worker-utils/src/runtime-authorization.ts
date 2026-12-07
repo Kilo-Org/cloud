@@ -244,7 +244,10 @@ async function requireBindings(
   authorizationUser: RuntimeAuthorizationPrincipal;
 }> {
   const user = await getPrincipal(input, record.userId);
-  const authorizationUser = await getPrincipal(input, record.authorizationUserId);
+  const authorizationUser =
+    record.userId === record.authorizationUserId
+      ? user
+      : await getPrincipal(input, record.authorizationUserId);
   if (user === null || authorizationUser === null) return rejectBinding(input, 'principal_missing');
   if (isBlocked(user) || isBlocked(authorizationUser))
     return rejectBinding(input, 'principal_blocked');
@@ -255,11 +258,10 @@ async function requireBindings(
     return rejectBinding(input, 'pepper_changed');
   if (record.organizationId) {
     const userMembership = await getMembership(input, user.id, record.organizationId);
-    const authorizationMembership = await getMembership(
-      input,
-      authorizationUser.id,
-      record.organizationId
-    );
+    const authorizationMembership =
+      user.id === authorizationUser.id
+        ? userMembership
+        : await getMembership(input, authorizationUser.id, record.organizationId);
     if (userMembership === null || authorizationMembership === null)
       return rejectBinding(input, 'membership_missing');
     if (
@@ -355,7 +357,10 @@ export async function createRuntimeAuthorization(
     throw new Error('Invalid runtime admission');
   }
   const user = await getPrincipal(input, claims.kiloUserId);
-  const authorizationUser = await getPrincipal(input, admission.authorizationUserId);
+  const authorizationUser =
+    claims.kiloUserId === admission.authorizationUserId
+      ? user
+      : await getPrincipal(input, admission.authorizationUserId);
   if (
     user === null ||
     authorizationUser === null ||
@@ -468,6 +473,7 @@ export async function createRuntimeAuthorizationForAdmission(
     authorizationUser: user,
     admissionSource: 'user',
     tokenSource: input.admission.tokenSource,
+    createdOnPlatform: input.admission.createdOnPlatform,
     resourceKind,
     resourceId,
     environment,
@@ -502,11 +508,10 @@ async function assembleRuntimeAuthorization(
   let authorizationUserMembershipId: string | undefined;
   if (input.organizationId) {
     const userMembership = await getMembership(input, user.id, input.organizationId);
-    const authorizationMembership = await getMembership(
-      input,
-      authorizationUser.id,
-      input.organizationId
-    );
+    const authorizationMembership =
+      user.id === authorizationUser.id
+        ? userMembership
+        : await getMembership(input, authorizationUser.id, input.organizationId);
     if (
       userMembership === null ||
       authorizationMembership === null ||

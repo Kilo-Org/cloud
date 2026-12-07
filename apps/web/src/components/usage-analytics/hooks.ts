@@ -50,14 +50,12 @@ export function periodToDateRange(period: PeriodOption): DateRange {
   return { startDate: start.toISOString(), endDate: end };
 }
 
-/** The window of built usage history, which the server clamps every query to. */
+/** The window of available usage history, which the server clamps every query to. */
 export type UsageCoverage = DateRange;
 
 /**
- * Whether a window starts before built usage history does, so part of it is
- * not shown. A window whose recent end is not built yet does not count,
- * because those hours are only delayed. With no history built at all, every
- * window does.
+ * Whether a window starts before available usage history does, so part of it
+ * is not shown. With no history at all, every window does.
  */
 export function rangeStartsBeforeCoverage(
   range: DateRange,
@@ -74,7 +72,7 @@ export type UsageCoverageState = {
 };
 
 /**
- * Built usage history for the dashboard's scope: the caller's account, one
+ * Available usage history for the dashboard's scope: the caller's account, one
  * organization, or the "All Organizations" aggregate.
  */
 export function useUsageCoverage(scope: {
@@ -92,7 +90,7 @@ export function useUsageCoverage(scope: {
           ? { organizationId: scope.organizationId }
           : undefined
     ),
-    // The server caches coverage for 5 minutes and new hours land every 15.
+    // The coverage start only moves as the backfill grows, and its end is the current hour.
     staleTime: 5 * 60 * 1000,
     select: (data): UsageCoverageState => ({
       coverage:

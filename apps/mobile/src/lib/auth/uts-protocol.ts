@@ -231,7 +231,8 @@ export function readScopedTokens(response: TokenResponse, expectedScopes: readon
       claims.aud !== token.audience ||
       claims.scope !== token.scope ||
       !claims.sid ||
-      claims.org !== undefined ||
+      // The mobile grant is personal, so a minted token carries no organization.
+      (claims.org ?? null) !== null ||
       claims.act !== undefined ||
       claims.bot_user ||
       claims.req !== undefined ||

@@ -5,13 +5,6 @@ import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 import { callbacks } from './callbacks';
 
 const CALLBACK_SECRET = 'test-callback-token-secret';
@@ -268,6 +261,8 @@ function sourceHarness(
   const env = {
     ...base,
     ENVIRONMENT: environment,
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
     CALLBACK_TOKEN_SECRET: { get: storeGet },
     STS: bundle === 'no-binding' ? undefined : { getBundle },
   } as unknown as Env;
@@ -300,38 +295,22 @@ describe('webhook execution callback secrets source', () => {
     expect(getBundle).not.toHaveBeenCalled();
   });
 
-  it('accepts only a bundle-value token in production and never reads the Secrets Store', async () => {
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  it('refuses legacy callback tokens in production without reading either source', async () => {
     const { env, getBundle, storeGet, updateRequest } = sourceHarness('production');
 
     expect((await requestCallback(env, {})).status).toBe(401);
-    // A tokenless callback loads no bundle.
-    expect(getBundle).not.toHaveBeenCalled();
-
-    const fromStore = await tokenFor(STORE_CALLBACK_SECRET);
-    expect((await requestCallback(env, { callbackToken: fromStore })).status).toBe(401);
-    expect(updateRequest).not.toHaveBeenCalled();
-    const fromBundle = await tokenFor(BUNDLE_CALLBACK_SECRET);
-    expect((await requestCallback(env, { callbackToken: fromBundle })).status).toBe(200);
-    expect(updateRequest).toHaveBeenCalledWith(
-      REQUEST_ID,
-      expect.objectContaining({ process_status: 'success' })
-    );
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(storeGet).not.toHaveBeenCalled();
-    const refusal = (reason: string) => [
-      'Callback authentication failed',
-      { route: 'execution-callback', secret: 'CALLBACK_TOKEN_SECRET', source: 'sts', reason },
-    ];
     expect(
-      warn.mock.calls.filter(([message]) => message === 'Callback authentication failed')
-    ).toEqual([refusal('missing'), refusal('invalid')]);
+      (await requestCallback(env, { callbackToken: await tokenFor(STORE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(
+      (await requestCallback(env, { callbackToken: await tokenFor(BUNDLE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(updateRequest).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
   });
 
   it.each<[string, string | undefined, BundleResult | 'no-binding', string]>([
-    ['no grant', 'production', bundleWith({}), 'not_granted'],
-    ['an STS denial', 'production', { status: 'denied', reason: 'unknown_workload' }, 'denied'],
-    ['no STS binding in production', 'production', 'no-binding', 'binding_missing'],
     ['a staging ENVIRONMENT', 'staging', bundleWith({}), 'unsupported_environment'],
     ['no ENVIRONMENT', undefined, bundleWith({}), 'unsupported_environment'],
   ])(
@@ -359,7 +338,7 @@ describe('webhook execution callback secrets source', () => {
       });
       expect(storeGet).not.toHaveBeenCalled();
       expect(settleExecutionCallback).not.toHaveBeenCalled();
-      if (environment !== 'production') expect(getBundle).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
     }
   );
 });

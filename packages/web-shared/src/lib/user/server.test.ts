@@ -55,6 +55,7 @@ import {
   device_sessions,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
@@ -76,8 +77,6 @@ import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { KILO_TOKEN_ADMISSION_OBSERVATION_FLAG } from '@kilocode/worker-utils/kilo-token-admission-observation';
-import { gatewayRateLimitKey } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -1080,9 +1079,8 @@ describe('getUserFromAuth', () => {
     });
     const organization = await createTestOrganization('API Token SSO Domain Org', user.id, 0);
     await db
-      .update(organizations)
-      .set({ sso_domain: ssoDomain })
-      .where(eq(organizations.id, organization.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: organization.id, domain: ssoDomain });
 
     const token = signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS });
     mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
@@ -1179,6 +1177,52 @@ describe('getUserFromAuth', () => {
     expect(afterWindow.authFailedResponse?.status).toBe(401);
     expect(afterWindow.user).toBeNull();
     expect(afterWindow.credentialsRejected).toBe(true);
+  });
+
+  test('rejects a bearer token whose device session does not exist', async () => {
+    const user = await insertTestUser({
+      google_user_email: `api-token-device-missing-${crypto.randomUUID()}@example.com`,
+      api_token_pepper: 'device-missing-pepper',
+    });
+    const token = signTestApiToken(
+      user,
+      { deviceSessionId: crypto.randomUUID() },
+      { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+    );
+    mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
+  });
+
+  test('rejects a bearer token whose device session belongs to another user', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `api-token-device-owner-${crypto.randomUUID()}@example.com`,
+      api_token_pepper: 'device-owner-pepper',
+    });
+    const caller = await insertTestUser({
+      google_user_email: `api-token-device-caller-${crypto.randomUUID()}@example.com`,
+      api_token_pepper: 'device-caller-pepper',
+    });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: owner.id })
+      .returning({ id: device_sessions.id });
+    const token = signTestApiToken(
+      caller,
+      { deviceSessionId: session!.id },
+      { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+    );
+    mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
   });
 
   test('web-session branch leaves deviceSessionId undefined', async () => {
@@ -2749,130 +2793,5 @@ describe('getUserFromAuth admin_access telemetry (REST)', () => {
 
     expect(result.user?.id).toBe(admin.id);
     expect(events).toHaveLength(0);
-  });
-});
-
-describe('gateway admission observation at the real call sites', () => {
-  const ADDRESS = '203.0.113.7';
-  const originalFlag = process.env[KILO_TOKEN_ADMISSION_OBSERVATION_FLAG];
-  let log: { mock: { calls: unknown[][] } };
-
-  function admissionLines(): string[] {
-    return log.mock.calls
-      .map(([line]) => String(line))
-      .filter(line => line.includes('"kilo_token_admission"'));
-  }
-
-  function setFlag(value: string | undefined) {
-    if (value === undefined) delete process.env[KILO_TOKEN_ADMISSION_OBSERVATION_FLAG];
-    else process.env[KILO_TOKEN_ADMISSION_OBSERVATION_FLAG] = value;
-  }
-
-  // The order a gateway route runs: the account cap first, then authentication.
-  async function gatewayRequest(token: string) {
-    const requestHeaders = new Headers({ authorization: `Bearer ${token}` });
-    mockHeaders.mockResolvedValue(requestHeaders);
-    const accountKey = await gatewayRateLimitKey(requestHeaders, ADDRESS);
-    const linesAfterKey = admissionLines().length;
-    const auth = await getUserFromAuth({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
-    return { accountKey, linesAfterKey, auth };
-  }
-
-  async function multiAudienceUser(aud: string[]) {
-    const user = await insertTestUser({ api_token_pepper: `observe-${crypto.randomUUID()}` });
-    const token = signPolicyClaims({
-      version: KILO_TOKEN_VERSION,
-      kiloUserId: user.id,
-      apiTokenPepper: user.api_token_pepper,
-      env: process.env.NODE_ENV,
-      aud,
-    });
-    return { user, token };
-  }
-
-  beforeEach(() => {
-    log = jest.spyOn(console, 'log').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    setFlag(originalFlag);
-  });
-
-  test('observes an eligible gateway bearer once, at authentication only', async () => {
-    const { user, token } = await multiAudienceUser([KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE]);
-
-    setFlag(undefined);
-    const off = await gatewayRequest(token);
-    expect(admissionLines()).toEqual([]);
-
-    setFlag('true');
-    const on = await gatewayRequest(token);
-
-    expect(off.accountKey).toBe(user.id);
-    expect(on.accountKey).toBe(off.accountKey);
-    expect(off.auth.user?.id).toBe(user.id);
-    expect(on.auth.user?.id).toBe(off.auth.user?.id);
-    expect(on.auth.authFailedResponse).toBeNull();
-    // The cap reads the same header but must not report the decision again.
-    expect(on.linesAfterKey).toBe(0);
-    const written = admissionLines();
-    expect(written.map(line => JSON.parse(line) as unknown)).toEqual([
-      {
-        event: 'kilo_token_admission',
-        v: 1,
-        boundary: 'web_bearer',
-        policy_audience: 'kilo-gateway',
-        outcome: 'admitted',
-        multi: true,
-        control: false,
-        aud_set: 'kilo-api+kilo-gateway',
-        issuer: 'unknown',
-        cohort: 'not_internal_bot',
-        client: 'unknown',
-      },
-    ]);
-    for (const forbidden of [token, user.id, String(user.api_token_pepper), ADDRESS]) {
-      expect(written.join('\n')).not.toContain(forbidden);
-    }
-  });
-
-  test('refuses a multi-audience bearer without the gateway audience and reports it once', async () => {
-    const { token } = await multiAudienceUser([KILO_API_AUDIENCE, 'kilo-session-ingest']);
-    setFlag('true');
-
-    const { accountKey, linesAfterKey, auth } = await gatewayRequest(token);
-
-    expect(accountKey).toBe(`anon:${ADDRESS}`);
-    expect(auth.user).toBeNull();
-    expect(auth.authFailedResponse?.status).toBe(401);
-    expect(linesAfterKey).toBe(0);
-    expect(admissionLines().map(line => JSON.parse(line) as unknown)).toEqual([
-      expect.objectContaining({ policy_audience: 'kilo-gateway', outcome: 'audience_not_allowed' }),
-    ]);
-  });
-
-  test('reports nothing for a bearer that fails signature verification', async () => {
-    const user = await insertTestUser({ api_token_pepper: `observe-${crypto.randomUUID()}` });
-    const token = signPolicyClaims(
-      {
-        version: KILO_TOKEN_VERSION,
-        kiloUserId: user.id,
-        apiTokenPepper: user.api_token_pepper,
-        env: process.env.NODE_ENV,
-        aud: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE],
-      },
-      'not-the-signing-secret'
-    );
-    setFlag('true');
-
-    const { accountKey, auth } = await gatewayRequest(token);
-
-    expect(accountKey).toBe(`anon:${ADDRESS}`);
-    expect(auth.user).toBeNull();
-    expect(auth.authFailedResponse?.status).toBe(401);
-    expect(admissionLines()).toEqual([]);
   });
 });

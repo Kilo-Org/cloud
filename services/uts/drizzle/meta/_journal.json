@@ -264,8 +264,64 @@
     {
       "idx": 37,
       "version": "7",
-      "when": 1796399240838,
-      "tag": "0037_third_party_device_grants",
+      "when": 1796472515773,
+      "tag": "0037_slice12_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796493066374,
+      "tag": "0038_pat_last_used_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796506514968,
+      "tag": "0039_sign_in_pending_signups",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796506516452,
+      "tag": "0040_sign_in_pending_signups_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796507000000,
+      "tag": "0041_drop_exchange_ci_token",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796515200000,
+      "tag": "0042_bot_key_last_used_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796515201000,
+      "tag": "0043_drop_slice12_routines",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796515202000,
+      "tag": "0044_drop_dead_uts_objects",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796515203000,
+      "tag": "0045_third_party_device_grants",
       "breakpoints": true
     }
   ]

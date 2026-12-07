@@ -4,13 +4,12 @@ import {
   UTS_GRANT_TYPES,
   UTS_WORK_GRANT_TOKEN_TYPE,
 } from '@kilocode/uts-contracts';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { lookupBotGrant } from '@/lib/bot-grants';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceToken: jest.fn(),
-  stsServiceTokenFrom: jest.fn(),
+  stsCallerToken: jest.fn(),
 }));
 jest.mock('@/lib/bot-grants', () => ({ lookupBotGrant: jest.fn() }));
 
@@ -42,7 +41,7 @@ beforeEach(() => {
   now = 1_800_000_000_000;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   jest.mocked(lookupBotGrant).mockResolvedValue(grant);
-  jest.mocked(stsServiceTokenFrom).mockResolvedValue(localCaller);
+  jest.mocked(stsCallerToken).mockResolvedValue(localCaller);
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -139,7 +138,7 @@ it.each([
         },
       ],
     ]);
-    expect(stsServiceTokenFrom).toHaveBeenCalledWith(sts, {
+    expect(stsCallerToken).toHaveBeenCalledWith('development', {
       audience: 'uts',
       scope: 'uts:token-exchange',
     });
@@ -182,7 +181,7 @@ it('does not contact STS or UTS without the linked actor’s exact grant', async
   await expect(botCloudAgentToken({ ...binding, operation: 'launch' })).rejects.toBeInstanceOf(
     BotCloudAgentReconnectRequired
   );
-  expect(stsServiceTokenFrom).not.toHaveBeenCalled();
+  expect(stsCallerToken).not.toHaveBeenCalled();
   expect(net).not.toHaveBeenCalled();
 });
 
@@ -195,32 +194,3 @@ it('treats an issuer-confirmed revoked grant as reconnect, not as permission to 
   );
   expect(net).toHaveBeenCalledTimes(1);
 });
-
-it('leaves the existing sender untouched with the selector unset', async () => {
-  delete process.env.SLACK_BOT_CLOUD_AGENT_TOKEN_ISSUER;
-  const net = jest
-    .spyOn(globalThis, 'fetch')
-    .mockRejectedValue(new Error('unexpected HTTP request'));
-  await expect(botCloudAgentToken({ ...binding, operation: 'launch' })).resolves.toBeNull();
-  expect(lookupBotGrant).not.toHaveBeenCalled();
-  expect(net).not.toHaveBeenCalled();
-});
-
-it.each([
-  ['slack', 'SLACK_BOT_CLOUD_AGENT_TOKEN_ISSUER'],
-  ['github', 'GITHUB_BOT_CLOUD_AGENT_TOKEN_ISSUER'],
-  ['discord', 'DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER'],
-] as const)(
-  'refuses an explicitly empty %s selector instead of restoring legacy',
-  async (platform, selector) => {
-    process.env[selector] = '';
-    const net = jest
-      .spyOn(globalThis, 'fetch')
-      .mockRejectedValue(new Error('unexpected HTTP request'));
-    await expect(botCloudAgentToken({ ...binding, platform, operation: 'launch' })).rejects.toThrow(
-      'unavailable'
-    );
-    expect(lookupBotGrant).not.toHaveBeenCalled();
-    expect(net).not.toHaveBeenCalled();
-  }
-);

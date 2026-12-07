@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
@@ -227,6 +228,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
   }),
 
   summary: organizationParentBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .output(SummaryOutputSchema)
     .query(async ({ input }) =>
       organizationKiloPassService.getSummary({ organizationId: input.organizationId })

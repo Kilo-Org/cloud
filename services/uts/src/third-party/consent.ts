@@ -260,7 +260,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(
-          signInPage(signInChoices(methods, returnPathOf(`${pathname}${search}`)))
+          signInPage(signInChoices(methods, request, returnPathOf(`${pathname}${search}`)))
         );
       }
       case 'unknown_client':
@@ -302,7 +302,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
   if (request.method !== 'GET' && request.method !== 'POST') {
     return messagePage('Apps with access', 'Use the apps page.', 405, null);
   }
-  const signIn = () => signInPage(signInChoices(deps.methods, UTS_APPS_PAGE_PATH));
+  const signIn = () => signInPage(signInChoices(deps.methods, request, UTS_APPS_PAGE_PATH));
   const cookie = sessionCookieValue(request);
   if (cookie === null) return signIn();
   let message: string | null = null;
@@ -345,6 +345,6 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
     }));
     return appsPage(apps, message, status);
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable');
+    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', UTS_APPS_PAGE_PATH);
   }
 }

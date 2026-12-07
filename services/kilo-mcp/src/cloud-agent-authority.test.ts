@@ -9,12 +9,7 @@ import {
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { forwardedAuthFromProps, verifyKiloSessionToken } from './auth';
 import { callCatalogEndpoint, executeProtectedCall, requestProtectedCall } from './call';
-import {
-  apiHandler,
-  canUseProtectedActions,
-  createMcpHandler,
-  resolveExternalToken,
-} from './index';
+import { apiHandler, canUseProtectedActions, createMcpHandler } from './index';
 import { CHILD_SESSION_TOOL_NAMES } from './child-session-tools';
 import { JsonRpcFailure, type Catalog, type ForwardedAuth, type GrantProps } from './types';
 
@@ -1066,50 +1061,6 @@ describe('Cloud Agent MCP authority', () => {
   ])('rejects invalid authority grant bindings: %j', override => {
     expect(() => forwardedAuthFromProps({ ...props, ...override })).toThrow();
   });
-
-  it('rejects an organization header that widens verified scope', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority: scope }))
-    );
-    const request = new Request('https://fixture.invalid/mcp', {
-      headers: { 'x-kilocode-organizationid': 'other-org' },
-    });
-    const result = await resolveExternalToken({
-      token,
-      request,
-      env: { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
-    } as Parameters<typeof resolveExternalToken>[0]);
-    expect(result).toBeNull();
-  });
-
-  it.each([null, '11111111-1111-4111-8111-111111111111'])(
-    'pins external token props to the verified organization: %s',
-    async organizationId => {
-      const cloudAgentAuthority = { ...scope, organizationId };
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn<typeof fetch>()
-          .mockResolvedValue(Response.json({ id: scope.ownerId, cloudAgentAuthority }))
-      );
-      const result = await resolveExternalToken({
-        token,
-        request: new Request('https://fixture.invalid/mcp'),
-        env: { WEB_BASE_URL: 'https://fixture.invalid' } as unknown as Env,
-      } as Parameters<typeof resolveExternalToken>[0]);
-      expect(result?.props).toEqual({
-        kiloToken: token,
-        kiloUserId: scope.ownerId,
-        ...(organizationId === null ? {} : { organizationId }),
-        cloudAgentAuthority,
-        adminEnabled: false,
-        adminEligible: false,
-      });
-    }
-  );
 
   it('revalidates scope when an OAuth-wrapped grant omitted the restriction', async () => {
     vi.stubGlobal(

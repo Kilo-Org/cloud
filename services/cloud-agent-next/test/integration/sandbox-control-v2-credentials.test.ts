@@ -2028,7 +2028,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
         botUserId: appType === 'standard' ? '123' : '456',
       };
       expect(prepareFrame.spec.githubReviewTarget).toEqual(expectedTarget);
-      expect(prepareFrame.spec.permission).toEqual(input.spec.permission);
+      expect(prepareFrame.spec.permission).toEqual({
+        ...input.spec.permission,
+        schedule_wakeup: 'deny',
+        cancel_wakeup: 'deny',
+      });
       expect(prepareFrame.spec.runtimeIsolation).toBe(
         runtimeContract === 'legacy' ? 'per-session' : undefined
       );
@@ -2552,7 +2556,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
     expect(prepareFrame.spec.githubReviewTarget).toBeUndefined();
-    expect(prepareFrame.spec.permission).toEqual(input.spec.permission);
+    expect(prepareFrame.spec.permission).toEqual({
+      ...input.spec.permission,
+      schedule_wakeup: 'deny',
+      cancel_wakeup: 'deny',
+    });
   });
 
   it('resolves Git credentials and rejects unknown, expired, and mutated aliases', async () => {
@@ -3527,6 +3535,68 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     const row = await readRouteRow(stub, SESSION);
     expect(row?.state).toBe('failed');
     expect(row?.attempt_deadline_at).toBe(0);
+  });
+
+  it('fails a route with the bounded installation-token denial and lets the session retry', async () => {
+    const provider = createFakeProvider();
+    const broker = createGrantBroker();
+    broker.service.issueGitHubSessionCapability = async () => {
+      broker.calls.github += 1;
+      return { success: false, reason: 'github_installation_token_rejected' };
+    };
+    const stub = await setup(provider);
+    await installGrantBroker(stub, broker.service);
+
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(prepareInput(SESSION));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toEqual({
+      state: 'failed',
+      attemptId: expect.any(String),
+      reason: 'github_installation_token_rejected',
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      diagnosticEvent: 'route_failed',
+      stage: 'credential_grant_failed',
+      reason: 'github_installation_token_rejected',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_installation_token_rejected',
+      provider: 'cloudflare-containers',
+      containment: 'enabled',
+      repositoryKind: 'github',
+      tokenClass: 'runtime_authorized',
+    });
+    expect(broker.calls).toEqual({ github: 1, gitlab: 0, authorize: 0 });
+
+    // The failed attempt issued no credential: the route never held a grant.
+    const failedRow = await readRouteRow(stub, SESSION);
+    expect(failedRow?.state).toBe('failed');
+    expect(failedRow?.grant).toBeNull();
+
+    // The denial is not permanent: a later prepare for the same session is a
+    // new attempt, and the provider's next answer issues the capability.
+    broker.service.issueGitHubSessionCapability = async () => {
+      broker.calls.github += 1;
+      return {
+        success: true,
+        capability: `kgh2.${broker.calls.github}`,
+        installationId: 1,
+        accountLogin: 'acme',
+        appType: 'standard',
+        source: 'managed',
+      };
+    };
+    const retry = await stub.prepare(prepareInput(SESSION));
+    expect(retry).toMatchObject({ state: 'preparing', attemptId: expect.any(String) });
+    if (retry.state !== 'preparing') throw new Error('expected a preparing retry');
+    expect(retry.attemptId).not.toBe(view.attemptId);
+    expect(broker.calls.github).toBe(2);
+    const retryRow = await readRouteRow(stub, SESSION);
+    expect(retryRow?.state).toBe('preparing');
+    expect(retryRow?.grant).not.toBeNull();
   });
 
   it('labels declared GitHub authorization before any capability issue', async () => {
@@ -4595,6 +4665,137 @@ describe('SandboxControlV2 environment repository credentials', () => {
     });
     // The launch capability was issued, but a failed grant persists nothing.
     expect(broker.githubIssued()).toBeGreaterThan(0);
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('keeps a member installation-token denial bounded and names the member', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === GADGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_installation_token_rejected',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_installation_token_rejected',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_installation_token_rejected',
+    });
+    // A failed grant persists nothing and launches no sandbox.
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('names an IP allow-list denial on the launch repository', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === WIDGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_ip_allow_list',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_ip_allow_list',
+    });
+    expect(events[0]).toMatchObject({
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_ip_allow_list',
+    });
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('names an IP allow-list denial for a member repository', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === GADGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_ip_allow_list',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_ip_allow_list',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_ip_allow_list',
+    });
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('names the environment-first failing member when a later member rejects first', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    const gadgets = Promise.withResolvers<unknown>();
+    const library = Promise.withResolvers<unknown>();
+    const issued: string[] = [];
+    broker.issueGitHubSessionCapability = params => {
+      issued.push(params?.githubRepo ?? '');
+      if (params?.githubRepo === GADGETS) return gadgets.promise as ReturnType<typeof issue>;
+      if (params?.githubRepo === LIBRARY) return library.promise as ReturnType<typeof issue>;
+      return issue(params);
+    };
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const pending = stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+
+    // Both member issuances are in flight; the later environment member answers first.
+    await waitFor(() => expect(issued).toEqual(expect.arrayContaining([GADGETS, LIBRARY])));
+    library.resolve({ success: false, reason: 'github_installation_token_rejected' });
+    gadgets.resolve({ success: false, reason: 'repository_not_installed' });
+    const view = await pending;
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'repository_access_failed',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'repository_not_installed',
+    });
+    expect(events[0]).not.toMatchObject({
+      grantFailureReason: 'github_installation_token_rejected',
+    });
     expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
     expect(provider.intents).toHaveLength(0);
   });

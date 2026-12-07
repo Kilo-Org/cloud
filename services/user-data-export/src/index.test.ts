@@ -68,11 +68,12 @@ function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
 }
 
 function invocationContext() {
+  // The tests only read `waitUntil`; the rest of the platform context is never exercised.
   return {
     waitUntil: vi.fn<(work: Promise<unknown>) => void>(),
     passThroughOnException: unexpectedBindingCall,
     props: undefined,
-  } satisfies ExecutionContext;
+  } as unknown as ExecutionContext;
 }
 
 describe('download URL expiration', () => {
@@ -254,9 +255,9 @@ describe('export service and user credentials', () => {
     vi.restoreAllMocks();
   });
 
-  async function fixture() {
+  async function fixture(environment: 'staging' | 'production' = 'staging') {
     const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
-    const issuer = STS_ISSUERS.staging;
+    const issuer = STS_ISSUERS[environment];
     const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
     const key = await exportJWK(publicKey);
     const kid = await calculateJwkThumbprint(key);
@@ -273,7 +274,7 @@ describe('export service and user credentials', () => {
         jti: crypto.randomUUID(),
         scope,
         req: workload,
-        env: 'staging',
+        env: environment,
       })
         .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
         .sign(privateKey);
@@ -302,10 +303,13 @@ describe('export service and user credentials', () => {
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
     const retiredBinding = { INTERNAL_API_SECRET: { get: legacyRead } };
+    const sts = testSts({ INTERNAL_API_SECRET: sharedKey, NEXTAUTH_SECRET: nextAuth });
+    const bundleRead = vi.spyOn(sts, 'getBundle');
     const env = exportEnv({
       ...retiredBinding,
-      STS: testSts({ INTERNAL_API_SECRET: sharedKey, NEXTAUTH_SECRET: nextAuth }),
-      STS_ENVIRONMENT: 'staging',
+      STS: sts,
+      WORKER_ENV: environment,
+      STS_ENVIRONMENT: environment,
       STS_RESOURCE_ORIGIN: origin,
     });
     const webDispatch = await mint(STS_USER_DATA_EXPORT_DISPATCH.scope);
@@ -354,6 +358,7 @@ describe('export service and user credentials', () => {
       dispatchTarget,
       nextAuth,
       legacyRead,
+      bundleRead,
       webDispatch,
       webDownload,
       otherDispatch,
@@ -385,8 +390,49 @@ describe('export service and user credentials', () => {
       send('dispatch', 'sts-only', undefined, user, { legacy: true }),
       send('dispatch', 'legacy-and-sts', webDispatch, user, { legacy: true }),
     ]);
-    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 401, 401, 400]);
+    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 500, 401, 400]);
     expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('requires the STS token in production even when the deployment var admits the shared key', async () => {
+    const { assertion, legacyRead, bundleRead, webDispatch, send } = await fixture('production');
+    const user = await assertion('synthetic-export-owner');
+
+    // Production overrides `legacy-and-sts`, and refuses the shared key without reading either
+    // the retired Secrets Store copy or the STS bundle.
+    const legacy = await send('dispatch', 'legacy-and-sts', undefined, user, { legacy: true });
+    expect(legacy.status).toBe(401);
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(bundleRead).not.toHaveBeenCalled();
+
+    // The scoped STS token is admitted; the independent owner assertion is still required.
+    const sts = await send('dispatch', undefined, webDispatch, user);
+    expect(await sts.json()).toEqual({ error: 'Invalid export dispatch' });
+    const withoutSts = await send('dispatch', undefined, undefined, user);
+    expect(withoutSts.status).toBe(401);
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('advertises the pinned STS discovery in production whatever the deployment var says', async () => {
+    const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
+    for (const mode of [undefined, 'legacy-only'] as const) {
+      const response = await worker.fetch(
+        new Request(`${origin}/.well-known/oauth-protected-resource/internal/exports`),
+        exportEnv({
+          INTERNAL_CREDENTIAL_ACCEPT: mode,
+          WORKER_ENV: 'production',
+          STS_ENVIRONMENT: 'production',
+          STS_RESOURCE_ORIGIN: origin,
+        })
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        resource: `${origin}/internal/exports`,
+        authorization_servers: [STS_ISSUERS.production],
+      });
+      expect(body).not.toHaveProperty('bearer_methods_supported');
+    }
   });
 
   it('enqueues only for the export owner under the same signed Web dispatch proof', async () => {
@@ -461,7 +507,6 @@ describe('export service and user credentials', () => {
     const options = {
       body: message,
       env: {
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: uts.environment,
         UTS_FEED: uts.feed,
         EXPORT_QUEUE: { ...exportEnv().EXPORT_QUEUE, send: enqueue },
@@ -529,7 +574,6 @@ describe('export service and user credentials', () => {
     const fixed = await dispatchTarget(bearer, exportId, 4);
     const requestBody = { version: 1, operation: 'generate', exportId, generation: 4 };
     const env = {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
     };

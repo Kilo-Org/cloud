@@ -6,7 +6,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import type { OrgRoleSchema } from '@kilocode/uts-contracts';
+import type { MembershipRepair, OrgRoleSchema } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import type { z } from 'zod';
@@ -16,7 +16,7 @@ import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
-  type ssoAuthorityIntentSchema,
+  type SsoAuthorityIntentInput,
   webAuthorityEnabled,
   type WebAuthorityEvent,
 } from './web-authority-events';
@@ -183,10 +183,10 @@ export function primaryEmailAuthorityEvent(email: string, actor: string): UserAu
   };
 }
 
-export function membershipAuthorityEvent(
+export function membershipAuthorityEvent<Role extends z.input<typeof OrgRoleSchema> | null>(
   subject: string,
   organizationId: string,
-  role: z.input<typeof OrgRoleSchema> | null,
+  role: Role,
   actor: string
 ) {
   return {
@@ -199,7 +199,7 @@ export function membershipAuthorityEvent(
 export function enqueueSsoAuthority(
   tx: DrizzleTransaction,
   subject: string,
-  intent: z.input<typeof ssoAuthorityIntentSchema>
+  intent: SsoAuthorityIntentInput
 ) {
   return enqueueOrganizationAuthority(tx, subject, { kind: 'sso-organization', body: intent });
 }
@@ -223,6 +223,18 @@ export async function enqueueUserAuthorities(
 ): Promise<void> {
   if (!webAuthorityEnabled()) return;
   await enqueue(tx, 'user', events);
+}
+
+export async function enqueueReconciledMembershipAuthorities(
+  tx: DrizzleTransaction,
+  expectedVersion: number | null,
+  events: readonly (ReturnType<typeof membershipAuthorityEvent<z.input<typeof OrgRoleSchema>>> & {
+    body: { repair: MembershipRepair };
+    invalidates: boolean;
+  })[]
+) {
+  if (!webAuthorityEnabled() || events.length === 0) return [];
+  return enqueue(tx, 'user', events, expectedVersion);
 }
 
 export async function enqueueOrganizationAuthority(
@@ -322,9 +334,10 @@ export async function captureDeletedUserAuthority(
 async function enqueue(
   tx: DrizzleTransaction,
   stream: 'user' | 'organization',
-  input: readonly AuthorityInput[]
-): Promise<void> {
-  if (input.length === 0) return;
+  input: readonly AuthorityInput[],
+  expectedVersion?: number | null
+) {
+  if (input.length === 0) return [];
   // The version and outbox keys are text; the organization row and every hold
   // key use the canonical lowercase spelling, so an uppercase caller cannot
   // open a second subject beside the enrolled one.
@@ -353,6 +366,7 @@ async function enqueue(
     source_version: number;
     deleted: boolean;
     copy_subject: boolean;
+    organization_id: string | null;
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
@@ -390,6 +404,7 @@ async function enqueue(
           THEN greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
           ELSE v.last_invalidating_version END
       WHERE NOT v.deleted AND NOT v.hold_required
+        AND (${expectedVersion === undefined} OR v.source_version = ${expectedVersion ?? null})
       RETURNING subject, source_version, deleted
     ), ordered AS (
       SELECT *, row_number() OVER (PARTITION BY subject ORDER BY ordinal) AS item FROM input
@@ -400,10 +415,11 @@ async function enqueue(
         ordered.kind, ordered.body
       FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
       WHERE NOT batch.terminal OR ordered.terminal
-      RETURNING operation_id, subject, kind
+      RETURNING operation_id, subject, kind, body
     )
     SELECT operations.operation_id, operations.kind, versions.subject,
-      versions.source_version::float8 AS source_version, versions.deleted, seed.copy_subject
+      versions.source_version::float8 AS source_version, versions.deleted, seed.copy_subject,
+      operations.body->>'app_organization_id' AS organization_id
     FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
   if (copy) {
@@ -413,26 +429,26 @@ async function enqueue(
     for (const row of copied) {
       if (row.kind !== 'membership') operations?.push(row.operation_id);
     }
-    if (rows.some(row => row.kind === 'membership' && row.body.role === null)) {
-      // An absent subject acknowledges a membership operation without applying it.
-      // Supersede only never-sent additions; do not make a removal wait for the copy.
-      const membershipIds = copied
-        .filter(row => row.kind === 'membership')
-        .map(row => row.operation_id);
-      if (membershipIds.length > 0) {
-        await tx.execute(sql`
-          DELETE FROM ${uts_web_authority_outbox} earlier USING ${uts_web_authority_outbox} removed
-          WHERE removed.operation_id IN (${sql.join(
-            membershipIds.map(id => sql`${id}::uuid`),
-            sql`, `
-          )})
-            AND removed.body @> '{"role":null}'::jsonb
-            AND earlier.stream = 'user' AND earlier.subject = removed.subject AND earlier.kind = 'membership'
-            AND earlier.source_version < removed.source_version AND earlier.attempts = 0
-            AND earlier.body->>'role' IS NOT NULL
-            AND earlier.body->>'app_organization_id' = removed.body->>'app_organization_id'
-        `);
-      }
+  }
+  if (rows.some(row => row.kind === 'membership' && !row.body.repair)) {
+    const membershipIds = written.rows
+      .filter(row => row.kind === 'membership')
+      .map(row => row.operation_id);
+    if (membershipIds.length > 0) {
+      // An ordinary mutation supersedes a projection repair; a newer receiver row defeats its CAS.
+      await tx.execute(sql`
+        DELETE FROM ${uts_web_authority_outbox} earlier USING ${uts_web_authority_outbox} later
+        WHERE later.operation_id IN (${sql.join(
+          membershipIds.map(id => sql`${id}::uuid`),
+          sql`, `
+        )})
+          AND NOT (later.body ? 'repair')
+          AND earlier.stream = 'user' AND earlier.subject = later.subject AND earlier.kind = 'membership'
+          AND earlier.source_version < later.source_version
+          AND lower(earlier.body->>'app_organization_id') = lower(later.body->>'app_organization_id')
+          AND (earlier.body ? 'repair' OR (${copy} AND later.body @> '{"role":null}'::jsonb
+            AND earlier.attempts = 0 AND earlier.body->>'role' IS NOT NULL))
+      `);
     }
   }
   const [held] = await tx
@@ -473,7 +489,10 @@ async function enqueue(
           sql`, `
         )})
         AND q.source_version < v.source_version
-        AND (q.body ? 'released' OR (q.lease_id IS NULL AND q.body @> '{"prewrite_domain_conflict":true}'::jsonb))
+        AND (q.body ? 'released'
+          OR (q.lease_id IS NULL
+            AND (q.body @> '{"prewrite_domain_conflict":true}'::jsonb
+              OR q.body @> '{"prewrite_connection_conflict":true}'::jsonb)))
         AND NOT v.deleted
     `);
   } else if (rows.some(row => row.kind === 'email')) {
@@ -495,12 +514,30 @@ async function enqueue(
         )
     `);
   }
+  return written.rows;
 }
 
-export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
-  if (!webAuthorityEnabled()) return undefined;
-  const [version] = await tx
+/** One subject's stored authority: the row a mirror snapshot takes its version and fences from. */
+export type UserAuthorityRecord = {
+  deleted: boolean;
+  version: number;
+  lastInvalidatingVersion: number | null;
+  mailboxUnconfirmed: boolean;
+};
+
+/**
+ * The stored authority records of many subjects from one read. A subject without a row is absent
+ * from the map, exactly as the single-subject read answers `undefined` for it.
+ */
+export async function readUserAuthorityVersions(
+  tx: DrizzleTransaction,
+  subjects: readonly string[]
+): Promise<Map<string, UserAuthorityRecord>> {
+  const records = new Map<string, UserAuthorityRecord>();
+  if (!webAuthorityEnabled() || subjects.length === 0) return records;
+  const rows = await tx
     .select({
+      subject: uts_web_authority_versions.subject,
       deleted: uts_web_authority_versions.deleted,
       version: uts_web_authority_versions.source_version,
       lastInvalidatingVersion: uts_web_authority_versions.last_invalidating_version,
@@ -510,8 +547,13 @@ export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: 
     .where(
       and(
         eq(uts_web_authority_versions.stream, 'user'),
-        eq(uts_web_authority_versions.subject, subject)
+        inArray(uts_web_authority_versions.subject, [...subjects])
       )
     );
-  return version;
+  for (const { subject, ...record } of rows) records.set(subject, record);
+  return records;
+}
+
+export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
+  return (await readUserAuthorityVersions(tx, [subject])).get(subject);
 }

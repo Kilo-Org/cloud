@@ -35,8 +35,14 @@ jest.mock('@/lib/account-linking-session', () => ({
   createAccountLinkingSession: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-authority-hold'),
+  requiresWebAuthorityHold: jest.fn(async () => false),
+}));
+
 // Stand in for browser admission; each fixture sign-in gets a fresh session id.
 let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
+let mockCredentialSessionFamily: 'nextauth' | 'uts' = 'nextauth';
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/user/server'
@@ -48,8 +54,8 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
         ? { user: null }
         : {
             user: mockCredentialSession.user,
-            credential: 'session',
-            browserSessionFamily: 'nextauth',
+            credential: mockCredentialSessionFamily === 'uts' ? 'uts_session' : 'session',
+            browserSessionFamily: mockCredentialSessionFamily,
             webSessionId: mockCredentialSession.claims.webSessionId,
             webSessionPepper: mockCredentialSession.claims.webSessionPepper,
           }
@@ -72,6 +78,7 @@ import {
   device_sessions,
   magic_link_tokens,
   organization_audit_logs,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   type User,
@@ -95,6 +102,7 @@ import {
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { SIGN_IN_METHOD_CHANGE_REFUSAL_CODES } from '@/lib/auth/sign-in-method-change-codes';
@@ -165,10 +173,7 @@ async function insertSsoMember(fields: Partial<User> = {}) {
   const domain = `sso-${randomUUID().slice(0, 8)}.example.com`;
   const creator = await insertUser();
   const organization = await createTestOrganization('SSO org', creator.id, 0);
-  await db
-    .update(organizations)
-    .set({ sso_domain: domain })
-    .where(eq(organizations.id, organization.id));
+  await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
   const member = await insertUser({ google_user_email: `member@${domain}`, ...fields });
   return { member, organization };
 }
@@ -183,7 +188,7 @@ async function allowNonSsoSignInMethods(organizationId: string) {
     .where(eq(organizations.id, organizationId));
 }
 
-async function addProvider(userId: string, provider: 'github' | 'google') {
+async function addProvider(userId: string, provider: 'github' | 'google' | 'openai') {
   await db.insert(user_auth_provider).values({
     kilo_user_id: userId,
     provider,
@@ -238,6 +243,8 @@ async function passTime(user: User, seconds: number) {
 beforeEach(() => {
   cookieStore.clear();
   mockCredentialSession = null;
+  mockCredentialSessionFamily = 'nextauth';
+  jest.mocked(requiresWebAuthorityHold).mockResolvedValue(false);
   mockCreateLinkingSession.mockReset();
   mockSendCode.mockReset();
   mockSendCode.mockResolvedValue({ sent: true });
@@ -866,6 +873,161 @@ describe('user.unlinkAuthProvider', () => {
         message: 'User unlinked a GitHub sign-in method',
       }),
     ]);
+  });
+});
+
+describe('UTS browser sessions', () => {
+  it('forwards the ChatGPT connect intent from a UTS browser session', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).resolves.toEqual({ success: true });
+    expect(mockCreateLinkingSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        existingUserId: user.id,
+        targetProvider: 'openai',
+        openAiIntent: 'connect',
+      })
+    );
+  });
+
+  it('links a non-OpenAI provider while UTS serves sign-in', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'github');
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true });
+    expect(mockCreateLinkingSession).toHaveBeenCalledWith(
+      expect.objectContaining({ existingUserId: user.id, targetProvider: 'github' })
+    );
+  });
+
+  it('refuses a non-OpenAI link after the UTS rollback without spending the code', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const { code, challengeId } = await requestCode(caller, 'link', 'github');
+
+    const prior = process.env;
+    process.env = { ...prior, VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'preview' };
+    delete process.env.VERCEL;
+    try {
+      mockSendCode.mockClear();
+      await expect(
+        caller.user.requestSignInMethodChangeCode({ change: 'link', provider: 'github' })
+      ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+      expect(mockSendCode).not.toHaveBeenCalled();
+      await expect(
+        caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+      ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+      expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+    } finally {
+      process.env = prior;
+    }
+
+    // The refused attempt spent nothing, so the same code still works once the
+    // deployment serves UTS again.
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true });
+  });
+
+  it('refuses a link code for a held account without that provider', async () => {
+    jest.mocked(requiresWebAuthorityHold).mockResolvedValue(true);
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    await expect(
+      caller.user.requestSignInMethodChangeCode({ change: 'link', provider: 'openai' })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockSendCode).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link for a held account whose code predates the hold, then accepts it once clear', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+
+    jest.mocked(requiresWebAuthorityHold).mockResolvedValue(true);
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+
+    jest.mocked(requiresWebAuthorityHold).mockResolvedValue(false);
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).resolves.toEqual({ success: true });
+  });
+
+  it('lets a held account reconnect an already-linked ChatGPT provider', async () => {
+    jest.mocked(requiresWebAuthorityHold).mockResolvedValue(true);
+    const user = await insertUser();
+    await addProvider(user.id, 'openai');
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).resolves.toEqual({ success: true });
+    expect(mockCreateLinkingSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        existingUserId: user.id,
+        targetProvider: 'openai',
+        openAiIntent: 'connect',
+      })
+    );
+  });
+
+  it('requests a code and unlinks a sign-in method from a UTS browser session', async () => {
+    const user = await insertUser();
+    await addProvider(user.id, 'google');
+    await addProvider(user.id, 'github');
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    const { code, challengeId } = await requestCode(caller, 'unlink', 'github');
+    await expect(
+      caller.user.unlinkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true });
+    expect(await providersOf(user.id)).toEqual(['google']);
   });
 });
 

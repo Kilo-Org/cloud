@@ -39,7 +39,7 @@ is independent: it sends `INTERNAL_API_SECRET` as `X-Internal-Secret` when dispa
 `WEB_INTERNAL_AUTH` is unset or `legacy`. With `WEB_INTERNAL_AUTH=sts` the sweep sends a scoped
 `web:security-notifications.dispatch` token instead and reads no shared secret.
 
-Production reads `INTERNAL_API_SECRET` only from STS and never falls back to Secrets Store. Raw
-`env.dev` keeps its existing Secrets Store binding; the isolated local stack keeps its local STS
-binding. The retained production Secrets Store binding is only available after a code rollback.
-If a production read fails, the sweep skips dispatch for that tick.
+Production always sends the scoped token: it reads no shared secret, and no policy grants one. Raw
+`env.dev` keeps its existing Secrets Store binding and reads the legacy secret from it; the
+isolated local stack keeps its local STS binding. The retained production Secrets Store binding is
+only available after a code rollback.

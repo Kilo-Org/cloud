@@ -8,6 +8,8 @@ import {
   ReasoningComplexitySchema,
   VariantSchema,
 } from './reasoning';
+import { BenchmarkPairSchema } from './routing-table';
+import { MAX_ROUTING_RECORD_CANDIDATES } from './routing-record';
 import {
   CustomRouterAliasTargetsSchema,
   CustomRouterClientEntryIdSchema,
@@ -159,6 +161,59 @@ export const ClassifierOutputSchema = z
     }
   });
 export type ClassifierOutput = z.infer<typeof ClassifierOutputSchema>;
+
+export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
+  input: true,
+  router: true,
+  routingPolicy: true,
+  userId: true,
+  organizationId: true,
+  constraints: true,
+})
+  .required({ router: true })
+  .extend({
+    classifierProvider: z.strictObject({ data_collection: z.enum(['allow', 'deny']) }).optional(),
+    bouncerSpendWatch: z
+      .object({
+        requestId: z.uuid(),
+        occurredAt: z.iso.datetime(),
+        accountId: z.string().min(1).max(300),
+        apiKind: z.literal('systemone'),
+        ip: z.union([z.ipv4(), z.ipv6()]).optional(),
+        ja4: z.string().max(128).optional(),
+        inputTokens: z.literal(0),
+        outputTokens: z.literal(0),
+        clientAttributed: z.boolean(),
+        feature: z.string().max(64).optional(),
+        hasTools: z.literal(false),
+        requestedLogprobs: z.literal(false),
+      })
+      .optional(),
+  })
+  .strict();
+export type AutoRoutingPreviewRequest = z.infer<typeof AutoRoutingPreviewRequestSchema>;
+
+export const AutoRoutingPreviewResponseSchema = z.object({
+  model: z.string().min(1).nullable(),
+  predictedVariant: VariantSchema,
+  taskType: ClassifierTaskTypeSchema,
+  subtaskType: ClassifierSubtaskTypeSchema,
+  classifierAttributes: z.object({
+    contextComplexity: ClassifierOutputSchema.shape.contextComplexity,
+    reasoningComplexity: ClassifierOutputSchema.shape.reasoningComplexity,
+    riskLevel: ClassifierOutputSchema.shape.riskLevel,
+    executionMode: ClassifierOutputSchema.shape.executionMode,
+    requiresTools: ClassifierOutputSchema.shape.requiresTools,
+  }),
+  comparisonContext: z
+    .object({
+      tableVersion: z.string().min(1),
+      eligibleCandidates: z.array(BenchmarkPairSchema).max(MAX_ROUTING_RECORD_CANDIDATES),
+    })
+    .optional()
+    .catch(undefined),
+});
+export type AutoRoutingPreviewResponse = z.infer<typeof AutoRoutingPreviewResponseSchema>;
 
 const SwitchReasonSchema = z.enum(['threshold', 'cost', 'capability']);
 

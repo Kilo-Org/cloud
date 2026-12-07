@@ -24,7 +24,7 @@ type Expected = {
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
   directWorkflow?: true;
-  dynamic?: { grant: string }[];
+  dynamic?: Record<string, unknown>[];
   secrets: string[];
 };
 
@@ -35,7 +35,17 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
-    secrets: ['KILOCODE_AUR_KEY', 'KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: ['KILOCODE_AUR_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 6,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-release-jetbrains',
@@ -54,15 +64,28 @@ const EXPECTED: Expected[] = [
     workload: 'ci-kilocode-app-key',
     environment: 'automation',
     ref: MAIN,
-    workflows: [
-      'nix-hashes.yml',
-      'prepare-jetbrains-release.yml',
-      'docs-sync.yml',
-      'v2-port-tracker.yml',
-    ],
+    workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml', 'docs-sync.yml'],
     events: ['push', 'workflow_dispatch'],
     jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write', metadata: 'read', pull_requests: 'write' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { metadata: 'read' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-app-key-v2',
@@ -70,7 +93,16 @@ const EXPECTED: Expected[] = [
     ref: V2,
     workflows: ['kilo-v2.yml'],
     events: ['push'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 12,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-scan-notify',
@@ -78,7 +110,16 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['security-findings-notify.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_MAINTAINER_APP_KEY', 'KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
+    secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { secret_scanning_alerts: 'read' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-community',
@@ -86,10 +127,15 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: ['community-sweep.yml'],
     events: ['schedule', 'workflow_dispatch'],
-    secrets: [
-      'KILOCODE_MAINTAINER_APP_KEY',
-      'KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN',
-      'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK',
+    secrets: ['KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN', 'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { members: 'read' },
+        maxPerHour: 4,
+      },
     ],
   },
   {
@@ -387,7 +433,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('separates the Landing mint identity from the existing bundle identity', async () => {
+  it('separates the Landing mint identity from the retired review bundle', async () => {
     const { verify } = await fixture('production');
     const workflow = 'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main';
     const body = {
@@ -409,14 +455,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     expect(
       await verify({ ...direct, sub: 'repo:Kilo-Org/kilocode-landing:environment:review-bot' })
     ).toMatchObject({ status: 'denied' });
-    expect(
-      await verify({
-        ...body,
-        sub: `${subject}production`,
-        environment: 'production',
-        job_workflow_ref: workflow,
-      })
-    ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-landing-review' });
     expect(policyIndex.get('production', 'ci-kilocode-landing-review-bot')).toMatchObject({
       audiences: ['uts'],
       scopes: ['uts:bot-token.mint'],
@@ -591,9 +629,17 @@ secrets: [APP_SECRET]
     const JOB = pinned('kilo-v2.yml', V2);
     const v2Claims = claims('automation', 'kilo-v2.yml', 'push', V2);
 
-    it('issues only KILOCODE_MAINTAINER_APP_KEY to the progress-commit job, with either subject', async () => {
-      expect(policyIndex.get('production', 'ci-kilocode-app-key-v2')?.secrets).toEqual([
-        'KILOCODE_MAINTAINER_APP_KEY',
+    it('grants only its installation token, with either subject', async () => {
+      const policy = policyIndex.get('production', 'ci-kilocode-app-key-v2');
+      expect(policy?.secrets).toEqual([]);
+      expect(policy?.dynamic).toEqual([
+        {
+          grant: 'github-app-token',
+          installation: 'kilo-maintainer',
+          repositories: ['Kilo-Org/kilocode'],
+          permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+          maxPerHour: 12,
+        },
       ]);
       const { verify } = await fixture('production');
       for (const sub of [v2Claims.sub, 'repo:Kilo-Org/kilocode:environment:automation']) {
@@ -613,7 +659,6 @@ secrets: [APP_SECRET]
           pinned('nix-hashes.yml'),
           pinned('prepare-jetbrains-release.yml'),
           pinned('docs-sync.yml'),
-          pinned('v2-port-tracker.yml'),
         ],
         events: ['push', 'workflow_dispatch'],
       });

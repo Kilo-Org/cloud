@@ -41,11 +41,13 @@ import {
   fetchOpenPullRequests,
   type OpenPullRequest,
 } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubRepositoryAccessBlockedError } from '@/lib/integrations/platforms/github/repository-access-blocked';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
 } from '@/lib/integrations/github/runtime-authorization';
+import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { PLATFORM, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
@@ -130,7 +132,14 @@ export type RecoverMissedReviewsSummary = {
   skippedStale: number;
   skippedDraft: number;
   skippedWithoutOwner: number;
+  /**
+   * Installed repositories GitHub refuses to the installation itself, such as
+   * one it blocked. The refusal belongs to the repository, not to Kilo, so the
+   * sweep skips it without a Sentry error.
+   */
+  blockedRepositories: number;
   skippedStartLimit: number;
+  skippedAssignedUnavailable: number;
   refusedByHandler: number;
   providerFailures: number;
 };
@@ -138,6 +147,7 @@ export type RecoverMissedReviewsSummary = {
 /** One installed repository with the integration that owns its installation. */
 type RecoverableRepository = {
   integration: PlatformIntegration;
+  repositoryId: number;
   fullName: string;
   ownerLogin: string;
   repoName: string;
@@ -163,7 +173,9 @@ function summaryWith(counts: Partial<RecoverMissedReviewsSummary>): RecoverMisse
     skippedStale: 0,
     skippedDraft: 0,
     skippedWithoutOwner: 0,
+    blockedRepositories: 0,
     skippedStartLimit: 0,
+    skippedAssignedUnavailable: 0,
     refusedByHandler: 0,
     providerFailures: 0,
     ...counts,
@@ -210,6 +222,7 @@ const installedRepositoriesCountSchema = z.object({
 
 const repositorySliceRowSchema = z.object({
   integration_id: z.string(),
+  repository_id: z.number(),
   full_name: z.string(),
 });
 
@@ -228,10 +241,11 @@ export function recoverMissedReviewsSliceOffset(installedRepositories: number, n
 /** The installed repositories of the slice that starts at `offset`. */
 async function readRepositorySlice(
   offset: number
-): Promise<Array<{ integrationId: string; fullName: string }>> {
+): Promise<Array<{ integrationId: string; repositoryId: number; fullName: string }>> {
   const result = await db.execute(sql`
     SELECT
       ${platform_integrations.id} AS integration_id,
+      (repository->>'id')::double precision AS repository_id,
       repository->>'full_name' AS full_name
     ${installedRepositoriesSql()}
       AND ${addressableRepositorySql()}
@@ -240,7 +254,11 @@ async function readRepositorySlice(
     OFFSET ${offset}
   `);
   const rows = z.array(repositorySliceRowSchema).parse(result.rows);
-  return rows.map(row => ({ integrationId: row.integration_id, fullName: row.full_name }));
+  return rows.map(row => ({
+    integrationId: row.integration_id,
+    repositoryId: row.repository_id,
+    fullName: row.full_name,
+  }));
 }
 
 /** How many installed repositories there are, and how many cannot be addressed. */
@@ -272,7 +290,7 @@ function dedupeRepositories(repositories: RecoverableRepository[]): RecoverableR
 
 /** Joins the selected slice to the integration rows the handler needs. */
 function repositoriesFromSlice(
-  slice: Array<{ integrationId: string; fullName: string }>,
+  slice: Array<{ integrationId: string; repositoryId: number; fullName: string }>,
   integrations: PlatformIntegration[]
 ): RecoverableRepository[] {
   const byId = new Map(integrations.map(integration => [integration.id, integration]));
@@ -285,7 +303,13 @@ function repositoriesFromSlice(
     const [ownerLogin, repoName] = row.fullName.split('/');
     if (ownerLogin === undefined || ownerLogin === '') continue;
     if (repoName === undefined || repoName === '') continue;
-    repositories.push({ integration, fullName: row.fullName, ownerLogin, repoName });
+    repositories.push({
+      integration,
+      repositoryId: row.repositoryId,
+      fullName: row.fullName,
+      ownerLogin,
+      repoName,
+    });
   }
   return dedupeRepositories(repositories);
 }
@@ -614,12 +638,42 @@ async function recoverPullRequest(params: {
     return;
   }
 
+  const routing = await resolveReviewRoutingIntegration(entry.integration, entry.repositoryId);
+  if (routing.status === 'unavailable') {
+    summary.skippedAssignedUnavailable += 1;
+    return;
+  }
+  const reviewIntegration = routing.status === 'assigned' ? routing.integration : entry.integration;
+  const reviewOwner =
+    routing.status === 'assigned' ? await resolveReviewOwner(reviewIntegration) : owner;
+  if (reviewOwner === null) {
+    summary.skippedWithoutOwner += 1;
+    return;
+  }
+  if (routing.status === 'assigned') {
+    try {
+      await assertGitHubInstallationRuntimeAuthorized(
+        String(installationId),
+        reviewIntegration.github_app_type ?? 'standard',
+        reviewIntegration.id,
+        'code_review',
+        entry.repositoryId
+      );
+    } catch (error) {
+      if (error instanceof GitHubRuntimeAuthorizationError) {
+        summary.skippedAssignedUnavailable += 1;
+        return;
+      }
+      throw error;
+    }
+  }
+
   const scope: ReviewScope = {
-    owner,
+    owner: reviewOwner,
     platform: 'github',
     repoFullName: entry.fullName,
     prNumber: pull.number,
-    platformIntegrationId: entry.integration.id,
+    platformIntegrationId: reviewIntegration.id,
   };
 
   const existingReview = await findExistingReview(scope, pull.headSha);
@@ -661,7 +715,7 @@ async function recoverPullRequest(params: {
     summary.reviewsRetried += 1;
     let retried = false;
     try {
-      const admission = await admitRestart({ owner, review: existingReview, pull });
+      const admission = await admitRestart({ owner: reviewOwner, review: existingReview, pull });
       if (!admission.admitted) {
         // No run was spent and nothing is left to count as a provider failure.
         summary.skippedRetryRefused += 1;
@@ -677,7 +731,7 @@ async function recoverPullRequest(params: {
       }
       const retry = await retryFailedCodeReview({
         review: existingReview,
-        owner,
+        owner: reviewOwner,
         retryReason: 'automatic_recovery',
         agentConfig: admission.agentConfig,
       });
@@ -688,6 +742,11 @@ async function recoverPullRequest(params: {
       if (retry.outcome === 'already_in_flight') {
         // Another caller reset this review first, so nothing was dispatched.
         summary.skippedExisting += 1;
+        return;
+      }
+      if (retry.outcome === 'active_review') {
+        // Another review already holds the pull request's active publisher slot.
+        summary.skippedActiveReview += 1;
         return;
       }
       if (retry.outcome === 'refused') {
@@ -728,7 +787,7 @@ async function recoverPullRequest(params: {
   try {
     const response = await handlePullRequestCodeReview(
       toPullRequestPayload(pull, entry, installationId),
-      entry.integration
+      reviewIntegration
     );
     // The handler answers 202 when it queued a review, 200 when one of its
     // skip rules declines, and 500 when it failed. A merge head whose content a
@@ -853,6 +912,14 @@ export async function recoverMissedReviews(
         try {
           await recoverRepository(entry, readiness.owner, readiness.installationId, run);
         } catch (error) {
+          if (isGitHubRepositoryAccessBlockedError(error)) {
+            summary.blockedRepositories += 1;
+            logExceptInTest('[recoverMissedReviews] Repository access blocked by GitHub; skipped', {
+              integrationId: entry.integration.id,
+              repository: entry.fullName,
+            });
+            return;
+          }
           reportRepositoryFailure(entry, error, summary);
         }
       })

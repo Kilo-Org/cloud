@@ -1,6 +1,7 @@
 import { GITHUB_LFS_CONTENT_TYPE } from '@kilocode/worker-utils/github-task-lfs';
 import {
   GITHUB_TASK_CAPABILITY_PREFIX,
+  MAX_GITHUB_LEGACY_GRAPHQL_BYTES,
   MAX_GITHUB_TASK_JSON_BYTES,
 } from '@kilocode/worker-utils/scm-capability-contract';
 import {
@@ -12,9 +13,17 @@ import {
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
   inspectGitHubRateLimitResponse,
   resolveGitHubRateLimitRetryDelayMs,
+  type GitHubRateLimitDiagnostic,
 } from '../github-rate-limit-diagnostics.js';
 import type { GitTokenService } from '../types.js';
 import type { ResolvedScmCapability } from './authorization.js';
+import {
+  containerOutboundBodyLimitCause,
+  containerOutboundBodyLimitResponse,
+  countForwardedRequestBodyBytes,
+  declaredRequestBodyBytes,
+  isManagedReceivePackPost,
+} from './container-outbound-body-limit.js';
 import {
   classifyDiagnosticError,
   classifyScmRoute,
@@ -176,6 +185,9 @@ async function forwardRedeemedRequest(
   const headers = new Headers(request.headers);
   headers.delete('Authorization');
   if (options?.removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
+  if (options?.body !== undefined) {
+    headers.set('Content-Length', String(options.body.byteLength));
+  }
   for (const [name, value] of Object.entries(headersToApply)) {
     if (value !== undefined) headers.set(name, value);
   }
@@ -268,52 +280,124 @@ async function forwardGitHub(
   );
 }
 
-async function logGitHubRateLimit(
+/**
+ * A GitHub 403 carries both rate-limit and permission refusals. Only a 429 status, an
+ * exhausted quota, a limit body signal, or retry-after is rate-limit evidence.
+ */
+function hasGitHubRateLimitEvidence(
+  status: number,
+  diagnostic: GitHubRateLimitDiagnostic | undefined
+): boolean {
+  if (status === 429) return true;
+  if (!diagnostic) return false;
+  return (
+    diagnostic.quotaClass !== 'unknown' ||
+    diagnostic.bodySignal === 'too_many_requests' ||
+    diagnostic.githubRetryAfter !== undefined
+  );
+}
+
+async function logGitHubUpstreamError(
   response: Response,
   logFields: Record<string, unknown>,
   redemption: GitHubRedemption | undefined
 ) {
-  let rateLimitDiagnostic;
+  let diagnostic: GitHubRateLimitDiagnostic | undefined;
   try {
-    rateLimitDiagnostic = await inspectGitHubRateLimitResponse(response);
+    diagnostic = await inspectGitHubRateLimitResponse(response);
   } catch {
-    rateLimitDiagnostic = undefined;
+    diagnostic = undefined;
+  }
+  const correlationFields = {
+    ...logFields,
+    githubInstallationId: redemption?.installationId ?? null,
+    githubAuthSource: redemption?.source ?? null,
+    githubAppType: redemption?.appType ?? null,
+    upstreamStatus: response.status,
+  };
+  if (hasGitHubRateLimitEvidence(response.status, diagnostic)) {
+    logDiagnostic(
+      'warn',
+      {
+        ...correlationFields,
+        quotaClass: diagnostic?.quotaClass ?? 'unknown',
+        bodySignal: diagnostic?.bodySignal ?? 'none',
+        ...(diagnostic
+          ? {
+              githubRateLimitLimit: diagnostic.githubRateLimitLimit,
+              githubRateLimitRemaining: diagnostic.githubRateLimitRemaining,
+              githubRateLimitUsed: diagnostic.githubRateLimitUsed,
+              githubRateLimitReset: diagnostic.githubRateLimitReset,
+              githubRateLimitResource: diagnostic.githubRateLimitResource,
+              githubRetryAfter: diagnostic.githubRetryAfter,
+            }
+          : {}),
+      },
+      'Managed GitHub upstream rate-limit response'
+    );
+    return;
   }
   logDiagnostic(
-    'warn',
+    'info',
     {
-      ...logFields,
-      githubInstallationId: redemption?.installationId ?? null,
-      githubAuthSource: redemption?.source ?? null,
-      githubAppType: redemption?.appType ?? null,
-      upstreamStatus: response.status,
-      quotaClass: rateLimitDiagnostic?.quotaClass ?? 'unknown',
-      bodySignal: rateLimitDiagnostic?.bodySignal ?? 'none',
-      ...(rateLimitDiagnostic
-        ? {
-            githubRateLimitLimit: rateLimitDiagnostic.githubRateLimitLimit,
-            githubRateLimitRemaining: rateLimitDiagnostic.githubRateLimitRemaining,
-            githubRateLimitUsed: rateLimitDiagnostic.githubRateLimitUsed,
-            githubRateLimitReset: rateLimitDiagnostic.githubRateLimitReset,
-            githubRateLimitResource: rateLimitDiagnostic.githubRateLimitResource,
-            githubRetryAfter: rateLimitDiagnostic.githubRetryAfter,
-          }
-        : {}),
+      ...correlationFields,
+      quotaClass: diagnostic?.quotaClass ?? 'unknown',
+      bodySignal: diagnostic?.bodySignal ?? 'none',
+      accessSignal: diagnostic?.accessSignal ?? 'none',
     },
-    'Managed GitHub upstream rate-limit response'
+    'Managed GitHub upstream access denied'
   );
 }
 
-/** The caller must admit the provider identity and resolve any alias before calling this entry. */
+function isGitHubGraphqlPost(request: Request): boolean {
+  if (request.method !== 'POST') return false;
+  try {
+    const url = new URL(request.url);
+    return url.hostname === 'api.github.com' && url.pathname === '/graphql';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The container outbound handler caps one outbound request body (Cloudflare platform default,
+ * 100 MiB) and the account can raise it. Only the containers path sets this, and only a
+ * receive-pack POST is classified. The Worker names the observed 413 and never rejects a body
+ * itself.
+ */
+export type ScmForwardingOptions = {
+  containerOutboundRequestBodyLimitBytes?: number;
+};
+
+/**
+ * The caller must admit the provider identity and resolve any alias before calling this entry.
+ * The redeemed credential travels on the provider's direct path. No sandbox-selected request may
+ * use the shared GitHub egress; only fixed Kilo backend operations do.
+ */
 export async function forwardResolvedScmCapability(
   request: Request,
   tokenService: unknown,
   capability: ResolvedScmCapability,
-  outboundContainerId: string
+  outboundContainerId: string,
+  options?: ScmForwardingOptions
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set('Host', new URL(request.url).host);
   request = new Request(request, { headers });
+  const configuredBodyLimitBytes = options?.containerOutboundRequestBodyLimitBytes;
+  const bodyLimitBytes =
+    configuredBodyLimitBytes !== undefined && isManagedReceivePackPost(request)
+      ? configuredBodyLimitBytes
+      : undefined;
+  const declaredBodyBytes = bodyLimitBytes === undefined ? null : declaredRequestBodyBytes(request);
+  // Workers derives the outgoing framing from the body source, so a pass-through stream would
+  // turn a fixed-length push into a chunked upload. Keep that request unchanged and count only
+  // an unknown-length body.
+  const countedBody =
+    bodyLimitBytes === undefined || declaredBodyBytes !== null
+      ? undefined
+      : countForwardedRequestBodyBytes(request);
+  if (countedBody) request = countedBody.request;
   const label = PROVIDER_LABELS[capability.provider];
   const unavailable = () => new Response(`${label} authorization unavailable`, { status: 502 });
   const logFields = {
@@ -322,16 +406,25 @@ export async function forwardResolvedScmCapability(
     capabilityVersion: getCapabilityVersion(capability.capability),
     outboundContainerId,
   };
-  const requestContentType =
+  const isTaskCapability =
     capability.provider === 'github' &&
-    capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX)
+    capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX);
+  const isLegacyGraphql =
+    capability.provider === 'github' && !isTaskCapability && isGitHubGraphqlPost(request);
+  const requestContentType =
+    isTaskCapability || isLegacyGraphql
       ? (request.headers.get('Content-Type') ?? undefined)
       : undefined;
   const mediaType = requestContentType?.split(';', 1)[0].trim().toLowerCase();
   let requestBody: Uint8Array | undefined;
-  // The policy inspects JSON payloads; Git packs and LFS object transfers stay streaming.
-  if (request.body && (mediaType === 'application/json' || mediaType === GITHUB_LFS_CONTENT_TYPE)) {
-    requestBody = await consumeBoundedRequestBodyBytes(request, MAX_GITHUB_TASK_JSON_BYTES);
+  // The policy inspects JSON payloads (and kgh3 LFS JSON); Git packs and uploads stay streaming.
+  if (
+    request.body &&
+    (mediaType === 'application/json' ||
+      (isTaskCapability && mediaType === GITHUB_LFS_CONTENT_TYPE))
+  ) {
+    const limit = isLegacyGraphql ? MAX_GITHUB_LEGACY_GRAPHQL_BYTES : MAX_GITHUB_TASK_JSON_BYTES;
+    requestBody = await consumeBoundedRequestBodyBytes(request, limit);
     if (requestBody === undefined) {
       logDiagnostic(
         'warn',
@@ -373,9 +466,29 @@ export async function forwardResolvedScmCapability(
     );
     return unavailable();
   }
+  const bodyLimitCause =
+    bodyLimitBytes === undefined
+      ? undefined
+      : containerOutboundBodyLimitCause(response.status, bodyLimitBytes, {
+          declaredBodyBytes,
+          forwardedBodyBytes: countedBody?.forwardedBodyBytes() ?? null,
+        });
   if (capability.provider === 'github' && (response.status === 403 || response.status === 429))
-    await logGitHubRateLimit(response, logFields, redeemed.github);
-  else if (response.status >= 400)
+    await logGitHubUpstreamError(response, logFields, redeemed.github);
+  else if (bodyLimitCause) {
+    logDiagnostic(
+      'warn',
+      {
+        ...logFields,
+        failureStage: 'container-outbound-body-limit',
+        upstreamStatus: response.status,
+        ...bodyLimitCause,
+      },
+      'Managed SCM push body rejected at the container outbound limit'
+    );
+    void response.body?.cancel().catch(() => {});
+    return containerOutboundBodyLimitResponse(bodyLimitCause.bodyLimitBytes);
+  } else if (response.status >= 400)
     logDiagnostic(
       'warn',
       { ...logFields, upstreamStatus: response.status },

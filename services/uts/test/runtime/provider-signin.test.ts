@@ -1,4 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
+import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { sealedReturnPath } from '../../src/signin/device/continuation';
@@ -12,17 +13,25 @@ import {
   flowCookieName,
   lazyImportRefusal,
 } from '../../src/signin/flows';
-import { signInPage } from '../../src/signin/pages';
+import { signInHandoff } from '../../src/signin/handoff';
+import { anonymousWriteRetryAfter } from '../../src/signin/limits';
+import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
+import type { PendingAuthorization } from '../../src/oauth/authorize';
+import type { BrowserSession, CliOrgPreflight } from '../../src/signin/store';
+import { SESSION_COOKIE } from '../../src/signin/session';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import type { ProviderFailure } from '../../src/signin/providers/exchange';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
 import { SIGNIN_STYLE_PATH, SIGNIN_STYLE_URL } from '../../src/signin/style';
 import { envSettings, signInInput } from '../secrets-support';
 import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
+import { idpConfirmationBinding } from '../../src/signin/requests';
 import { handleSsoRequest } from '../../src/signin/sso/routes';
 import { sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
+import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
 
 /**
@@ -34,23 +43,187 @@ import { config, env } from './test-env';
 const ISSUER = config.endpoints.issuer;
 const HASH_KEY = 'A'.repeat(43);
 
-it('opens Web signup only after a known-new mailbox and masks a collision', async () => {
+it('takes the same browser account through target WorkOS before binding CLI organization consent', async () => {
+  const orgId = crypto.randomUUID();
+  const activation = crypto.randomUUID();
+  const issuerAccount = 'oauth/expected-account';
+  const before: BrowserSession = {
+    sessionId: crypto.randomUUID(),
+    accountId: issuerAccount,
+    amr: ['passkey'],
+    authTime: new Date(),
+  };
+  const after: BrowserSession = { ...before, sessionId: crypto.randomUUID(), amr: ['sso'] };
+  const callback = 'http://127.0.0.1:4100/callback';
+  const query = new URLSearchParams({
+    client_id: 'kilo-cli',
+    org: orgId,
+    scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+    state: 'cli-state',
+  });
+  const original = `/authorize?${query.toString()}`;
+  const pending: PendingAuthorization = {
+    client: {
+      kind: 'first_party',
+      redirectKind: 'loopback',
+      clientClass: 'desktop',
+      clientId: 'kilo-cli',
+      name: 'Kilo CLI',
+    },
+    redirectUri: callback,
+    orgHint: orgId,
+    audiences: ['kilo-api'],
+    scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+  };
+  const oldCookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+  const request = (path: string, cookie: string, confirmation?: string, origin = ISSUER) =>
+    new Request(new URL(path, ISSUER), {
+      headers: { Cookie: cookie, Origin: origin, 'CF-Connecting-IP': '203.0.113.221' },
+      ...(confirmation === undefined ? {} : { method: 'POST', body: confirmation }),
+    });
+  const binding = async (response: Response) => {
+    const html = await response.text();
+    return /name="confirmation" value="([^"]+)"/.exec(html)?.[1] ?? '';
+  };
+  let preflight: CliOrgPreflight = { kind: 'needs_sso', activation, session: before };
+  const signIn = fakeSignIn({ cliOrgPreflight: async () => preflight });
+  const { methods, calls } = methodsWith({
+    startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_target' }),
+    readFlow: async () => ({
+      intent: 'sign_in',
+      returnTo: original,
+      connection: 'conn_target',
+      organization: 'org_target',
+      appOrganizationId: orgId,
+    }),
+    completeFlow: async () => ({
+      outcome: 'signed_in',
+      returnTo: original,
+      signedIn: {
+        accountId: issuerAccount,
+        sessionId: after.sessionId,
+        accountCreated: false,
+        methodLinked: false,
+      },
+    }),
+  });
+  const resolve = vi.fn();
+  const handoff = signInHandoff({ ...signIn.deps, methods: { ...methods, resolve } }, null);
+  const pre = await handoff(request(original, oldCookie), pending);
+  if (pre.status !== 'interaction') throw new Error('expected SSO card');
+  const html = await pre.response.clone().text();
+  expect(html).toContain('Continue with SSO');
+  expect(html).not.toContain('confirm-app-form');
+  expect(calls).toEqual([]);
+  const ssoBinding = new URLSearchParams({ confirmation: await binding(pre.response) }).toString();
+  await handoff(request(original, oldCookie, ssoBinding, 'https://other.example'), pending);
+  expect(calls).toEqual([]);
+  const start = await handoff(request(original, oldCookie, ssoBinding), pending);
+  if (start.status !== 'interaction') throw new Error('expected WorkOS continuation');
+  const workosHtml = await start.response.text();
+  const workosUrl = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(workosHtml)?.[1];
+  const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
+  expect(workos.searchParams.get('connection')).toBe('conn_target');
+  expect(calls[0]).toMatchObject({
+    method: 'startFlow',
+    input: {
+      intent: { cliOrgSso: { orgId, activation, sessionId: before.sessionId } },
+      ssoDomain: null,
+    },
+  });
+  const flowCookie = setCookies(start.response)[0].split(';')[0];
+  const finished = await finishFlow(
+    request('/signin/sso/callback', `${oldCookie}; ${flowCookie}`),
+    { ...methods, resolve },
+    'workos',
+    workos.searchParams.get('state'),
+    async () => ({
+      status: 'ok',
+      identity: {
+        subject: 'workos-subject',
+        workosConnectionId: 'conn_target',
+        workosOrganizationId: 'org_target',
+        email: 'work@example.org',
+        emailProven: false,
+      },
+    })
+  );
+  expect(finished.status).toBe(303);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(calls[1]).toMatchObject({
+    method: 'completeFlow',
+    input: { cliOrgSso: { orgId, activation, sessionId: before.sessionId } },
+  });
+  const resumed = finished.headers.get('Location') ?? '';
+  const newCookie = setCookies(finished)[0].split(';')[0];
+  preflight = { kind: 'eligible', hasSelectedProof: true, session: after };
+  const refused = { status: 'refused', error: 'access_denied' };
+  expect(await handoff(request(resumed, oldCookie), pending)).toEqual(refused);
+  expect(
+    await handoff(request(resumed.replace('cli-state', 'different-state'), newCookie), pending)
+  ).toEqual(refused);
+  const consent = await handoff(request(resumed, newCookie), pending);
+  if (consent.status !== 'interaction') throw new Error('expected bound consent');
+  expect(await consent.response.clone().text()).toContain('confirm-app-form');
+  const confirmation = await binding(consent.response);
+  const consentBody = new URLSearchParams({ confirmation }).toString();
+  expect(
+    await handoff(request(resumed, newCookie, `${consentBody}&decision=deny`), pending)
+  ).toEqual({ status: 'denied' });
+  expect(await handoff(request(resumed, newCookie, ssoBinding), pending)).toEqual(refused);
+  expect(await handoff(request(resumed, newCookie, consentBody), pending)).toMatchObject({
+    status: 'approved',
+    approval: { accountId: issuerAccount, browserSessionId: after.sessionId, orgId },
+  });
+  preflight = { kind: 'needs_sso', session: after, activation: crypto.randomUUID() };
+  expect(await handoff(request(resumed, newCookie, consentBody), pending)).toEqual(refused);
+
+  const cancelledUrl = `/signin/sso/callback?${new URLSearchParams({ error: 'access_denied', state: workos.searchParams.get('state') ?? '' }).toString()}`;
+  const cancelled = await handleSsoRequest(
+    request(cancelledUrl, `${oldCookie}; ${flowCookie}`),
+    '/signin/sso/callback',
+    methods
+  );
+  expect(cancelled?.status).toBe(303);
+  expect(setCookies(cancelled ?? Response.error())).not.toEqual(
+    expect.arrayContaining([expect.stringMatching(/^__Host-uts_session=/)])
+  );
+  const denial = cancelled?.headers.get('Location') ?? '';
+  expect(await handoff(request(denial, oldCookie), pending)).toEqual({ status: 'denied' });
+  expect(
+    await handoff(request(denial.replace('denied.', 'verified.'), oldCookie), pending)
+  ).toEqual(refused);
+});
+
+it('separates an unverified mailbox from unavailable sign-up and masks a collision', async () => {
   const destination = `/authorize?${new URLSearchParams({
     client_id: 'kilo-web',
     redirect_uri: 'http://localhost:3201/api/auth/uts/callback',
   }).toString()}`;
   const email = 'matched-user@example.test';
-  const signup = lazyImportRefusal(config, 'missing', destination, email);
-  expect(signup.status).toBe(303);
-  expect(signup.headers.get('Location')).toBe('http://localhost:3201/users/sign_in?signup=true');
-  const collision = lazyImportRefusal(config, 'email_in_use', destination, email);
+  const missing = lazyImportRefusal('missing', destination, email, false, 'unverified_email');
+  expect(missing.status).toBe(409);
+  expect(missing.headers.get('Location')).toBeNull();
+  expect(missing.headers.get('Content-Type')).toContain('text/html');
+  const page = await missing.text();
+  expect(page).toContain(
+    'This provider did not confirm a verified email address, so we cannot create a Kilo account from this sign-in.'
+  );
+  expect(page).toContain(
+    'href="/authorize?client_id=kilo-web&amp;redirect_uri=http%3A%2F%2Flocalhost%3A3201%2Fapi%2Fauth%2Futs%2Fcallback"'
+  );
+  const unavailable = lazyImportRefusal('missing', destination, email, false, 'signup_unavailable');
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.headers.get('Location')).toBeNull();
+  expect(await unavailable.text()).toContain(
+    'New account sign-up is unavailable on this server right now.'
+  );
+  const collision = lazyImportRefusal('email_in_use', destination, email);
   expect(collision.status).toBe(409);
   const html = await collision.text();
   expect(html).toContain('an email link to m…@example.test');
   expect(html).not.toContain(email);
-  expect(lazyImportRefusal(config, 'missing', destination).headers.get('Location')).toBe(
-    signup.headers.get('Location')
-  );
+  expect(lazyImportRefusal('missing', destination).status).toBe(503);
 });
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
@@ -80,6 +253,13 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
+    // Not recorded: every email start asks it while SSO is on; a test that checks it passes one.
+    ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
+    ssoConnectionCard:
+      implementation.ssoConnectionCard ??
+      (async () => {
+        throw new Error('unexpected ssoConnectionCard call');
+      }),
     readFlow:
       implementation.readFlow ??
       (async () => {
@@ -96,6 +276,13 @@ function methodsWith(
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
+    beginSignUp: record('beginSignUp', implementation.beginSignUp),
+    readSignUp: async (id, cookieHash) => {
+      calls.push({ method: 'readSignUp', input: { id, cookieHash } });
+      if (implementation.readSignUp === undefined) throw new Error('unexpected readSignUp call');
+      return await implementation.readSignUp(id, cookieHash);
+    },
+    completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };
   const methods: SignInMethods = {
     config,
@@ -221,6 +408,70 @@ describe('provider routes', () => {
     ]);
   });
 
+  it('keeps a step-up device flow through the provider start and callback', async () => {
+    const flowId = 'ab'.repeat(16);
+    const returnTo = `/device?flow=${flowId}`;
+    let started: string | undefined;
+    const { methods, calls } = methodsWith({
+      startFlow: async input => {
+        started = input.returnTo;
+        return { outcome: 'started', workosConnectionId: null };
+      },
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: started ?? returnTo,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: started ?? returnTo,
+        signedIn: {
+          sessionId: crypto.randomUUID(),
+          accountId: 'a',
+          accountCreated: false,
+          methodLinked: false,
+        },
+      }),
+    });
+    // The rendered step-up tile carries the device continuation.
+    const html = await signUpStepUpPage({ providers: ['google'], returnTo }).text();
+    const href = /href="(\/signin\/oauth\/google\/start\?[^"]+)"/.exec(html)?.[1] ?? '';
+    expect(href).toContain(encodeURIComponent(returnTo));
+    // The provider route keeps it instead of stripping the query to bare /device.
+    const start = await handleProviderRequest(
+      new Request(`${ISSUER}${href}`, { headers: { 'CF-Connecting-IP': '198.51.100.99' } }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(start?.status).toBe(303);
+    expect(started).toBe(returnTo);
+    expect(calls.find(call => call.method === 'startFlow')?.input).toMatchObject({ returnTo });
+    const state = new URL(start?.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+    const [startCookie] = setCookies(start ?? new Response());
+    const cookie = cookiePair(startCookie ?? '');
+    // The callback returns to the same device flow, so the page still reads its code.
+    const callback = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, { headers: { Cookie: cookie } }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'g-1',
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(callback.status).toBe(303);
+    expect(callback.headers.get('Location')).toBe(returnTo);
+  });
+
   it('serves no route for a provider that is not configured, and 500 for a partial one', async () => {
     const { methods } = methodsWith({});
     expect(
@@ -284,6 +535,45 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each([
+    ['unknown state', 'U'.repeat(43), 'B'.repeat(43), 'google'],
+    ['wrong binder', 'S'.repeat(43), 'W'.repeat(43), 'google'],
+    ['wrong provider', 'S'.repeat(43), 'B'.repeat(43), 'workos'],
+  ] as const)(
+    'checks the stored flow with %s before redeeming the code',
+    async (_, state, binder, provider) => {
+      const storedStateHash = await sha256('S'.repeat(43));
+      const storedBinderHash = await sha256('B'.repeat(43));
+      const readFlow = vi.fn<ProviderSignInStore['readFlow']>(async (stateHash, binderHash, p) =>
+        Buffer.from(stateHash).equals(storedStateHash) &&
+        Buffer.from(binderHash).equals(storedBinderHash) &&
+        p === 'google'
+          ? {
+              intent: 'sign_in',
+              returnTo: '/',
+              connection: null,
+              organization: null,
+              appOrganizationId: null,
+            }
+          : null
+      );
+      const { methods } = methodsWith({ readFlow });
+      const path = provider === 'workos' ? '/signin/sso/callback' : '/signin/oauth/google/callback';
+      const request = new Request(`${ISSUER}${path}?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
+      });
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected fetch'));
+      const response =
+        provider === 'workos'
+          ? await handleSsoRequest(request, path, methods)
+          : await handleProviderRequest(request, path, methods);
+      expect(response?.status).toBe(400);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
   it('starts a link only with a session cookie and a gate pass id', async () => {
     const { methods, calls } = methodsWith({});
     const response = await handleProviderRequest(
@@ -321,7 +611,7 @@ describe('provider routes', () => {
         new Request(`${ISSUER}/signin/oauth/${provider}/callback`, {
           headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
         }),
-        { ...methods, config: { ...methods.config, webBrowserSignIn: undefined }, resolve },
+        { ...methods, resolve },
         provider,
         state,
         async () => ({
@@ -339,6 +629,13 @@ describe('provider routes', () => {
       const html = await response.text();
       expect(html).toContain('an email link to m…@example.test');
       expect(html).not.toContain(email);
+      // The recovery form: the email route, with the address typed again.
+      const recovery =
+        /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(
+          html
+        )?.[0] ?? '';
+      expect(recovery).toContain('<input type="hidden" name="route" value="email">');
+      expect(recovery).toContain('<input id="recovery-email" name="email" type="email"');
       expect(calls).toEqual([]);
       expect(resolve).toHaveBeenCalledExactlyOnceWith(
         provider === 'workos'
@@ -357,6 +654,46 @@ describe('provider routes', () => {
       );
     }
   );
+
+  it('sends a device-page Google sign-in of an SSO-required account to SSO, not to linking', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods, calls } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/device',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'sso_required' as const }));
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      { ...methods, resolve },
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'google-subject',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('Your organization requires single sign-on.');
+    expect(html).not.toContain('already exists');
+    expect(html).toContain('href="/device"');
+    expect(calls).toEqual([]);
+  });
 
   it('settles a redeemed email code to the same account copied by Web, not a local account', async () => {
     const email = 'matched-user@example.test';
@@ -397,6 +734,129 @@ describe('provider routes', () => {
     expect(response?.headers.get('Set-Cookie')).toBeTruthy();
   });
 
+  it('links a failed provider exchange of a device sign-in back to the bare device page', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
+    const { methods, calls } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: sealed,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({ status: 'failed', failure: { kind: 'retryable', reason: 'status_503' } })
+    );
+    expect(response.status).toBe(503);
+    const html = await response.text();
+    expect(html).toContain('<a href="/device" class="back-link">Back</a>');
+    expect(html).not.toContain(sealed.split('?')[1]);
+    expect(calls).toEqual([]);
+  });
+
+  it('answers a provider denial with 400, a broken answer with 502 and an outage with 503', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      function callback(failure: ProviderFailure) {
+        return finishFlow(
+          new Request(`${ISSUER}/signin/oauth/google/callback`, {
+            headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+          }),
+          methods,
+          'google',
+          state,
+          async () => ({ status: 'failed', failure })
+        );
+      }
+      const denied = await callback({ kind: 'denied', reason: 'token_400_invalid_grant' });
+      expect(denied.status).toBe(400);
+      expect(await denied.text()).toContain('Start the sign-in again.');
+      const broken = await callback({ kind: 'refused', reason: 'token_response' });
+      expect(broken.status).toBe(502);
+      const retryable = await callback({
+        kind: 'retryable',
+        reason: 'token_503',
+        retryAfterSeconds: 30,
+      });
+      expect(retryable.status).toBe(503);
+      expect(retryable.headers.get('Retry-After')).toBe('30');
+      const defaulted = await callback({ kind: 'retryable', reason: 'token_503' });
+      expect(defaulted.headers.get('Retry-After')).toBe('2');
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'denied',
+          reason: 'token_400_invalid_grant',
+        },
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'refused',
+          reason: 'token_response',
+        },
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'retryable',
+          reason: 'token_503',
+        },
+        {
+          event: 'uts.signin.provider_failed',
+          provider: 'google',
+          kind: 'retryable',
+          reason: 'token_503',
+        },
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('links a failed email settlement of a device sign-in back to the bare device page', async () => {
+    const email = 'matched-user@example.test';
+    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
+    const { methods } = methodsWith({
+      verifyEmailCode: async () => ({ outcome: 'redeemed_email', returnTo: sealed, email }),
+      localSignInOwner: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
+        body: new URLSearchParams({ email, code: '123456' }),
+      }),
+      '/signin/email/code',
+      { ...methods, resolve: vi.fn() }
+    );
+    expect(response?.status).toBe(503);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('<a href="/device" class="back-link">Back</a>');
+    expect(html).not.toContain(sealed.split('?')[1]);
+  });
+
   it('turns a stored query-form device return path into a continuation at the callback', async () => {
     // A flow started before return paths to the device page lost their query stored the code.
     const state = 'S'.repeat(43);
@@ -418,7 +878,16 @@ describe('provider routes', () => {
     const finish = async (result: CompleteFlowResult) =>
       await finishFlow(
         callback(),
-        methodsWith({ completeFlow: async () => result }).methods,
+        methodsWith({
+          readFlow: async () => ({
+            intent: 'sign_in',
+            returnTo: stored,
+            connection: null,
+            organization: null,
+            appOrganizationId: null,
+          }),
+          completeFlow: async () => result,
+        }).methods,
         'google',
         state,
         identity
@@ -444,6 +913,14 @@ describe('provider routes', () => {
         new URL(location, ISSUER).searchParams.get('flow')
       );
       expect(cookies.some(cookie => cookie.startsWith(`${flowCookie}=;`))).toBe(true);
+      // Only a sign-in names its method for the page's "Last used" badge; a link does not.
+      expect(cookies.filter(cookie => cookie.startsWith('__Host-uts_last_method='))).toEqual(
+        result.outcome === 'signed_in'
+          ? [
+              '__Host-uts_last_method=google; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax',
+            ]
+          : []
+      );
     }
     // A malformed stored code returns to the bare page; a refusal's way back holds no code.
     const malformed = await finish({
@@ -511,6 +988,1016 @@ describe('SSO routes', () => {
     );
     expect(response?.status).toBe(403);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('IdP-initiated SSO', () => {
+  const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+  const DOMAIN = 'corp.example';
+  const card = { connectionId: CONNECTION, organizationId: 'org_1', domains: [DOMAIN] };
+  const SESSION_COOKIE = 'A'.repeat(43);
+
+  /** The `kilo-web` authorization request a tile click's sign-in endpoint forwards. */
+  function webPending(ssoConnectionId: string | null = CONNECTION): PendingAuthorization {
+    return {
+      client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo' },
+      redirectUri: WEB_CALLBACK,
+      scopes: ['session-ingest:instances.read'],
+      audiences: ['kiloSessionIngest'],
+      orgHint: null,
+      ...(ssoConnectionId === null ? {} : { ssoConnectionId }),
+    };
+  }
+
+  function authorizeUrl(connectionId = CONNECTION): string {
+    return `${ISSUER}/authorize?${new URLSearchParams({
+      client_id: 'kilo-web',
+      redirect_uri: WEB_CALLBACK,
+      connection_id: connectionId,
+    }).toString()}`;
+  }
+
+  function arrival(ip: string, connectionId = CONNECTION): Request {
+    return new Request(authorizeUrl(connectionId), { headers: { 'CF-Connecting-IP': ip } });
+  }
+
+  function posted(ip: string, binding?: string, origin = ISSUER): Request {
+    return new Request(authorizeUrl(), {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'CF-Connecting-IP': ip,
+      },
+      body: new URLSearchParams(binding === undefined ? {} : { confirmation: binding }).toString(),
+    });
+  }
+
+  function handoffWith(
+    implementation: Partial<ProviderSignInStore>,
+    session: BrowserSession | null | (() => BrowserSession | null) = null
+  ) {
+    const { methods, calls } = methodsWith(implementation);
+    const deps = {
+      ...fakeSignIn({
+        readSession: async () => (typeof session === 'function' ? session() : session),
+      }).deps,
+      methods,
+    };
+    return { handoff: signInHandoff(deps, null), calls };
+  }
+
+  /** The card's form binding for `view` and the browser session the card was shown to. */
+  function bindingFor(
+    request: Request,
+    view: { connectionId: string; organizationId: string; domains: readonly string[] },
+    sessionId = 'anonymous'
+  ): Promise<string> {
+    return idpConfirmationBinding(
+      {
+        connectionId: view.connectionId,
+        sessionId,
+        organizationId: view.organizationId,
+        domains: view.domains,
+      },
+      request
+    );
+  }
+
+  it('shows the connection card on a GET, with no session and no start', async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => {
+        throw new Error('a GET starts nothing');
+      },
+    });
+    const result = await handoff(arrival('203.0.113.20'), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(result.response.headers.get('Cache-Control')).toBe('no-store');
+    const html = await result.response.text();
+    expect(html).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(html).toContain('Use another sign-in method');
+    expect(html).not.toContain('type="email"');
+    expect(html).not.toContain('turnstile');
+    expect(calls).toEqual([]);
+  });
+
+  it("starts the named connection only from the card's same-origin POST", async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const binding = await bindingFor(arrival('203.0.113.21'), card);
+    const result = await handoff(posted('203.0.113.21', binding), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the continue page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
+    const location = new URL(target.replaceAll('&amp;', '&'));
+    expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
+    expect(location.searchParams.get('connection')).toBe('conn_1');
+    expect(setCookies(result.response)[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    expect(calls).toMatchObject([
+      {
+        method: 'startFlow',
+        input: {
+          provider: 'workos',
+          ssoDomain: null,
+          ssoConnectionId: CONNECTION,
+          ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
+          intent: { kind: 'sign_in' },
+        },
+      },
+    ]);
+  });
+
+  it('re-renders the card for a POST whose confirmation does not bind', async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => {
+        throw new Error('an unbound post starts nothing');
+      },
+    });
+    for (const request of [posted('203.0.113.22'), posted('203.0.113.22', 'B'.repeat(43))]) {
+      const result = await handoff(request, webPending());
+      if (result.status !== 'interaction') throw new Error('expected the confirmation card');
+      expect(result.response.status).toBe(200);
+      expect(await result.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+      expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('re-renders the card when another issuer account signed in between the card and the POST', async () => {
+    const later = {
+      sessionId: 'session-2',
+      accountId: 'account-2',
+      authTime: new Date(),
+      amr: ['passkey'] as const,
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async () => {
+          throw new Error('a stale card starts nothing');
+        },
+      },
+      () => ({ ...later, amr: [...later.amr] })
+    );
+    const stale = await bindingFor(arrival('203.0.113.27'), card, 'session-1');
+    const result = await handoff(posted('203.0.113.27', stale), webPending());
+    if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(calls).toEqual([]);
+  });
+
+  it('re-renders the card when the connection organization changed between the card and the POST', async () => {
+    const current = { connectionId: CONNECTION, organizationId: 'org_1', domains: [DOMAIN] };
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => current,
+      startFlow: async () => {
+        throw new Error('a stale card starts nothing');
+      },
+    });
+    const stale = await bindingFor(posted('203.0.113.28'), current);
+    Object.assign(current, { organizationId: 'org_2', domains: ['new.example'] });
+    const result = await handoff(posted('203.0.113.28', stale), webPending());
+    if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('Continue with new.example SSO');
+    expect(calls).toEqual([]);
+  });
+
+  it('starts nothing for a confirmation posted from another site', async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => {
+        throw new Error('a cross-site post starts nothing');
+      },
+    });
+    const binding = await bindingFor(arrival('203.0.113.26'), card);
+    const result = await handoff(
+      posted('203.0.113.26', binding, 'https://evil.example'),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('answers the ordinary sign-in page when the connection is not one this issuer serves', async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => undefined,
+      startFlow: async () => {
+        throw new Error('an unknown connection starts nothing');
+      },
+    });
+    const result = await handoff(arrival('203.0.113.23'), webPending('conn_unknown'));
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    const html = await result.response.text();
+    expect(html).toContain('Sign in');
+    // Neither the page nor its return targets keep a connection this issuer could not offer.
+    expect(html).not.toContain('connection_id');
+    expect(calls).toEqual([]);
+  });
+
+  it('answers the ordinary sign-in page instead of an error when the lookup is rate-limited', async () => {
+    const ip = '203.0.113.24';
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_lookup')).toBeNull();
+    }
+    let lookups = 0;
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => {
+        lookups += 1;
+        throw new Error('a rate-limited lookup reads nothing');
+      },
+    });
+    const result = await handoff(arrival(ip), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('reuses a session that signed in through the same connection, without a card', async () => {
+    const { handoff, calls } = handoffWith(
+      { ssoConnectionCard: async () => card },
+      {
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date(),
+        amr: ['sso'],
+        ssoConnectionId: CONNECTION,
+        ssoOrganizationId: 'org_1',
+      }
+    );
+    const request = new Request(authorizeUrl(), {
+      headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` },
+    });
+    expect(await handoff(request, webPending())).toMatchObject({ status: 'approved' });
+    expect(calls).toEqual([]);
+  });
+
+  it('shows the card when a live session did not sign in through the named connection', async () => {
+    const { handoff, calls } = handoffWith(
+      { ssoConnectionCard: async () => card },
+      {
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date(),
+        amr: ['passkey'],
+      }
+    );
+    const request = new Request(authorizeUrl(), {
+      headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` },
+    });
+    const result = await handoff(request, webPending());
+    if (result.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('already signed in to Kilo');
+    expect(calls).toEqual([]);
+  });
+
+  it('shows the ordinary page for a named connection this issuer cannot offer, even with a session', async () => {
+    const { handoff, calls } = handoffWith(
+      { ssoConnectionCard: async () => undefined },
+      {
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date(),
+        amr: ['passkey'],
+      }
+    );
+    const request = new Request(authorizeUrl('conn_unknown'), {
+      headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` },
+    });
+    const result = await handoff(request, webPending('conn_unknown'));
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
+  it('shows the ordinary page when the authorization names no connection', async () => {
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => {
+        throw new Error('no connection means no card');
+      },
+      startFlow: async () => {
+        throw new Error('a start without a connection never names one');
+      },
+    });
+    const result = await handoff(arrival('203.0.113.25'), webPending(null));
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps exactly one mode=signup and drops a repeated or invalid mode', async () => {
+    const page = async (values: string[]) => {
+      const { handoff } = handoffWith({});
+      const url = new URL(authorizeUrl());
+      for (const value of values) url.searchParams.append('mode', value);
+      const result = await handoff(
+        new Request(url.toString(), { headers: { 'CF-Connecting-IP': '203.0.113.26' } }),
+        webPending(null)
+      );
+      if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+      return await result.response.text();
+    };
+    expect(await page(['signup'])).toContain('Create your Kilo account');
+    expect(await page(['signup', 'signup'])).toContain('Sign in or create an account');
+    expect(await page(['signup', 'signup'])).not.toContain('mode=signup');
+    const invalid = await page(['foo']);
+    expect(invalid).toContain('Sign in or create an account');
+    expect(invalid).not.toContain('mode=foo');
+  });
+
+  it('reuses nothing for a session of the same connection but another organization', async () => {
+    const { handoff, calls } = handoffWith(
+      { ssoConnectionCard: async () => card },
+      {
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date(),
+        amr: ['sso'],
+        ssoConnectionId: CONNECTION,
+        ssoOrganizationId: 'org_2',
+      }
+    );
+    const request = new Request(authorizeUrl(), {
+      headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` },
+    });
+    const result = await handoff(request, webPending());
+    if (result.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(calls).toEqual([]);
+  });
+
+  it('shows the method picker for the card alternative, even with a live issuer session', async () => {
+    const passkey = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['passkey'] as const,
+    };
+    const { handoff } = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async () => {
+          throw new Error('the picker starts nothing');
+        },
+      },
+      () => ({ ...passkey, amr: [...passkey.amr] })
+    );
+    const shown = await handoff(arrival('203.0.113.30'), webPending());
+    if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
+    const html = await shown.response.text();
+    const href = /href="([^"]+)" class="back-link">Use another sign-in method/.exec(html)?.[1];
+    if (href === undefined) throw new Error('the card has no alternative link');
+    const alternative = new URL(href.replaceAll('&amp;', '&'), ISSUER);
+    expect(alternative.searchParams.get('connection_id')).toBeNull();
+    expect(alternative.searchParams.get(UTS_SIGNIN_CHOICE_PARAM)).toBe('1');
+    expect(alternative.searchParams.get('client_id')).toBe('kilo-web');
+
+    const picked = await handoff(
+      new Request(alternative, { headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` } }),
+      webPending(null)
+    );
+    if (picked.status !== 'interaction') throw new Error('expected the method picker');
+    const picker = await picked.response.text();
+    expect(picker).toContain('data-page="sign-in"');
+    expect(picker).not.toContain('idp-confirm');
+    // A passkey sign-in from this picker navigates to the selector-free authorization request: a
+    // reload of the picker's own URL would show the picker again instead of approving.
+    const passkeyReturn = /data-return-to="([^"]+)"/.exec(picker)?.[1];
+    if (passkeyReturn === undefined) throw new Error('the picker names no passkey return path');
+    const passkeyTarget = new URL(passkeyReturn.replaceAll('&amp;', '&'), ISSUER);
+    expect(passkeyTarget.pathname).toBe('/authorize');
+    expect(passkeyTarget.searchParams.get('client_id')).toBe('kilo-web');
+    expect(passkeyTarget.searchParams.get('connection_id')).toBeNull();
+    expect(passkeyTarget.searchParams.get(UTS_SIGNIN_CHOICE_PARAM)).toBeNull();
+
+    // The same live session is approved without the explicit choice, so the signal is load-bearing.
+    const selectorFree = new URL(
+      `/authorize?${new URLSearchParams({ client_id: 'kilo-web', redirect_uri: WEB_CALLBACK }).toString()}`,
+      ISSUER
+    );
+    const automatic = await handoff(
+      new Request(selectorFree, { headers: { Cookie: `__Host-uts_session=${SESSION_COOKIE}` } }),
+      webPending(null)
+    );
+    expect(automatic).toMatchObject({ status: 'approved' });
+  });
+
+  it('verifies a matching WorkOS return without the anonymous card window', async () => {
+    const ip = '203.0.113.31';
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_lookup')).toBeNull();
+    }
+    let lookups = 0;
+    const { handoff } = handoffWith(
+      {
+        ssoConnectionCard: async () => {
+          lookups += 1;
+          return card;
+        },
+      },
+      {
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date(),
+        amr: ['sso'],
+        ssoConnectionId: CONNECTION,
+        ssoOrganizationId: 'org_1',
+      }
+    );
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+          'CF-Connecting-IP': ip,
+        },
+      }),
+      webPending()
+    );
+    expect(result).toMatchObject({ status: 'approved' });
+    expect(lookups).toBe(1);
+  });
+
+  it("starts the confirmed connection without spending the card's window on its POST", async () => {
+    const ip = '203.0.113.32';
+    for (let lookup = 0; lookup < 60; lookup++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_lookup')).toBeNull();
+    }
+    const binding = await bindingFor(posted(ip), card);
+    const { handoff } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const result = await handoff(posted(ip, binding), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the continue page');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('id="continue"');
+  });
+
+  it('leaves the selector-free ordinary page when the confirmed start cannot begin', async () => {
+    const ip = '203.0.113.33';
+    const binding = await bindingFor(posted(ip), card);
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => card,
+      startFlow: async () => ({ outcome: 'no_sso_connection' }),
+    });
+    const result = await handoff(posted(ip, binding), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    expect(result.response.status).toBe(200);
+    expect(html).toContain('Sign in');
+    expect(html).not.toContain('connection_id');
+    expect(calls).toEqual([
+      { method: 'startFlow', input: expect.objectContaining({ ssoConnectionId: CONNECTION }) },
+    ]);
+  });
+
+  it('bounds anonymous card POSTs before the lookup, leaving the GETs their own window', async () => {
+    const ip = '203.0.113.34';
+    for (let post = 0; post < 60; post++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_confirm')).toBeNull();
+    }
+    let lookups = 0;
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => {
+        lookups += 1;
+        throw new Error('a rate-limited POST reads no card');
+      },
+    });
+    const result = await handoff(posted(ip, 'B'.repeat(43)), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('Sign in');
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+    // The exhausted POST window leaves the GETs alone: the same address still sees the card.
+    const fresh = handoffWith({ ssoConnectionCard: async () => card });
+    const shown = await fresh.handoff(arrival(ip), webPending());
+    if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(await shown.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+  });
+
+  it('charges every card POST its window, even for a matching session', async () => {
+    const ip = '203.0.113.37';
+    for (let post = 0; post < 60; post++) {
+      expect(anonymousWriteRetryAfter(ip, 'sso_connection_confirm')).toBeNull();
+    }
+    let lookups = 0;
+    const matching = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['sso'] as const,
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => {
+          lookups += 1;
+          return card;
+        },
+      },
+      () => ({ ...matching, amr: [...matching.amr] })
+    );
+    // A matching session never exempts the POST: the POST could still start a flow, and it is the
+    // window's subject, so an exhausted window answers the ordinary page without reading the card.
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': ip,
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+        },
+        body: new URLSearchParams({ confirmation: 'B'.repeat(43) }).toString(),
+      }),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(await result.response.text()).toContain('Sign in');
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+    // The matching GET is the one request the windows exempt: it reuses the session's return.
+    const passive = await handoff(
+      new Request(authorizeUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+          'CF-Connecting-IP': ip,
+        },
+      }),
+      webPending()
+    );
+    expect(passive).toMatchObject({ status: 'approved' });
+    expect(lookups).toBe(1);
+  });
+
+  it('spends no IdP lookup or confirmation window on an ordinary request', async () => {
+    const ip = '203.0.113.38';
+    let lookups = 0;
+    const { handoff } = handoffWith({
+      ssoConnectionCard: async () => {
+        lookups += 1;
+        return card;
+      },
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const plain = `${ISSUER}/authorize?${new URLSearchParams({
+      client_id: 'kilo-web',
+      redirect_uri: WEB_CALLBACK,
+    }).toString()}`;
+    // Far past either window: an ordinary authorization request names no connection, so none of
+    // them may spend the IdP lookup or confirmation budget.
+    for (let request = 0; request < 70; request++) {
+      const shown = await handoff(
+        new Request(plain, { headers: { 'CF-Connecting-IP': ip } }),
+        webPending(null)
+      );
+      expect(shown).toMatchObject({ status: 'interaction' });
+    }
+    expect(lookups).toBe(0);
+    // The named GET still reads its card, and its confirmation POST still starts the flow.
+    const named = await handoff(arrival(ip), webPending());
+    if (named.status !== 'interaction') throw new Error('expected the confirmation card');
+    expect(await named.response.text()).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(lookups).toBe(1);
+    const binding = await bindingFor(posted(ip), card);
+    const started = await handoff(posted(ip, binding), webPending());
+    if (started.status !== 'interaction') throw new Error('expected the continue page');
+    expect(await started.response.text()).toContain('id="continue"');
+  });
+
+  it('answers the ordinary page for a cross-site POST of a named connection, without a card read', async () => {
+    let lookups = 0;
+    const matching = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['sso'] as const,
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => {
+          lookups += 1;
+          return card;
+        },
+        startFlow: async () => {
+          throw new Error('a cross-site post starts nothing');
+        },
+      },
+      () => ({ ...matching, amr: [...matching.amr] })
+    );
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '203.0.113.39',
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+        },
+        body: new URLSearchParams({ confirmation: 'B'.repeat(43) }).toString(),
+      }),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    expect(html).toContain('Sign in');
+    // Neither the card nor the matching session is used: no read, no approval, no hint kept.
+    expect(html).not.toContain('connection_id');
+    expect(lookups).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('re-renders the card for a stale POST when another tab signed into the connection', async () => {
+    // The card was opened while signed out; another tab then signed into the same connection and
+    // its exact organization. The old POST must not approve that newer session unconfirmed.
+    const later = {
+      sessionId: 'session-2',
+      accountId: 'account-2',
+      authTime: new Date(),
+      amr: ['sso'] as const,
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async () => {
+          throw new Error('a stale card starts nothing');
+        },
+      },
+      () => ({ ...later, amr: [...later.amr] })
+    );
+    const stale = await bindingFor(posted('203.0.113.35'), card);
+    const result = await handoff(
+      new Request(authorizeUrl(), {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '203.0.113.35',
+          Cookie: `__Host-uts_session=${SESSION_COOKIE}`,
+        },
+        body: new URLSearchParams({ confirmation: stale }).toString(),
+      }),
+      webPending()
+    );
+    if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('already signed in to Kilo');
+    expect(html).toContain(`Continue with ${DOMAIN} SSO`);
+    expect(calls).toEqual([]);
+  });
+
+  it('re-renders the card when authority sync changed the connection before the start', async () => {
+    const changed = { connectionId: CONNECTION, organizationId: 'org_2', domains: ['new.example'] };
+    let cardReads = 0;
+    const { handoff, calls } = handoffWith({
+      ssoConnectionCard: async () => {
+        cardReads += 1;
+        return cardReads === 1 ? card : changed;
+      },
+      startFlow: async () => ({ outcome: 'sso_changed' }),
+    });
+    const binding = await bindingFor(posted('203.0.113.36'), card);
+    const result = await handoff(posted('203.0.113.36', binding), webPending());
+    if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('Continue with new.example SSO');
+    expect(html).not.toContain(`Continue with ${DOMAIN} SSO`);
+    expect(result.response.headers.get('Set-Cookie')).toBeNull();
+    expect(calls).toMatchObject([
+      {
+        method: 'startFlow',
+        input: {
+          ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
+        },
+      },
+    ]);
+  });
+});
+
+describe('one address field', () => {
+  /** The sign-in page's address form: one post to the email start, without a Turnstile token. */
+  const post = (email: string, clientIp: string, fields: Record<string, string> = {}) =>
+    new Request(`${ISSUER}/signin/email/start`, {
+      method: 'POST',
+      headers: {
+        Origin: ISSUER,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'CF-Connecting-IP': clientIp,
+      },
+      body: new URLSearchParams({ email, return_to: '/signin/done', ...fields }),
+    });
+  const stored = async () => ({
+    outcome: 'stored' as const,
+    withCode: true,
+    expiresAt: new Date(Date.now() + 600_000),
+  });
+
+  it('starts SSO for an address whose domain has an SSO connection, and sends no email', async () => {
+    const mail: SignInEmail[] = [];
+    const looked: string[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        ssoDispatchOf: async domain => {
+          looked.push(domain);
+          return 'sso';
+        },
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+        startEmail: stored,
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('Person@Corp.Example', '203.0.113.1'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(setCookies(response ?? new Response())[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    const html = (await response?.text()) ?? '';
+    const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
+    const location = new URL(target.replaceAll('&amp;', '&'));
+    expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
+    expect(location.searchParams.get('connection')).toBe('conn_1');
+    expect(looked).toEqual(['corp.example']);
+    expect(calls).toMatchObject([
+      {
+        method: 'startFlow',
+        input: { provider: 'workos', ssoDomain: 'corp.example', returnTo: '/signin/done' },
+      },
+    ]);
+    expect(mail).toEqual([]);
+  });
+
+  it('offers the choice for an optional SSO domain, keeping the email beside the organization', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        ssoDispatchOf: async () => 'optional',
+        startFlow: async () => {
+          throw new Error('unexpected SSO start');
+        },
+        startEmail: stored,
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@corp.example', '203.0.113.6', { device_code: 'bcdf ghjk' }),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    const html = (await response?.text()) ?? '';
+    const sso =
+      /<form method="post" action="\/signin\/sso\/start" id="sso-choice-form">[\s\S]*?<\/form>/.exec(
+        html
+      )?.[0] ?? '';
+    expect(sso).toContain('<input type="hidden" name="email" value="person@corp.example">');
+    expect(sso).toContain('<input type="hidden" name="return_to" value="/signin/done">');
+    const email =
+      /<form method="post" action="\/signin\/email\/start" id="email-choice-form">[\s\S]*?<\/form>/.exec(
+        html
+      )?.[0] ?? '';
+    expect(email).toContain('<input type="hidden" name="route" value="email">');
+    expect(email).toContain('<input type="hidden" name="email" value="person@corp.example">');
+    expect(email).toContain('<input type="hidden" name="device_code" value="bcdf ghjk">');
+    // The choice starts nothing and sends nothing: its own forms post to the two routes.
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+    expect(calls).toEqual([]);
+    expect(mail).toEqual([]);
+  });
+
+  it('serves 60 optional sign-ins from one office: a choice each, then an SSO start each', async () => {
+    const { methods, calls } = methodsWith({
+      ssoDispatchOf: async () => 'optional',
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const office = '203.0.113.7';
+    for (let visit = 0; visit < 60; visit++) {
+      const choice = await handleEmailRequest(
+        post('person@corp.example', office),
+        '/signin/email/start',
+        methods
+      );
+      expect(choice?.status).toBe(200);
+      expect(await choice?.text()).toContain('id="sso-choice-form"');
+    }
+    // The choice form posts the SSO start itself: one start per visit, never a second charge for
+    // the lookup the address form counted in its own window.
+    for (let start = 0; start < 60; start++) {
+      const response = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: {
+            Origin: ISSUER,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'CF-Connecting-IP': office,
+          },
+          body: new URLSearchParams({
+            email: 'person@corp.example',
+            return_to: '/signin/done',
+          }).toString(),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      expect(response?.status).toBe(200);
+    }
+    expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(60);
+  });
+
+  it('sends the email code for an address without an SSO connection', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      { ssoDispatchOf: async () => 'none', startEmail: stored },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@example.com', '203.0.113.2'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.text()).toContain('id="email-code-form"');
+    expect(calls.map(call => call.method)).toEqual(['startEmail']);
+    expect(mail.map(message => message.to)).toEqual(['person@example.com']);
+  });
+
+  it('answers a retryable 503 when the SSO lookup fails, and starts nothing', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        ssoDispatchOf: async () => {
+          throw storeFailure('retryable');
+        },
+        startEmail: stored,
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@example.com', '203.0.113.3'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    expect(await response?.text()).toContain(
+      'Try again in a moment.</p>\n<p><a href="/signin/done" class="back-link">Back</a></p>'
+    );
+    expect(calls).toEqual([]);
+    expect(mail).toEqual([]);
+  });
+
+  it('refuses an address whose org requires SSO but has no usable connection', async () => {
+    const mail: SignInEmail[] = [];
+    const { methods } = methodsWith(
+      {
+        ssoDispatchOf: async () => 'none',
+        startEmail: async () => ({ outcome: 'sso_required' }),
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@required.example', '203.0.113.4'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(403);
+    expect(await response?.text()).toContain('Your organization requires single sign-on.');
+    expect(mail).toEqual([]);
+  });
+
+  it('asks for an address when the field is empty, before any lookup', async () => {
+    const { methods, calls } = methodsWith({
+      ssoDispatchOf: async () => {
+        throw new Error('unexpected lookup');
+      },
+    });
+    const response = await handleEmailRequest(
+      post('', '203.0.113.5'),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(400);
+    expect(await response?.text()).toContain('Enter a valid email address.');
+    expect(calls).toEqual([]);
+  });
+
+  it('counts the lookup and the SSO start in their own windows, one each', async () => {
+    let lookups = 0;
+    const { methods, calls } = methodsWith({
+      ssoDispatchOf: async () => {
+        lookups += 1;
+        return 'sso';
+      },
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    // One office network: its 60 SSO starts a minute all pass, so none is counted twice.
+    for (let start = 0; start < 60; start++) {
+      const response = await handleEmailRequest(
+        post('person@corp.example', '203.0.113.60'),
+        '/signin/email/start',
+        methods
+      );
+      expect(response?.status).toBe(200);
+    }
+    const limited = await handleEmailRequest(
+      post('person@corp.example', '203.0.113.60'),
+      '/signin/email/start',
+      methods
+    );
+    expect(limited?.status).toBe(429);
+    expect(limited?.headers.get('Retry-After')).toMatch(/^\d+$/);
+    expect(lookups).toBe(60);
+    expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(60);
+  });
+
+  it('throttles lookups that miss: the email window first, then the lookup window before the lookup', async () => {
+    const mail: SignInEmail[] = [];
+    let lookups = 0;
+    const { methods, calls } = methodsWith(
+      {
+        ssoDispatchOf: async () => {
+          lookups += 1;
+          return 'none';
+        },
+        startEmail: stored,
+      },
+      mail
+    );
+    const statuses: number[] = [];
+    for (let start = 0; start < 62; start++) {
+      const response = await handleEmailRequest(
+        post(`person${start}@example.com`, '203.0.113.61'),
+        '/signin/email/start',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    // 10 emails, then the shared window answers 429 after the lookup; from the 61st request on,
+    // the SSO window answers 429 before any lookup runs.
+    expect(statuses.slice(0, 10).every(status => status === 200)).toBe(true);
+    expect(statuses.slice(10).every(status => status === 429)).toBe(true);
+    expect(lookups).toBe(60);
+    expect(mail).toHaveLength(10);
+    expect(calls.filter(call => call.method === 'startEmail')).toHaveLength(10);
+  });
+
+  it('takes the email route without the SSO lookup, and keeps the email checks', async () => {
+    const mail: SignInEmail[] = [];
+    const unexpectedLookup = async () => {
+      throw new Error('unexpected lookup');
+    };
+    const { methods, calls } = methodsWith(
+      { ssoDispatchOf: unexpectedLookup, startEmail: stored },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post('person@corp.example', '203.0.113.62', { route: 'email' }),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.text()).toContain('id="email-code-form"');
+    expect(calls.map(call => call.method)).toEqual(['startEmail']);
+    expect(mail.map(message => message.to)).toEqual(['person@corp.example']);
+
+    const required = methodsWith({
+      ssoDispatchOf: unexpectedLookup,
+      startEmail: async () => ({ outcome: 'sso_required' }),
+    });
+    const refused = await handleEmailRequest(
+      post('person@corp.example', '203.0.113.63', { route: 'email' }),
+      '/signin/email/start',
+      required.methods
+    );
+    expect(refused?.status).toBe(403);
+    expect(await refused?.text()).toContain('Your organization requires single sign-on.');
   });
 });
 
@@ -669,6 +2156,30 @@ describe('email routes', () => {
     const stale = await lookup(`${SIGNIN_STYLE_PATH}?v=AAAAAAAAAAAAAAAA`);
     expect(stale.headers.get('Cache-Control')).toBe('no-store');
     expect(await stale.text()).toBe(await style.text());
+  });
+
+  it('anchors the Last used badge to the tile corner, outside its layout row', async () => {
+    const style = await (
+      await handleRequest(
+        new Request(`${ISSUER}${SIGNIN_STYLE_URL}`),
+        env,
+        createExecutionContext()
+      )
+    ).text();
+
+    // The badge is out of flow at the tile's top-right, so its presence never moves the mark
+    // or the label; the tile anchors it and keeps the overhang visible.
+    expect(style).toMatch(/button, \.button \{[^}]*position: relative/);
+    expect(style).toMatch(/button, \.button \{[^}]*overflow: visible/);
+    expect(style).toMatch(/\.badge \{[^}]*position: absolute/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: -0\.5625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-inline-end: 0\.625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*border: 1px solid var\(--border\)/);
+    expect(style).toMatch(/\.badge \{[^}]*background: var\(--card\)/);
+    expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
+    // Stacked tiles keep a full gap, and no rule re-fills the badge for primary buttons.
+    expect(style).toMatch(/\.providers \{ gap: 0\.75rem/);
+    expect(style).not.toMatch(/button:not\(\.button-outline\) \.badge/);
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {
@@ -941,6 +2452,89 @@ describe('email routes', () => {
     );
   });
 
+  it('keeps the tab device code through the error page’s email recovery form, into another browser', async () => {
+    // A provider callback refused with `email_in_use` shows the recovery form; on a device-page
+    // sign-in its page script fills the tab's code into the form, so the emailed link carries it.
+    const recovery = lazyImportRefusal('email_in_use', '/device', 'person@example.com', true);
+    const html = await recovery.text();
+    const form =
+      /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(
+        html
+      )?.[0] ?? '';
+    expect(form).toContain('<input type="hidden" name="return_to" value="/device">');
+    expect(form).toContain('<input type="hidden" name="route" value="email">');
+    expect(form).toContain(
+      '<input type="hidden" id="email-device-code" name="device_code" value="">'
+    );
+
+    const row: { returnTo: string | null } = { returnTo: null };
+    const mail: SignInEmail[] = [];
+    const { methods } = methodsWith(
+      {
+        startEmail: async input => {
+          row.returnTo = input.returnTo;
+          return { outcome: 'stored', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+        },
+        completeEmailLink: async input =>
+          row.returnTo === null
+            ? { outcome: 'invalid_link' }
+            : input.otherBrowser
+              ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
+              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+      },
+      mail
+    );
+    // The script filled the field from the tab; the form posts the code in the body.
+    await handleEmailRequest(
+      post(
+        '/signin/email/start',
+        new URLSearchParams({
+          return_to: '/device',
+          route: 'email',
+          email: 'person@example.com',
+          device_code: 'BCDF-GHJK',
+        }).toString(),
+        ISSUER,
+        '192.0.2.11'
+      ),
+      '/signin/email/start',
+      methods
+    );
+    expect(row.returnTo).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(row.returnTo).not.toContain('BCDFGHJK');
+
+    // Another browser opens the link and confirms the other-browser warning.
+    const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
+    const confirmed = await handleEmailRequest(
+      post(
+        '/signin/email/link',
+        new URLSearchParams({ step: 'confirm', token, other_browser: 'confirmed' }).toString()
+      ),
+      '/signin/email/link',
+      methods
+    );
+    expect(confirmed?.status).toBe(303);
+    const cookies = setCookies(confirmed ?? new Response());
+    expect(cookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    const device = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: 'a',
+        authTime: new Date(),
+        amr: ['passkey'],
+      }),
+    });
+    const page = await handleDevicePage(
+      new Request(`${ISSUER}${confirmed?.headers.get('Location') ?? ''}`, {
+        headers: { Cookie: cookies.map(cookiePair).join('; ') },
+      }),
+      deviceDeps(device.deps)
+    );
+    expect(await page.text()).toContain(
+      '<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>'
+    );
+  });
+
   it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
     const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
     const byCode = methodsWith({
@@ -958,7 +2552,7 @@ describe('email routes', () => {
     expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
     const codeCookies = setCookies(signedInByCode ?? new Response());
     expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
-    expect(codeCookies[1]).toMatch(CONTINUATION_COOKIE);
+    expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
 
     // A refusal's way back is the bare device page.
     const locked = methodsWith({
@@ -986,7 +2580,7 @@ describe('email routes', () => {
         other.methods
       );
       expect(response?.headers.get('Location')).toBe('/device');
-      expect(setCookies(response ?? new Response())).toHaveLength(1);
+      expect(setCookies(response ?? new Response())).toHaveLength(2);
     }
 
     // An email row stored with a query-form return path opens into a continuation too.
@@ -1003,7 +2597,9 @@ describe('email routes', () => {
       queryForm.methods
     );
     expect(fromQuery?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
-    expect(setCookies(fromQuery ?? new Response())[1]).toMatch(CONTINUATION_COOKIE);
+    expect(setCookies(fromQuery ?? new Response()).some(c => CONTINUATION_COOKIE.test(c))).toBe(
+      true
+    );
   });
 
   it('stores no device code for another return path or a malformed code, nor a requested query', async () => {
@@ -1060,7 +2656,11 @@ describe('email routes', () => {
     );
     expect(response?.status).toBe(303);
     expect(response?.headers.get('Location')).toBe('/authorize?client_id=kilo-cli');
-    expect(setCookies(response ?? new Response())[0]).toMatch(/^__Host-uts_session=/);
+    const cookies = setCookies(response ?? new Response());
+    expect(cookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(cookies[1]).toBe(
+      '__Host-uts_last_method=email; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax'
+    );
   });
 
   it('tells the user how many tries are left, and refuses a code posted from another site', async () => {
@@ -1175,16 +2775,20 @@ describe('sign-in page', () => {
       clientOrigin: null,
       rpId: 'app.kilo.ai',
       providers: [{ provider: 'google', name: 'Google' }],
+      otherProviders: [],
       email: { turnstileSiteKey: null },
       sso: true,
       device: null,
+      lastUsed: null,
     });
     const html = await response.text();
     expect(html).toContain(
       'href="/signin/oauth/google/start?return_to=%2Fauthorize%3Fclient_id%3Dkilo-cli%26state%3Da%22b"'
     );
     expect(html).toContain('value="/authorize?client_id=kilo-cli&amp;state=a&quot;b"');
-    expect(html).toContain('action="/signin/sso/start"');
+    // With the email sign-in, SSO starts from the one address form's email start.
+    expect(html).toContain('action="/signin/email/start"');
+    expect(html).not.toContain('action="/signin/sso/start"');
     expect(response.headers.get('Content-Security-Policy')).toContain("form-action 'self';");
   });
 });

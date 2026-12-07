@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
 import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
-import { createWorkerServiceTokens } from '../src/worker';
+import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
 
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 
@@ -46,6 +46,13 @@ describe('createWorkerServiceTokens', () => {
     expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
     expect(mintTokens).toHaveBeenCalledWith({ tokens: [WEB] });
     expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses one client for one binding and keeps separate bindings apart', () => {
+    const binding = { mintTokens: vi.fn(async (request: MintRequest) => issued(request)) };
+    const first = workerServiceTokensFor(binding);
+    expect(workerServiceTokensFor(binding)).toBe(first);
+    expect(workerServiceTokensFor({ mintTokens: binding.mintTokens })).not.toBe(first);
   });
 });
 
@@ -169,6 +176,29 @@ describe('createHttpServiceTokens', () => {
       cause: { message: 'the STS identity token was not ready in time for a mint' },
     });
     expect(identities).toBe(2);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the refusal when the identity source cannot invalidate before the deadline', async () => {
+    const invalidate = vi.fn(() => Promise.withResolvers<boolean>().promise);
+    const getIdentityToken = Object.assign(async () => 'identity-token', { invalidate });
+    const fetchFn = vi.fn(async () =>
+      Response.json({ status: 'identity_rejected' }, { status: 401 })
+    );
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+
+    let settled: unknown = null;
+    void tokens.get(WEB).catch((caught: unknown) => {
+      settled = caught;
+    });
+    await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS - 1);
+    expect(settled).toBeInstanceOf(ServiceTokenError);
+    expect(settled).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+    expect(invalidate).toHaveBeenCalledTimes(1);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 

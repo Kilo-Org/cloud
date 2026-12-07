@@ -40,7 +40,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 const mockMintGitForgeToken = jest.fn();
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   mintGitForgeToken: (input: unknown) => mockMintGitForgeToken(input),
-  gitForgeIssuer: (variable: string) => (process.env[variable] === 'uts' ? 'uts' : 'legacy'),
 }));
 
 let mockIntegrationRows: unknown[] = [];
@@ -129,8 +128,14 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
+const WORKSPACE_GRANT_ID = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockIntegrationRows = [
+    { metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID } },
+  ];
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-workflow-token' });
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue(connectedStatus());
   mockReadCachedRepositories.mockResolvedValue(cacheAvailable());
   fetchMock = jest.fn();
@@ -244,14 +249,15 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
     expectedWorkspace: WORKSPACE,
   };
 
-  it('mints an internal service token for the workspace-access-token audience', async () => {
+  it('releases with a UTS workflow proof and no legacy authorization', async () => {
     await fetchBitbucketWorkspaceAccessToken(releaseInput);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://token-service.example.com/internal/bitbucket/workspace-access-token');
     expect(init.method).toBe('POST');
-    expect(init.headers.Authorization).toBe('Bearer svc-mock-token');
+    expect(init.headers.Authorization).toBeUndefined();
+    expect(init.headers['x-test-uts']).toBe('uts-workflow-token');
     expect(JSON.parse(init.body)).toEqual({
       integrationId: 'intg_1',
       workspaceUuid: WORKSPACE.uuid,
@@ -345,18 +351,8 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
     );
   });
 
-  describe('BITBUCKET_WORKSPACE_TOKEN_ISSUER=uts', () => {
-    const grantId = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
-
-    beforeEach(() => {
-      process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER = 'uts';
-      mockIntegrationRows = [{ metadata: { displayName: 'Acme', workflowGrantId: grantId } }];
-      mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-workflow-token' });
-    });
-
-    afterEach(() => {
-      delete process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER;
-    });
+  describe('UTS workflow grant release', () => {
+    const grantId = WORKSPACE_GRANT_ID;
 
     it('mints one token from the stored grant for its connecting member', async () => {
       const result = await fetchBitbucketWorkspaceAccessToken(releaseInput);

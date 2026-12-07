@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { AuthRequest } from '@cloudflare/workers-oauth-provider';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, sql } from 'drizzle-orm';
@@ -212,6 +213,21 @@ export class KiloMcpOAuthStore
   extends DurableObject<Env>
   implements OAuthStoreApi, RefreshReuseStore, ProtectedRequestsApi, AuthenticatorEnrollmentApi
 {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Reads only: these select rows against caller-supplied identities and
+    // write nothing (not even the clock), so a duplicate delivery after a lost
+    // acknowledgement answers the same state instead of repeating an effect.
+    // Every write stays unmarked, including `forgetRefreshTokens`: its keyed
+    // delete is replay-safe for one grant, but the mark belongs to reads.
+    retryable(
+      this.prototype.getPendingAuthorization,
+      this.prototype.peekProtectedRequest,
+      this.prototype.getRefreshToken
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private readonly db: DrizzleSqliteDODatabase;
 
   constructor(ctx: DurableObjectState, env: Env) {

@@ -163,23 +163,18 @@ BEGIN
         pg_catalog.current_setting('debug_print_plan');
     END;
   END IF;
-  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL THEN
-    IF pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1' THEN
-      BEGIN
-        EXECUTE 'SET LOCAL auto_explain.log_min_duration = -1';
-      EXCEPTION WHEN insufficient_privilege THEN
-        RAISE EXCEPTION 'auto_explain.log_min_duration=% cannot be disabled',
-          pg_catalog.current_setting('auto_explain.log_min_duration');
-      END;
-    END IF;
-    IF pg_catalog.current_setting('auto_explain.log_verbose') <> 'off' THEN
-      BEGIN
-        EXECUTE 'SET LOCAL auto_explain.log_verbose = off';
-      EXCEPTION WHEN insufficient_privilege THEN
-        RAISE EXCEPTION 'auto_explain.log_verbose=% cannot be disabled',
-          pg_catalog.current_setting('auto_explain.log_verbose');
-      END;
-    END IF;
+  -- auto_explain only logs when its threshold permits it and its sample rate is non-zero;
+  -- verbosity does not matter at log_min_duration = -1, so leave it untouched.
+  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
+    AND pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
+    AND COALESCE(pg_catalog.current_setting('auto_explain.sample_rate', true), '1')::numeric > 0
+  THEN
+    BEGIN
+      EXECUTE 'SET LOCAL auto_explain.log_min_duration = -1';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'auto_explain.log_min_duration=% cannot be disabled',
+        pg_catalog.current_setting('auto_explain.log_min_duration');
+    END;
   END IF;
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
     AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
@@ -232,13 +227,11 @@ BEGIN
       pg_catalog.current_setting('debug_print_plan');
   END IF;
   IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
-    AND (
-      pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
-      OR pg_catalog.current_setting('auto_explain.log_verbose') <> 'off'
-    ) THEN
-    RAISE EXCEPTION 'auto_explain is enabled (log_min_duration=%, log_verbose=%)',
-      pg_catalog.current_setting('auto_explain.log_min_duration'),
-      pg_catalog.current_setting('auto_explain.log_verbose');
+    AND pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
+    AND COALESCE(pg_catalog.current_setting('auto_explain.sample_rate', true), '1')::numeric > 0
+  THEN
+    RAISE EXCEPTION 'auto_explain is enabled (log_min_duration=%)',
+      pg_catalog.current_setting('auto_explain.log_min_duration');
   END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',

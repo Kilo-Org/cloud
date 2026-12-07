@@ -1082,9 +1082,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
       return withControlPlaneReadBudget({
         clock: ctx,
         message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: budgetSignal =>
+        read: () =>
           client.getWakeup(input.sessionId, {
-            signal: signal === undefined ? budgetSignal : AbortSignal.any([signal, budgetSignal]),
+            signal,
             ...(readBudgetMs === null
               ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
               : { deadlineAt: Date.now() + readBudgetMs }),
@@ -1351,9 +1351,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
       return withControlPlaneReadBudget({
         clock: ctx,
         message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: budgetSignal =>
+        read: () =>
           client.getBackgroundActivity(input.cloudAgentSessionId, {
-            signal: signal === undefined ? budgetSignal : AbortSignal.any([signal, budgetSignal]),
+            signal,
             ...(readBudgetMs === null
               ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
               : { deadlineAt: Date.now() + readBudgetMs }),
@@ -1373,9 +1373,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
       return withControlPlaneReadBudget({
         clock: ctx,
         message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-        read: budgetSignal =>
+        read: () =>
           client.getAgentBoard(input.cloudAgentSessionId, {
-            signal: signal === undefined ? budgetSignal : AbortSignal.any([signal, budgetSignal]),
+            signal,
             ...(readBudgetMs === null
               ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
               : { deadlineAt: Date.now() + readBudgetMs }),

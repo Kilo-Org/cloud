@@ -92,9 +92,10 @@ function classifyProcedureFailure(
   scope: WorkerCallScope,
   error: unknown
 ): WorkerConnectProcedureOutcome {
-  if (scope.budget.signal?.aborted === true) return { outcome: 'cancellation' };
-
   const now = Date.now();
+  // The absolute deadline wins over the caller signal: a mobile read's budget
+  // timer can fire at the same moment as a caller disconnect, and that outcome
+  // is an expiry, not a cancellation.
   if (
     scope.budget.deadlineAt !== undefined &&
     now + WORKER_CALL_EXPIRY_TOLERANCE_MS >= scope.budget.deadlineAt
@@ -108,6 +109,7 @@ function classifyProcedureFailure(
   ) {
     return { outcome: 'expiry' };
   }
+  if (scope.budget.signal?.aborted === true) return { outcome: 'cancellation' };
 
   const { code, httpStatus } = readCloudAgentErrorFields(error);
   if (code !== undefined || httpStatus !== undefined) {

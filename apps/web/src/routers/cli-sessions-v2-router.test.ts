@@ -931,6 +931,24 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('caps the transcript read at the remaining mobile procedure window', async () => {
+      fetchSessionMessagesPage.mockResolvedValueOnce({
+        kiloSessionId: sessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      });
+      const caller = await createCallerForUser(regularUser.id, {
+        controlPlaneStartedAt: performance.now() - 7_000,
+      });
+
+      await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 });
+
+      const options = fetchSessionMessagesPage.mock.calls[0]?.[2] as
+        | { budgetMs?: number }
+        | undefined;
+      expect(options?.budgetMs).toBeGreaterThan(0);
+      expect(options?.budgetMs).toBeLessThanOrEqual(1_100);
+    });
+
     it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
       fetchSessionMessagesPage.mockRejectedValueOnce(
         new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')

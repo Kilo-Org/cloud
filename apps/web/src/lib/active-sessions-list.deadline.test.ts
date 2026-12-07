@@ -324,6 +324,22 @@ describe('listActiveSessions budgets', () => {
     }
   });
 
+  it('caps the session-ingest read at an earlier caller deadline', async () => {
+    selectMock.mockImplementation(() => fakeQuery([]));
+    const deadlineAt = Date.now() + 1_000;
+
+    await listActiveSessions({
+      userId: 'user-1',
+      organizationId: undefined,
+      includeCloudAgentSessions: false,
+      deadlineAt,
+    });
+
+    const deps = mockFetchWithinBudget.mock.calls[0]?.[2] as { budgetMs?: number } | undefined;
+    expect(deps?.budgetMs).toBeGreaterThan(0);
+    expect(deps?.budgetMs).toBeLessThanOrEqual(1_000);
+  });
+
   it('gives the body only what the headers left of the read budget', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);

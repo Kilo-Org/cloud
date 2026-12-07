@@ -49,21 +49,24 @@ function attemptSignal(
 }
 
 function logTransportFailure(scope: WorkerCallScope, error: unknown): void {
+  const deadlineAt = deadlineForAttempt(scope.budget, 2);
+  if (
+    deadlineAt !== undefined &&
+    Date.now() + WORKER_CALL_EXPIRY_TOLERANCE_MS >= deadlineAt
+  ) {
+    logWorkerConnectTransport({
+      destination: scope.destination,
+      procedure: scope.procedure,
+      outcome: 'expiry',
+    });
+    return;
+  }
+
   if (scope.budget.signal?.aborted === true) {
     logWorkerConnectTransport({
       destination: scope.destination,
       procedure: scope.procedure,
       outcome: 'cancellation',
-    });
-    return;
-  }
-
-  const deadlineAt = deadlineForAttempt(scope.budget, 2);
-  if (deadlineAt !== undefined && Date.now() + WORKER_CALL_EXPIRY_TOLERANCE_MS >= deadlineAt) {
-    logWorkerConnectTransport({
-      destination: scope.destination,
-      procedure: scope.procedure,
-      outcome: 'expiry',
     });
     return;
   }
@@ -102,6 +105,13 @@ export function createConnectRetryFetch(fetchImpl: typeof fetch): typeof fetch {
     }
 
     const operationSignal = init?.signal ?? undefined;
+
+    // A spent whole-call deadline must not start a fetch: `AbortSignal.timeout(0)`
+    // is scheduled rather than already aborted, so the request would still be
+    // written before the timer fires. The keyed mobile create uses this path.
+    if (scope.budget.deadlineAt !== undefined && Date.now() >= scope.budget.deadlineAt) {
+      throw new DOMException('The Worker call deadline expired', 'TimeoutError');
+    }
 
     const attempt = async (which: 1 | 2): Promise<Response> => {
       if (which === 2) {

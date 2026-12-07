@@ -12,6 +12,7 @@ import {
   untilAborted,
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -595,6 +596,10 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
+      // A mobile caller's procedure window may already be partly spent; the
+      // roster read may not end after it, even though its own 4.5 s is newer.
+      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
+      const deadlineAt = readBudgetMs === null ? undefined : Date.now() + readBudgetMs;
       // A native UTS bearer reads only a roster it is entitled to: its personal
       // one by default, or an explicitly requested organization's after a live
       // membership check. An interactive UTS browser reads the scoped roster.
@@ -618,6 +623,7 @@ export const activeSessionsRouter = createTRPCRouter({
           organizationId: requestedOrganizationId ?? null,
           includeCloudAgentSessions,
           signal,
+          ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
       }
       const organizationId = requestedOrganizationId;
@@ -654,6 +660,7 @@ export const activeSessionsRouter = createTRPCRouter({
         organizationId,
         includeCloudAgentSessions,
         signal,
+        ...(deadlineAt === undefined ? {} : { deadlineAt }),
       });
     }),
 

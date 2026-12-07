@@ -369,6 +369,11 @@ export type ListActiveSessionsInput = {
   requireCompleteSnapshot?: boolean;
   /** Caller deadline; aborts the session-ingest fetch. */
   signal?: AbortSignal;
+  /**
+   * The earlier absolute deadline the caller already has (the mobile procedure
+   * window). The read budget may not end after it.
+   */
+  deadlineAt?: number;
 };
 
 /**
@@ -500,6 +505,7 @@ export async function listActiveSessions({
   includeCloudAgentSessions,
   requireCompleteSnapshot = false,
   signal,
+  deadlineAt,
 }: ListActiveSessionsInput): Promise<{ sessions: ActiveSession[] }> {
   const mergeDeadlineAt = Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS;
   // Normal list callers retain best-effort behavior. Background snapshots
@@ -533,20 +539,27 @@ export async function listActiveSessions({
   } else {
     // The read's budget starts before the credential read, so a cold STS mint
     // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
-    // of adding up, and the merge keeps its share of the answer's budget.
-    const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+    // of adding up, and the merge keeps its share of the answer's budget. A
+    // caller that already holds an earlier deadline (the mobile procedure
+    // window) caps the whole read at it.
+    const readDeadlineAt = Math.min(
+      Date.now() + SESSION_INGEST_READ_BUDGET_MS,
+      deadlineAt ?? Number.POSITIVE_INFINITY
+    );
     let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
     let upstreamStatus: number | undefined;
     // A session list is an idempotent read: one replay after a connect that
     // delivered nothing recovers a transient stall inside the same 4.5-second
     // budget. The handle records whether a replay was dispatched, so a
-    // procedure outcome is logged only for a retried call.
+    // procedure outcome is logged only for a retried call, and exactly once.
     const retry = createWorkerConnectRetryCall({
       destination: 'session-ingest',
       procedure: 'active_sessions_list',
     });
+    let retryOutcomeLogged = false;
     const logRetriedProcedure = (outcome: WorkerConnectProcedureOutcome): void => {
-      if (!retry.dispatched) return;
+      if (retryOutcomeLogged || !retry.dispatched) return;
+      retryOutcomeLogged = true;
       logWorkerConnectProcedure({
         destination: retry.destination,
         procedure: retry.procedure,

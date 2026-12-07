@@ -1064,6 +1064,47 @@ describe('fetchSessionMessagesPage', () => {
     expect(sessionIngestTrpcError('Failed', error).code).toBe('SERVICE_UNAVAILABLE');
   });
 
+  it('counts a transcript refusal on the replay as an error, not a completion', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch
+      .mockRejectedValueOnce(connectFailure)
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      await expect(
+        fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 })
+      ).resolves.toBeNull();
+
+      const lines = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter((line): line is Record<string, unknown> => line?.type === 'worker_connect_retry');
+      const procedure = lines.filter(line => line.event === 'procedure');
+      expect(procedure).toEqual([
+        expect.objectContaining({
+          destination: 'session-ingest',
+          procedure: 'session_messages_page',
+          outcome: 'error',
+          errorKind: 'transport',
+          statusClass: '4xx',
+        }),
+      ]);
+      expect(lines).not.toContainEqual(expect.objectContaining({ outcome: 'completed' }));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('records a stalled response body after a replay as an expiry, not a recovery', async () => {
     const connectFailure = Object.assign(new TypeError('fetch failed'), {
       cause: Object.assign(new Error('Connect Timeout Error'), {
@@ -1099,7 +1140,7 @@ describe('fetchSessionMessagesPage', () => {
             return undefined;
           }
         })
-        .filter(line => line?.type === 'worker_connect_retry');
+        .filter((line): line is Record<string, unknown> => line?.type === 'worker_connect_retry');
       expect(lines).toContainEqual(
         expect.objectContaining({ event: 'transport', outcome: 'response', statusClass: '2xx' })
       );

@@ -504,7 +504,13 @@ export async function fetchSessionMessagesPage(
     }
 
     if (response.status === 404) {
-      logRetryOutcome({ outcome: 'completed' });
+      // The resolver turns this null into NOT_FOUND; the read did not complete,
+      // so the replay's terminal outcome is an error, not a completion.
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'transport',
+        statusClass: statusClassOf(response.status),
+      });
       return null;
     }
 

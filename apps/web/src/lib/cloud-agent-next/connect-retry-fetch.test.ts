@@ -156,7 +156,12 @@ describe('createConnectRetryFetch', () => {
 
   it('does not replay after the caller cancelled before the replay', async () => {
     const caller = new AbortController();
-    const scope = scopeWith({ budget: { signal: caller.signal } });
+    const scope = scopeWith({
+      budget: {
+        signal: caller.signal,
+        replayDeadlineAt: Date.now() + WORKER_CALL_REPLAY_DEADLINE_MS,
+      },
+    });
     const fetchMock = jest.fn<typeof fetch>(() => {
       caller.abort(new Error('caller cancelled'));
       return Promise.reject(connectFailure());
@@ -171,6 +176,51 @@ describe('createConnectRetryFetch', () => {
     expect(scope.retryDispatched).toBe(false);
     expect(retryLines()).toEqual([]);
   });
+
+  it('rejects before fetch when the whole-call deadline is already spent', async () => {
+    const scope = scopeWith({ budget: { deadlineAt: Date.now() - 1 } });
+    const fetchMock = jest.fn<typeof fetch>();
+    const wrapped = createConnectRetryFetch(fetchMock);
+
+    const outcome = await withWorkerCallScope(scope, () =>
+      wrapped(READ_URL, { method: 'GET' })
+    ).catch((error: unknown) => error);
+
+    expect(outcome).toBeInstanceOf(DOMException);
+    expect((outcome as DOMException).name).toBe('TimeoutError');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(scope.retryDispatched).toBe(false);
+  });
+
+  it('records a deadline expiry, not a cancellation, when a caller signal is also present', async () => {
+    const caller = new AbortController();
+    const scope = scopeWith({
+      budget: { signal: caller.signal, deadlineAt: Date.now() + 900 },
+    });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(connectFailure())
+      .mockImplementationOnce(
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+          })
+      );
+    const wrapped = createConnectRetryFetch(fetchMock);
+
+    const outcome = await withWorkerCallScope(scope, () =>
+      wrapped(READ_URL, { method: 'GET' })
+    ).catch((error: unknown) => error);
+
+    expect(outcome).toBeInstanceOf(DOMException);
+    expect(caller.signal.aborted).toBe(false);
+    const lines = retryLines();
+    expect(lines).toContainEqual(expect.objectContaining({ event: 'transport', outcome: 'expiry' }));
+    expect(lines).toContainEqual(expect.objectContaining({ event: 'procedure', outcome: 'expiry' }));
+    expect(JSON.stringify(lines)).not.toContain('cancellation');
+  }, 5_000);
 
   it('records an expiry when the replay is cut by the caller deadline', async () => {
     const scope = scopeWith({ budget: { deadlineAt: Date.now() + 900 } });

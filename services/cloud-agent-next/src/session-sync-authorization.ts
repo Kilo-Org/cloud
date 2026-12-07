@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { withTimeout } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import {
   cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
@@ -10,10 +10,10 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
+import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
-import { withDORetry } from './utils/do-retry.js';
 import type { Env } from './types.js';
 
 const requestSchema = z.strictObject({
@@ -67,16 +67,11 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         (async () => {
           const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
           if (!claims) return deny('invalid_handle');
-          const credential = await withDORetry(
-            () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
-            async stub => await stub.resolvePresenceRunnerGrant(handle, originProof),
-            'authorizeSessionSyncPresenceRunner',
-            {
-              maxAttempts: 3,
-              baseBackoffMs: 100,
-              maxBackoffMs: 500,
-              scope: { deadlineAt: Date.now() + 4_000 },
-            }
+          const deadlineAt = Date.now() + 4_000;
+          const credential = await withCallScope({ deadlineAt }, () =>
+            getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+              retry: stubRetryForDeadline(deadlineAt),
+            }).resolvePresenceRunnerGrant(handle, originProof)
           );
           if (
             !credential ||
@@ -123,24 +118,22 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
 
   async #resolveUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
     const deadlineAt = Date.now() + 4_000;
-    const retryConfig = {
-      maxAttempts: 3,
-      baseBackoffMs: 100,
-      maxBackoffMs: 500,
-      scope: { deadlineAt },
-    };
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
     const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
     const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
     if (!claims) return null;
-    const credential = await withDORetry(
-      () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
+    const credential = await withCallScope({ deadlineAt }, () =>
       // The token is not forwarded: this reads only the grant's identity.
-      async stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'ingest-binding'),
-      'resolveSessionSyncUploadAuthorization',
-      retryConfig
+      readRuntimeCredentialProxyGrant(
+        getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }),
+        handle,
+        originProof,
+        'ingest-binding'
+      )
     );
     if (
       !credential ||
@@ -184,11 +177,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         if (Date.now() >= deadlineAt) throw new Error('Native session ownership lookup timed out');
         const cloudSessionId = row.sessionId;
         if (!cloudSessionId) continue;
-        owned = await withDORetry(
-          () => getSandboxSessionStub(this.env, claims.userId, cloudSessionId),
-          stub => stub.hasSessionSyncDescendant(row.rootId, sessionID),
-          'authorizeSessionSyncDescendant',
-          retryConfig
+        owned = await withCallScope({ deadlineAt }, () =>
+          getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).hasSessionSyncDescendant(row.rootId, sessionID)
         );
         if (owned) break;
       }

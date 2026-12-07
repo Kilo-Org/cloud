@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_DO_RETRY_CONFIG } from '@kilocode/worker-utils';
 import {
   RuntimeAuthorizationExpiredError,
   RuntimeAuthorizationRevokedError,
@@ -137,14 +136,12 @@ describe('readRuntimeProxyFence', () => {
     }
   );
 
-  it('retries a retryable Sandbox DO RPC failure within the bound, then reports transport', async () => {
+  it('reports transport after one retryable Sandbox DO RPC failure, without a caller retry', async () => {
     const rpcError = Object.assign(new Error('sandbox rpc reset'), { retryable: true });
     const peer = peerFailing(rpcError);
     const promise = readRuntimeProxyFence({ getPeer: () => peer, request, correlation });
     await expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
-    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(
-      DEFAULT_DO_RETRY_CONFIG.maxAttempts
-    );
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
     const error = await promise.catch((caught: unknown) => caught);
     expect(classifyRuntimeProxyFenceError(error)).toBe('retry');
     expect((error as RuntimeProxyFenceTransportError).cause).toBe(rpcError);

@@ -583,11 +583,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     ).toBe(404);
   });
 
-  it('retries a transient sandbox status upgrade on a fresh peer', async () => {
+  it('surfaces a transient sandbox status upgrade as unavailable without an application retry', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
-    const peer = new FakeSandboxPeer();
     let attempts = 0;
     const unavailable = new FakeSandboxPeer();
     unavailable.fetch = async () => {
@@ -596,7 +595,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     await runInDurableObject(stub, instance => {
       instance.sandboxPeerFor = () => {
         attempts += 1;
-        return attempts === 1 ? unavailable : peer;
+        return unavailable;
       };
     });
     const response = await stub.fetch(
@@ -604,8 +603,9 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
         headers: { Upgrade: 'websocket' },
       })
     );
-    expect(await response.text()).toBe('status-stream');
-    expect(attempts).toBe(2);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe('Sandbox unavailable');
+    expect(attempts).toBe(1);
   });
 
   it('reads the stored runtime location and returns null when unregistered', async () => {

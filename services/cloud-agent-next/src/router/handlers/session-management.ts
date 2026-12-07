@@ -8,7 +8,6 @@ import type { SessionId, InterruptResult, TRPCContext, SandboxId } from '../../t
 import { fetchSessionMetadata } from '../../session/metadata.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { interruptControlSession } from '../control-plane-session.js';
 import {
@@ -206,11 +205,7 @@ async function deletePersonalSession(
   if (kiloSessionId === undefined) throw new TRPCError({ code: 'BAD_REQUEST' });
   const getStub = () => getSandboxSessionStub(env, userId, sessionId);
   const identity = { ownerId: userId, cloudAgentSessionId: sessionId, kiloSessionId };
-  const target = await withDORetry(
-    getStub,
-    async stub => stub.preparePersonalSessionDeletion(identity),
-    'preparePersonalSessionDeletion'
-  );
+  const target = await getStub().preparePersonalSessionDeletion(identity);
   if (target === null)
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   const expectedRuntime = {
@@ -239,12 +234,7 @@ async function deletePersonalSession(
     }
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
   }
-  const deleted = await withDORetry(
-    getStub,
-    (stub): Promise<boolean | 'revocation-pending'> =>
-      stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
-    'deletePersonalSessionIfCurrent'
-  );
+  const deleted = await getStub().deletePersonalSessionIfCurrent({ ...target.receipt, generation });
   if (deleted === 'revocation-pending') {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -274,10 +264,7 @@ async function deleteSessionResources(
     const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
     const metadata = await fetchSessionMetadata(env, userId, sessionId);
-    if (
-      !metadata &&
-      !(await withDORetry(getStub, stub => stub.hasBotReservation(), 'hasBotReservation'))
-    ) {
+    if (!metadata && !(await getStub().hasBotReservation())) {
       logger.info('Session not found or already deleted');
       return { success: true, message: 'Session not found or already deleted' };
     }
@@ -289,7 +276,7 @@ async function deleteSessionResources(
     }
 
     try {
-      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await getStub().deleteSession();
       if (result === 'revocation-pending') {
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
@@ -490,11 +477,7 @@ export function createSessionManagementHandlers() {
 
           try {
             const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-            return await withDORetry(
-              getStub,
-              stub => stub.cancelQueuedMessage(input.messageId),
-              'cancelQueuedMessage'
-            );
+            return await getStub().cancelQueuedMessage(input.messageId);
           } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.withFields({ error: errorMsg }).error('Failed to cancel queued message');
@@ -751,19 +734,8 @@ export function createSessionManagementHandlers() {
         });
 
         try {
-          return await withDORetry(
-            () => () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-            async getStub => {
-              try {
-                return GetSandboxStatusOutput.parse(await getStub().getSandboxStatus());
-              } catch (error) {
-                throw Object.assign(new Error('Sandbox status unavailable'), {
-                  retryable:
-                    error instanceof Error && 'retryable' in error && error.retryable === true,
-                });
-              }
-            },
-            'getSandboxStatus'
+          return GetSandboxStatusOutput.parse(
+            await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).getSandboxStatus()
           );
         } catch {
           return {
@@ -848,11 +820,11 @@ export function createSessionManagementHandlers() {
           const sandboxStatus: 'healthy' | 'destroyed' | 'unreachable' | 'unknown' =
             await (async (): Promise<'healthy' | 'destroyed' | 'unreachable' | 'unknown'> => {
               try {
-                const snapshot = await withDORetry(
-                  () => getSandboxSessionStub(env, userId, sessionId),
-                  stub => stub.getSandboxStatus(),
-                  'getSandboxStatus'
-                );
+                const snapshot = await getSandboxSessionStub(
+                  env,
+                  userId,
+                  sessionId
+                ).getSandboxStatus();
                 return sandboxStatusFromLifecycle(snapshot.status);
               } catch (error) {
                 logger

@@ -152,14 +152,6 @@ vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
 }));
 
-vi.mock(import('../utils/do-retry.js'), async importOriginal => {
-  const actual = await importOriginal();
-  return {
-    withDORetry: (getStub, operation, name, config) =>
-      config?.scope ? actual.withDORetry(getStub, operation, name, config) : operation(getStub()),
-  };
-});
-
 vi.mock('../session-identity.js', async importOriginal => {
   const actual = await importOriginal<typeof SessionPlaneModule>();
   return {

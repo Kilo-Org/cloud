@@ -1,7 +1,6 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
-import { withDORetry } from '../utils/do-retry.js';
 
 /**
  * The DO-to-DO `/stream` opener shared by the Cloud Agent system feed and the
@@ -29,15 +28,10 @@ const OPEN_DEADLINE_MS = 5_000;
 export async function openSessionStreamSocket(
   params: OpenSessionStreamSocketParams
 ): Promise<SessionStreamOpenResult> {
-  const connect = withDORetry(
-    () => params.stub,
-    current =>
-      current.fetch(
-        new Request(`https://session.internal/stream${params.search}`, {
-          headers: { Upgrade: 'websocket' },
-        })
-      ),
-    params.operationName
+  const connect = params.stub.fetch(
+    new Request(`https://session.internal/stream${params.search}`, {
+      headers: { Upgrade: 'websocket' },
+    })
   );
   let response: Response;
   try {

@@ -23,7 +23,6 @@ import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import {
@@ -37,10 +36,7 @@ import {
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { isControlSession } from '../session-identity.js';
 import type { SessionId } from '../types/ids.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type {
   ControlPlaneAnswerReply,
   ControlPlaneControlResult,
@@ -616,11 +612,7 @@ async function defaultAdmitPrompt(params: {
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'Invalid message',
     };
   }
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneSendResult>(
-    () => getSandboxSessionStub(params.env, params.userId, sessionId),
-    stub => stub.send(payload),
-    'send'
-  );
+  const result = await getSandboxSessionStub(params.env, params.userId, sessionId).send(payload);
   if (result.type === 'session-not-found') {
     return { success: false, code: 'NOT_FOUND', error: 'Session not found' };
   }
@@ -926,11 +918,11 @@ async function persistedSessionMessagesResponse(params: {
 }): Promise<Response> {
   let source;
   try {
-    source = await withDORetry(
-      () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-      stub => stub.getSessionHistorySource(params.kiloSessionId),
-      'getSessionHistorySource'
-    );
+    source = await getSandboxSessionStub(
+      params.env,
+      params.userId,
+      params.cloudAgentSessionId
+    ).getSessionHistorySource(params.kiloSessionId);
   } catch {
     return retryableSessionReadResponse();
   }

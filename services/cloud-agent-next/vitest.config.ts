@@ -25,12 +25,16 @@ const sqlAsText: Plugin = {
 // package names.
 const webAppSrc = fileURLToPath(new URL('../../apps/web/src/', import.meta.url).href);
 const webSharedSrc = fileURLToPath(new URL('../../packages/web-shared/src/', import.meta.url).href);
+const durableObjectsStub = fileURLToPath(
+  new URL('./test/stubs/cloudflare-durable-objects.ts', import.meta.url).href
+);
 
 // Unit tests - run in Node (fast, supports vi.mock and global mocking)
 export default defineConfig({
   plugins: [sqlAsText],
   resolve: {
     alias: [
+      { find: /^cloudflare:durable-objects$/, replacement: durableObjectsStub },
       { find: /^@\//, replacement: webAppSrc },
       { find: /^@kilocode\/web-shared\//, replacement: webSharedSrc },
     ],

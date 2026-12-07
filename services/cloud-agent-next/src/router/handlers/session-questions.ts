@@ -16,6 +16,7 @@ import {
   protectedProcedure,
 } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
+import { readPendingInteractions } from '../../sandbox-session/session-rpc.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
 import type { ResolvedPayer } from '../../session/prompt-balance.js';
@@ -25,7 +26,6 @@ import {
 } from '../../session/queue-message.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
 
 const expectedOrgSession = z.object({
@@ -329,11 +329,8 @@ export function createSessionQuestionHandlers() {
             ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
           });
         }
-        const pending = await withDORetry(
-          () => getSandboxSessionStub(env, userId, sessionId),
-          (session): Promise<{ questions: unknown[]; permissions: unknown[] }> =>
-            session.getPendingInteractions(),
-          'getPendingInteractions'
+        const pending = await readPendingInteractions(
+          getSandboxSessionStub(env, userId, sessionId)
         );
         return ctx.cloudAgentAuthority ? { ...pending, permissions: [] } : pending;
       }),

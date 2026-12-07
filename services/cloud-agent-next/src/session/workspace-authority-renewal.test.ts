@@ -11,10 +11,6 @@ const { describeWorkspace, reauthorize, createAuthorization } = vi.hoisted(() =>
 vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: () => ({ describe: describeWorkspace, reauthorize }),
 }));
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: async (getStub: () => unknown, operation: (stub: unknown) => unknown) =>
-    operation(getStub()),
-}));
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   ...(await importActual<typeof RuntimeAuthorizationModule>()),
   createRuntimeAuthorization: createAuthorization,

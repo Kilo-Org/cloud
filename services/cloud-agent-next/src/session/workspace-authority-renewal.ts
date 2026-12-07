@@ -9,7 +9,6 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
 import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
@@ -54,7 +53,7 @@ export async function renewWorkspaceAuthorityForUserSend(input: {
   if (!isUserAdmission(authToken)) return;
   const stub = () => getWorkspaceStub(env, userId, workspaceSessionId);
   try {
-    const status = await withDORetry(stub, workspace => workspace.describe(), 'describe');
+    const status = await stub().describe();
     if (status.state !== 'expired' || status.authorizationId === null) return;
     const expectedAuthorizationId = status.authorizationId;
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
@@ -74,15 +73,10 @@ export async function renewWorkspaceAuthorityForUserSend(input: {
       onBindingRejected: reason =>
         logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'workspace_authority', reason),
     });
-    const result = await withDORetry(
-      stub,
-      async workspace =>
-        workspace.reauthorize({
-          expectedAuthorizationId,
-          runtimeAuthorizationSeal: await sealRuntimeAuthorization(created.authorization, secret),
-        }),
-      'reauthorize'
-    );
+    const result = await stub().reauthorize({
+      expectedAuthorizationId,
+      runtimeAuthorizationSeal: await sealRuntimeAuthorization(created.authorization, secret),
+    });
     if (result.status !== 'renewed' && result.status !== 'not-needed') {
       logger
         .withFields({ workspaceSessionId, status: result.status })

@@ -250,8 +250,9 @@ after Stop and successful terminal reporting).
 ### Queued transport recovery
 
 The Session DO bounds each complete Sandbox transport pass (status, prepare and/or deliver,
-including RPC retries) by one caller-owned two-second deadline through `withDORetry`.
-Best-effort abort forwarding has the same bound, after messages are durably cancelled. Timed-out
+including platform RPC retries for marked reads) by one caller-owned two-second deadline through
+`withCallScope`. Best-effort abort forwarding has the same bound, after messages are durably
+cancelled. Timed-out
 RPCs may still finish remotely; queued replay keeps immutable IDs/intents and accepts ambiguous
 duplicate delivery. Accepted messages are never replayed and terminal messages remain final.
 
@@ -526,7 +527,7 @@ preparation that continued while the wrapper was disconnected.
   including routing identity and active entries. At most four session lanes run concurrently, with one active notification
   per session. Eligible session heads are selected round-robin, not by draining one session first.
 - The existing two-second notification deadline starts at enqueue, including queue wait and all
-  `withDORetry` attempts. A queued entry that expires is removed without a Session RPC; a selected
+  retry attempts. A queued entry that expires is removed without a Session RPC; a selected
   entry uses only the remaining budget. Deadline/retirement cancellation bounds local transport
   work, not proof that an already-started remote RPC was cancelled.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
@@ -2528,7 +2529,7 @@ Request and response bodies stream; there is no body-size cap.
 | Ineligible platform | 409 | `Preview is only available for interactive Cloud Agent sessions` |
 | Unsupported provider | 409 | `Preview is not available for this sandbox provider` |
 | Route preparing, or no session metadata yet | 503 + `Retry-After: 1` | `The sandbox is not ready` |
-| Resolver RPC failure (after `withDORetry` retries a retryable DO error) or physical DO `fetch()` throw | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
+| Resolver RPC failure (after a native DO retry of a marked read) or physical DO `fetch()` throw | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
 | Sandbox route failed or absent for this session, allocation stopped/stopping, no current `providerRef`, or the physical DO not running | 503 | `The sandbox is not running` |
 | Request headers over the cap (40 forwarded, name > 128, value > 8192; bounds header work before the access query and DO calls) | 431 | `Preview request headers are too large` |
 | Connection refused on the container port | 502 | `Nothing is listening on that port` |

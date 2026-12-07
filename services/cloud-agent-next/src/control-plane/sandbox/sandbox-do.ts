@@ -40,6 +40,7 @@ import {
   runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
 import { DurableObject } from 'cloudflare:workers';
+import { markRetryable } from '../../utils/retryable-registry.js';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
 import type {
   SandboxEgressAdmission,
@@ -115,7 +116,7 @@ import {
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
-import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import {
   clearNativeBillingAdmissionDeadline,
   storedNativeBillingAdmissionDeadlineAt,
@@ -386,7 +387,6 @@ import {
   type ControlPlanePrepareInputWithSelection,
   type ControlPlaneSandboxSelection,
 } from '../session/sandbox-selection.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
 import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import {
@@ -1117,6 +1117,22 @@ type RouteRenewal =
   | { kind: 'failed' };
 
 export class SandboxControlV2 extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    markRetryable(
+      this.prototype.getSnapshotValidatorStatus,
+      this.prototype.getAllocationState,
+      this.prototype.getProviderRuntime,
+      this.prototype.getWorkspaceSnapshotRecovery,
+      this.prototype.getWrapperId,
+      this.prototype.listWorkspaceArtifacts,
+      this.prototype.getWorkspaceArtifact,
+      this.prototype.previewTarget,
+      this.prototype.getAcceptedHandleIssuerLocator
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   readonly sandboxId: string;
   /** Retry instants for obligations that failed and have not succeeded since. */
   private readonly alarmBackoffUntil = new Map<SandboxAlarmObligation, number>();
@@ -1187,10 +1203,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * `ownerId:sessionId` name through the shared binding accessor; tests inject a
    * fake.
    */
-  sessionPeerFor: (ownerId: string, sessionId: string) => ControlPlaneSessionPeer | null = (
-    ownerId,
-    sessionId
-  ) => this.resolveSessionPeer(ownerId, sessionId);
+  sessionPeerFor: (
+    ownerId: string,
+    sessionId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ) => ControlPlaneSessionPeer | null = (ownerId, sessionId, options) =>
+    this.resolveSessionPeer(ownerId, sessionId, options);
   /**
    * Issues the workspace MCP credential through the workspace authority. The
    * default resolves the workspace Durable Object; tests inject a fake.
@@ -6563,42 +6581,44 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
-    await withDORetry(
-      () => this.sessionPeerFor(ownerId, sessionId) ?? peer,
-      target => {
-        switch (notification.kind) {
-          case 'events':
-            return target.onEvents(notification.payload);
-          case 'route':
-            return target.onRoute(notification.payload);
-          case 'outcome':
-            return target.onOutcome(notification.payload);
-          case 'workspace_stopped':
-            return target.onWorkspaceStopped(notification.payload);
-          case 'worktree_changes':
-            return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
-              // A deleted or moved session leaves; a later read subscribes it again.
-              if (subscribed === false) {
-                this.ctx.storage.kv.delete(
-                  worktreeSubscriberKey(notification.payload.worktreeId, sessionId)
-                );
-              }
-            });
-          case 'workspace_artifacts':
-            return target.onWorkspaceArtifactsChanged(notification.payload);
-        }
-      },
-      `notification.${notification.kind}`,
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt, signal },
+    await withCallScope({ deadlineAt, signal }, () => {
+      const target =
+        this.sessionPeerFor(ownerId, sessionId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }) ?? peer;
+      switch (notification.kind) {
+        case 'events':
+          return target.onEvents(notification.payload);
+        case 'route':
+          return target.onRoute(notification.payload);
+        case 'outcome':
+          return target.onOutcome(notification.payload);
+        case 'workspace_stopped':
+          return target.onWorkspaceStopped(notification.payload);
+        case 'worktree_changes':
+          return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
+            // A deleted or moved session leaves; a later read subscribes it again.
+            if (subscribed === false) {
+              this.ctx.storage.kv.delete(
+                worktreeSubscriberKey(notification.payload.worktreeId, sessionId)
+              );
+            }
+          });
+        case 'workspace_artifacts':
+          return target.onWorkspaceArtifactsChanged(notification.payload);
       }
-    );
+    });
   }
 
-  private resolveSessionPeer(ownerId: string, sessionId: string): ControlPlaneSessionPeer | null {
+  private resolveSessionPeer(
+    ownerId: string,
+    sessionId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ): ControlPlaneSessionPeer | null {
     const namespace = sandboxSessionPeerNamespace<ControlPlaneSessionPeer>(this.env);
-    return namespace === undefined ? null : namespace.getByName(sessionDoName(ownerId, sessionId));
+    return namespace === undefined
+      ? null
+      : namespace.getByName(sessionDoName(ownerId, sessionId), options);
   }
 
   /**
@@ -8823,27 +8843,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 directory: route.spec.directory,
                 capability: eligible,
               };
-              const result = await withDORetry(
-                () => {
-                  const peer = this.sessionPeerFor(owner, frame.sessionId);
-                  if (!peer) throw new Error('Session unavailable');
-                  return peer;
-                },
-                async peer => {
-                  if (!peer.changeWakeup) {
-                    logControlDiagnostic('cloud_wakeup_rejected', {
-                      sessionId: frame.sessionId,
-                      reason: 'unsupported_session_peer',
-                    });
-                    return {
-                      ok: false,
-                      error: 'The session does not support Cloud wakeups.',
-                    } as const;
-                  }
-                  return peer.changeWakeup(frame.command, scope);
-                },
-                'sandbox.wakeup'
-              );
+              const sessionPeer = this.sessionPeerFor(owner, frame.sessionId);
+              if (!sessionPeer) throw new Error('Session unavailable');
+              if (!sessionPeer.changeWakeup) {
+                logControlDiagnostic('cloud_wakeup_rejected', {
+                  sessionId: frame.sessionId,
+                  reason: 'unsupported_session_peer',
+                });
+                reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
+                return;
+              }
+              const result = await sessionPeer.changeWakeup(frame.command, scope);
               if (result.ok && result.wakeup.state === 'pending') {
                 await this.enqueue(async () => {
                   this.wakeupPolicy().add(frame.sessionId, orgId, result.wakeup);

@@ -1,8 +1,12 @@
 import { withLogTags } from '../../logger.js';
+import {
+  readWorktreeChanges,
+  readWorktreeFile,
+  refreshWorktreeChanges,
+} from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { SessionId } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { protectedProcedure } from '../auth.js';
 import {
   GetWorktreeChangesOutput,
@@ -16,7 +20,7 @@ type ControlPlaneSessionStub = ReturnType<typeof getSandboxSessionStub>;
 
 /**
  * Runs a worktree-changes operation against the control-plane Session DO (with
- * a fresh stub per retry).
+ * a fresh stub per call).
  */
 function worktreeChangesFor<T>(
   env: Parameters<typeof getSandboxSessionStub>[0],
@@ -44,8 +48,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
-            getStub =>
-              withDORetry(getStub, session => session.getWorktreeChanges(), 'getWorktreeChanges')
+            getStub => readWorktreeChanges(getStub())
           );
         })
       ),
@@ -66,16 +69,11 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
             getStub =>
-              withDORetry(
-                getStub,
-                async session =>
-                  await session.getWorktreeFile({
-                    path: input.path,
-                    ...(input.scope === undefined ? {} : { scope: input.scope }),
-                    expectedRevision: input.expectedRevision,
-                  }),
-                'getWorktreeFile'
-              )
+              readWorktreeFile(getStub(), {
+                path: input.path,
+                ...(input.scope === undefined ? {} : { scope: input.scope }),
+                expectedRevision: input.expectedRevision,
+              })
           );
         })
       ),
@@ -95,12 +93,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
-            getStub =>
-              withDORetry(
-                getStub,
-                async session => await session.refreshWorktreeChanges(),
-                'refreshWorktreeChanges'
-              )
+            getStub => refreshWorktreeChanges(getStub())
           );
         })
       ),

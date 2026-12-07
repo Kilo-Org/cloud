@@ -260,29 +260,30 @@ describe('ContainersOutbound egress enforcement', () => {
     ]);
   });
 
-  it('keeps the same request identity and obtains a fresh physical DO stub on retry', async () => {
+  it('fails closed after one retryable audit persistence error', async () => {
     const { worker, recordEgressRequest, get } = auditFixture();
     recordEgressRequest.mockRejectedValueOnce(
       Object.assign(new Error('temporary secret'), { retryable: true })
     );
     const response = await worker.fetch(new Request('https://example.com/'));
-    expect(response.status).toBe(200);
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(recordEgressRequest.mock.calls[0]?.[0]).toEqual(recordEgressRequest.mock.calls[1]?.[0]);
-    expect(handleManagedScmOutbound).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe('Egress audit unavailable');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(recordEgressRequest).toHaveBeenCalledOnce();
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
 
   it.each([
     { url: 'https://example.com/', egressAllowlist: ['example.com'] },
     { url: 'https://evil.test/', egressAllowlist: ['example.com'] },
     { url: 'https://outside.test/', egressAllowlist: undefined },
-  ])('fails closed after bounded retry exhaustion for %s', async ({ url, egressAllowlist }) => {
+  ])('fails closed after one retryable audit failure for %s', async ({ url, egressAllowlist }) => {
     const { props, env, recordEgressRequest } = auditFixture();
     recordEgressRequest.mockRejectedValue(Object.assign(new Error('secret'), { retryable: true }));
     const response = await outbound({ ...props, egressAllowlist }, env).fetch(new Request(url));
     expect(response.status).toBe(502);
     expect(await response.text()).toBe('Egress audit unavailable');
-    expect(recordEgressRequest).toHaveBeenCalledTimes(3);
+    expect(recordEgressRequest).toHaveBeenCalledOnce();
     expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
 
@@ -483,7 +484,7 @@ describe('ContainersOutbound egress enforcement', () => {
 
     expect(response.status).toBe(502);
     expect(await response.text()).toBe('Egress audit unavailable');
-    expect(recordEgressRequest).toHaveBeenCalledTimes(3);
+    expect(recordEgressRequest).toHaveBeenCalledOnce();
     expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
 

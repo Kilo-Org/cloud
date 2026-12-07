@@ -200,6 +200,26 @@ test('rejects a token that masking cannot preserve', () => {
   }
 });
 
+test('rejects a terminal newline in the access token', () => {
+  // `$` matches before a trailing newline; only an absolute end rejects it, so
+  // the masked value and the written value cannot disagree.
+  const result = run({
+    exchange: { body: { access_token: `${ACCESS_TOKEN}\n`, token_type: 'Bearer' } },
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.output, '');
+  assert.match(result.stdout, /returned no usable access token/);
+  assertNoLeak(result);
+});
+
+test('rejects a terminal newline in the GitHub OIDC token', () => {
+  const result = run({ oidc: { body: { value: `${OIDC_TOKEN}\n` } } });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.output, '');
+  assert.match(result.stdout, /GitHub OIDC response holds no token/);
+  assertNoLeak(result);
+});
+
 test('refuses a response that is not exactly one JSON object', () => {
   for (const raw of [
     `{"access_token":"${MARKER}"`,

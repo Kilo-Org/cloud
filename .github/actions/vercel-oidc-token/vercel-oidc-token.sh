@@ -64,7 +64,7 @@ status=$(
 [[ $status == 200 ]] || fail "GitHub OIDC token request returned HTTP ${status:0:3}"
 jq -s -e '
   length == 1 and (.[0] | type == "object"
-    and (.value | type == "string" and test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")))
+    and (.value | type == "string" and test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z")))
 ' "$tmp/oidc.json" >/dev/null 2>&1 || fail "GitHub OIDC response holds no token"
 
 # 2. The RFC 8693 exchange. The subject token reaches curl as `name@file`, so no argv element
@@ -93,7 +93,7 @@ jq -s -e 'length == 1 and (.[0] | type == "object")' "$tmp/exchange.json" >/dev/
 jq -s -e '.[0].token_type | type == "string" and ascii_downcase == "bearer"' "$tmp/exchange.json" >/dev/null 2>&1 ||
   fail "Vercel token exchange returned no Bearer token_type"
 jq -s -e '
-  .[0].access_token | type == "string" and test("^[A-Za-z0-9._~+/-]+=*$")
+  .[0].access_token | type == "string" and test("^[A-Za-z0-9._~+/-]+=*\\z")
 ' "$tmp/exchange.json" >/dev/null 2>&1 ||
   fail "Vercel token exchange returned no usable access token"
 

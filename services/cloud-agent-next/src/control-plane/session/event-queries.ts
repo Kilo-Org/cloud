@@ -45,43 +45,34 @@ const columns = {
 };
 
 /**
- * Entity prefixes whose rows are authoritative transcript or session state.
- * `history.ts`, the message-result API (V1 assistant text), child sessions and
- * web transcript caches read them with no version metadata to fall back on, so
- * retention must never delete one, at any age.
+ * The complete set of disposable append-only rows retention may delete:
+ * transport log/notification rows with no entity id, plus the two notification
+ * channels that key by revision. Everything else — every materialized entity
+ * prefix, present or future (`message/`, `part/`, `preparation/`, `status/`,
+ * `session/`, `commit/`, `conversation-source/`, `terminal-message/`,
+ * `cloud-status`, …) — is protected by construction.
  */
-const PROTECTED_ENTITY_PREFIXES = [
-  'message/',
-  'part/',
-  'status/',
-  'session/',
-  'commit/',
-  'conversation-source/',
-  'terminal-message/',
-] as const;
+const PRUNABLE_ENTITY_PREFIXES = ['worktree-changes/', 'workspace-artifacts/'] as const;
 
 /**
- * The one predicate the retention sweep may delete through. Only disposable
- * append-only rows (no entity id, or an entity that is not one of the
- * authoritative prefixes) are prunable. Every cutoff read, overflow check and
- * delete uses this constant, so they cannot drift.
+ * The one predicate the retention sweep may delete through. Every cutoff read,
+ * overflow recount and delete uses this constant, so they cannot drift.
  */
 export const prunableEventPredicate = sql`(
   ${events.entity_id} IS NULL
-  OR (
-    ${sql.join(
-      PROTECTED_ENTITY_PREFIXES.map(prefix => sql`${events.entity_id} NOT LIKE ${`${prefix}%`}`),
-      sql` AND `
-    )}
-    AND ${events.entity_id} IS NOT 'cloud-status'
-  )
+  OR ${sql.join(
+    PRUNABLE_ENTITY_PREFIXES.map(prefix => sql`${events.entity_id} LIKE ${`${prefix}%`}`),
+    sql` OR `
+  )}
 )`;
 
 /** Whether a row written under this entity id may ever be pruned. */
-export function isPrunableEntityId(entityId: string | null | undefined): boolean {
-  if (entityId === null || entityId === undefined) return true;
-  if (entityId === 'cloud-status') return false;
-  return !PROTECTED_ENTITY_PREFIXES.some(prefix => entityId.startsWith(prefix));
+export function isPrunableEntityId(entityId?: string | null): boolean {
+  return (
+    entityId === null ||
+    entityId === undefined ||
+    PRUNABLE_ENTITY_PREFIXES.some(prefix => entityId.startsWith(prefix))
+  );
 }
 
 /** The /stream parser bounds these lists; SQLite has a bound-parameter limit too. */
@@ -129,8 +120,8 @@ function conditions(filters: EventQueryFilters): SQL[] {
 
 /** Hooks the Session DO supplies so a growing log schedules its own sweep. */
 export type SessionEventQueryOptions = {
-  /** Called after a prunable write left the log above the retention window. */
-  onPruneScheduled?: (() => void) | undefined;
+  /** Called when a prunable write leaves the log above the retention window. */
+  onPrunableOverflow?: (() => void) | undefined;
 };
 
 export function createSessionEventQueries(
@@ -148,33 +139,44 @@ export function createSessionEventQueries(
       .$dynamic();
 
   /**
-   * Whether the log holds more than `keep` prunable rows. One bound parameter
-   * (the offset); no id list ever reaches SQLite.
+   * Prunable rows the in-memory counter knows about; `null` until the first
+   * write above the window initializes it with one COUNT query. It is never
+   * recomputed per write or per sweep, so the write path costs no SQL.
    */
-  function hasPrunableOverflow(keep = EVENT_RETENTION_KEEP): boolean {
+  let prunableCount: number | null = null;
+
+  function countPrunableEvents(): number {
     return (
       db
-        .select({ id: events.id })
+        .select({ total: count() })
         .from(events)
         .where(prunableEventPredicate)
-        .orderBy(desc(events.id))
-        .limit(1)
-        .offset(keep)
-        .get() !== undefined
+        .get()?.total ?? 0
     );
   }
 
+  /** The exact number of prunable rows, counted once per process. */
+  function countPrunable(): number {
+    prunableCount ??= countPrunableEvents();
+    return prunableCount;
+  }
+
+  function hasPrunableOverflow(keep = EVENT_RETENTION_KEEP): boolean {
+    return countPrunable() > keep;
+  }
+
   /**
-   * A prunable row alone does not arm an alarm: the window must actually be
-   * overfull first, so a small or idle session never wakes for retention.
+   * Revenue-neutral write-path bookkeeping: a prunable write only updates a
+   * number. The single COUNT query runs the first time a prunable row lands
+   * above the window, and never again until eviction or a reset.
    */
-  function maybeSchedulePrune(id: number, entityId: string | undefined): void {
-    if (id <= EVENT_RETENTION_KEEP) return;
+  function notePrunableWrite(id: number, entityId: string | undefined): void {
     if (!isPrunableEntityId(entityId)) return;
-    if (typeof storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY) === 'number') return;
-    if (!hasPrunableOverflow(EVENT_RETENTION_KEEP)) return;
+    if (prunableCount !== null) prunableCount += 1;
+    else if (id > EVENT_RETENTION_KEEP) prunableCount = countPrunableEvents();
+    if (prunableCount === null || prunableCount <= EVENT_RETENTION_KEEP) return;
     storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, Date.now());
-    options?.onPruneScheduled?.();
+    options?.onPrunableOverflow?.();
   }
 
   const advanceCursor = (): number => {
@@ -227,7 +229,7 @@ export function createSessionEventQueries(
       if (costEntityId !== null) costTotals.recordWrite(insertedId, before);
       return insertedId;
     });
-    if (id !== null) maybeSchedulePrune(id, params.entityId);
+    if (id !== null) notePrunableWrite(id, params.entityId);
     return id;
   };
 
@@ -299,16 +301,18 @@ export function createSessionEventQueries(
       );
     },
     /**
-     * Delete at most `batch` prunable rows outside the window, oldest id first.
+     * Delete at most `batch` prunable rows outside the window, oldest mutation
+     * cursor first.
      *
-     * The window is measured over prunable rows only: `keep` prunable rows
-     * delete nothing, `keep + 1` deletes exactly the oldest, and `keep = 1`
-     * keeps the newest. A row must fall below both the id and mutation-cursor
-     * cutoffs, so a re-upserted live row is never caught by its old id.
+     * The window is ordered by `mutation_cursor` alone — the log's one total
+     * order — so it stays exactly `keep` rows even if row ids and cursors ever
+     * diverge (a re-upserted row keeps its old id and takes a new cursor).
+     * `keep` prunable rows delete nothing, `keep + 1` deletes exactly the
+     * oldest, and `keep = 1` keeps the newest.
      *
-     * The delete is one SQLite statement with three bound parameters — never
-     * an id list, which would hit Cloudflare's 100-parameter cap at a
-     * 5,000-row batch.
+     * The delete is one SQLite statement with four bound parameters — never an
+     * id list, which would hit Cloudflare's 100-parameter cap at a 5,000-row
+     * batch.
      */
     pruneBeyondRetention(
       keep = EVENT_RETENTION_KEEP,
@@ -318,14 +322,6 @@ export function createSessionEventQueries(
         throw new RangeError('Event retention window must be positive');
       if (!Number.isSafeInteger(batch) || batch < 1)
         throw new RangeError('Event retention batch must be positive');
-      const cutoffId = db
-        .select({ id: events.id })
-        .from(events)
-        .where(prunableEventPredicate)
-        .orderBy(desc(events.id))
-        .limit(1)
-        .offset(keep)
-        .get()?.id;
       const cutoffCursor = db
         .select({ cursor: events.mutation_cursor })
         .from(events)
@@ -334,27 +330,25 @@ export function createSessionEventQueries(
         .limit(1)
         .offset(keep)
         .get()?.cursor;
-      if (cutoffId === undefined || cutoffCursor === undefined) {
-        return { deleted: 0, hasMore: false };
-      }
+      if (cutoffCursor === undefined) return { deleted: 0, hasMore: false };
       const victims = db
         .select({ id: events.id })
         .from(events)
-        .where(
-          and(
-            prunableEventPredicate,
-            lte(events.id, cutoffId),
-            lte(events.mutation_cursor, cutoffCursor)
-          )
-        )
-        .orderBy(asc(events.id))
+        .where(and(prunableEventPredicate, lte(events.mutation_cursor, cutoffCursor)))
+        .orderBy(asc(events.mutation_cursor))
         .limit(batch);
       const deleted = db
         .delete(events)
         .where(inArray(events.id, victims))
         .returning({ cursor: events.mutation_cursor })
         .all();
+      if (prunableCount !== null) prunableCount = Math.max(0, prunableCount - deleted.length);
       return { deleted: deleted.length, hasMore: deleted.length >= batch };
+    },
+    countPrunable,
+    /** After a wipe, the next count reflects the empty table. */
+    resetPrunableCount(): void {
+      prunableCount = 0;
     },
     hasPrunableOverflow,
     /** `session.status` rows are upserted per native session (`native-events.ts`). */

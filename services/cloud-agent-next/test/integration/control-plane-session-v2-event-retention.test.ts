@@ -152,6 +152,18 @@ describe('event retention', () => {
         entityId: 'cloud-status',
         payload: JSON.stringify({ event: 'cloud.status', properties: {} }),
       });
+      // Materialized preparation rows are authoritative too; the allowlist
+      // protects every prefix it does not name.
+      queries.upsert({
+        ...base,
+        entityId: 'preparation/attempt/attempt_1',
+        payload: JSON.stringify({ event: 'preparing', properties: {} }),
+      });
+      queries.upsert({
+        ...base,
+        entityId: 'preparation/attempt/attempt_1/step/setup',
+        payload: JSON.stringify({ event: 'preparing', properties: {} }),
+      });
       insertDisposable(queries, 150);
 
       // 140 victims in one statement: an id list would exceed Cloudflare
@@ -165,7 +177,9 @@ describe('event retention', () => {
       expect(queries.findByEntityId('message/msg_keep')).not.toBeNull();
       expect(queries.findByEntityId('terminal-message/msg_keep')).not.toBeNull();
       expect(queries.findByEntityId('cloud-status')).not.toBeNull();
-      expect(eventCount(state)).toBe(4 + 10);
+      expect(queries.findByEntityId('preparation/attempt/attempt_1')).not.toBeNull();
+      expect(queries.findByEntityId('preparation/attempt/attempt_1/step/setup')).not.toBeNull();
+      expect(eventCount(state)).toBe(6 + 10);
     });
   });
 
@@ -288,6 +302,76 @@ describe('event retention', () => {
       expect(nextAt).toBeGreaterThanOrEqual(now + EVENT_PRUNE_BATCH_DELAY_MS - 1_000);
       expect(await state.storage.getAlarm()).toBe(nextAt);
     });
+  });
+
+  it('orders the window by mutation cursor when ids diverge', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      queries.upsert({ ...base, entityId: 'worktree-changes/1', payload: '{}' });
+      queries.upsert({ ...base, entityId: 'worktree-changes/2', payload: '{}' });
+      queries.upsert({ ...base, entityId: 'worktree-changes/3', payload: '{}' });
+      // The oldest row keeps its id and takes the newest cursor.
+      queries.upsert({ ...base, entityId: 'worktree-changes/1', payload: '{"revision":2}' });
+
+      expect(queries.pruneBeyondRetention(2, 10)).toEqual({ deleted: 1, hasMore: false });
+      expect(queries.findByEntityPrefix('worktree-changes/').map(row => row.entity_id)).toEqual([
+        'worktree-changes/1',
+        'worktree-changes/3',
+      ]);
+    });
+  });
+
+  it('counts prunable rows once and never rescans on the write path', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, (instance, state) => {
+      const queries = instance.eventQueries;
+      // Protected transcript rows far above the window never count as prunable.
+      for (let index = 0; index < 20; index += 1)
+        queries.upsert({
+          ...base,
+          entityId: `message/msg_${index}`,
+          payload: JSON.stringify({
+            event: 'message.updated',
+            properties: {
+              info: {
+                id: `msg_${index}`,
+                sessionID: 'ses_keep',
+                role: 'assistant',
+                time: { created: 1 },
+              },
+            },
+          }),
+        });
+      insertDisposable(queries, 5);
+      expect(queries.countPrunable()).toBe(5);
+
+      // The counter is the only source on the write path: a row removed behind
+      // its back is not re-counted by the next prunable write.
+      state.storage.sql.exec(
+        'DELETE FROM events WHERE id = (SELECT max(id) FROM events WHERE entity_id IS NULL)'
+      );
+      insertDisposable(queries, 1);
+      expect(queries.countPrunable()).toBe(6);
+      expect(state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)).toBeUndefined();
+    });
+    expect(await readAlarm(stub)).toBeNull();
+  });
+
+  it('re-arms a persisted prune deadline that has no alarm', async () => {
+    const stub = newSessionStub();
+    const deadline = Date.now() + 60_000;
+    await runInDurableObject(stub, (_instance, state) => {
+      insertDisposable(createSessionEventQueries(drizzle(state.storage), state.storage), 11);
+      state.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, deadline);
+    });
+    // A failed arm left the deadline stored with nothing scheduled.
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    await evictAllDurableObjects();
+
+    // A read-only wake heals the missing alarm.
+    await runInDurableObject(stub, instance => instance.getSession());
+    expect(await readAlarm(stub)).toBe(deadline);
   });
 
   it('re-emits pending interactions after a disposable-row prune', async () => {

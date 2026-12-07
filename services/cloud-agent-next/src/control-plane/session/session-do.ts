@@ -1055,7 +1055,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.eventQueries = createSessionEventQueries(this.db, ctx.storage, {
       // A prunable write that overflows the window schedules its own sweep;
       // nothing else ever arms an alarm for retention.
-      onPruneScheduled: () => {
+      onPrunableOverflow: () => {
         this.armAlarm().catch(error => {
           logger
             .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
@@ -4134,22 +4134,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * A session that wakes up already over the window drains without waiting for
-   * a new message. Below the window, nothing is scheduled at all.
+   * Heal retention scheduling after a wake. A persisted deadline with no alarm
+   * (an arm that failed before) is re-armed; a log that grew without a deadline
+   * gets one. Below the window nothing is scheduled at all.
    */
   private async scheduleOversizedLogPrune(now = Date.now()): Promise<void> {
-    if (typeof this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY) === 'number') return;
-    if ((this.eventQueries.getLatestEventId() ?? 0) <= EVENT_RETENTION_KEEP) return;
-    if (!this.eventQueries.hasPrunableOverflow(EVENT_RETENTION_KEEP)) return;
-    this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_BATCH_DELAY_MS);
     try {
+      const storedDeadline = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+      if (typeof storedDeadline === 'number') {
+        const currentAlarm = await this.ctx.storage.getAlarm();
+        if (currentAlarm === null || currentAlarm > storedDeadline) await this.armAlarm();
+        return;
+      }
+      if ((this.eventQueries.getLatestEventId() ?? 0) <= EVENT_RETENTION_KEEP) return;
+      if (!this.eventQueries.hasPrunableOverflow(EVENT_RETENTION_KEEP)) return;
+      this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_BATCH_DELAY_MS);
       await this.armAlarm();
     } catch (error) {
       // Initialization must not fail over a retention alarm; the deadline is
       // stored and the next alarm pass arms it.
       logger
         .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
-        .warn('Failed to arm the event retention alarm');
+        .warn('Failed to schedule the event retention alarm');
     }
   }
 
@@ -5285,6 +5291,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();
+        this.eventQueries.resetPrunableCount();
+        this.ctx.storage.kv.delete(EVENT_PRUNE_NEXT_AT_KEY);
         this.db.delete(cloudAgentChildSessions).run();
         this.db.delete(historyImport).run();
         this.db.delete(sessionCostTotals).run();

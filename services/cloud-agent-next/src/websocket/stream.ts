@@ -195,9 +195,7 @@ export function createStreamHandler(
         // protected row is delivered; the gap is reported on `connected` so a
         // client can refresh a snapshot page for the state it lost.
         const replayGap =
-          !skipReplay &&
-          filters.afterCursor !== undefined &&
-          filters.afterCursor < prunedThrough;
+          !skipReplay && filters.afterCursor !== undefined && filters.afterCursor < prunedThrough;
 
         // Store filters in attachment for hibernation-safe access
         const attachment: StreamAttachment = {

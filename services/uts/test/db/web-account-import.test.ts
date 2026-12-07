@@ -13,7 +13,7 @@ import {
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { handleAccountCheckRequest, replicaAccountCheck } from '../../src/account/check';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, type WaitUntil } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
@@ -34,7 +34,7 @@ afterAll(async () => {
 it('imports exact Web subjects, refuses collisions and rechecks live provider pairs before SQL', async () => {
   const owner = await database.connectAsOwner();
   const identityStore = new IdentityStore(await database.connect('uts_import'));
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const kid = 'local-import-test';
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
   const publicJwk = { ...(await exportJWK(key.publicKey)), kid, alg: 'EdDSA', use: 'sig' };

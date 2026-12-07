@@ -205,8 +205,9 @@ describe('dead-letter alert wiring', () => {
 
   it('keeps the 20 retries that make delivery 21 final on every consumer', () => {
     for (const { queues } of [production, staging]) {
-      expect(queues.consumers.length).toBeGreaterThan(0);
-      for (const consumer of queues.consumers) expect(consumer.max_retries).toBe(20);
+      const consumers = queues.consumers ?? [];
+      expect(consumers.length).toBeGreaterThan(0);
+      for (const consumer of consumers) expect(consumer.max_retries).toBe(20);
     }
   });
 
@@ -216,10 +217,10 @@ describe('dead-letter alert wiring', () => {
       'utf8'
     );
     const watched = /\bDEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
-    const source = production.queues.producers.find(
+    const source = (production.queues.producers ?? []).find(
       ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_QUEUE'
     )?.queue;
-    const consumer = production.queues.consumers.find(
+    const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
     expect(source).toBe('usage-ingest-processing-eu');
@@ -232,10 +233,10 @@ describe('dead-letter alert wiring', () => {
       'utf8'
     );
     const watched = /ENKRYPT_DEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
-    const source = production.queues.producers.find(
+    const source = (production.queues.producers ?? []).find(
       ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_ENKRYPT_QUEUE'
     )?.queue;
-    const consumer = production.queues.consumers.find(
+    const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
     expect(source).toBe('usage-ingest-enkrypt-eu');

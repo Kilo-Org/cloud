@@ -1553,7 +1553,7 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
     // The real request context owns the drain: after the runner disconnects, Hono's
     // `waitUntil` keeps the provider stream finishing so the native usage row still commits.
     // `executionCtx` is absent only in direct unit calls, where the caller supplies its own.
-    let executionCtx: ExecutionContext | undefined;
+    let executionCtx: Pick<ExecutionContext, 'waitUntil'> | undefined;
     try {
       executionCtx = c.executionCtx;
     } catch {

@@ -11,6 +11,7 @@ import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
+import { ChatGptReminderBanner } from '@/components/chatgpt/ChatGptReminderBanner';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
@@ -34,6 +35,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 <SidebarInset>
                   <AppTopbar />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
+                    <ChatGptReminderBanner />
                     {children}
                   </main>
                 </SidebarInset>

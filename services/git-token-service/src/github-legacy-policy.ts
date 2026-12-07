@@ -21,11 +21,47 @@ type GitHubCapabilityUpstream =
       requiresScopedExchange?: true;
     };
 
-// Methods that may reach the recorded repository's REST surface. Everything here is
-// repository-confined before the credential is minted, so the list covers the write
-// operations agent sessions perform (pull requests, reviews, comments, releases).
-const GITHUB_REPOSITORY_API_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE'];
-const GITHUB_UPLOAD_METHODS = ['GET', 'HEAD', 'POST', 'DELETE'];
+// Reads may reach the whole repository-confined REST surface. Writes are confined to
+// the resource families agent sessions actually use, so a sealed legacy capability
+// cannot change repository administration: hooks, settings, secrets, environments,
+// Actions permissions and dispatch, branch protection, collaborators, transfer, or
+// deletion stay unreachable even with a valid session.
+const GITHUB_REPOSITORY_READ_METHODS = ['GET', 'HEAD'];
+const GITHUB_REPOSITORY_WRITE_PATHS: Readonly<Partial<Record<string, readonly RegExp[]>>> = {
+  POST: [
+    /^pulls$/,
+    /^pulls\/[1-9]\d*\/(?:reviews|requested_reviewers|comments)$/,
+    /^pulls\/[1-9]\d*\/comments\/[1-9]\d*\/replies$/,
+    /^issues$/,
+    /^issues\/[1-9]\d*\/comments$/,
+    /^issues\/[1-9]\d*\/labels$/,
+    /^labels$/,
+    /^git\/refs$/,
+    /^merges$/,
+    /^releases$/,
+    /^releases\/[1-9]\d*\/assets$/,
+  ],
+  PATCH: [
+    /^pulls\/[1-9]\d*$/,
+    /^pulls\/[1-9]\d*\/comments\/[1-9]\d*$/,
+    /^issues\/[1-9]\d*$/,
+    /^issues\/comments\/[1-9]\d*$/,
+    /^labels\/[^/]+$/,
+    /^git\/refs\/.+$/,
+    /^releases\/[1-9]\d*$/,
+  ],
+  PUT: [/^pulls\/[1-9]\d*\/merge$/, /^issues\/[1-9]\d*\/labels$/, /^contents\/.+$/],
+  DELETE: [
+    /^pulls\/[1-9]\d*\/requested_reviewers$/,
+    /^issues\/comments\/[1-9]\d*$/,
+    /^issues\/[1-9]\d*\/(?:labels(?:\/[^/]+)?|assignees)$/,
+    /^labels\/[^/]+$/,
+    /^git\/refs\/.+$/,
+    /^contents\/.+$/,
+    /^releases\/[1-9]\d*$/,
+    /^releases\/assets\/[1-9]\d*$/,
+  ],
+};
 const GITHUB_IDENTITY_METHODS = ['GET', 'HEAD'];
 const GITHUB_REGISTRY_METHODS = ['GET', 'HEAD'];
 
@@ -46,6 +82,17 @@ function parseGitHubRepositoryId(url: URL): number | null {
 function isRepositoryApiPath(path: string, repository: { owner: string; repo: string }): boolean {
   const prefix = repositoryApiPath(repository);
   return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+function isAllowedRepositoryApiWrite(
+  method: string,
+  path: string,
+  repository: { owner: string; repo: string }
+): boolean {
+  const patterns = GITHUB_REPOSITORY_WRITE_PATHS[method];
+  if (!patterns) return false;
+  const suffix = path.slice(repositoryApiPath(repository).length).replace(/^\/+/, '');
+  return patterns.some(pattern => pattern.test(suffix));
 }
 
 function isRepositoryRootPath(path: string, repository: { owner: string; repo: string }): boolean {
@@ -183,7 +230,8 @@ export function validateLegacyGitHubRequest(
         : { failure: 'invalid_upstream_request' };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return GITHUB_REPOSITORY_API_METHODS.includes(method)
+    return GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+      isAllowedRepositoryApiWrite(method, path, repository)
       ? { failure: null, credential: 'pinned' }
       : { failure: 'invalid_upstream_request' };
   }
@@ -200,7 +248,12 @@ export function validateLegacyGitHubRequest(
         : { failure: null, credential: 'user', repositoryId, requiresScopedExchange: true };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return GITHUB_UPLOAD_METHODS.includes(method)
+    // The upload host serves release assets only; every other method stays a read.
+    const uploadAllowed =
+      GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+      (method === 'POST' && /^\/repos\/[^/]+\/[^/]+\/releases\/[1-9]\d*\/assets$/.test(path)) ||
+      (method === 'DELETE' && /^\/repos\/[^/]+\/[^/]+\/releases\/assets\/[1-9]\d*$/.test(path));
+    return uploadAllowed
       ? { failure: null, credential: 'pinned' }
       : { failure: 'invalid_upstream_request' };
   }

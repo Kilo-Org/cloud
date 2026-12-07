@@ -1190,7 +1190,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.equal(appGate.on.workflow_call.inputs.source_sha.required, true);
   // The decision takes no override: an app stages only when its inputs changed.
   assert.equal(appGate.on.workflow_call.inputs.force, undefined);
-  // The bundle is the only token source: the workflow declares no secret.
+  // The Vercel OIDC exchange is the only token source: the workflow declares no secret.
   assert.equal(appGate.on.workflow_call.secrets, undefined);
   for (const job of ['verify', 'decide']) {
     assert.equal(appGate.jobs[job]['timeout-minutes'], 8);

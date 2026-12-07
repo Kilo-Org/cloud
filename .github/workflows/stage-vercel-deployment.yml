@@ -35,10 +35,10 @@ permissions:
 jobs:
   # The job exchanges its GitHub OIDC token for the project's Vercel token and
   # has no fallback. It uses the checked CLI handoff from install-vercel-cli.yml
-  # and installs no packages. ci-vercel-stage-<environment>-<project> is one
-  # Vercel OIDC policy per Vercel environment and project, each bound to GitHub
-  # environment <environment>-vercel-<project> and granting deploy on only that
-  # project, so this job's OIDC token opens no other project. D53/M112.
+  # and installs no packages. There is one Vercel OIDC policy per Vercel
+  # environment and project, each bound to GitHub environment
+  # <environment>-vercel-<project> and granting deploy on only that project, so
+  # this job's OIDC token opens no other project.
   stage:
     # Guard: this reusable workflow stages a Vercel deployment with a production
     # credential. It is only ever called by guarded caller jobs, but the guard is
@@ -47,7 +47,7 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
-    # The STS policy names this environment; its branch policy keeps it to main.
+    # The Vercel OIDC policy names this environment; its branch policy keeps it to main.
     environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}
     permissions:
       contents: read

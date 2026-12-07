@@ -6,7 +6,6 @@ import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { createVercelWifAuthClient } from '../gcp/vercel-wif-auth';
 
 export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
@@ -24,7 +23,6 @@ const VERCEL_WIF_CLIENT_KEY = 'vercel-wif';
 
 const GOOGLE_PLAY_CREDENTIALS_INVALID = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid';
 
-const GOOGLE_PLAY_PUBLISHER_SECRET_NAME = 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
 const GOOGLE_PLAY_PUBLISHER_ENV_NAME = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
 
 const GooglePlayServiceAccountSchema = z.looseObject({
@@ -71,9 +69,7 @@ export async function createGooglePlayAndroidPublisherClient(): Promise<androidp
     return client;
   }
 
-  const serviceAccountJson = await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () =>
-    getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
-  );
+  const serviceAccountJson = getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME);
   requireEnv(GOOGLE_PLAY_PUBLISHER_ENV_NAME, serviceAccountJson);
   if (cachedPublisherClient?.key === serviceAccountJson) {
     return cachedPublisherClient.value;

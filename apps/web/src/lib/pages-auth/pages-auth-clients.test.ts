@@ -1,4 +1,3 @@
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   isPagesAuthClient,
   isPagesAuthAudience,
@@ -6,23 +5,8 @@ import {
   pagesAuthCallbackUrl,
 } from './pages-auth-clients';
 
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
-  readServerSecret: jest.fn(
-    jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
-  ),
-}));
-
 const PAGES_DEV = 'pages-dev';
 const SECRET = 'p'.repeat(40);
-
-beforeEach(() => {
-  jest
-    .mocked(readServerSecret)
-    .mockImplementation(
-      jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
-    );
-});
 
 function setEnv(vars: {
   PAGES_AUTH_SECRET?: string;
@@ -70,15 +54,6 @@ describe('pages-auth-clients', () => {
     setEnv({ PAGES_DEV_AUTH_SECRET: SECRET, PAGES_AUTH_ACCEPT: 'sts-only' });
     await expect(isPagesAuthAudience(PAGES_DEV)).resolves.toBe(true);
     await expect(isPagesAuthClient(PAGES_DEV, SECRET)).resolves.toBe(false);
-  });
-
-  test('a missing enrolled secret is an unavailable legacy arm, not a throw', async () => {
-    setEnv({ PAGES_AUTH_ACCEPT: 'legacy-only', PAGES_DEV_AUTH_SECRET: SECRET });
-    const missing = Object.assign(new Error('missing'), { name: 'SecretUnavailableError' });
-    jest.mocked(readServerSecret).mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
-
-    await expect(isPagesAuthClient(PAGES_DEV, SECRET)).resolves.toBe(false);
-    await expect(isPagesAuthAudience(PAGES_DEV)).resolves.toBe(false);
   });
 
   test('an unknown acceptance mode refuses the deployment and its callback', async () => {

@@ -1,6 +1,6 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { pagesAuthAcceptance } from './pages-auth-accept';
 
@@ -40,23 +40,16 @@ export function pagesAuthDeployment(audience: string): PagesAuthDeployment | nul
 }
 
 /**
- * The configured shared secret, or '' when the acceptance mode has no legacy
- * arm or the reader cannot serve it. Never read in `sts-only`.
+ * The configured environment secret, or '' when the acceptance mode has no
+ * legacy arm or the deployment sets none. Never read in `sts-only`.
  *
- * An enrolled but missing secret (`SecretUnavailableError`, matched by name so
- * the secrets client stays out of the environment-only import graph) is an
- * unavailable legacy arm, not a request failure: the caller then falls through
- * to STS, or refuses as it would for a wrong secret.
+ * Production no longer enrolls this name: `pages-dev` presents STS tokens on
+ * every sign-in, so the legacy arm serves local development and previews only.
  */
 export async function pagesAuthLegacySecret(): Promise<string> {
   if (pagesAuthAcceptance()?.legacy !== true) return '';
-  try {
-    const secret = await readServerSecret('PAGES_DEV_AUTH_SECRET');
-    return secret.length >= MIN_SECRET_LENGTH ? secret : '';
-  } catch (error) {
-    if (error instanceof Error && error.name === 'SecretUnavailableError') return '';
-    throw error;
-  }
+  const secret = getEnvVariable('PAGES_DEV_AUTH_SECRET');
+  return secret.length >= MIN_SECRET_LENGTH ? secret : '';
 }
 
 /**

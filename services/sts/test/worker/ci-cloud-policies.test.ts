@@ -3,11 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import {
-  bundleFolder,
-  CI_VERCEL_DECISION_BUNDLE_EXCEPTION,
-  D53_M112_CI_BUNDLE_CARVE_OUT,
-} from '../../src/policy/schema';
+import { bundleFolder, D53_M112_CI_BUNDLE_CARVE_OUT } from '../../src/policy/schema';
 import { CLOUD_WORKFLOW_FILES } from './cloud-workflow-files';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 
@@ -39,72 +35,15 @@ type Expected = {
   carveOut: boolean;
 };
 
-/** The stage job's GitHub environment for each Vercel environment and project, and its token. */
-const VERCEL_STAGE = (
-  [
-    ['production', 'app', 'VERCEL_TOKEN_APP', 'deploy-production.yml'],
-    ['production', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY', 'deploy-production.yml'],
-    [
-      'production',
-      'ai-gateway-secure-proxy',
-      'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
-      'deploy-ai-gateway-secure-proxy.yml',
-    ],
-  ] as const
-).map(([target, project, token, caller]) => ({
-  environment: `${target}-vercel-${project}`,
-  workload: `ci-vercel-stage-${target}-${project}`,
-  token,
-  caller,
-}));
-const VERCEL_PROJECT_TOKENS = [
-  'VERCEL_TOKEN_APP',
-  'VERCEL_TOKEN_AI_GATEWAY',
-  'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
-];
-
 const EXPECTED: Expected[] = [
-  ...VERCEL_STAGE.map(stage => ({
-    workload: stage.workload,
-    stsEnvironment: 'production' as const,
-    environment: stage.environment,
-    workflow: 'stage-vercel-deployment.yml',
-    events:
-      stage.token === 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY'
-        ? ['workflow_dispatch']
-        : CARVE_OUT_EVENTS,
-    secrets: [stage.token],
-    callers: [stage.caller],
-    carveOut: true,
-  })),
   {
     workload: 'ci-vercel-promote',
     stsEnvironment: 'production',
     environment: 'production',
     workflow: 'promote-vercel-deployment.yml',
     events: CARVE_OUT_EVENTS,
-    secrets: ['VERCEL_TOKEN', 'AXIOM_ANNOTATION_TOKEN'],
+    secrets: ['AXIOM_ANNOTATION_TOKEN'],
     callers: ['deploy-production.yml', 'redeploy-web.yml', 'deploy-ai-gateway-secure-proxy.yml'],
-    carveOut: true,
-  },
-  {
-    workload: 'ci-vercel-decision',
-    stsEnvironment: 'production',
-    environment: 'production-vercel-decision',
-    workflow: 'decide-vercel-apps.yml',
-    events: CARVE_OUT_EVENTS,
-    secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
-    callers: ['deploy-production.yml'],
-    carveOut: false,
-  },
-  {
-    workload: 'ci-vercel-promote-secure-proxy',
-    stsEnvironment: 'production',
-    environment: 'production-vercel-promote-secure-proxy',
-    workflow: 'promote-vercel-deployment.yml',
-    events: ['workflow_dispatch'],
-    secrets: ['VERCEL_TOKEN'],
-    callers: ['deploy-ai-gateway-secure-proxy.yml'],
     carveOut: true,
   },
   {
@@ -319,10 +258,12 @@ const GITHUB_ENVIRONMENTS = [
   'production',
   'production-vercel-decision',
   'production-vercel-promote-secure-proxy',
+  'production-vercel-app',
+  'production-vercel-ai-gateway',
+  'production-vercel-ai-gateway-secure-proxy',
   'production-catalog-merge',
   'production-operator-scripts-read',
   'production-operator-scripts-write',
-  ...VERCEL_STAGE.map(stage => stage.environment),
   'release',
   'release-kilo-mcp',
   'release-expo-preflight',
@@ -545,12 +486,6 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     const { verify } = await fixture('production');
     for (const [workload, file, event, environment] of [
       ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
-      [
-        'ci-vercel-decision',
-        'decide-vercel-apps.yml',
-        'workflow_run',
-        'production-vercel-decision',
-      ],
       ['ci-kilo-mcp-release', 'kilo-mcp-release.yml', 'workflow_run', 'release-kilo-mcp'],
     ] as const) {
       const base = claims(environment, file, event);
@@ -587,69 +522,6 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
       expect(outcome, JSON.stringify(ids)).toMatchObject({ status: 'denied' });
       expect(outcome).not.toMatchObject({ workload: 'ci-vercel-promote' });
     }
-  });
-
-  // Every caller of stage-vercel-deployment.yml presents the same job_workflow_ref, so the GitHub
-  // environment is what tells one Vercel project's job from another's: a token of one project's
-  // stage job, or of the promote job, opens no other project's token, in any environment or event.
-  describe('Vercel project tokens', () => {
-    it.each(VERCEL_STAGE)('a stage job in $environment opens $token only', async stage => {
-      const { verify } = await fixture('production');
-      const events =
-        stage.token === 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY'
-          ? ['workflow_dispatch']
-          : CARVE_OUT_EVENTS;
-      for (const event of events) {
-        const outcome = await verify(
-          claims(stage.environment, 'stage-vercel-deployment.yml', event)
-        );
-        expect(outcome, event).toMatchObject({ status: 'verified', workload: stage.workload });
-        if (outcome.status !== 'verified') throw new Error(event);
-        expect(policyIndex.get('production', outcome.workload)?.secrets).toEqual([stage.token]);
-      }
-    });
-
-    it('opens at most the project token of the GitHub environment a stage or promote job runs in', async () => {
-      for (const stsEnvironment of ['production'] as const) {
-        const { verify } = await fixture(stsEnvironment);
-        for (const file of ['stage-vercel-deployment.yml', 'promote-vercel-deployment.yml']) {
-          for (const environment of GITHUB_ENVIRONMENTS) {
-            const own = VERCEL_STAGE.find(stage => stage.environment === environment);
-            for (const event of CARVE_OUT_EVENTS) {
-              const outcome = await verify(claims(environment, file, event));
-              const label = `${stsEnvironment} ${file} ${environment ?? 'no environment'} ${event}`;
-              const secrets =
-                outcome.status === 'verified'
-                  ? (policyIndex.get(stsEnvironment, outcome.workload)?.secrets ?? [])
-                  : [];
-              const opened = secrets.filter(secret => VERCEL_PROJECT_TOKENS.includes(secret));
-              if (
-                file === 'stage-vercel-deployment.yml' &&
-                own &&
-                stsEnvironment === 'production' &&
-                (own.token !== 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY' ||
-                  event === 'workflow_dispatch')
-              ) {
-                expect(opened, label).toEqual([own.token]);
-              } else {
-                expect(opened, label).toEqual([]);
-              }
-            }
-          }
-        }
-      }
-    });
-
-    it('keeps the promote job on the team token, with no project token', () => {
-      // The team token: project tokens cannot promote.
-      expect(policyIndex.get('production', 'ci-vercel-promote')?.secrets).toEqual([
-        'VERCEL_TOKEN',
-        'AXIOM_ANNOTATION_TOKEN',
-      ]);
-      expect(policyIndex.get('production', 'ci-vercel-promote-secure-proxy')?.secrets).toEqual([
-        'VERCEL_TOKEN',
-      ]);
-    });
   });
 
   // D53/M112 security requirement: each carve-out policy admits one workflow file, and a token from
@@ -758,7 +630,7 @@ identity:
 ${overrides.environment === null ? '' : `  environment: ${overrides.environment ?? 'production'}\n`}  refs: ${overrides.refs ?? `[${MAIN}]`}
   jobWorkflowRefs: ${overrides.workflows ?? `[${pinned('promote-vercel-deployment.yml')}]`}
   events: ${overrides.events ?? '[workflow_run, schedule, workflow_dispatch]'}
-secrets: ${overrides.secrets ?? '[VERCEL_TOKEN]'}
+secrets: ${overrides.secrets ?? '[AXIOM_ANNOTATION_TOKEN]'}
 ${overrides.extra ?? ''}`;
 
     const load = (source: string) => () => loadPolicies({ 'ci-carve-test.yaml': source });
@@ -815,167 +687,6 @@ ${overrides.extra ?? ''}`;
 
     it('refuses a carve-out policy with no event', () => {
       expect(load(carveOutPolicy({ events: '[]' }))).toThrow(/does not match the policy schema/);
-    });
-  });
-
-  // M64: the Vercel decision policy is its own exact exception, so the D53/M112 list neither
-  // admits it nor grows to cover it.
-  describe('M64 Vercel decision exception', () => {
-    const decision = EXPECTED.find(policy => policy.workload === 'ci-vercel-decision');
-    if (decision === undefined) throw new Error('ci-vercel-decision is missing from EXPECTED');
-    const [entry] = CI_VERCEL_DECISION_BUNDLE_EXCEPTION;
-    if (entry === undefined) throw new Error('CI_VERCEL_DECISION_BUNDLE_EXCEPTION is empty');
-    const callers = decision.callers;
-    if (callers === undefined) throw new Error('ci-vercel-decision pins no callers');
-    const callerWorkflowRefs = callers.map(file => pinned(file));
-
-    it('pins exactly the shipped policy', () => {
-      expect(entry).toEqual({
-        workload: decision.workload,
-        repository: 'Kilo-Org/cloud',
-        repositoryId: REPOSITORY_ID,
-        repositoryOwnerId: OWNER_ID,
-        environment: decision.environment,
-        refs: [MAIN],
-        jobWorkflowRefs: [pinned(decision.workflow)],
-        callerWorkflowRefs,
-        events: decision.events,
-        environments: [decision.stsEnvironment],
-        secrets: decision.secrets,
-      });
-    });
-
-    it('stays outside the D53/M112 carve-out', () => {
-      expect(D53_M112_CI_BUNDLE_CARVE_OUT.jobWorkflowRefs).not.toContain(pinned(decision.workflow));
-    });
-
-    it('refuses every other workflow file on its triggers and environment', async () => {
-      const { verify } = await fixture(decision.stsEnvironment);
-      for (const file of CLOUD_WORKFLOW_FILES) {
-        if (file === decision.workflow) continue;
-        for (const event of CARVE_OUT_EVENTS) {
-          const outcome = await verify(claims(decision.environment, file, event));
-          expect(outcome, `${file} ${event}`).not.toMatchObject({ workload: decision.workload });
-        }
-      }
-    });
-
-    it('matches the job workflow ref of ci-vercel-decision exactly', async () => {
-      const { verify } = await fixture(decision.stsEnvironment);
-      const job = pinned(decision.workflow);
-      const stem = decision.workflow.replace(/\.yml$/, '');
-      for (const jobWorkflowRef of [
-        `${WORKFLOWS}/${decision.workflow}`,
-        `${WORKFLOWS}/${decision.workflow}@refs/heads/mai`,
-        `${WORKFLOWS}/${decision.workflow}@refs/heads/main/x`,
-        `${WORKFLOWS}/${stem}.yaml@${MAIN}`,
-        `${WORKFLOWS}/x-${decision.workflow}@${MAIN}`,
-        `${WORKFLOWS}/sub/${decision.workflow}@${MAIN}`,
-        `${WORKFLOWS}/*.yml@${MAIN}`,
-        `kilo-org/cloud/.github/workflows/${decision.workflow}@${MAIN}`,
-        `Kilo-Org/cloud-fork/.github/workflows/${decision.workflow}@${MAIN}`,
-        `x${job}`,
-        `${job}x`,
-      ]) {
-        for (const event of decision.events) {
-          const outcome = await verify({
-            ...claims(decision.environment, decision.workflow, event),
-            job_workflow_ref: jobWorkflowRef,
-          });
-          expect(outcome, `${jobWorkflowRef} ${event}`).toMatchObject({ status: 'denied' });
-        }
-      }
-    });
-
-    type DecisionOverrides = {
-      workload?: string;
-      environments?: string;
-      repositoryId?: string;
-      repositoryOwnerId?: string;
-      environment?: string;
-      refs?: string;
-      workflows?: string;
-      /** A YAML list; `null` omits the field. */
-      callers?: string | null;
-      events?: string;
-      secrets?: string;
-      identityExtra?: string;
-      extra?: string;
-    };
-
-    const decisionPolicy = (overrides: DecisionOverrides = {}) => {
-      const callers =
-        overrides.callers === null
-          ? ''
-          : `  callerWorkflowRefs: ${overrides.callers ?? `[${callerWorkflowRefs.join(', ')}]`}\n`;
-      return `workload: ${overrides.workload ?? 'ci-vercel-decision'}
-environments: ${overrides.environments ?? '[production]'}
-identity:
-  kind: github-oidc
-  repository: Kilo-Org/cloud
-  repositoryId: '${overrides.repositoryId ?? REPOSITORY_ID}'
-  repositoryOwnerId: '${overrides.repositoryOwnerId ?? OWNER_ID}'
-  environment: ${overrides.environment ?? 'production-vercel-decision'}
-  refs: ${overrides.refs ?? `[${MAIN}]`}
-  jobWorkflowRefs: ${overrides.workflows ?? `[${pinned('decide-vercel-apps.yml')}]`}
-${callers}${overrides.identityExtra ?? ''}  events: ${overrides.events ?? '[workflow_run, schedule, workflow_dispatch]'}
-secrets: ${overrides.secrets ?? '[VERCEL_TOKEN_APP, VERCEL_TOKEN_AI_GATEWAY]'}
-${overrides.extra ?? ''}`;
-    };
-
-    const load =
-      (overrides: DecisionOverrides = {}) =>
-      () =>
-        loadPolicies({
-          [`${overrides.workload ?? 'ci-vercel-decision'}.yaml`]: decisionPolicy(overrides),
-        });
-
-    it('admits the exact policy', () => {
-      expect(load()).not.toThrow();
-    });
-
-    it.each([
-      ['no caller workflow refs', { callers: null }],
-      [
-        'another caller workflow',
-        {
-          callers: `[${pinned('deploy-production.yml')}, ${pinned('deploy-ai-gateway-secure-proxy.yml')}]`,
-        },
-      ],
-      [
-        'a widened caller list',
-        {
-          callers: `[${pinned('deploy-production.yml')}, ${pinned('ci.yml')}, ${pinned('deploy-workers.yml')}]`,
-        },
-      ],
-    ])('refuses %s', (_name: string, overrides: DecisionOverrides) => {
-      expect(load(overrides)).toThrow(/workflow_run|does not match the policy schema/);
-    });
-
-    it.each([
-      ['a workflow_run-only policy', { events: '[workflow_run]' }],
-      ['an extra event', { events: '[workflow_run, schedule, workflow_dispatch, push]' }],
-      ['one secret', { secrets: '[VERCEL_TOKEN_APP]' }],
-      [
-        'an extra secret',
-        { secrets: '[VERCEL_TOKEN_APP, VERCEL_TOKEN_AI_GATEWAY, AXIOM_ANNOTATION_TOKEN]' },
-      ],
-      ['the broad production environment', { environment: 'production' }],
-      ['another ref', { refs: '[refs/heads/release]' }],
-      ['a file outside the exception', { workflows: `[${pinned('deploy-workers.yml')}]` }],
-      ['another workload name', { workload: 'ci-vercel-decision-other' }],
-      ['another repository id', { repositoryId: '1395255492' }],
-      ['another repository owner id', { repositoryOwnerId: '1' }],
-      ['a token grant', { extra: "audiences: [web]\nscopes: ['web:sts.canary']" }],
-      [
-        'an environment grant',
-        { extra: 'environmentGrants:\n  production:\n    secrets: [OTHER_TOKEN]' },
-      ],
-      ['a job workflow event override', { identityExtra: '  jobWorkflowEvents: {}\n' }],
-    ])('refuses %s', (_name: string, overrides: DecisionOverrides) => {
-      expect(load(overrides)).toThrow(
-        /workflow_run|does not match the policy schema|jobWorkflowEvents/
-      );
     });
   });
 });

@@ -62,22 +62,11 @@ export async function pagesAuthCaller(
   if (acceptance === null) return unavailable();
   const bearer = extractBearerToken(request.headers.get('authorization'));
 
-  if (acceptance.legacy) {
-    let legacy = false;
-    try {
-      legacy = await isPagesAuthClient(audience, bearer);
-    } catch (error) {
-      // An enrolled but missing secret is an unavailable legacy arm, never a 500. Without STS the
-      // request has no other credential to try, so it fails closed.
-      if (!(error instanceof Error) || error.name !== 'SecretUnavailableError') throw error;
-      if (!acceptance.sts) return unavailable();
-    }
-    if (legacy) {
-      return {
-        auth: 'legacy_shared_secret',
-        caller: callerLabel(request.headers.get(INTERNAL_CALLER_HEADER)),
-      };
-    }
+  if (acceptance.legacy && (await isPagesAuthClient(audience, bearer))) {
+    return {
+      auth: 'legacy_shared_secret',
+      caller: callerLabel(request.headers.get(INTERNAL_CALLER_HEADER)),
+    };
   }
   if (!acceptance.sts || !bearer) {
     return {

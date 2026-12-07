@@ -6,8 +6,6 @@
 # GITHUB_APP_CLIENT_ID, GITHUB_LITE_APP_ID, GITLAB_CLIENT_ID,
 # BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID, BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
 # USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID and USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY.
-# BITBUCKET_CLIENT_ID also reads from `vars`; its grant below survives one rollout window so the
-# deployment still reading the bundle keeps refreshing, and Phase 2 drops it.
 #
 # Over the same binding it mints the two GitHub egress service tokens. They route only the
 # installation-token mint, the installation lookups, the task-resource REST and GraphQL reads, the
@@ -21,8 +19,6 @@ identity:
 secrets:
   - NEXTAUTH_SECRET
   - SCM_SESSION_CAPABILITY_ENCRYPTION_KEY
-  # Phase 1 only: the var-reading build is being rolled out, so the old reader keeps its grant.
-  - BITBUCKET_CLIENT_ID
   - BITBUCKET_CLIENT_SECRET
   - GITHUB_APP_PRIVATE_KEY
   - GITHUB_LITE_APP_PRIVATE_KEY

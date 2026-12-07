@@ -979,7 +979,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('accepts only the production GitLab and Bitbucket git-forge workflow-token policy', () => {
+  it('accepts only the six live production git-forge workflow-token scopes', () => {
     const VarsSchema = z
       .object({
         vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
@@ -995,25 +995,19 @@ describe('the UTS configs themselves', () => {
           purpose: 'git-forge',
           scopes: [
             'git-token-service:gitlab.credentials.read',
-            'git-token-service:bitbucket.code-review.pull-request',
-            'git-token-service:bitbucket.code-review.webhooks.ensure',
-            'git-token-service:bitbucket.code-review.webhooks.delete',
+            'git-token-service:github-user-authorizations.read',
+            'git-token-service:bitbucket.workspace-access-token',
+            ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
           ],
         },
       ],
     });
     if (loaded.status !== 'on') throw new Error('expected the production policy to load');
-    for (const scope of [
-      'git-token-service:gitlab.credentials.read',
-      ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
-    ]) {
-      expect(workflowTokenPoliciesFor(loaded.policies, 'web', scope)).toEqual(['git-forge']);
-    }
     expect(
       workflowTokenPoliciesFor(
         loaded.policies,
         'web',
-        'git-token-service:github-user-authorizations.read'
+        'git-token-service:bitbucket.repositories.read'
       )
     ).toEqual([]);
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;

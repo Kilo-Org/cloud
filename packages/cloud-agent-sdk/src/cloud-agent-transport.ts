@@ -189,6 +189,15 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
     // episode already reached the error callback (one report per episode).
     let snapshotRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let snapshotFailureReported = false;
+    // A replay gap the server reported: events after the client cursor were
+    // pruned, so a fresh snapshot page is the only way to reconcile cached
+    // rows (a stuck running part whose terminal update was pruned, for one).
+    // This episode is deliberately independent of the snapshot catch-up: its
+    // timer and reads are not cancelled by an ordinary reconnect, and only a
+    // successful reconcile (or a terminal failure, or destroy) ends it.
+    let replayGapPending = false;
+    let replayGapInFlight = false;
+    let replayGapRetryTimer: ReturnType<typeof setTimeout> | null = null;
     // Bumped whenever a snapshot catch-up is superseded (connect, disconnect,
     // reconnect, destroy). A read dispatched under an older epoch is dropped
     // when it settles, so it cannot replay a page over newer live state.
@@ -261,6 +270,59 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
       // and a superseded failure raises no duplicate error report.
       snapshotCatchUpEpoch += 1;
       return wasScheduled;
+    }
+
+    function clearReplayGapRetry(): void {
+      clearTimeout(replayGapRetryTimer ?? undefined);
+      replayGapRetryTimer = null;
+    }
+
+    /**
+     * One gap-repair read. On success the transport adopts the page's cursor
+     * and message order, then hands the page to the session for row
+     * reconciliation — never to the replay path, which would emit
+     * `session.created` and claim a history replay. Transient failures retry
+     * on this episode's own timer; a terminal failure ends the episode and
+     * leaves the next connect to repair the gap.
+     */
+    function dispatchReplayGapRepair(expectedGeneration: number, retry = 0): void {
+      if (!replayGapPending || replayGapInFlight) return;
+      if (expectedGeneration !== lifecycleGeneration) return;
+      clearReplayGapRetry();
+      replayGapInFlight = true;
+      void readSnapshot().then(read => {
+        // A newer connect (or destroy) owns the state now; its own gap, if any,
+        // is reconciled by its own read. Do not touch its in-flight flag.
+        if (expectedGeneration !== lifecycleGeneration) return;
+        replayGapInFlight = false;
+        if (!replayGapPending) return;
+        if (read.kind === 'page') {
+          const { page } = read;
+          if (workspaceSession && page.updateCursor !== undefined) {
+            lastUpdateCursor = Math.max(lastUpdateCursor, page.updateCursor);
+          }
+          sources.observeProjected(page.messages);
+          const version =
+            workspaceSession && page.updateCursor !== undefined
+              ? { sourceId: config.sessionId, cursor: page.updateCursor }
+              : undefined;
+          sink.onSnapshotReconcile?.(page, version);
+          replayGapPending = false;
+          return;
+        }
+        if (
+          read.kind === 'missing' ||
+          (read.kind === 'typed' && read.outcome.kind !== 'retryable_failure')
+        ) {
+          replayGapPending = false;
+          return;
+        }
+        if (retry >= SNAPSHOT_READ_MAX_RETRIES) return;
+        replayGapRetryTimer = setTimeout(() => {
+          replayGapRetryTimer = null;
+          dispatchReplayGapRepair(expectedGeneration, retry + 1);
+        }, SNAPSHOT_READ_BASE_DELAY_MS * 2 ** retry);
+      });
     }
     let lastUpdateCursor = 0;
     const eventVersions = new Map<number, number>();
@@ -426,6 +488,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
     }
 
     function closeConnection(mode: 'disconnect' | 'destroy'): void {
+      clearReplayGapRetry();
       if (!connection) return;
 
       if (mode === 'disconnect') {
@@ -812,6 +875,13 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           if (batch.source.version === 'v2') enableBackgroundActivity();
           liveEventsDelivered = true;
           for (const event of batch.events) deliverEvent(raw, event, batch.source.version);
+          // The server could not replay everything after our cursor. Start the
+          // gap repair after the `connected` frame has been delivered, so its
+          // replay bookkeeping has already finished.
+          if (batch.events.some(event => event.type === 'connected' && event.replayGap === true)) {
+            replayGapPending = true;
+            dispatchReplayGapRepair(expectedGeneration);
+          }
         },
         onConnected: () => {
           if (expectedGeneration !== lifecycleGeneration) return;
@@ -830,6 +900,13 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           startReplay();
           liveReadsShouldRun = true;
           applyLiveReadState();
+          // The gap episode is not the snapshot catch-up this reconnect just
+          // cancelled: the new `connected` may carry no gap because the cursor
+          // already advanced past the pruned range, yet the repair has not
+          // landed. Finish it instead of dropping it.
+          if (replayGapPending && !replayGapInFlight) {
+            dispatchReplayGapRepair(expectedGeneration);
+          }
           // The lost page seed applies to workspace sessions too, with the
           // same row-replay best-effort skip (dispatchRetryRead).
           const usesCursorOnlyReplay = workspaceSession || lastEventId !== null;
@@ -905,6 +982,9 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         closeConnection('destroy');
         cancelSnapshotRetry();
         lifecycleGeneration += 1;
+        // A read from the previous lifecycle can no longer own the flag; a new
+        // lifecycle's own gap starts its own read.
+        replayGapInFlight = false;
         stoppedReceived = false;
         replaying = true;
         awaitingConnectedSnapshot = true;
@@ -938,6 +1018,8 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         cancelSnapshotRetry();
         lifecycleGeneration += 1;
         closeConnection('destroy');
+        replayGapPending = false;
+        replayGapInFlight = false;
         eventVersions.clear();
         sessionInfoVersions.clear();
       },

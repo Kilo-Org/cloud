@@ -4,14 +4,14 @@
  */
 import type { CloudAgentEvent } from './schemas';
 import { createEventHelpers } from './__fixtures__/helpers';
-import type { ChatEvent, ServiceEvent } from './normalizer';
+import type { ChatEvent, ChatEventVersion, ServiceEvent } from './normalizer';
 import type { SessionStatus } from './schemas';
 import { createCloudAgentTransport } from './cloud-agent-transport';
 import type { SessionSnapshotFailure } from './snapshot-page';
 import { createServiceState } from './service-state';
 import { createMemoryStorage } from './storage/memory';
 import { createChatProcessor } from './chat-processor';
-import type { SessionSnapshot, SessionSnapshotPageOutcome } from './types';
+import type { SessionSnapshot, SessionSnapshotPage, SessionSnapshotPageOutcome } from './types';
 import { kiloId, cloudAgentId, makeSnapshot, stubUserMessage, deferred } from './test-helpers';
 
 type MockWebSocket = {
@@ -3740,5 +3740,121 @@ describe('CloudAgentTransport single-connect guarantee', () => {
     expect(webSocketConstructor.mock.calls[0]?.[0]).toContain('ticket=fresh-ticket');
 
     transport.destroy();
+  });
+});
+
+describe('CloudAgentTransport replay gap', () => {
+  const sessionId = 'workspace_gap';
+
+  function gapPage(updateCursor: number): unknown {
+    return {
+      kind: 'success',
+      info: { id: 'ses_gap' },
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+      updateCursor,
+      totalCostMicrodollars: 0,
+    };
+  }
+
+  function createGapTransport(fetchCloudSnapshotPage: jest.Mock) {
+    const reconciled: { page: SessionSnapshotPage; version?: ChatEventVersion }[] = [];
+    const serviceEvents: ServiceEvent[] = [];
+    const replayStarted = jest.fn();
+    const factory = createCloudAgentTransport({
+      sessionId: cloudAgentId(sessionId),
+      kiloSessionId: kiloId('ses_gap'),
+      api: createMockApi(),
+      getTicket: () => 'ticket',
+      websocketBaseUrl: 'ws://localhost:9999',
+      fetchCloudSnapshotPage,
+    });
+    const transport = factory({
+      onChatEvent() {},
+      onServiceEvent: event => serviceEvents.push(event),
+      onSnapshotReconcile: (page, version) => reconciled.push({ page, version }),
+      onReplayStarted: replayStarted,
+    });
+    return { transport, reconciled, serviceEvents, replayStarted };
+  }
+
+  function connectedFrame(data: Record<string, unknown>, cursor: number): CloudAgentEvent {
+    return {
+      eventId: 0,
+      cursor,
+      executionId: 'exec-1',
+      sessionId,
+      streamEventType: 'connected',
+      timestamp: new Date().toISOString(),
+      data,
+    };
+  }
+
+  it('reconciles a gap page without replaying it as a connect', async () => {
+    const fetchPage = jest
+      .fn()
+      .mockResolvedValueOnce(gapPage(5))
+      .mockResolvedValueOnce(gapPage(9));
+    const { transport, reconciled, serviceEvents, replayStarted } =
+      createGapTransport(fetchPage);
+    try {
+      transport.connect();
+      await flushPromises();
+
+      sendRaw(connectedFrame({ replayGap: true }, 10));
+      await flushPromises();
+
+      expect(reconciled).toEqual([
+        {
+          page: expect.objectContaining({ updateCursor: 9 }),
+          version: { sourceId: sessionId, cursor: 9 },
+        },
+      ]);
+      // The initial bounded read is the only connect this transport replayed;
+      // the repair reconciled rows without starting another replay.
+      expect(serviceEvents.filter(event => event.type === 'session.created')).toHaveLength(1);
+      expect(replayStarted).toHaveBeenCalledOnce();
+    } finally {
+      transport.destroy();
+    }
+  });
+
+  it('completes a pending gap repair after a reconnect whose connected has no gap', async () => {
+    jest.useFakeTimers();
+    const repair = deferred<unknown>();
+    const fetchPage = jest
+      .fn()
+      .mockResolvedValueOnce(gapPage(5))
+      .mockImplementationOnce(() => repair.promise);
+    const { transport, reconciled } = createGapTransport(fetchPage);
+    const flushMicrotasks = async () => {
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    };
+    try {
+      transport.connect();
+      await flushMicrotasks();
+      mockWs.onopen?.(new Event('open'));
+      sendRaw(connectedFrame({ replayGap: true }, 10));
+      await flushMicrotasks();
+      // The repair read is still pending when the socket drops.
+      expect(fetchPage).toHaveBeenCalledTimes(2);
+
+      mockWs.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
+      jest.advanceTimersByTime(2_000);
+      await flushMicrotasks();
+      mockWs.onopen?.(new Event('open'));
+      // The cursor advanced past the pruned range, so the server reports no gap.
+      sendRaw(connectedFrame({}, 12));
+      await flushMicrotasks();
+
+      repair.resolve(gapPage(9));
+      await flushMicrotasks();
+      expect(reconciled).toHaveLength(1);
+      expect(reconciled[0]?.version).toEqual({ sourceId: sessionId, cursor: 9 });
+    } finally {
+      transport.destroy();
+      jest.useRealTimers();
+    }
   });
 });

@@ -232,6 +232,8 @@ export type ServiceEvent =
   | { type: 'bootstrap.complete' }
   | {
       type: 'connected';
+      /** The replay behind this connect cannot contain every event after the client cursor. */
+      replayGap?: boolean | undefined;
       bootstrapPending?: boolean | undefined;
       ancillaryOmittedItemCount?: number | undefined;
       cloudSessionId?: string;
@@ -654,6 +656,7 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
       if (!r.success) return null;
       return {
         type: 'connected',
+        ...(r.data.replayGap !== undefined && { replayGap: r.data.replayGap }),
         ...(r.data.bootstrapPending !== undefined && { bootstrapPending: r.data.bootstrapPending }),
         ...(r.data.ancillaryOmittedItemCount !== undefined && {
           ancillaryOmittedItemCount: r.data.ancillaryOmittedItemCount,

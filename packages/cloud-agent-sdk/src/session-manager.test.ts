@@ -58,7 +58,7 @@ import type {
 import type { RemoteModelState } from './remote-model-catalog';
 import type { RemoteCommandState } from './remote-command-catalog';
 import type { RemoteAttachmentPart } from './transport';
-import type { NormalizedEvent } from './normalizer';
+import type { ChatEventVersion, NormalizedEvent } from './normalizer';
 
 /** ES2022-safe deferred: this package's `lib` target predates `Promise.withResolvers`. */
 function deferred<T>(): {
@@ -150,6 +150,7 @@ const mockSessionCallbacks: {
   onSessionCreated?: (info: SessionInfo) => void;
   onSessionUpdated?: (info: SessionInfo) => void;
   onReplayComplete?: () => void;
+  onSnapshotReconcile?: (page: SessionSnapshotPage, version?: ChatEventVersion) => void;
 
   onQuestionAsked?: (...args: unknown[]) => void;
   onQuestionResolved?: (...args: unknown[]) => void;
@@ -189,6 +190,7 @@ jest.mock('./session', () => ({
       onSessionCreated?: (info: SessionInfo) => void;
       onSessionUpdated?: (info: SessionInfo) => void;
       onReplayComplete?: () => void;
+      onSnapshotReconcile?: (page: SessionSnapshotPage, version?: ChatEventVersion) => void;
 
       onQuestionAsked?: (...args: unknown[]) => void;
       onQuestionResolved?: (...args: unknown[]) => void;
@@ -257,6 +259,7 @@ jest.mock('./session', () => ({
       mockSessionCallbacks.onSessionCreated = sessionConfig.onSessionCreated;
       mockSessionCallbacks.onSessionUpdated = sessionConfig.onSessionUpdated;
       mockSessionCallbacks.onReplayComplete = sessionConfig.onReplayComplete;
+      mockSessionCallbacks.onSnapshotReconcile = sessionConfig.onSnapshotReconcile;
       mockSessionCallbacks.onQuestionAsked = sessionConfig.onQuestionAsked;
       mockSessionCallbacks.onQuestionResolved = sessionConfig.onQuestionResolved;
       mockSessionCallbacks.onPermissionAsked = sessionConfig.onPermissionAsked;
@@ -467,6 +470,7 @@ describe('createSessionManager', () => {
     mockSessionCallbacks.onSessionCreated = undefined;
     mockSessionCallbacks.onSessionUpdated = undefined;
     mockSessionCallbacks.onReplayComplete = undefined;
+    mockSessionCallbacks.onSnapshotReconcile = undefined;
     mockSessionCallbacks.onResolved = undefined;
     mockSessionCallbacks.onRemoteModelStateChange = undefined;
     mockSessionCallbacks.onComposerCapabilityChange = undefined;
@@ -12932,5 +12936,103 @@ describe('createSessionManager — spawned session open', () => {
     expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
       'child-session-not-found'
     );
+  });
+});
+
+describe('createSessionManager — replay gap reconciliation', () => {
+  const gapInfo = (id: string) => createStoredAssistantMessage(id, 'ses-1').info;
+  const textPart = (id: string, messageID: string, text: string): TextPart => ({
+    id,
+    sessionID: 'ses-1',
+    messageID,
+    type: 'text',
+    text,
+  });
+  const toolPart = (id: string, state: ToolPart['state']): ToolPart => ({
+    id,
+    sessionID: 'ses-1',
+    messageID: 'msg-gap',
+    type: 'tool',
+    callID: `call-${id}`,
+    tool: 'bash',
+    state,
+  });
+  const version = (cursor: number): ChatEventVersion => ({ sourceId: 'agent-1', cursor });
+
+  async function openSession() {
+    const config = createMockConfig();
+    const mgr = createSessionManager(config);
+    await mgr.switchSession(kiloId('ses-1'));
+    const storage = mockSession.storage;
+    if (storage === null) throw new Error('session storage was not created');
+    return { config, mgr, storage, processor: createChatProcessor(storage) };
+  }
+
+  it('removes a cached part the page dropped and keeps a newer live part', async () => {
+    const { config, mgr, storage, processor } = await openSession();
+    const messageId = 'msg-gap';
+    const running = toolPart('part-running', { status: 'running', input: {}, time: { start: 1 } });
+    const text = textPart('part-text', messageId, 'answer');
+    const newer = toolPart('part-newer', { status: 'running', input: {}, time: { start: 2 } });
+    processor.process({ type: 'message.updated', info: gapInfo(messageId), version: version(5) });
+    for (const part of [running, text])
+      processor.process({ type: 'message.part.updated', part, version: version(5) });
+    processor.process({ type: 'message.part.updated', part: newer, version: version(12) });
+    mockSessionCallbacks.onReplayComplete?.();
+    expect(config.store.get(mgr.atoms.isReplayingLiveHistory)).toBe(false);
+
+    mockSessionCallbacks.onSnapshotReconcile?.(
+      {
+        info: { id: 'ses-1' },
+        messages: [{ info: gapInfo(messageId), parts: [text] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+        updateCursor: 10,
+      },
+      version(10)
+    );
+
+    // The pruned terminal update never arrived; the page proves the part is
+    // gone. The part created after the page's cursor is live data and stays.
+    expect([...storage.getPartIds(messageId)].sort()).toEqual(['part-newer', 'part-text']);
+    expect(config.store.get(mgr.atoms.isReplayingLiveHistory)).toBe(false);
+    mgr.destroy();
+  });
+
+  it('does not restore pre-clear messages when reconciling a gap', async () => {
+    const { mgr, storage, processor } = await openSession();
+    const pre = gapInfo('msg-pre');
+    const post = gapInfo('msg-post');
+    processor.process({ type: 'message.updated', info: pre, version: version(5) });
+    processor.process({
+      type: 'message.part.updated',
+      part: textPart('part-pre', 'msg-pre', 'old'),
+      version: version(5),
+    });
+    mgr.clearTranscript();
+    processor.process({ type: 'message.updated', info: post, version: version(12) });
+    processor.process({
+      type: 'message.part.updated',
+      part: textPart('part-post', 'msg-post', 'new'),
+      version: version(12),
+    });
+
+    mockSessionCallbacks.onSnapshotReconcile?.(
+      {
+        info: { id: 'ses-1' },
+        messages: [
+          { info: pre, parts: [textPart('part-pre', 'msg-pre', 'old')] },
+          { info: post, parts: [textPart('part-post', 'msg-post', 'new')] },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+        updateCursor: 14,
+      },
+      version(14)
+    );
+
+    expect(storage.getMessageIds()).toEqual(['msg-post']);
+    expect(storage.getPartIds('msg-post')).toEqual(['part-post']);
+    mgr.destroy();
   });
 });

@@ -3,6 +3,7 @@ import type { ErrorEvent, EventHint } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -195,6 +196,47 @@ describe('server Sentry beforeSend', () => {
 
     expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
   });
+
+  test.each(['cloudAgentNext.sendMessage', 'organizations.cloudAgentNext.sendMessage'])(
+    'drops a retryable credential failure on %s and keeps every other report',
+    procedure => {
+      const credential = new ServiceSenderCredentialError({
+        kind: 'unavailable',
+        reason: 'unavailable',
+      });
+      const wrapped = new Error('Service credential unavailable: unavailable', {
+        cause: new Error('tRPC client error', { cause: credential }),
+      });
+
+      expect(
+        beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+          originalException: wrapped,
+        })
+      ).toBeNull();
+
+      // Another procedure that wraps the same failure is a different flow's
+      // report and stays visible.
+      expect(
+        beforeSend(
+          errorEvent({ contexts: { trpc: { procedure_path: 'cloudAgentNext.prepareSession' } } }),
+          {
+            originalException: wrapped,
+          }
+        )
+      ).not.toBeNull();
+
+      // A refused sender configuration cannot be fixed by a retry, so it stays
+      // a defect even on the send path.
+      const refused = new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
+      expect(
+        beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+          originalException: new Error('Service credential refused: invalid_auth', {
+            cause: refused,
+          }),
+        })
+      ).not.toBeNull();
+    }
+  );
 
   test('drops only the typed read-budget expiry and keeps every other 5xx', () => {
     const expiry = new ControlPlaneReadBudgetExceededError(

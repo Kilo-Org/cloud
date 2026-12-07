@@ -262,7 +262,8 @@ type IssueGitHubSessionCapabilityResult =
         | GitHubRepositoryAuthorizationFailureReason
         | 'capability_configuration_error'
         | 'repository_permissions_unavailable'
-        | 'github_installation_token_rejected';
+        | 'github_installation_token_rejected'
+        | 'github_ip_allow_list';
     };
 
 type RedeemGitHubSessionCapabilityResult =
@@ -539,9 +540,8 @@ export type Env = {
    */
   STS?: BundleBinding & MintBinding;
   /**
-   * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
-   * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and
-   * is not routed through the STS reader; see secrets.ts.
+   * Public Sentry DSN, read synchronously by the Sentry SDK and the egress hostname check.
+   * Production sets this in Wrangler vars.
    */
   CLOUD_AGENT_SENTRY_DSN?: string;
   CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;

@@ -3179,6 +3179,60 @@ export async function validatePersonalAccessToken(
 export type GitLabCommitStatusState = 'pending' | 'running' | 'success' | 'failed' | 'canceled';
 
 /**
+ * GitLab refused to update the pipeline that carries the commit status.
+ *
+ * This is a permission boundary of the connected project, not a defect in the
+ * request: GitLab resolves the commit to a ref and denies the pipeline update
+ * (HTTP 403) when the token cannot manage that ref, which happens when the
+ * project protects the branch for a higher role than the token holds. Kilo's
+ * project access tokens hold the Developer role, so a branch protected for
+ * Maintainers refuses every status. Callers that report unexpected failures
+ * must record this as the expected outcome it is and keep the review running.
+ */
+export class GitLabCommitStatusPermissionError extends Error {
+  constructor(
+    readonly projectId: string | number,
+    readonly sha: string,
+    readonly state: GitLabCommitStatusState,
+    readonly requestPath: string,
+    readonly reason: GitLabCommitStatusFailureReason,
+    readonly statusCode: number
+  ) {
+    super(
+      `GitLab rejected the commit status: POST ${requestPath} returned ${statusCode}. ` +
+        "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
+        'typically because the project protects that branch for a higher role than the token holds.'
+    );
+    this.name = 'GitLabCommitStatusPermissionError';
+  }
+}
+
+/**
+ * A local classification of a failed status request, for the log line. The
+ * provider's response body is deliberately not used: a self-managed instance
+ * or an intermediate proxy can return arbitrary content, and the status plus
+ * this reason are all the diagnostic a caller needs.
+ */
+export type GitLabCommitStatusFailureReason =
+  | 'credential_rejected'
+  | 'permission_denied'
+  | 'not_found'
+  | 'request_failed';
+
+function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFailureReason {
+  switch (status) {
+    case 401:
+      return 'credential_rejected';
+    case 403:
+      return 'permission_denied';
+    case 404:
+      return 'not_found';
+    default:
+      return 'request_failed';
+  }
+}
+
+/**
  * GitLab commit statuses are idempotent by (sha, name): posting the same
  * name+sha combination updates the existing status rather than creating
  * a duplicate. This means we don't need to track a status ID like GitHub.
@@ -3199,32 +3253,50 @@ export async function setCommitStatus(
 ): Promise<void> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
+  const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
 
-  const response = await fetchGitLab(
-    buildGitLabUrl(instanceUrl, `/api/v4/projects/${encodedProjectId}/statuses/${sha}`),
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        state,
-        name: 'kilo/code-review',
-        ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
-        ...(options.description ? { description: options.description } : {}),
-      }),
-    }
-  );
+  const response = await fetchGitLab(buildGitLabUrl(instanceUrl, requestPath), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      state,
+      name: 'kilo/code-review',
+      ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
+      ...(options.description ? { description: options.description } : {}),
+    }),
+  });
 
   if (!response.ok) {
+    // The response body belongs to the provider and can carry anything a
+    // self-managed instance or an intermediate proxy chooses to return, so it
+    // never reaches a log line or an error. The status, the request and a
+    // locally derived reason are the whole diagnostic.
+    const reason = gitLabCommitStatusFailureReason(response.status);
     logExceptInTest('[setCommitStatus] Failed to set commit status', {
       status: response.status,
+      reason,
       projectId,
       sha: sha.substring(0, 8),
       state,
     });
-    throw new Error(`GitLab set commit status failed: ${response.status}`);
+
+    if (response.status === 403) {
+      throw new GitLabCommitStatusPermissionError(
+        projectId,
+        sha,
+        state,
+        requestPath,
+        reason,
+        response.status
+      );
+    }
+
+    throw new Error(
+      `GitLab set commit status failed: POST ${requestPath} returned ${response.status}`
+    );
   }
 
   logExceptInTest('[setCommitStatus] Set commit status', {

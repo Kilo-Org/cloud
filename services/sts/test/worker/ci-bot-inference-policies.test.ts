@@ -25,9 +25,15 @@ type Case = {
   events: string[];
   /** Only Kilo-Org/kilocode still issues GitHub's default (name-only) subject. */
   legacySubject?: true;
+  secrets?: readonly string[];
   /** A `github-app-token` grant this policy adds beside the bot mint. */
   dynamic?: Record<string, unknown>[];
 };
+
+const BENCH_INGEST_SECRETS = [
+  'KILO_BENCH_CF_ACCESS_CLIENT_ID',
+  'KILO_BENCH_CF_ACCESS_CLIENT_SECRET',
+];
 
 const CASES: Case[] = [
   {
@@ -54,6 +60,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'eval.yml',
     events: ['workflow_dispatch'],
+    secrets: BENCH_INGEST_SECRETS,
   },
   {
     workload: 'ci-kilo-bench-deepswe',
@@ -62,6 +69,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'deepswe.yml',
     events: ['workflow_dispatch'],
+    secrets: BENCH_INGEST_SECRETS,
   },
   {
     workload: 'ci-kilo-bench-frontier',
@@ -70,6 +78,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'frontier-bench.yml',
     events: ['workflow_dispatch'],
+    secrets: BENCH_INGEST_SECRETS,
   },
   {
     workload: 'ci-kilo-bench-smoke',
@@ -173,12 +182,12 @@ function policyOf(c: Case) {
 }
 
 describe.each(CASES)('$workload', c => {
-  it('is a production-only UTS bot-mint identity that grants no secret', () => {
+  it('grants only the expected production secrets and UTS bot-mint scope', () => {
     const { policy, identity } = policyOf(c);
     expect(policy.environments).toEqual(['production']);
     expect(policy.audiences).toEqual(['uts']);
     expect(policy.scopes).toEqual(['uts:bot-token.mint']);
-    expect(policy.secrets).toEqual([]);
+    expect(policy.secrets).toEqual(c.secrets ?? []);
     expect(policy.localOnlySecrets).toBeUndefined();
     expect(policy.dynamic).toEqual(c.dynamic ?? []);
     expect(policy.environmentGrants).toEqual({});
@@ -296,6 +305,62 @@ describe.each(CASES)('$workload', c => {
     ]) {
       expect(await verify(production, { ...base, sub }), sub).toMatchObject({ status: 'denied' });
     }
+  });
+});
+
+describe('handbook Wauzers owner sync', () => {
+  const c: Case = {
+    workload: 'ci-handbook-sync-wauzers-owners',
+    repository: 'Kilo-Org/handbook',
+    repositoryId: '1070863450',
+    environment: 'Production',
+    workflow: 'sync-wauzers-owners.yml',
+    events: ['push', 'workflow_dispatch'],
+  };
+
+  it('can fetch only the webhook from its production bundle', () => {
+    const { policy } = policyOf(c);
+    expect(policy).toMatchObject({
+      environments: ['production'],
+      secrets: ['KILO_DBT_WEBHOOK_URL'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(bundleFolder(policy)).toEqual({
+      root: '/ci',
+      path: '/ci/ci-handbook-sync-wauzers-owners',
+    });
+  });
+
+  it.each(c.events)('authenticates a direct job on main for %s', async event => {
+    expect(await verify(production, claims(c, event))).toMatchObject({
+      status: 'verified',
+      workload: c.workload,
+    });
+  });
+
+  const rejectedClaims: Record<string, string>[] = [
+    { repository_id: '1' },
+    { repository_owner_id: '1' },
+    { environment: 'unlisted', sub: subject({ ...c, environment: 'unlisted' }) },
+    { event_name: 'schedule' },
+    { ref: 'refs/heads/feature' },
+    { job_workflow_ref: workflow({ ...c, workflow: 'other.yml' }) },
+    { workflow_ref: workflow({ ...c, workflow: 'other.yml' }) },
+  ];
+  it.each(rejectedClaims)('refuses changed claims %j', async changes => {
+    expect(await verify(production, { ...claims(c), ...changes })).toMatchObject({
+      status: 'denied',
+    });
+  });
+
+  it('does not authenticate on staging STS', async () => {
+    expect(await verify(staging, claims(c))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
   });
 });
 

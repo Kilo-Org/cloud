@@ -22,7 +22,11 @@ import {
 import type * as z from 'zod';
 import { formatZodIssues } from '@/lib/zod/format-zod-error';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
-import type { ImportedByokPrivateModel } from '@/lib/byok/types';
+import type {
+  ImportedByokPrivateModel,
+  ProposedByokPrivateProviderDefinition,
+} from '@/lib/byok/types';
+import { uniqueModelId } from '@/lib/byok/private-provider-model-id';
 
 export type ByokPrivateProviderCredentialsType = ByokPrivateProviderCredentials['type'];
 
@@ -49,6 +53,7 @@ export const PRIVATE_PROVIDER_REASONING_FORMAT_LABELS = {
   'reasoning-content': 'reasoning_content',
   reasoning: 'reasoning',
   'gemini-thought': 'Gemini thought signatures',
+  'mistral-thinking': 'Mistral thinking chunks',
 } as const satisfies Record<ByokPrivateProviderReasoningFormat, string>;
 
 export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
@@ -57,6 +62,13 @@ export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
   'vertex-mistral': 'Vertex AI Mistral (rawPredict)',
 } as const satisfies Record<ByokPrivateProviderRequestFormat, string>;
 
+/** The client provider that calls each API; the inverse of `getCustomLlmClientApiKind`. */
+export const CLIENT_PROVIDER_OF_API_KIND = {
+  chat_completions: 'openrouter',
+  messages: 'anthropic',
+  responses: 'openai',
+} as const satisfies Record<CustomLlmApiKind, CustomLlmProvider>;
+
 /**
  * The supported APIs and preferred client API a request format decides. `standard` leaves them to
  * the user.
@@ -64,20 +76,9 @@ export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
 export function settingsForRequestFormat(
   format: ByokPrivateProviderRequestFormat
 ): { api_kinds: CustomLlmApiKind[]; client_provider: CustomLlmProvider } | null {
-  switch (format) {
-    case 'standard':
-      return null;
-    case 'vertex-anthropic':
-      return {
-        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
-        client_provider: 'anthropic',
-      };
-    case 'vertex-mistral':
-      return {
-        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
-        client_provider: 'openrouter',
-      };
-  }
+  if (format === 'standard') return null;
+  const apiKind = BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format];
+  return { api_kinds: [apiKind], client_provider: CLIENT_PROVIDER_OF_API_KIND[apiKind] };
 }
 
 export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
@@ -147,6 +148,30 @@ export function sendsPromptCacheKeyOver(apiKinds: readonly CustomLlmApiKind[]): 
   return apiKinds.some(apiKind => apiKind === 'chat_completions' || apiKind === 'responses');
 }
 
+/** The private provider settings that only apply to models on the `standard` request format. */
+export type StandardFormatSetting =
+  | 'reasoning_format'
+  | 'send_prompt_cache_key'
+  | 'disable_url_suffix';
+
+/**
+ * The APIs of each route that uses a private provider's own value of a `standard`-format setting:
+ * the provider default, when it is on `standard`, and every model on `standard` that does not
+ * override the setting.
+ */
+export function getRoutesInheriting(
+  form: Pick<PrivateProviderForm, 'request_format' | 'api_kinds' | 'models'>,
+  setting: StandardFormatSetting
+): CustomLlmApiKind[][] {
+  const routes = form.request_format === 'standard' ? [form.api_kinds] : [];
+  for (const row of form.models) {
+    if ((row.request_format ?? form.request_format) !== 'standard') continue;
+    if (row[setting] !== null) continue;
+    routes.push(row.api_kinds ?? form.api_kinds);
+  }
+  return routes;
+}
+
 export type PrivateProviderCredentialsForm = {
   type: ByokPrivateProviderCredentialsType;
   api_key: string;
@@ -164,8 +189,6 @@ export const EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM: PrivateProviderCredentials
   secret_access_key: '',
   service_account_json: '',
 };
-
-const MAX_MODEL_ID_LENGTH = 200;
 
 let nextRowKey = 0;
 
@@ -232,7 +255,9 @@ export function toPrivateProviderForm(
       request_format: 'standard',
       api_kinds: ['chat_completions'],
       client_provider: 'openrouter',
-      reasoning_format: 'reasoning-details',
+      // Most OpenAI-compatible upstreams speak `reasoning_content` and reject OpenRouter's
+      // `reasoning` object, which `reasoning-details` sends as is.
+      reasoning_format: 'reasoning-content',
       send_prompt_cache_key: false,
       disable_url_suffix: false,
       extra_headers: [],
@@ -539,8 +564,8 @@ export type BuildResult<T> = { success: true; data: T } | { success: false; erro
 export function buildPrivateProviderDefinition(
   form: PrivateProviderForm
 ): BuildResult<ByokPrivateProviderDefinition> {
-  // A Vertex AI request format decides the APIs and does not use the reasoning format, prompt
-  // cache key or full request URL, which the form hides for it.
+  // A Vertex AI request format decides the APIs. Its models do not use the reasoning format,
+  // prompt cache key or full request URL, but models it serves on `standard` may.
   const decided = settingsForRequestFormat(form.request_format);
   const provider: ProviderSettings = {
     request_format: form.request_format,
@@ -565,9 +590,18 @@ export function buildPrivateProviderDefinition(
     ...(form.request_format !== 'standard' && { request_format: form.request_format }),
     api_kinds: provider.api_kinds,
     client_provider: provider.client_provider,
-    reasoning_format: decided ? 'reasoning-details' : form.reasoning_format,
-    ...(!decided && form.send_prompt_cache_key && { send_prompt_cache_key: true }),
-    ...(!decided && form.disable_url_suffix && { disable_url_suffix: true }),
+    // Settings no route can use are saved as their defaults, so nothing hidden persists.
+    reasoning_format: getRoutesInheriting(form, 'reasoning_format').some(apiKinds =>
+      apiKinds.includes('chat_completions')
+    )
+      ? form.reasoning_format
+      : 'reasoning-details',
+    ...(form.send_prompt_cache_key &&
+      getRoutesInheriting(form, 'send_prompt_cache_key').some(sendsPromptCacheKeyOver) && {
+        send_prompt_cache_key: true,
+      }),
+    ...(form.disable_url_suffix &&
+      getRoutesInheriting(form, 'disable_url_suffix').length > 0 && { disable_url_suffix: true }),
     ...(extraHeaders && Object.keys(extraHeaders).length > 0 && { extra_headers: extraHeaders }),
     ...(extraBody && Object.keys(extraBody).length > 0 && { extra_body: extraBody }),
     ...(removeFromBody.length > 0 && { remove_from_body: removeFromBody }),
@@ -822,10 +856,7 @@ export function mergeImportedModels(
   const added: PrivateModelRow[] = [];
   for (const model of imported) {
     if (internalIds.has(model.internal_id)) continue;
-    let id = model.id;
-    for (let suffix = 2; ids.has(id); suffix++) {
-      id = `${model.id.slice(0, MAX_MODEL_ID_LENGTH - String(suffix).length - 1)}-${suffix}`;
-    }
+    const id = uniqueModelId(model.id, ids);
     ids.add(id);
     internalIds.add(model.internal_id);
     added.push(toPrivateModelRow({ ...model, id }));
@@ -858,17 +889,12 @@ export function getCatalogModeModelIds(
 }
 
 /** The private provider settings a models.dev proposal sets, once its placeholders are filled in. */
-type ModelsDevProposalSettings = {
-  name: string;
-  base_url: string;
-  /** Absent is `standard`. */
-  request_format?: ByokPrivateProviderRequestFormat;
-  api_kinds: CustomLlmApiKind[];
-  client_provider: CustomLlmProvider;
-  reasoning_format: ByokPrivateProviderReasoningFormat;
-};
+type ModelsDevProposalSettings = Omit<ProposedByokPrivateProviderDefinition, 'models'>;
 
-function sameApiKinds(a: readonly CustomLlmApiKind[], b: readonly CustomLlmApiKind[]): boolean {
+export function sameApiKinds(
+  a: readonly CustomLlmApiKind[],
+  b: readonly CustomLlmApiKind[]
+): boolean {
   return a.length === b.length && a.every(kind => b.includes(kind));
 }
 

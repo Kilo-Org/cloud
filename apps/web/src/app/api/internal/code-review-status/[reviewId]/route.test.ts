@@ -5,6 +5,7 @@ import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
 import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
+import type * as gitlabAdapterModule from '@/lib/integrations/platforms/gitlab/adapter';
 import type {
   CloudAgentCodeReview,
   CloudAgentCodeReviewAttempt,
@@ -27,6 +28,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
+import { GitLabCommitStatusPermissionError } from '@/lib/integrations/platforms/gitlab/adapter';
 
 // --- Mock functions ---
 
@@ -125,6 +127,7 @@ const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
 const mockResolveConfirmedReviewThreads = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
+const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
 
 // --- Module mocks ---
@@ -151,7 +154,7 @@ beforeEach(() => {
 });
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  logExceptInTest: jest.fn(),
+  logExceptInTest: mockLogExceptInTest,
   errorExceptInTest: jest.fn(),
   warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
   sentryLogger: () => (): void => {},
@@ -208,15 +211,21 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   updateKiloReviewComment: mockUpdateKiloReviewComment,
 }));
 
-jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
-  setCommitStatus: mockSetCommitStatus,
-  addReactionToMR: mockAddReactionToMR,
-  createMRNote: mockCreateMRNote,
-  hasMRNoteWithMarker: mockHasMRNoteWithMarker,
-  findKiloReviewNote: mockFindKiloReviewNote,
-  observeKiloReviewNotes: mockObserveKiloReviewNotes,
-  updateKiloReviewNote: mockUpdateKiloReviewNote,
-}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
+  const actual = jest.requireActual<typeof gitlabAdapterModule>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  );
+  return {
+    GitLabCommitStatusPermissionError: actual.GitLabCommitStatusPermissionError,
+    setCommitStatus: mockSetCommitStatus,
+    addReactionToMR: mockAddReactionToMR,
+    createMRNote: mockCreateMRNote,
+    hasMRNoteWithMarker: mockHasMRNoteWithMarker,
+    findKiloReviewNote: mockFindKiloReviewNote,
+    observeKiloReviewNotes: mockObserveKiloReviewNotes,
+    updateKiloReviewNote: mockUpdateKiloReviewNote,
+  };
+});
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: jest.fn<() => Promise<string>>().mockResolvedValue('mock-token'),
@@ -3865,6 +3874,46 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.any(Error),
         expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
       );
+    });
+
+    it('records a GitLab status permission refusal without a gate-check Sentry error', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockSetCommitStatus.mockRejectedValue(
+        new GitLabCommitStatusPermissionError(
+          42,
+          'abc123',
+          'failed',
+          '/api/v4/projects/42/statuses/abc123',
+          'permission_denied',
+          403
+        )
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'fail' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCaptureException).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
+      );
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_status_forbidden',
+        expect.objectContaining({
+          event: 'code_review_gitlab_status_forbidden',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          projectId: 42,
+          requestPath: '/api/v4/projects/42/statuses/abc123',
+          reason: 'permission_denied',
+        })
+      );
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
     });
   });
 

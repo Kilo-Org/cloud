@@ -82,6 +82,7 @@ import {
   isGatewayUserByokEligibleModel,
   parseByokSettings,
   servesCatalogModels,
+  StoredPrivateProviderSettingsSchema,
   type ByokOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { encryptByokForStorage } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
@@ -144,8 +145,6 @@ const PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE = 'Enter the credentials again to us
 const PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE =
   'The stored private provider credentials could not be read. Try again, or enter the credentials again.';
 const logByokWarning = sentryLogger('byok-key-test', 'warning');
-/** The stored definition as written, which a conditional write compares against. */
-const StoredPrivateProviderSchema = z.object({ private_provider: z.unknown() });
 const logByokWriteWarning = sentryLogger('byok-key-write', 'warning');
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -274,7 +273,6 @@ type BYOKKeyRow = Omit<
   | 'serve_catalog_models'
   | 'supports_catalog_mode'
   | 'can_change_catalog_mode'
-  | 'is_private_provider'
   | 'private_provider'
 > & { settings: unknown; organization_id: string | null };
 
@@ -304,7 +302,6 @@ async function toBYOKApiKeyResponse(
   { settings, organization_id, ...key }: BYOKKeyRow,
   organizationRole: OrganizationRole | null
 ): Promise<BYOKApiKeyResponse> {
-  const isPrivateProvider = isByokPrivateProviderId(key.provider_id);
   // A stored definition that no longer parses is listed without it, so the rest of the list still loads.
   const definition = readByokPrivateProviderDefinition({
     provider_id: key.provider_id,
@@ -316,7 +313,6 @@ async function toBYOKApiKeyResponse(
   return {
     ...key,
     provider_name: definition?.name ?? getByokProviderDisplayName(key.provider_id),
-    is_private_provider: isPrivateProvider,
     private_provider:
       definition && canReadPrivateProviderDefinition(organizationRole) ? definition : null,
     serve_catalog_models: serveCatalogModels,
@@ -1422,7 +1418,8 @@ export const byokRouter = createTRPCRouter({
       // Without new credentials, the write is valid only while the definition the host check read,
       // and with it every host the saved credentials may be sent to, is still in place.
       if (keepsCredentials) rejectPrivateProviderHostChange(existingKey, definition);
-      const checkedDefinition = StoredPrivateProviderSchema.parse(
+      // The stored definition as written, which the conditional write compares against.
+      const checkedDefinition = StoredPrivateProviderSettingsSchema.parse(
         existingKey.settings
       ).private_provider;
       await rejectDisallowedPrivateProviderUrls(definition);

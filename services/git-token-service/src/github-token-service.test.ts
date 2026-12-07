@@ -35,6 +35,7 @@ function createTokenCache() {
 }
 
 const ALLOWED_TOKEN_ERROR_FIELDS = [
+  'causeCode',
   'message',
   'name',
   'reason',
@@ -526,6 +527,12 @@ describe('GitHubTokenService', () => {
     [404, 'Not Found', 'no_installation_found', 'other'],
     [403, 'Resource not accessible by integration', 'repository_not_installed', 'forbidden'],
     [
+      403,
+      'The organization has an IP allow list enabled, and your IP address is not permitted to access this resource.',
+      undefined,
+      'ip_allow_list',
+    ],
+    [
       422,
       'There is at least one repository that does not exist or is not accessible to the parent installation.',
       'repository_not_installed',
@@ -558,6 +565,7 @@ describe('GitHubTokenService', () => {
       expect(error).toMatchObject({
         status,
         reason,
+        causeCode,
         rejectionProvenance: status === 404 ? 'installation_token_http404' : undefined,
         message: 'Failed to generate GitHub installation token',
       });

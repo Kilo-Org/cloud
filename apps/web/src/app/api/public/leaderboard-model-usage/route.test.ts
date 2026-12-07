@@ -35,7 +35,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
-    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(0) }, { usage_date: utcDaysAgo(8) }]);
+    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(0) }, { usage_date: utcDaysAgo(31) }]);
 
     const response = await GET();
 
@@ -43,12 +43,12 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
-  test('reads the seven complete UTC days before today', async () => {
+  test('reads the 30 complete UTC days before today', async () => {
     await insertLeaderboardUsage([
       { usage_date: utcDaysAgo(0), input_tokens: 1, output_tokens: 0 },
       { usage_date: utcDaysAgo(1), input_tokens: 10, output_tokens: 5 },
-      { usage_date: utcDaysAgo(7), input_tokens: 20, output_tokens: 0 },
-      { usage_date: utcDaysAgo(8), input_tokens: 40, output_tokens: 0 },
+      { usage_date: utcDaysAgo(30), input_tokens: 20, output_tokens: 0 },
+      { usage_date: utcDaysAgo(31), input_tokens: 40, output_tokens: 0 },
     ]);
 
     const response = await GET();
@@ -58,7 +58,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(await response.json()).toEqual([
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 15 },
-      { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 20 },
+      { usageDate: utcDaysAgo(30), model: 'model', mode: 'code', tokens: 20 },
     ]);
   });
 

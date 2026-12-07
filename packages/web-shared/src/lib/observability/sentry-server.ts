@@ -6,10 +6,14 @@
 import { httpIntegration, init } from '@sentry/nextjs';
 import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   SESSION_MESSAGES_PAGE_PROCEDURE,
   isSessionMessagesPageTimeout,
@@ -33,6 +37,17 @@ type DrizzleQueryError = Error & {
 };
 
 const GENERIC_ERROR_TYPE_NAMES = new Set(['Error', 'error']);
+
+/**
+ * The web tRPC procedures that dispatch a Cloud Agent message. A credential mint that fails
+ * transiently here never reaches the Worker, so its retryable answer is not a defect: the sender
+ * already logs the closed reason. A refused sender configuration does not match and keeps its
+ * report.
+ */
+const CLOUD_AGENT_SEND_PROCEDURES: ReadonlySet<string> = new Set([
+  'cloudAgentNext.sendMessage',
+  'organizations.cloudAgentNext.sendMessage',
+]);
 
 function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
   return (
@@ -131,27 +146,52 @@ const CLOUD_AGENT_READ_PROCEDURES = new Set([
   'organizations.cloudAgentNext.getBackgroundActivity',
 ]);
 
+function cloudAgentWorkerErrorData(error: unknown): Record<string, unknown> | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+    return undefined;
+  }
+  return typeof cause.data === 'object' && cause.data !== null
+    ? (cause.data as Record<string, unknown>)
+    : undefined;
+}
+
 function groupCloudAgentWorkerError(event: Event, error: unknown): void {
   const path = event.contexts?.trpc?.procedure_path;
   if (event.fingerprint || typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
     return;
   }
 
-  const cause = error instanceof Error ? error.cause : undefined;
-  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
-    return;
+  const code = cloudAgentWorkerErrorData(error)?.code;
+  if (typeof code === 'string' && Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, code)) {
+    event.fingerprint = ['cloud-agent-trpc', path, code];
+  }
+}
+
+/**
+ * The wrapper socket stayed lost after a passive board or activity read's one
+ * replay. Both readers retry with backoff and the worker counts the loss in
+ * Axiom, so this 503 is expected and must not become a Sentry issue. A thrown
+ * DO RPC failure keeps the same code and message without this marker, so it is
+ * still reported.
+ */
+function isExpectedCloudAgentReadSocketLoss(error: unknown, path: unknown): boolean {
+  if (typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
+    return false;
   }
 
-  const data = cause.data;
-  if (
-    typeof data === 'object' &&
-    data !== null &&
-    'code' in data &&
-    typeof data.code === 'string' &&
-    Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, data.code)
-  ) {
-    event.fingerprint = ['cloud-agent-trpc', path, data.code];
+  const data = cloudAgentWorkerErrorData(error);
+  if (data?.code !== 'SERVICE_UNAVAILABLE') {
+    return false;
   }
+
+  const clientError = data.clientError;
+  return (
+    typeof clientError === 'object' &&
+    clientError !== null &&
+    'code' in clientError &&
+    clientError.code === WRAPPER_SOCKET_LOSS_ERROR_CODE
+  );
 }
 
 export function initServerSentry(): void {
@@ -209,6 +249,28 @@ export function initServerSentry(): void {
       // Capturing it here turns one slow read into an unhandled issue per
       // request during a burst. Every other failure keeps its own report.
       if (isAnswerBudgetError(hint.originalException)) {
+        return null;
+      }
+
+      // A send whose service credential could not be minted never reached the
+      // Worker: the sender logged the closed reason and the app answers with a
+      // retryable error. During an STS stall every retry otherwise becomes an
+      // unhandled issue even though the request is expected to succeed later.
+      const sendProcedure = event.contexts?.trpc?.procedure_path;
+      if (
+        typeof sendProcedure === 'string' &&
+        CLOUD_AGENT_SEND_PROCEDURES.has(sendProcedure) &&
+        retryableServiceCredentialFailure(hint.originalException) !== undefined
+      ) {
+        return null;
+      }
+
+      if (
+        isExpectedCloudAgentReadSocketLoss(
+          hint.originalException,
+          event.contexts?.trpc?.procedure_path
+        )
+      ) {
         return null;
       }
 

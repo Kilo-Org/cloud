@@ -11,10 +11,14 @@ const INITIAL_TICKET_QUERY_RETRIES = 2;
 
 export type SandboxStatusTicket = z.infer<typeof sandboxStatusTicketSchema>;
 
-type SandboxStatusTicketError = Error & { retryable: boolean };
+type SandboxStatusTicketError = Error & { retryable: boolean; status: number | null };
 
-function ticketError(message: string, retryable: boolean): SandboxStatusTicketError {
-  return Object.assign(new Error(message), { retryable });
+function ticketError(
+  message: string,
+  retryable: boolean,
+  status: number | null = null
+): SandboxStatusTicketError {
+  return Object.assign(new Error(message), { retryable, status });
 }
 
 function isAbortError(error: unknown): boolean {
@@ -31,6 +35,18 @@ export function isRetryableSandboxTicketError(error: unknown): boolean {
   return (
     typeof error === 'object' && error !== null && 'retryable' in error && error.retryable === true
   );
+}
+
+/**
+ * The status of a definitive ticket refusal, or null for a transient failure or a
+ * failure that carries no HTTP answer. A later request cannot turn a refusal into
+ * a success, so a caller stops instead of repeating it.
+ */
+export function sandboxStatusTicketRefusalStatus(error: unknown): number | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const { retryable, status } = error as { retryable?: unknown; status?: unknown };
+  if (retryable !== false || typeof status !== 'number') return null;
+  return status >= 400 && status < 500 && status !== 408 && status !== 429 ? status : null;
 }
 
 /**
@@ -66,7 +82,8 @@ export async function fetchSandboxStatusTicket({
   if (!response.ok) {
     throw ticketError(
       `Sandbox status ticket request was refused with status ${response.status}`,
-      isTransientStatus(response.status)
+      isTransientStatus(response.status),
+      response.status
     );
   }
 

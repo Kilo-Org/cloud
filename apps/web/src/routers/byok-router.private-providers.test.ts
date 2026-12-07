@@ -261,7 +261,6 @@ describe('BYOK private providers', () => {
       expect(created.provider_id).toMatch(/^private-[a-z0-9]{10}$/);
       expect(created).toMatchObject({
         provider_name: 'Internal gateway',
-        is_private_provider: true,
         private_provider: DEFINITION,
         supports_catalog_mode: true,
         serve_catalog_models: false,
@@ -275,7 +274,6 @@ describe('BYOK private providers', () => {
       expect(listed).toMatchObject({
         id: created.id,
         provider_name: 'Internal gateway',
-        is_private_provider: true,
         private_provider: null,
       });
 
@@ -721,7 +719,6 @@ describe('BYOK private providers', () => {
 
       expect(listed).toMatchObject({
         id: created.id,
-        is_private_provider: true,
         private_provider: null,
       });
       expect(listed.provider_name).not.toBe('Broken');
@@ -743,7 +740,6 @@ describe('BYOK private providers', () => {
 
       expect(listed).toMatchObject({
         id: providerKey.id,
-        is_private_provider: false,
         private_provider: null,
       });
       expect(listed.provider_name).not.toBe(DEFINITION.name);
@@ -1077,31 +1073,54 @@ describe('BYOK private providers', () => {
       expect(bodyOf(upstream.calls[0]).prompt_cache_key).toEqual(expect.any(String));
     });
 
-    test('retries with max_completion_tokens when the upstream asks for it', async () => {
-      const created = await createPrivateProvider();
-      let attempt = 0;
-      const upstream = mockUpstream(() =>
-        ++attempt === 1
-          ? Response.json(
-              {
-                error: {
-                  message:
-                    "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.",
-                },
-              },
-              { status: 400 }
-            )
-          : Response.json({ choices: [] })
-      );
+    test('sends an OpenAI model max_completion_tokens, as gateway requests do', async () => {
+      const created = await createPrivateProvider({
+        ...DEFINITION,
+        models: [{ ...DEFINITION.models[0], internal_id: 'gpt-5.4-nano' }],
+      });
+      const upstream = mockUpstream(() => Response.json({ choices: [] }));
       restoreFetch = upstream.restore;
       const caller = await createCallerForUser(owner.id);
 
       await expect(
         caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
       ).resolves.toMatchObject({ outcome: 'ok' });
-      expect(bodyOf(upstream.calls[1])).toMatchObject({ max_completion_tokens: 256 });
-      expect(bodyOf(upstream.calls[1])).not.toHaveProperty('max_tokens');
+      expect(upstream.calls).toHaveLength(1);
+      expect(bodyOf(upstream.calls[0])).toMatchObject({ max_completion_tokens: 256 });
+      expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_tokens');
     });
+
+    test.each([
+      ['reasoning-content', { reasoning_effort: 'low' }],
+      ['reasoning-details', { reasoning: { effort: 'low' } }],
+      ['gemini-thought', { google: { thinking_config: { thinking_level: 'low' } } }],
+      ['mistral-thinking', { reasoning_effort: 'low' }],
+    ] as const)(
+      'sends a reasoning model the first effort clients offer, in the %s format',
+      async (reasoning_format, expected) => {
+        const created = await createPrivateProvider({
+          ...DEFINITION,
+          reasoning_format,
+          models: [
+            {
+              ...DEFINITION.models[0],
+              internal_id: 'google/gemini-3-flash-preview',
+              flags: ['reasoning'],
+              reasoning_options: [{ type: 'effort', values: [null, 'none', 'low', 'high'] }],
+            },
+          ],
+        });
+        const upstream = mockUpstream(() => Response.json({ choices: [] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
+
+        await caller.byok.testApiKey({ organizationId: organization.id, id: created.id });
+
+        const body = bodyOf(upstream.calls[0]);
+        expect(body).toMatchObject(expected);
+        if (reasoning_format !== 'reasoning-details') expect(body).not.toHaveProperty('reasoning');
+      }
+    );
 
     test('fails without sending anything when the stored credentials do not parse', async () => {
       const created = await createPrivateProvider();
@@ -1201,9 +1220,11 @@ describe('BYOK private providers', () => {
           expect(body).not.toHaveProperty('model');
           expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
         } else {
+          // The temperature Mistral recommends, which gateway requests to Mistral models get too.
           expect(body).toEqual({
             model: 'mistral-medium-3',
             messages: [{ role: 'user', content: 'Say hi' }],
+            temperature: 0.2,
             max_tokens: 256,
           });
         }

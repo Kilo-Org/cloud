@@ -3050,8 +3050,7 @@ export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
 // insert) under an advisory lock instead.
 //
-// Only add backfillable numeric measures here, mirrored in `usage_daily`; put new dimensions or
-// per-request data in a separate rollup. See "Usage rollups" in `packages/db/AGENTS.md`.
+// Read "Usage rollups" in `packages/db/AGENTS.md` before changing this table.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
@@ -12412,6 +12411,8 @@ export const enkrypt_usage_detector = pgTable(
 // `user_numeric_id` to `kilocode_users`, `requested_model_id` to `usage_model`, `project_id` to
 // `usage_project`, `session_numeric_id` to `usage_session`, `decision_id` to
 // `enkrypt_usage_decision` and `guardrail_id` to `enkrypt_usage_guardrail`.
+//
+// Read "Enkrypt usage ledger" in `packages/db/AGENTS.md` before adding a column.
 export const enkrypt_usage_v2 = pgTable(
   'enkrypt_usage_v2',
   {

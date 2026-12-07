@@ -122,54 +122,61 @@ coverage in `apps/web/src/lib/user/index.test.ts`.
 
 ## Usage rollups
 
-`usage_hourly` (with its completion marker `usage_hourly_hours`) and
-`usage_daily` (with `usage_daily_days`) are performance rollups of
-`microdollar_usage` and `microdollar_usage_metadata`, built by
-`apps/web/src/lib/usage-hourly-rollup.ts` and
-`apps/web/src/lib/usage-daily-rollup.ts` from the `usage-hourly-rollup` cron.
-Their value is small, narrow rows that every usage report scans through the
-`hour`/`day` BRIN index and the user and organization indexes. A wider row or
-an extra grouping key slows every existing reader, not only the feature that
-needs it.
+`usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and
+`usage_daily_days`) roll up `microdollar_usage` and
+`microdollar_usage_metadata`. The `usage-hourly-rollup` cron builds them with
+`apps/web/src/lib/usage-hourly-rollup.ts` and `usage-daily-rollup.ts`. Every
+usage report scans them, so a wider row or another grouping key slows all
+readers.
 
-Limit changes to these tables to numeric measures: counts and sums of tokens,
-cost, or time. A new measure must:
+Add only numeric measures (counts and sums of tokens, cost or time) that:
 
-- Be computable from the source tables, so rebuilding past hours backfills it.
-  The cron builds only hours missing from `usage_hourly_hours`, so existing
-  hours keep the column default until they are rebuilt with
-  `rebuildUsageHourlyHour`. Readers must not rely on it for hours that have not
-  been rebuilt.
-- Sum correctly from hourly to daily. Averages do not, so store their sum and
-  count, as `latency_ms_sum` and `latency_count` do. Distinct counts and
-  percentiles cannot be summed and need a separate rollup.
-- Be added to `usage_hourly` and `usage_daily` together, and to both builders'
-  measure lists. `usage_daily` must keep the same dimensions and measures as
-  `usage_hourly`; rebuilt hours trigger the matching days' rebuilds.
+- Are computable from the source tables. Only missing hours are built, so
+  existing hours keep the column default until `rebuildUsageHourlyHour`
+  rebuilds them; readers must not rely on the measure before that.
+- Sum from hours to days: store an average as a sum and a count, like
+  `latency_ms_sum` and `latency_count`. Distinct counts and percentiles need a
+  separate rollup.
+- Go into both tables and both builders' measure lists. `usage_daily` keeps
+  `usage_hourly`'s dimensions and measures; rebuilt hours rebuild their days.
 
-Anything else belongs in a separate rollup table, including:
+Put new grouping dimensions, arrays, JSON, free text, session or request IDs,
+and data only some rows have in a separate rollup. Key it only by the
+dimensions its readers filter on, write it in the `usage_hourly` hour
+transaction or give it its own completion marker, rebuild whole hours, limit it
+to the source rows that need it, and handle erasure there (`softDeleteUser`) if
+it stores user-linked identifiers.
 
-- New grouping dimensions. They multiply the row count for every reader, even
-  when only one feature groups by them.
-- Arrays, JSON, free text, or per-entity identifiers such as session or request
-  IDs. They bloat every row, repeat across dimension combinations, and bring
-  account-erasure obligations, triggers, and user locks into a hot table.
-- Feature-specific data that only some rows have, such as values that are null
-  for most traffic.
+Proposals beyond this must include measured row and byte growth and the latency
+of existing reads.
 
-For a separate rollup:
+## Enkrypt usage ledger
 
-- Key it only by the dimensions its readers filter on.
-- Write it in the same per-hour transaction as `usage_hourly`, or give it its
-  own completion marker.
-- Rebuild it by deleting and reinserting whole hours, as `usage_hourly` does.
-- Scope it to the source rows that need it.
-- If it stores user-linked identifiers, handle erasure in that table
-  (`softDeleteUser`, as above).
+`enkrypt_usage_v2` has one row per Enkrypt guardrail call, in monthly
+partitions. It bills guardrail charges and feeds the organization request logs,
+and its bytes are paid on every call, in the table and every index. A new
+column:
 
-A proposal to change these tables beyond that must include evidence: the
-measured row-count and byte growth, and the latency of existing reads against
-the changed table.
+- Stores repeating text, such as models, projects, sessions, providers,
+  decisions, detectors or error categories, as a lookup id. Reuse
+  `usage_model`, `usage_project`, `usage_session` or `enkrypt_usage_decision`,
+  `_guardrail` and `_detector`, and bound values first, as the writer does for
+  model ids.
+- Uses `organization_numeric_id` and `user_numeric_id`, and the smallest type:
+  `smallint` for closed sets, `integer` for lookups, `bigint` only for ids that
+  grow with traffic.
+- Is null when unknown or absent, never a sentinel such as `0`, an empty array
+  or a nil UUID.
+- Holds nothing available elsewhere. Inference details are one join away
+  through `microdollar_usage_id`; per-scan diagnostics belong in the guardrail
+  report, archived in R2 by `lib/r2/kilo-routing-decision.ts`.
+- Holds no user content (scanned text, prompts, responses, Enkrypt
+  explanations), no JSON, and no arrays except short lists of lookup ids.
+
+Added columns go at the end of the physical row, so check row size with
+`pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
+lookups in the single id statement of `recordEnkryptUsageLocally`. A proposal
+for a new column states its measured bytes per row.
 
 ## User IDs
 

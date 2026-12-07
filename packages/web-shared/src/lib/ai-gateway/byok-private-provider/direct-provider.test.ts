@@ -832,6 +832,69 @@ describe('Claude models of a private provider', () => {
   });
 });
 
+describe('OpenAI models of a private provider', () => {
+  async function chatBody(internalId: string, body: Record<string, unknown>) {
+    const privateProvider = definition({
+      models: [
+        { id: 'prod-chat', internal_id: internalId, context_length: 1, max_completion_tokens: 1 },
+      ],
+    });
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const model = await firstModel(privateProvider);
+    const upstream = await provider.resolveUpstream({
+      credential: JSON.stringify(API_KEY),
+      model,
+      stream: false,
+    });
+    const gatewayProvider = createDirectByokGatewayProvider(provider, model, upstream);
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: { model: `${PROVIDER_ID}/prod-chat`, messages: [], ...body },
+    };
+    await gatewayProvider.transformRequest({
+      provider: gatewayProvider,
+      model: `${PROVIDER_ID}/prod-chat`,
+      request,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders: {},
+      userByok: null,
+      kilo_user_id: 'user-1',
+      organization_id: 'org-1',
+      session_id: null,
+    });
+    return request.body;
+  }
+
+  // OpenAI and Azure reject `max_tokens` for reasoning models: "Use 'max_completion_tokens' instead".
+  it.each(['gpt-5.4-nano', 'openai/gpt-6.2-sol'])(
+    'sends max_tokens to %s as max_completion_tokens',
+    async internalId => {
+      const body = await chatBody(internalId, { max_tokens: 256 });
+
+      expect(body).toMatchObject({ max_completion_tokens: 256 });
+      expect(body).not.toHaveProperty('max_tokens');
+    }
+  );
+
+  it('keeps a max_completion_tokens the client set', async () => {
+    const body = await chatBody('gpt-5.4-nano', { max_tokens: 256, max_completion_tokens: 64 });
+
+    expect(body).toMatchObject({ max_completion_tokens: 64 });
+    expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  // Open-weight servers such as vLLM and Mistral's API serve these and take max_tokens.
+  it.each(['openai/gpt-oss-120b', 'mistral-small-latest', 'Acme Coder/v2'])(
+    'keeps max_tokens for %s',
+    async internalId => {
+      const body = await chatBody(internalId, { max_tokens: 256 });
+
+      expect(body).toMatchObject({ max_tokens: 256 });
+      expect(body).not.toHaveProperty('max_completion_tokens');
+    }
+  );
+});
+
 describe('private provider model lists', () => {
   it('lists the models of private providers outside catalog mode like direct BYOK models', async () => {
     const base = definition();

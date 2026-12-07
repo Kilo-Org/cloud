@@ -1645,6 +1645,47 @@ describe.each([
     expect(serviceMocks.getToken).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });
+
+  it('names an IP allow-list installation-token denial for capability issuance only', async () => {
+    const error = new GitHubTokenGenerationError(403, undefined, undefined, 'ip_allow_list');
+    const tokenMock =
+      method === 'getTokenForRepo'
+        ? serviceMocks.getTokenForRepo
+        : serviceMocks.getRepositoryOnlyToken;
+    tokenMock.mockRejectedValueOnce(error);
+
+    const result = createService()[method](params);
+    if (method === 'issueGitHubSessionCapability') {
+      await expect(result).resolves.toEqual({
+        success: false,
+        reason: 'github_ip_allow_list',
+      });
+    } else {
+      await expect(result).rejects.toBe(error);
+    }
+    expect(tokenMock).toHaveBeenCalledOnce();
+    expect(serviceMocks.getToken).not.toHaveBeenCalled();
+    expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('keeps a classified non-IP 403 on the generic capability rejection', async () => {
+    const error = new GitHubTokenGenerationError(403, undefined, undefined, 'forbidden');
+    const tokenMock =
+      method === 'getTokenForRepo'
+        ? serviceMocks.getTokenForRepo
+        : serviceMocks.getRepositoryOnlyToken;
+    tokenMock.mockRejectedValueOnce(error);
+
+    const result = createService()[method](params);
+    if (method === 'issueGitHubSessionCapability') {
+      await expect(result).resolves.toEqual({
+        success: false,
+        reason: 'github_installation_token_rejected',
+      });
+    } else {
+      await expect(result).rejects.toBe(error);
+    }
+  });
 });
 
 const outboundContainerId = 'outbound-container-1';

@@ -10,6 +10,7 @@ import {
   ai_gateway_config,
   api_kind,
   auto_model,
+  byok_api_keys,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
@@ -697,6 +698,62 @@ describe('organizations.requestLogs trpc router', () => {
       for (const row of rows) {
         expect(row.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
       }
+    });
+
+    it("names the organization's private providers, and only its own", async () => {
+      const ownProvider = 'private-a1b2c3d4e5';
+      const otherOrgProvider = 'private-f6g7h8i9j0';
+      const deletedProvider = 'private-k1l2m3n4o5';
+      const privateProvider = (name: string) => ({
+        name,
+        base_url: 'https://llm.example.com/v1',
+        api_kinds: ['chat_completions' as const],
+        client_provider: 'openrouter' as const,
+        reasoning_format: 'reasoning-content' as const,
+        models: [{ id: 'm', internal_id: 'm', context_length: 1, max_completion_tokens: 1 }],
+      });
+      await db.insert(byok_api_keys).values([
+        {
+          organization_id: organization.id,
+          provider_id: ownProvider,
+          settings: { private_provider: privateProvider('Internal gateway') },
+          created_by: owner.id,
+        },
+        {
+          organization_id: otherOrganization.id,
+          provider_id: otherOrgProvider,
+          settings: { private_provider: privateProvider('Other org gateway') },
+          created_by: owner.id,
+        },
+      ]);
+      const own = usageRow({
+        organization_id: organization.id,
+        created_at: minutesAgo(10),
+        provider: 'direct-byok',
+        inference_provider: ownProvider,
+      });
+      const other = usageRow({
+        organization_id: organization.id,
+        created_at: minutesAgo(20),
+        provider: 'direct-byok',
+        inference_provider: otherOrgProvider,
+      });
+      const deleted = usageRow({
+        organization_id: organization.id,
+        created_at: minutesAgo(30),
+        provider: 'direct-byok',
+        inference_provider: deletedProvider,
+      });
+      await db.insert(microdollar_usage).values([own, other, deleted]);
+
+      const caller = await createCallerForUser(owner.id);
+      const rows = await caller.organizations.requestLogs.list({ organizationId: organization.id });
+
+      expect(rows.map(row => row.provider)).toEqual([
+        'Internal gateway',
+        'Private F6g7h8i9j0',
+        'Private K1l2m3n4o5',
+      ]);
     });
 
     it.each([false, true])(

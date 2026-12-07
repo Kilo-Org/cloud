@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { fetchSandboxStatusTicket, isRetryableSandboxTicketError } from './sandbox-status-ticket';
+import {
+  fetchSandboxStatusTicket,
+  isRetryableSandboxTicketError,
+  sandboxStatusTicketRefusalStatus,
+} from './sandbox-status-ticket';
 
 const originalFetch = globalThis.fetch;
 const fetchMock = jest.fn<typeof fetch>();
@@ -57,17 +61,21 @@ describe('fetchSandboxStatusTicket', () => {
     );
   });
 
-  it.each([408, 429, 500, 503])('marks a %s refusal as retryable', async status => {
-    fetchMock.mockResolvedValue(jsonResponse(status, { error: 'Temporarily unavailable' }));
+  it.each([408, 429, 500, 503])(
+    'marks a %s refusal as retryable without a refusal status',
+    async status => {
+      fetchMock.mockResolvedValue(jsonResponse(status, { error: 'Temporarily unavailable' }));
 
-    const error = await captureError(
-      fetchSandboxStatusTicket({ cloudAgentSessionId: 'workspace_1' })
-    );
+      const error = await captureError(
+        fetchSandboxStatusTicket({ cloudAgentSessionId: 'workspace_1' })
+      );
 
-    expect(isRetryableSandboxTicketError(error)).toBe(true);
-  });
+      expect(isRetryableSandboxTicketError(error)).toBe(true);
+      expect(sandboxStatusTicketRefusalStatus(error)).toBeNull();
+    }
+  );
 
-  it.each([400, 401, 403, 404])('marks a %s refusal as final', async status => {
+  it.each([400, 401, 403, 404])('carries a %s refusal as final with its status', async status => {
     fetchMock.mockResolvedValue(jsonResponse(status, { error: 'Refused' }));
 
     const error = await captureError(
@@ -75,9 +83,10 @@ describe('fetchSandboxStatusTicket', () => {
     );
 
     expect(isRetryableSandboxTicketError(error)).toBe(false);
+    expect(sandboxStatusTicketRefusalStatus(error)).toBe(status);
   });
 
-  it('marks a network failure as retryable', async () => {
+  it('marks a network failure as retryable without a refusal status', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
 
     const error = await captureError(
@@ -85,9 +94,10 @@ describe('fetchSandboxStatusTicket', () => {
     );
 
     expect(isRetryableSandboxTicketError(error)).toBe(true);
+    expect(sandboxStatusTicketRefusalStatus(error)).toBeNull();
   });
 
-  it('rethrows an abort without marking it retryable', async () => {
+  it('rethrows an abort without marking it retryable or as a refusal', async () => {
     fetchMock.mockRejectedValue(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
 
     const error = await captureError(
@@ -96,6 +106,7 @@ describe('fetchSandboxStatusTicket', () => {
 
     expect(error).toMatchObject({ name: 'AbortError' });
     expect(isRetryableSandboxTicketError(error)).toBe(false);
+    expect(sandboxStatusTicketRefusalStatus(error)).toBeNull();
   });
 
   it.each([
@@ -110,5 +121,6 @@ describe('fetchSandboxStatusTicket', () => {
     );
 
     expect(isRetryableSandboxTicketError(error)).toBe(false);
+    expect(sandboxStatusTicketRefusalStatus(error)).toBeNull();
   });
 });

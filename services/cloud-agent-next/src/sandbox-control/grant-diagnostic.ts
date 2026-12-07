@@ -1,5 +1,6 @@
 import {
   GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
   githubBrokerRejectionProvenanceSchema,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
@@ -76,6 +77,7 @@ const GITHUB_AUTHORIZATION_REASONS = [
   'integration_mismatch',
   'invalid_org_id',
   GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
 ] as const;
 
 /** The client extras already declared on the resolve/issue results. */

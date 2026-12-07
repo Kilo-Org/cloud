@@ -220,8 +220,26 @@ const QUEUE_TERMINAL_PREFIX = 'terminalIngestUpload/';
 const QUEUE_TERMINAL_TTL_MS = 14 * 24 * 60 * 60_000;
 const REPLAY_CLEANUP_DELAY_MS = 60_000;
 
-/** An abandoned queued upload must stop presenting as an active pending proof. */
-export const PERSONAL_DIFF_PENDING_MS = 15 * 60_000;
+/**
+ * How long a certified upload may wait for the queue to publish its proof. The queue retries for
+ * at least three five-minute delays, and backlog can delay a delivery past that, so the window is
+ * measured from the attempt that wrote the receipt rather than from the client's `ingestedAt`.
+ */
+export const PERSONAL_DIFF_PENDING_MS = 6 * 60 * 60_000;
+
+/**
+ * Whether a failed staging attempt may delete the object at its key. Only an object this attempt
+ * wrote, or the reservation it created while the key was empty, is ours to remove: a replay that
+ * adopted a live object's ETag must leave that object for the attempt that owns it.
+ */
+export function mayReleaseStagedObject(input: {
+  ownsStagedObject: boolean;
+  createdReservation: boolean;
+  currentEtagMatches: boolean;
+}): boolean {
+  if (input.ownsStagedObject) return true;
+  return input.createdReservation && input.currentEtagMatches;
+}
 
 function pendingDiffProof(value: string | null) {
   if (value === null) return null;
@@ -1219,8 +1237,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           readIngestMetaValue(this.db, 'provenPersonalDiffUpload') === pendingUpload.uploadKey &&
           readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version;
         if (!exactReplay) {
-          const expiresAt =
-            pendingUpload && ingestedAt !== undefined ? ingestedAt + PERSONAL_DIFF_PENDING_MS : 0;
+          const expiresAt = pendingUpload ? Date.now() + PERSONAL_DIFF_PENDING_MS : 0;
           if (
             pendingUpload &&
             version !== null &&
@@ -2437,6 +2454,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     const cleanup = readIngestMetaNumber(this.db, 'replayCleanupAt');
     if (cleanup !== null && cleanup <= Date.now()) {
       try {
+        await this.reclaimAbandonedReplaySources();
         await this.reclaimRetiredDiffs();
       } catch {
         console.warn('Session ingest diff object cleanup will retry');
@@ -2582,17 +2600,42 @@ export class SessionIngestDO extends DurableObject<Env> {
       .all();
     if (rows.length > 0) {
       await this.env.SESSION_INGEST_R2.delete(rows.map(row => row.key.slice(REPLAY_PREFIX.length)));
-      this.db
-        .delete(ingestMeta)
-        .where(
-          inArray(
-            ingestMeta.key,
-            rows.map(row => row.key)
-          )
-        )
-        .run();
+      const keys = rows.map(row => row.key);
+      for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
+        this.db
+          .delete(ingestMeta)
+          .where(inArray(ingestMeta.key, keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS)))
+          .run();
+      }
     } else {
       this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'replayCleanupAt')).run();
+    }
+  }
+
+  /**
+   * Retires replayable diff objects whose staging source no longer exists. The source's R2
+   * lifecycle can remove an abandoned upload before the queue ever references its copies, so
+   * without this sweep those copies would have no owner and never be reclaimed. A record whose
+   * stage is still in flight is left alone: it either publishes or releases itself.
+   */
+  private async reclaimAbandonedReplaySources(): Promise<void> {
+    const rows = this.db
+      .select({ key: ingestMeta.key, value: ingestMeta.value })
+      .from(ingestMeta)
+      .where(like(ingestMeta.key, `${REPLAY_PREFIX}%`))
+      .limit(200)
+      .all();
+    const bySource = new Map<string, string[]>();
+    for (const row of rows) {
+      if (row.value.startsWith(RETIRED_PREFIX) || this.replayStages.has(row.value)) continue;
+      const keys = bySource.get(row.value);
+      if (keys) keys.push(row.key);
+      else bySource.set(row.value, [row.key]);
+    }
+    for (const source of bySource.keys()) {
+      const exists = await this.env.SESSION_INGEST_R2.head(source);
+      if (exists !== null) continue;
+      await this.retireReplayableDiffObjects(source);
     }
   }
 
@@ -2729,6 +2772,10 @@ export class SessionIngestDO extends DurableObject<Env> {
           set: { value: params.replayableFrom },
         })
         .run();
+      if (!hasIngestMeta(this.db, 'replayCleanupAt')) {
+        writeIngestMetaNumber(this.db, 'replayCleanupAt', Date.now() + REPLAY_CLEANUP_DELAY_MS);
+        this.ctx.waitUntil(this.scheduleAlarm());
+      }
     }
     writeIngestMetaIfChanged(this.db, { key: 'kiloUserId', incomingValue: params.kiloUserId });
     writeIngestMetaIfChanged(this.db, { key: 'sessionId', incomingValue: params.sessionId });
@@ -2745,15 +2792,25 @@ export class SessionIngestDO extends DurableObject<Env> {
       // completes.
       let ownsStagedObject = false;
       let published = false;
+      let createdReservation = false;
       let reservationEtag: string | undefined;
       // True when the key holds nothing this attempt wrote.
       const releaseStagedObject = async (): Promise<boolean> => {
         try {
+          let currentEtagMatches = false;
           if (!ownsStagedObject) {
-            if (!reservationEtag) return true;
+            if (!createdReservation || !reservationEtag) return true;
             const current = await this.env.SESSION_INGEST_R2.head(params.key);
-            if (current?.etag !== reservationEtag) return true;
+            currentEtagMatches = current?.etag === reservationEtag;
           }
+          if (
+            !mayReleaseStagedObject({
+              ownsStagedObject,
+              createdReservation,
+              currentEtagMatches,
+            })
+          )
+            return true;
           await this.env.SESSION_INGEST_R2.delete(params.key);
           return true;
         } catch (error) {
@@ -2767,6 +2824,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         const reservation = await this.env.SESSION_INGEST_R2.put(params.key, crypto.randomUUID(), {
           onlyIf: new Headers({ 'If-None-Match': '*' }),
         });
+        createdReservation = reservation !== null;
         reservationEtag =
           reservation?.etag ?? (await this.env.SESSION_INGEST_R2.head(params.key))?.etag;
         if (this.isDeleted()) {

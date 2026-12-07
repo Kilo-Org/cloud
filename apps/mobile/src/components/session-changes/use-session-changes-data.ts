@@ -10,7 +10,10 @@ import { useTranslation } from 'react-i18next';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useAuth } from '@/lib/auth/auth-context';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
-import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
+import {
+  personalSessionDiffQuery,
+  SessionDiffReauthorizationRequiredError,
+} from '@/lib/session-ingest-diff';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -26,7 +29,7 @@ export function useSessionChangesData(sessionId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { utsUserId } = useAuth();
+  const { utsUserId, signInWithUts } = useAuth();
   const personalDiffAvailable = utsUserId !== undefined;
 
   const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
@@ -164,6 +167,13 @@ export function useSessionChangesData(sessionId: string) {
         : null,
     [legacyDiffQuery.data]
   );
+  // A restored grant may predate the diff scope. Retrying the read cannot mint it, so the
+  // screen offers a new authorization instead of a retry that would loop forever.
+  const legacyReauthorizationRequired =
+    legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
+  const reauthorize = useCallback(() => {
+    void signInWithUts(new AbortController().signal).catch(() => undefined);
+  }, [signInWithUts]);
 
   return {
     sessionQuery,
@@ -178,6 +188,8 @@ export function useSessionChangesData(sessionId: string) {
     snapshot,
     legacyDiffQuery,
     legacyFiles,
+    legacyReauthorizationRequired,
+    reauthorize,
     feedback,
     failure,
     refresh,

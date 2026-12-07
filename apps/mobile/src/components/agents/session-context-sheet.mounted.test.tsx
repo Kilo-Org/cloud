@@ -29,6 +29,8 @@ const holder = vi.hoisted(() => ({
   computeCharges: undefined as SessionComputeCharges | undefined,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: holder.utsUserId }) }));
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', () => ({ router: { push: routerPush } }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: { instances: holder.instances }, isPending: holder.isPending }),
@@ -742,6 +744,16 @@ describe('SessionContextSheet copy row values', () => {
       await unmount(renderer);
     }
   );
+});
+
+it('opens the release changes route for the sheet session', async () => {
+  holder.utsUserId = 'fixture-user';
+  const renderer = await mountSheet();
+  pressByTestID(renderer, 'session-context-sheet-view-changes');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(routerPush).toHaveBeenCalledWith('/(app)/session-changes/ses-123');
 });
 
 describe('SessionContextSheet view changes row touch target', () => {

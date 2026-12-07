@@ -99,6 +99,7 @@ function changesData({
   changesError = false,
   snapshot = null,
   legacy = {},
+  legacyReauthorizationRequired = false,
   personalDiffAvailable = legacy.isError === true || legacy.isSuccess === true,
 }: {
   sessionPending?: boolean;
@@ -109,6 +110,7 @@ function changesData({
   changesError?: boolean;
   snapshot?: Capture | null;
   personalDiffAvailable?: boolean;
+  legacyReauthorizationRequired?: boolean;
   legacy?: {
     isSuccess?: boolean;
     isPending?: boolean;
@@ -132,6 +134,8 @@ function changesData({
       refetch: vi.fn(),
     },
     legacyFiles: null,
+    legacyReauthorizationRequired,
+    reauthorize: vi.fn(),
     feedback: { status: 'idle' },
     failure: null,
     refresh: vi.fn(),
@@ -232,6 +236,22 @@ describe('session changes header eyebrow', () => {
     expect(header.eyebrow).toBeUndefined();
     expect(header.reserveEyebrow).toBe(false);
     renderer.unmount();
+  });
+
+  it('offers authorization instead of a retry for a grant that lacks the diff scope', () => {
+    state.data = changesData({
+      readOnly: true,
+      legacy: { isError: true },
+      legacyReauthorizationRequired: true,
+    });
+    const renderer = renderScreen();
+    try {
+      const body = renderer.root.findByProps({ legacyReauthorizationRequired: true });
+      expect(body.props.legacyFailed).toBe(false);
+      expect(typeof body.props.onReauthorize).toBe('function');
+    } finally {
+      renderer.unmount();
+    }
   });
 
   it('keeps the reserved line while a read-only Web diff answers', () => {

@@ -2,7 +2,12 @@ import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setSignOutTeardownActive } from './auth/auth-transition-state';
-import { fetchPersonalSessionDiff, SessionDiffRetryableError } from './session-ingest-diff';
+import { MobileUtsError } from './auth/uts-error';
+import {
+  fetchPersonalSessionDiff,
+  SessionDiffReauthorizationRequiredError,
+  SessionDiffRetryableError,
+} from './session-ingest-diff';
 
 const deps = vi.hoisted(() => ({ fetch: vi.fn(), credential: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: deps.fetch }));
@@ -118,6 +123,15 @@ describe('the personal session diff read', () => {
     const malformed = fetchPersonalSessionDiff(SESSION_ID);
     await expect(malformed).rejects.toThrow('Session diff read failed: invalid_data');
     await expect(malformed).rejects.not.toBeInstanceOf(SessionDiffRetryableError);
+  });
+
+  it('treats a grant that cannot mint the diff scope as needing a new authorization', async () => {
+    deps.credential.mockRejectedValue(new MobileUtsError('invalid_scope'));
+
+    await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toBeInstanceOf(
+      SessionDiffReauthorizationRequiredError
+    );
+    expect(deps.fetch).not.toHaveBeenCalled();
   });
 
   it('reads no diff when the build holds no credential for the origin', async () => {

@@ -203,6 +203,69 @@ it('refuses a changed session revision after the scoped publication commits', as
   }
 });
 
+it('deletes retired replay records past the SQLite bind limit in chunks', async () => {
+  const id = sessionId('retired-chunks');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    for (let index = 0; index < 150; index++) {
+      state.storage.sql.exec(
+        'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+        `replayableDiff/items/${kiloUserId}/${id}/session_diff/replayable/${index}`,
+        'retired:source'
+      );
+    }
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'replayCleanupAt',
+      String(Date.now() - 1)
+    );
+    await instance.alarm();
+  });
+  const remaining = await runInDurableObject(stub, (_instance, state) => [
+    ...state.storage.sql.exec<{ count: number }>(
+      "SELECT count(*) AS count FROM ingest_meta WHERE key LIKE 'replayableDiff/%'"
+    ),
+  ]);
+  expect(remaining[0]?.count).toBe(0);
+});
+
+it('retires a replay record whose staging source is gone', async () => {
+  const id = sessionId('abandoned-replay');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const key = `items/${kiloUserId}/${id}/session_diff/replayable/abandoned`;
+  await env.SESSION_INGEST_R2.put(key, 'staged');
+  await runInDurableObject(stub, async (instance, state) => {
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      `replayableDiff/${key}`,
+      'ingest/source-that-expired'
+    );
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'replayCleanupAt',
+      String(Date.now() - 1)
+    );
+    await instance.alarm();
+  });
+  const remaining = await runInDurableObject(stub, (_instance, state) => [
+    ...state.storage.sql.exec<{ count: number }>(
+      "SELECT count(*) AS count FROM ingest_meta WHERE key LIKE 'replayableDiff/%'"
+    ),
+  ]);
+  expect(remaining[0]?.count).toBe(0);
+});
+
+it('certifies a valid upload whose client timestamp is older than the queue delay', async () => {
+  const id = sessionId('old-ingested-at');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  await deliverQueued(
+    id,
+    JSON.stringify({ data: [{ type: 'session_diff', orgId: null, data: [file] }] }),
+    Date.now() - 20 * 60_000
+  );
+  expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+});
+
 it('keeps the certified final diff when an upload with more than one diff is delivered again', async () => {
   const id = sessionId('multi-diff-replay');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);

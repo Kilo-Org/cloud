@@ -1,5 +1,5 @@
 import { NativeSyncClient } from '@kilocode/cloud-agent-sdk';
-import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -27,24 +27,16 @@ function OwnedNativeRemoteDemo({
   epoch,
   baseUrl,
   organizationID,
-  onViewChanges,
 }: {
   epoch: number;
   baseUrl: string;
   organizationID: string | undefined;
-  onViewChanges: (sessionId: string) => void;
 }) {
   const client = useMemo(
     () => new NativeSyncClient({ baseUrl, getCredential: () => nativeRemoteCredential(epoch) }),
     [baseUrl, epoch]
   );
-  return (
-    <NativeRemoteDemo
-      client={client}
-      organizationID={organizationID}
-      onViewChanges={onViewChanges}
-    />
-  );
+  return <NativeRemoteDemo client={client} organizationID={organizationID} />;
 }
 
 function FixtureNativeRemote({ fixture }: { fixture: NativeRemoteFixtureName }) {
@@ -95,7 +87,6 @@ function fixtureParam(value: string | undefined): NativeRemoteFixtureName | unde
 export function NativeRemoteEntryScreen() {
   const { token, utsUserId, authEpoch, isSigningOut } = useAuth();
   const { organizationId, isLoaded } = useOrganization();
-  const router = useRouter();
   // The link handler (`+native-intent.tsx`) is the documented fixture entry
   // point, but its selection is process-global and only sets what links name;
   // the live route parameter wins when both name a state.
@@ -126,12 +117,6 @@ export function NativeRemoteEntryScreen() {
       epoch={authEpoch}
       baseUrl={SESSION_SYNC_URL}
       organizationID={undefined}
-      onViewChanges={sessionId => {
-        router.push({
-          pathname: '/(app)/session-changes/[session-id]',
-          params: { 'session-id': sessionId },
-        });
-      }}
     />
   );
 }

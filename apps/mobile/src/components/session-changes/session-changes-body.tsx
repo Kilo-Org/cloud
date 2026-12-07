@@ -5,7 +5,7 @@
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { PrDiffFileListLoading } from '@/components/pr-review/diff/pr-diff-file-list-loading';
 import { QueryError } from '@/components/query-error';
 import { SessionChangesFileList } from '@/components/session-changes/session-changes-file-list';
@@ -33,6 +33,8 @@ type SessionChangesBodyProps = {
   legacyUnavailable: boolean;
   legacyPending: boolean;
   legacyFailed: boolean;
+  legacyReauthorizationRequired: boolean;
+  onReauthorize: () => void;
   onRetryLegacy: () => void;
   changesPending: boolean;
   changesFailed: boolean;
@@ -98,6 +100,17 @@ export function SessionChangesBody(props: Readonly<SessionChangesBodyProps>) {
   if (props.readOnly) {
     if (props.legacyPending) {
       return <PrDiffFileListLoading />;
+    }
+    if (props.legacyReauthorizationRequired) {
+      return (
+        <EmptyState
+          icon={FileDiff}
+          title={t('login.sessionEnded')}
+          action={
+            <StateAction label={t('modelChat.mcpOAuth.signIn')} onPress={props.onReauthorize} />
+          }
+        />
+      );
     }
     if (props.legacyFailed) {
       return <QueryError variant="server" onRetry={props.onRetryLegacy} />;

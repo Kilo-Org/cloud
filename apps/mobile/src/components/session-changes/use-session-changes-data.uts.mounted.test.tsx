@@ -14,10 +14,15 @@ const requests = vi.hoisted(() => ({
 const auth = vi.hoisted(() => ({ utsUserId: 'fixture-user' as string | undefined }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ utsUserId: auth.utsUserId }),
+  useAuth: () => ({ utsUserId: auth.utsUserId, signInWithUts: vi.fn(async () => undefined) }),
+}));
+
+const reauth = vi.hoisted(() => ({
+  SessionDiffReauthorizationRequiredError: class extends Error {},
 }));
 
 vi.mock('@/lib/session-ingest-diff', () => ({
+  SessionDiffReauthorizationRequiredError: reauth.SessionDiffReauthorizationRequiredError,
   personalSessionDiffQuery: (userId: string | undefined, sessionId: string) => ({
     queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId],
     queryFn: () => requests.fetchDiff(sessionId),
@@ -50,7 +55,8 @@ vi.mock('react-i18next', () => ({
 
 type HookSnapshot = {
   legacyFiles: unknown[] | null;
-  legacyDiffQuery: { isSuccess: boolean; data: unknown };
+  legacyDiffQuery: { isSuccess: boolean; isError: boolean; data: unknown };
+  legacyReauthorizationRequired: boolean;
 };
 
 function Probe({ holder }: { holder: { current: HookSnapshot | null } }) {
@@ -121,6 +127,16 @@ describe('the change view of a personal session', () => {
 
     expect(holder.current?.legacyDiffQuery.data).toEqual({ kind: 'unavailable' });
     expect(requests.webDiff).not.toHaveBeenCalled();
+  });
+
+  it('marks a grant that lacks the diff scope as needing a new authorization', async () => {
+    requests.fetchDiff.mockRejectedValue(new reauth.SessionDiffReauthorizationRequiredError());
+
+    const holder = await renderChanges();
+    await waitFor(() => holder.current?.legacyDiffQuery.isError === true);
+
+    expect(holder.current?.legacyReauthorizationRequired).toBe(true);
+    expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the Web read for a build without a UTS identity', async () => {

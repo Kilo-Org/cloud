@@ -21,6 +21,17 @@ export class SessionDiffRetryableError extends Error {
   }
 }
 
+/**
+ * The restored grant predates `session-ingest:sessions.diff`. Retrying cannot fix it: the user
+ * must authorize again so the issuer mints a grant that includes the scope.
+ */
+export class SessionDiffReauthorizationRequiredError extends Error {
+  constructor() {
+    super('Session diff read requires a new authorization');
+    this.name = 'SessionDiffReauthorizationRequiredError';
+  }
+}
+
 const sessionDiffResponseSchema = z.object({
   success: z.literal(true),
   kiloSessionId: z.string(),
@@ -33,6 +44,8 @@ export function personalSessionDiffQuery(userId: string | undefined, sessionId: 
     queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
     enabled: userId !== undefined,
     staleTime: 0,
+    retry: (failureCount, error) =>
+      !(error instanceof SessionDiffReauthorizationRequiredError) && failureCount < 3,
   });
 }
 
@@ -44,8 +57,19 @@ export function fetchPersonalSessionDiff(
   return withDeadline(
     CONTROL_PLANE_DEADLINE_MS,
     async deadline => {
+      // The credential store is a native module. A build or test that never reads a diff must
+      // not load it, so the import stays lazy by design.
       const { mobileSessionIngestDiffCredential } = await import('./auth/uts-session-ingest');
-      const { origin, token } = await mobileSessionIngestDiffCredential(epoch);
+      let credential: { origin: string; token: string };
+      try {
+        credential = await mobileSessionIngestDiffCredential(epoch);
+      } catch (error) {
+        if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
+          throw new SessionDiffReauthorizationRequiredError();
+        }
+        throw error;
+      }
+      const { origin, token } = credential;
       const path = `${origin}/api/session/${encodeURIComponent(sessionId)}/diff`;
       const init = {
         credentials: 'omit',

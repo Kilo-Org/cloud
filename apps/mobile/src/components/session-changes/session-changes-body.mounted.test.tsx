@@ -26,7 +26,10 @@ vi.mock('react-native-safe-area-context', () => ({
     right: state.insets.right,
   }),
 }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  EmptyState: 'EmptyState',
+  StateAction: 'StateAction',
+}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/pr-review/diff/pr-diff-file-list-loading', () => ({
   PrDiffFileListLoading: 'PrDiffFileListLoading',
@@ -70,6 +73,8 @@ function readOnlyProps(): ComponentProps<typeof SessionChangesBody> {
     legacyUnavailable: false,
     legacyPending: false,
     legacyFailed: false,
+    legacyReauthorizationRequired: false,
+    onReauthorize: noop,
     onRetryLegacy: noop,
     changesPending: false,
     changesFailed: false,
@@ -117,6 +122,21 @@ it('renders unavailable session changes without an empty list or retry', () => {
     root.findAll(node => String(node.type) === 'EmptyState').map(node => node.props.title)
   ).toEqual([i18n.t('agentChat.modelSelector.unavailable')]);
   expect(root.findAll(node => String(node.type) === 'QueryError')).toEqual([]);
+});
+
+it('offers a new authorization for a grant that lacks the diff scope', () => {
+  const reauthorize = vi.fn();
+  const { root } = mountBody({
+    ...readOnlyProps(),
+    legacyFiles: null,
+    legacyFailed: false,
+    legacyReauthorizationRequired: true,
+    onReauthorize: reauthorize,
+  });
+  const [action] = root.findAll(node => Object.is(node.type, 'StateAction'));
+  expect(action?.props.label).toBe(i18n.t('modelChat.mcpOAuth.signIn'));
+  action?.props.onPress();
+  expect(reauthorize).toHaveBeenCalledOnce();
 });
 
 /** The notice paragraph, the padded bar around it, and the full-bleed band above. */

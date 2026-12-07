@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   }),
   demo: vi.fn(() => null),
   redirect: vi.fn(() => null),
-  push: vi.fn(),
   credential: vi.fn(),
   fixture: undefined as string | undefined,
   param: undefined as string | undefined,
@@ -25,7 +24,6 @@ vi.mock('@kilocode/cloud-agent-sdk', () => ({ NativeSyncClient: mocks.client }))
 vi.mock('expo-router', () => ({
   Redirect: mocks.redirect,
   useLocalSearchParams: () => ({ nativeRemoteFixture: mocks.param }),
-  useRouter: () => ({ push: mocks.push }),
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({

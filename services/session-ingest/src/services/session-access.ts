@@ -51,7 +51,15 @@ export async function provePersonalDiffUpload(
     if (item.type === 'session_diff') lastDiffIsPersonal = item.orgId === null;
   }
   if (!lastDiffIsPersonal) return undefined;
-  return confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
+  // The direct path keeps its best-effort spirit: a failed provenance lookup writes the diff
+  // without proof rather than failing the ingest. The queue calls `confirmPersonalDiffUpload`
+  // directly so a transient database error propagates and the delivery retries.
+  try {
+    return await confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
+  } catch {
+    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
+    return undefined;
+  }
 }
 
 export function hasDiffOrganizationHint(item: IngestBatch[number]) {
@@ -66,12 +74,9 @@ export async function confirmPersonalDiffUpload(
   kiloUserId: string,
   kiloSessionId: string
 ): Promise<true | undefined> {
-  try {
-    return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
-  } catch {
-    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
-    return undefined;
-  }
+  // `undefined` is the terminal authorization refusal: the row is not a personal session.
+  // A database failure is not a refusal and must reach the queue as a transient error.
+  return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
 }
 
 export async function resolveAccessibleKiloSession(

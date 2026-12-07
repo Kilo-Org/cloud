@@ -55,10 +55,14 @@ async function processMessage(
 ): Promise<void> {
   const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
   if (!object) {
-    if (!(await wasStagedUploadProcessed(env, msg))) {
+    // The source can expire before a retry lands. Retire the replayable copies it staged
+    // whether or not processing completed, then keep a failed upload distinguishable from a
+    // successful one by retrying it to the dead-letter queue.
+    const processed = await wasStagedUploadProcessed(env, msg);
+    await releaseReplayableDiffObjects(env, msg);
+    if (!processed) {
       throw new Error('Staged ingest source disappeared before processing completed');
     }
-    await releaseReplayableDiffObjects(env, msg);
     return;
   }
   const sessionRow = await loadSession(env, msg);

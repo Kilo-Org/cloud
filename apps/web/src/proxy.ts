@@ -1,5 +1,6 @@
 import type { NextRequestWithAuth } from 'next-auth/middleware';
 import { NextResponse } from 'next/server';
+import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
 import {
@@ -43,7 +44,9 @@ function baseProxy(request: NextRequestWithAuth) {
   return response;
 }
 
-export const proxy = withAuthenticatedAdminApiRoutes(withKiloEditorCookie(baseProxy));
+export const proxy = withAdminEdgePathGuard(
+  withAuthenticatedAdminApiRoutes(withKiloEditorCookie(baseProxy))
+);
 
 export const config = {
   /*

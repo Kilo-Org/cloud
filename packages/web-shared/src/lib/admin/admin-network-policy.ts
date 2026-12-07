@@ -246,8 +246,70 @@ export const ADMIN_EDGE_PATH_PATTERNS = [ADMIN_PAGE_PATH_PATTERN, ADMIN_TRPC_PAT
 // Vercel Firewall operators are case-insensitive; the in-app matcher agrees.
 const ADMIN_EDGE_PATH_REGEXES = ADMIN_EDGE_PATH_PATTERNS.map(pattern => new RegExp(pattern, 'i'));
 
+// A firewall pattern is matched against the path as sent, and the firewall
+// cannot decode it. `/%61dmin/api/users` therefore misses the rule while the
+// app router decodes it to `/admin/api/users`. Everything below decodes the
+// path here instead, so the app's own guard can refuse what the edge rule
+// misses.
+const MAX_PERCENT_DECODE_ROUNDS = 8;
+const MALFORMED_PERCENT = /%(?![0-9a-fA-F]{2})/;
+
+/**
+ * The path a request names once the runtime decodes it, or `malformed` for a
+ * `%` the wire may not carry. Percent-encoding is decoded repeatedly, because
+ * a proxy in front of the app may decode once before the app decodes again
+ * (`%2561dmin` -> `%61dmin` -> `admin`). A `%` produced by decoding is a
+ * literal, not a new sequence: decoding stops there rather than reporting a
+ * malformed path. Backslashes and repeated separators are normalized the way
+ * routing normalizes them.
+ */
+export type AdminPathCanonicalization =
+  | { kind: 'canonical'; pathname: string; encoded: boolean }
+  | { kind: 'malformed' };
+
+export function canonicalAdminPath(rawPathname: string): AdminPathCanonicalization {
+  if (MALFORMED_PERCENT.test(rawPathname)) return { kind: 'malformed' };
+  let pathname = rawPathname;
+  for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {
+    if (!pathname.includes('%') || MALFORMED_PERCENT.test(pathname)) break;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(pathname);
+    } catch {
+      return { kind: 'malformed' };
+    }
+    if (decoded === pathname) break;
+    pathname = decoded;
+  }
+  const normalized = pathname.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  return { kind: 'canonical', pathname: normalized, encoded: normalized !== rawPathname };
+}
+
+/**
+ * How an admin edge path arrives. `plain-admin` matches as sent, so the
+ * firewall rule already covers it. `encoded-admin` only becomes an admin path
+ * after decoding, so the firewall missed it and the proxy must refuse it.
+ */
+export type AdminEdgePathReachability =
+  | { kind: 'plain-admin' }
+  | { kind: 'encoded-admin' }
+  | { kind: 'other' }
+  | { kind: 'malformed' };
+
+export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachability {
+  const canonical = canonicalAdminPath(rawPathname);
+  if (canonical.kind === 'malformed') return { kind: 'malformed' };
+  if (ADMIN_EDGE_PATH_REGEXES.some(regex => regex.test(rawPathname)))
+    return { kind: 'plain-admin' };
+  if (ADMIN_EDGE_PATH_REGEXES.some(regex => regex.test(canonical.pathname)))
+    return { kind: 'encoded-admin' };
+  return { kind: 'other' };
+}
+
+/** Whether a path reaches an admin surface, however it is spelled. */
 export function isAdminEdgePath(pathname: string): boolean {
-  return ADMIN_EDGE_PATH_REGEXES.some(regex => regex.test(pathname));
+  const reachability = classifyAdminEdgePath(pathname);
+  return reachability.kind === 'plain-admin' || reachability.kind === 'encoded-admin';
 }
 
 export const ADMIN_NETWORK_FIREWALL_RULE_NAME = 'Admin network allowlist';

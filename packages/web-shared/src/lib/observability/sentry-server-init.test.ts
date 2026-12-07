@@ -313,6 +313,14 @@ describe('server Sentry beforeSend', () => {
     });
     expect(beforeSend(event, { originalException: unexpected })).not.toBeNull();
 
+    // A permanent transport failure answers the same copy as a plain TRPCError,
+    // so it keeps its report.
+    const permanentTransport = Object.assign(
+      new Error('Session state is temporarily unavailable. Try again.'),
+      { name: 'TRPCError', code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: permanentTransport })).not.toBeNull();
+
     // Matching is by class name, so a typed read from another server bundle is
     // still dropped.
     const otherBundle = Object.assign(

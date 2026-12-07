@@ -48,6 +48,22 @@ function workerClientError(message: string, data: Record<string, unknown>) {
   });
 }
 
+function fetchFailedClientError(cause: Error) {
+  const failure = new TypeError('fetch failed');
+  Object.assign(failure, { cause });
+  return TRPCClientError.from(failure);
+}
+
+function codedError(code: string, message = 'transport failed') {
+  return Object.assign(new Error(message), { code });
+}
+
+function namedError(name: string) {
+  const error = new Error(name);
+  error.name = name;
+  return error;
+}
+
 describe('sessionReadTrpcError', () => {
   it('answers a transport deadline with the typed retryable error and counts it once', () => {
     jest.useFakeTimers();
@@ -77,6 +93,41 @@ describe('sessionReadTrpcError', () => {
   it('counts another transport failure without claiming a deadline', () => {
     const mapped = sessionReadTrpcError(
       transportClientError('AbortError', 'This operation was aborted'),
+      MESSAGES,
+      record()
+    );
+
+    expect(mapped).toBeInstanceOf(SessionReadUnavailableError);
+    expect(countedLine()).toMatchObject({ causeClass: 'transport_failure' });
+  });
+
+  it('answers a permanent certificate failure retryably but keeps it reportable', () => {
+    const mapped = sessionReadTrpcError(
+      fetchFailedClientError(codedError('CERT_HAS_EXPIRED', 'certificate has expired')),
+      MESSAGES,
+      record()
+    );
+
+    expect(mapped).toBeInstanceOf(TRPCError);
+    expect(mapped).not.toBeInstanceOf(SessionReadUnavailableError);
+    expect(mapped).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: MESSAGES.unavailable });
+    expect(countedLine()).toMatchObject({ causeClass: 'transport_unexpected' });
+  });
+
+  it('classifies a timeout nested under a fetch failure as a deadline', () => {
+    const mapped = sessionReadTrpcError(
+      fetchFailedClientError(namedError('ConnectTimeoutError')),
+      MESSAGES,
+      record()
+    );
+
+    expect(mapped).toBeInstanceOf(SessionReadUnavailableError);
+    expect(countedLine()).toMatchObject({ causeClass: 'transport_timeout' });
+  });
+
+  it('treats a reset connection as a transient transport failure', () => {
+    const mapped = sessionReadTrpcError(
+      fetchFailedClientError(codedError('ECONNRESET', 'read ECONNRESET')),
       MESSAGES,
       record()
     );

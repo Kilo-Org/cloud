@@ -143,6 +143,68 @@ describe('createUpstream', () => {
     }
   });
 
+  it('does not apply the response deadline to a long upload', async () => {
+    const { server, port } = await listen((request, response) => {
+      request.resume();
+      request.once('end', () => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('accepted');
+      });
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+        upstreamTimeoutMs: 100,
+      });
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      // The upload outlives the response deadline; the interval stays under the idle bound.
+      for (let index = 0; index < 6; index += 1) {
+        body.write('.');
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      body.end();
+
+      const response = await forwarding;
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('accepted');
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('times out a stuck upload', async () => {
+    const { server, port } = await listen(request => {
+      request.resume();
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+        connectTimeoutMs: 50,
+        upstreamTimeoutMs: 10_000,
+      });
+      const started = Date.now();
+      const pending = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      body.write('.');
+
+      await expect(pending).rejects.toMatchObject({ code: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
   it('streams a response body as it arrives', async () => {
     const gate = Promise.withResolvers<void>();
     const { server, port } = await listen(async (_request, response) => {

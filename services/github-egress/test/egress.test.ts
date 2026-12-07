@@ -1,4 +1,7 @@
-import { Readable } from 'node:stream';
+import { once } from 'node:events';
+import { createServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { PassThrough, Readable } from 'node:stream';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
@@ -17,7 +20,12 @@ import {
   type EgressVerifier,
 } from '../src/egress';
 import type { LimitConfig } from '../src/limits';
-import { UpstreamError, type Upstream, type UpstreamRequest } from '../src/upstream';
+import {
+  UpstreamError,
+  createUpstream,
+  type Upstream,
+  type UpstreamRequest,
+} from '../src/upstream';
 import { serviceToken, testIssuer, verifiersFor, type TestIssuer } from './issuer';
 
 const ORG = '11111111-2222-3333-4444-555555555555';
@@ -280,6 +288,48 @@ describe('forwarding', () => {
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('location')).toBeNull();
     expect(response.headers.get('x-secret')).toBeNull();
+  });
+});
+
+describe('content encoding', () => {
+  it('forwards a gzip content encoding with the upload body', async () => {
+    const { egress, calls } = setup();
+    const response = await egress(
+      request({
+        method: 'POST',
+        target: `/${CALLER}/github.com/o/r.git/git-upload-pack`,
+        token: gitToken,
+        headers: {
+          'content-encoding': 'gzip',
+          'content-type': 'application/x-git-upload-pack-request',
+        },
+        body: Readable.from([Buffer.from('compressed-request')]),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls[0].request.headers.get('content-encoding')).toBe('gzip');
+    await expect(readAll(calls[0].request.body)).resolves.toBe('compressed-request');
+  });
+
+  it('refuses an unsupported content encoding', async () => {
+    const { egress, lines } = setup();
+    const response = await egress(
+      request({
+        method: 'POST',
+        target: `/${CALLER}/api.github.com/graphql`,
+        headers: { 'content-encoding': 'br' },
+        body: Readable.from([Buffer.from('compressed')]),
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+    await expect(response.json()).resolves.toEqual({ error: 'content_encoding_not_allowed' });
+    expect(lines[1]).toMatchObject({
+      reason: 'egress_invalid_request',
+      code: 'content_encoding_not_allowed',
+    });
   });
 });
 
@@ -580,6 +630,50 @@ describe('upstream failures', () => {
     expect(response.status).toBe(status);
     expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe(reason);
     expect(lines[1]).toMatchObject({ reason, code: logCode });
+  });
+
+  it('returns the refusal without destroying the caller body when the upstream closes mid-upload', async () => {
+    const received = Promise.withResolvers<void>();
+    const server = createServer(request => {
+      request.once('data', () => {
+        received.resolve();
+        request.socket.destroy();
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false }),
+      upstreamTimeoutMs: 2_000,
+    });
+    const { egress } = setup({ forward });
+    const body = new PassThrough();
+    try {
+      const pending = egress(
+        request({
+          method: 'POST',
+          target: `/${CALLER}/api.github.com/graphql`,
+          headers: { 'content-type': 'application/json' },
+          body,
+        })
+      );
+      body.write('{"query":"{viewer{login}}"}');
+      await received.promise;
+      const response = await pending;
+      await new Promise(resolve => setTimeout(resolve, 20));
+
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_unavailable');
+      await expect(response.json()).resolves.toEqual({ error: 'connect_failed' });
+      expect(body.destroyed).toBe(false);
+      body.end();
+    } finally {
+      body.destroy();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   it('logs a response that exceeds the streamed limit', async () => {

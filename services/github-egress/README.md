@@ -58,12 +58,13 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 | Per caller, all its organizations | 6000 requests/minute | The design's original 10:1 caller-to-organization ratio |
 | In-flight per caller | 32 | The approved design's bound, the same as the GitHub relay's |
 | Streamed response | 64 MiB | The approved design's bound; configurable |
-| Connect / first byte | 10 s | The approved design's connect bound |
-| Response headers | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
+| Connect / upload idle | 10 s | The approved design's connect bound |
+| Response headers after upload | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
 
-The 25 s deadline covers DNS resolution and the wait for response headers. The caller limit must be
-greater than the organization limit, and the process refuses to start otherwise. Every value is
-configuration. A limit refusal is `503` with `Retry-After` and
+DNS resolution, connect and an idle upload have their own bounds. The 25 s deadline starts when the
+upload finishes and covers the wait for response headers, so a healthy long upload is not cut off.
+The caller limit must be greater than the organization limit, and the process refuses to start
+otherwise. Every value is configuration. A limit refusal is `503` with `Retry-After` and
 `Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set has no separate
 rate-limit member. The counters are per process, so two instances enforce at most twice the
 configured value in aggregate.
@@ -94,8 +95,8 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
 | `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
-| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Stalled connect or handshake bound |
-| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, DNS included |
+| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Stalled connect, handshake or upload bound |
+| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 
 ## Checks

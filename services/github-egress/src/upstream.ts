@@ -45,9 +45,9 @@ export type UpstreamDeps = {
   /** Resolves a host to one checked address; the process wires `resolveDestination`. */
   resolve: (hostname: string) => Promise<string>;
   request?: HttpsRequestFactory;
-  /** Bounds a stalled connect, handshake or first response byte. */
+  /** Bounds a stalled connect, handshake or upload. */
   connectTimeoutMs?: number;
-  /** Bounds the wait for response headers, after a body is sent. */
+  /** Bounds the wait for response headers, counted from the end of the upload. */
   upstreamTimeoutMs?: number;
   /** Bounds one streamed response body. */
   maxResponseBytes?: number;
@@ -147,7 +147,8 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
   const maxResponseBytes = deps.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
 
   return async (input, hooks) => {
-    // DNS is part of the same upstream deadline; a late answer must never start a connection.
+    // DNS gets its own bound so a late answer never starts a connection; the response deadline
+    // starts only after the request has been sent.
     const deadlineAt = Date.now() + upstreamTimeoutMs;
     let address: string;
     try {
@@ -221,8 +222,15 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
       }
       upstream = created;
 
-      deadline = setTimeout(() => fail('timeout'), remaining);
+      // The socket timeout bounds connect, the TLS handshake and an idle upload. The response
+      // deadline starts only after the request has been sent, so a long but healthy upload is not
+      // cut off, while a stalled upload still times out here.
       created.setTimeout(connectTimeoutMs, () => fail('timeout'));
+      created.once('finish', () => {
+        if (settled) return;
+        created.setTimeout(0);
+        deadline = setTimeout(() => fail('timeout'), upstreamTimeoutMs);
+      });
       created.once('error', error => {
         if (input.signal.aborted) {
           fail('aborted');
@@ -266,8 +274,22 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         }
       });
 
-      if (input.body === null) created.end();
-      else void pipeline(input.body, created).catch(() => created.destroy());
+      if (input.body === null) {
+        created.end();
+      } else {
+        // A pipeline would destroy the caller's request stream when the upstream fails, so the
+        // caller would see a reset instead of the refusal. Stop reading on an upstream error and
+        // drain the caller body so the refusal can still be written on its socket.
+        const body = input.body;
+        const stopReading = (): void => {
+          body.unpipe(created);
+          if (!body.readableEnded) body.resume();
+        };
+        created.once('error', stopReading);
+        created.once('close', stopReading);
+        body.once('error', () => fail('connection_failed'));
+        body.pipe(created);
+      }
     });
   };
 }

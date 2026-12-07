@@ -25,6 +25,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const FORWARDED_REQUEST_HEADERS = [
   'authorization',
   'accept',
+  'content-encoding',
   'content-type',
   'x-github-api-version',
   'if-none-match',
@@ -278,6 +279,16 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
     }
     // One key per organization whatever its case; the client sends lowercase.
     const organizationId = organizationHeader.toLowerCase();
+
+    // A git client compresses some upload-pack bodies; only the codings GitHub can read pass
+    // through. Any other value would reach GitHub with a body it cannot decode.
+    const contentEncoding = request.headers.get('content-encoding');
+    if (contentEncoding !== null) {
+      const coding = contentEncoding.trim().toLowerCase();
+      if (coding !== 'gzip' && coding !== 'identity') {
+        return refuse(400, 'egress_invalid_request', 'content_encoding_not_allowed');
+      }
+    }
 
     const authorization = request.headers.get(GITHUB_EGRESS_AUTHORIZATION_HEADER);
     const verifier = pickVerifier(deps.verifiers, target.audience, bearerIssuer(authorization));

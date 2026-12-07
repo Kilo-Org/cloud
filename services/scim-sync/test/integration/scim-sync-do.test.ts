@@ -1196,6 +1196,35 @@ describe('getStatus', () => {
     expect(first.lastPoll?.cursor).toBe('evt_1');
     expect(await storageSnapshot(target)).toEqual(before);
   });
+
+  it('reports seeded state under a differing cursor var without resetting it', async () => {
+    const target = stub('status-seeded');
+    const now = Date.now();
+    await seedStatusRows(target, now);
+    await target.ensureScheduled();
+
+    // The var differs from the stored seed, which is the operator-reset path:
+    // `resolveCursor` would rewrite both cursor rows, drop the held failure and
+    // clear every directory window, while `pruneParkedEvents` would delete the
+    // expired row. This read only reports them.
+    await withCursorVar('evt_override', async () => {
+      const before = await storageSnapshot(target);
+
+      const first = await target.getStatus();
+      const second = await target.getStatus();
+
+      expect(second).toEqual(first);
+      expect(first).toMatchObject({
+        cursor: 'evt_override',
+        cursorSource: 'var',
+        eventFailure: { eventId: 'evt_held', attempts: 2, lastClass: 'conflict' },
+        parkedCount: 1,
+        nextAlarmAt: expect.any(Number),
+        lastPoll: null,
+      });
+      expect(await storageSnapshot(target)).toEqual(before);
+    });
+  });
 });
 
 /**
@@ -1545,5 +1574,64 @@ async function storageSnapshot(target: DurableObjectStub<ScimSyncDO>) {
       conflicts: db.select().from(directoryConflicts).all(),
       activations: db.select().from(parkedActivations).all(),
     };
+  });
+}
+
+/**
+ * A held event, its directory's conflict window, and one parked row on each
+ * side of the retention cutoff, so a status read that resolved the cursor or
+ * pruned would visibly change stored state.
+ */
+async function seedStatusRows(target: DurableObjectStub<ScimSyncDO>, now: number): Promise<void> {
+  await runInDurableObject(target, (_instance, state) => {
+    const db = drizzle(state.storage);
+
+    db.insert(syncState)
+      .values([
+        { key: CURSOR_KEY, value: 'evt_stored' },
+        { key: SEED_CURSOR_KEY, value: 'evt_seed' },
+      ])
+      .run();
+    db.insert(eventFailures)
+      .values({
+        event_id: 'evt_held',
+        event_type: 'dsync.user.created',
+        attempts: 2,
+        last_class: 'conflict',
+        last_status: 409,
+        last_error: 'directory not found',
+        first_failed_at: now - 1_000,
+        last_attempt_at: now,
+      })
+      .run();
+    db.insert(directoryConflicts)
+      .values({
+        directory_id: 'directory_01',
+        event_id: 'evt_held',
+        first_conflict_at: now - 60_000,
+      })
+      .run();
+    db.insert(parkedEvents)
+      .values([
+        {
+          event_id: 'evt_retained',
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: 'parked',
+          attempts: 1,
+          parked_at: now,
+        },
+        {
+          event_id: 'evt_expired',
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: 'parked',
+          attempts: 1,
+          parked_at: now - PARKED_EVENT_RETENTION_MS - 1,
+        },
+      ])
+      .run();
   });
 }

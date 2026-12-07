@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
@@ -163,9 +164,11 @@ function makeService(extra: Record<string, unknown> = {}) {
     HYPERDRIVE: { connectionString: 'postgres://test' },
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
-    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+    STS: testSts({
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+      GITHUB_APP_CLIENT_SECRET: 'client-secret',
+    }),
     GITHUB_APP_CLIENT_ID: 'client-id',
-    GITHUB_APP_CLIENT_SECRET: 'client-secret',
     ...extra,
   } as unknown as CloudflareEnv);
 }
@@ -324,6 +327,19 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.github.com/repos/acme/repo');
   });
 
+  it('keeps a user-token probe direct for an organization enrolled in the egress', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService({
+      GITHUB_EGRESS_ORG_IDS: '11111111-1111-4111-8111-11111111111a',
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+    }).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.github.com/repos/acme/repo');
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('egress.example.com');
+  });
+
   it('treats an empty base override as unset and keeps the real api.github.com probe', async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);
@@ -413,7 +429,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
   it('classifies missing private-key configuration separately', async () => {
     await expect(
-      makeService({ USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: undefined }).selectUserAuthorization({
+      makeService({ STS: testSts({}) }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
       })
@@ -428,7 +444,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
     await expect(
       makeService({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
+        STS: testSts({
+          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
+        }),
       }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',

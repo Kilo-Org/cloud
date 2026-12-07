@@ -155,17 +155,16 @@ describe('exchangeGitHubOAuthCode', () => {
     });
   });
 
-  it('surfaces the GitHub OAuth error body instead of a generic failure', async () => {
+  it('rejects GitHub OAuth error bodies without exposing provider text', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(
       Response.json({
         error: 'invalid_grant',
-        error_description:
-          'A code_verifier was not included, but the authorization request included a code_challenge.',
+        error_description: 'Rejected the supplied github-client-secret',
       })
     );
 
     await expect(exchangeGitHubOAuthCode('auth-code', 'standard', 'a-verifier')).rejects.toThrow(
-      /invalid_grant.*code_verifier was not included/
+      /^GitHub OAuth code exchange failed$/
     );
   });
 
@@ -185,14 +184,16 @@ describe('exchangeGitHubOAuthCode', () => {
     );
   });
 
-  it('propagates the abort error when the token request times out', async () => {
-    const timeoutError = new DOMException(
-      'The operation was aborted due to timeout',
-      'TimeoutError'
-    );
+  it('preserves the timeout category without carrying the transport error', async () => {
+    const timeoutError = new DOMException('synthetic-github-transport-detail', 'TimeoutError');
     jest.spyOn(global, 'fetch').mockRejectedValueOnce(timeoutError);
 
-    await expect(exchangeGitHubOAuthCode('auth-code', 'standard')).rejects.toBe(timeoutError);
+    const request = exchangeGitHubOAuthCode('auth-code', 'standard');
+    await expect(request).rejects.toMatchObject({
+      name: 'TimeoutError',
+      message: 'The operation was aborted due to timeout',
+    });
+    await expect(request).rejects.not.toBe(timeoutError);
   });
 
   it('authenticates the user with a bounded request', async () => {
@@ -205,12 +206,23 @@ describe('exchangeGitHubOAuthCode', () => {
     });
   });
 
-  it('propagates a failure from the authenticated user lookup', async () => {
+  it('reports only the status from a failed authenticated user lookup', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(tokenResponse());
-    const lookupError = new Error('Bad credentials');
-    mockGetAuthenticated.mockRejectedValueOnce(lookupError);
+    const marker = 'synthetic-github-identity-detail';
+    mockGetAuthenticated.mockRejectedValueOnce(
+      Object.assign(new Error(marker, { cause: new Error(marker) }), {
+        status: 401,
+        response: { data: marker },
+      })
+    );
 
-    await expect(exchangeGitHubOAuthCode('auth-code', 'standard')).rejects.toBe(lookupError);
+    const request = exchangeGitHubOAuthCode('auth-code', 'standard');
+    await expect(request).rejects.toMatchObject({
+      message: 'GitHub OAuth authenticated user lookup failed (401)',
+      status: 401,
+    });
+    await expect(request).rejects.not.toHaveProperty('cause');
+    await expect(request).rejects.not.toHaveProperty('response');
   });
 });
 
@@ -958,6 +970,48 @@ describe('fetchGitHubBranches', () => {
       page: 2,
       request: { signal: expect.any(AbortSignal) },
     });
+  });
+
+  it('rejects a repository redirect from the egress with a clear moved-or-renamed error', async () => {
+    mockReposGet.mockRejectedValueOnce(
+      Object.assign(new Error('Moved Permanently'), { name: 'HttpError', status: 301 })
+    );
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a returned repository redirect status with the same clear error', async () => {
+    mockReposGet.mockResolvedValueOnce({ status: 301, data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('moved or was renamed');
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a repository response without a default branch', async () => {
+    mockReposGet.mockResolvedValueOnce({ data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
   });
 
   it('rejects a listing whose full pages pass the page cap', async () => {

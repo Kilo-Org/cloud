@@ -1,0 +1,309 @@
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import app, { type HonoContext } from '../ai-attribution.worker';
+import {
+  ADMIN_READ_ROUTE,
+  ADMIN_WRITE_ROUTE,
+  AI_ATTRIBUTION_STS_AUDIENCE,
+  adminRouteFor,
+} from './admin-credential';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '../test-support/sts-token-fixture';
+import { stsBinding } from '../test-support/sts';
+
+jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), { virtual: true });
+jest.mock('cloudflare:durable-objects', () => ({ retryable: jest.fn() }), { virtual: true });
+jest.mock('../../drizzle/migrations', () => ({
+  default: { journal: { entries: [] }, migrations: {} },
+}));
+
+const ISSUER = STS_ISSUERS.production;
+const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+const LEGACY_SECRET = 'local-test-admin-secret-value';
+const ORIGIN = 'https://ai-attribution.kiloapps.io';
+const METADATA_PATH = '/.well-known/oauth-protected-resource';
+const METADATA_CHALLENGE = `resource_metadata="${ORIGIN}${METADATA_PATH}"`;
+const TARGET = '?organization_id=fixture-org&project_id=fixture-project&file_path=index.ts';
+const HEALTH = '/admin/health';
+const ATTRIBUTIONS = '/admin/attributions';
+const READ = '/admin/attribution-events';
+const DEBUG = '/admin/debug-data';
+const DELETE = '/admin/attribution/42';
+const READ_ROUTES = [HEALTH, ATTRIBUTIONS, READ, DEBUG];
+const ADMIN_ROUTES = [...READ_ROUTES, DELETE];
+
+const tracker = {
+  getAttributionEvents: jest.fn(async () => []),
+  getDebugData: jest.fn(async () => ({ summary: { total_attributions: 0 } })),
+  getLinesAddedByHash: jest.fn(async () => ({})),
+  deleteAttribution: jest.fn(async () => true),
+};
+
+let signer: TestSigner;
+let fetchMock: jest.SpyInstance;
+
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === JWKS_URL) return Response.json(signer.jwks);
+      return new Response(null, { status: 404 });
+    });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+function env(vars: Record<string, string | undefined> = {}) {
+  return {
+    ENVIRONMENT: 'production',
+    // The production deployment's STS settings: without both, `sts-only` cannot build a verifier
+    // and answers 500.
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
+    ADMIN_SECRET: { get: async () => LEGACY_SECRET },
+    STS: stsBinding({ AI_ATTRIBUTION_ADMIN_SECRET: LEGACY_SECRET }),
+    ATTRIBUTION_TRACKER: { idFromName: (name: string) => name, get: () => tracker },
+    ...vars,
+  } as unknown as HonoContext['Bindings'];
+}
+
+async function token(
+  overrides: Record<string, unknown> = {},
+  workload = 'web',
+  scope = ADMIN_READ_ROUTE.scope
+) {
+  return await signToken(signer, {
+    ...serviceClaims({
+      issuer: ISSUER,
+      workload,
+      audience: AI_ATTRIBUTION_STS_AUDIENCE,
+      scope,
+    }),
+    ...overrides,
+  });
+}
+
+async function call(
+  envVars: HonoContext['Bindings'],
+  path: string,
+  headers: Record<string, string> = {},
+  method = 'GET'
+) {
+  // `waitUntil` work is not part of the response; the receiver's keep-alive timer must not
+  // delay a test.
+  const ctx = {
+    waitUntil() {},
+    passThroughOnException() {},
+    props: {},
+  };
+  return app.request(`${ORIGIN}${path}${TARGET}`, { method, headers }, envVars, ctx);
+}
+
+describe('environment', () => {
+  it('pins production to sts-only: the legacy secret alone is refused', async () => {
+    const response = await call(env(), '/admin/attribution-events', {
+      'X-Admin-Secret': LEGACY_SECRET,
+    });
+    expect(response.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps development on legacy-only: an STS bearer alone is refused', async () => {
+    const response = await call(
+      env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'staging' }),
+      '/admin/attribution-events',
+      { authorization: `Bearer ${await token()}` }
+    );
+    expect(response.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await call(env({ ENVIRONMENT: 'development' }), METADATA_PATH)).status).toBe(404);
+  });
+
+  it('stands in front of every admin route the worker serves', () => {
+    for (const path of READ_ROUTES) expect(adminRouteFor('GET', path)).toBe(ADMIN_READ_ROUTE);
+    expect(adminRouteFor('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('DELETE', READ)).toBeNull();
+    expect(adminRouteFor('GET', DELETE)).toBeNull();
+    expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();
+  });
+
+  it('does not read the shared secret for a refused STS token', async () => {
+    const sts = { getBundle: jest.fn() };
+    const response = await call(
+      { ...env(), STS: sts as unknown as HonoContext['Bindings']['STS'] },
+      '/admin/attribution-events',
+      { authorization: 'Bearer not-a-jwt' }
+    );
+    expect(response.status).toBe(401);
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+});
+
+describe('sts-only refusals', () => {
+  it('accepts a valid read token with the read scope and no secret', async () => {
+    const response = await call(env(), '/admin/attribution-events', {
+      authorization: `Bearer ${await token()}`,
+    });
+    expect(response.status).toBe(200);
+    expect(
+      fetchMock.mock.calls.some(
+        ([input]) => String(input instanceof Request ? input.url : input) === JWKS_URL
+      )
+    ).toBe(true);
+  });
+
+  it('accepts a valid token on the delete route with the write scope', async () => {
+    const response = await call(
+      env(),
+      '/admin/attribution/42',
+      { authorization: `Bearer ${await token({}, 'web', ADMIN_WRITE_ROUTE.scope)}` },
+      'DELETE'
+    );
+    expect(response.status).toBe(200);
+  });
+
+  /** A token that fails the STS checks: any refusal 4xx, never a legacy fallback. */
+  async function expectRefused(overrides: Record<string, unknown>, scope?: string) {
+    const response = await call(env(), '/admin/attribution-events', {
+      authorization: `Bearer ${await token(overrides, 'web', scope)}`,
+    });
+    expect(response.status).toBeGreaterThanOrEqual(401);
+    expect(response.status).toBeLessThan(500);
+  }
+
+  it.each([
+    ['GET', READ, ADMIN_WRITE_ROUTE.scope, ADMIN_READ_ROUTE.scope],
+    ['GET', DEBUG, ADMIN_WRITE_ROUTE.scope, ADMIN_READ_ROUTE.scope],
+    ['DELETE', DELETE, ADMIN_READ_ROUTE.scope, ADMIN_WRITE_ROUTE.scope],
+  ])('refuses the other registered scope on %s %s', async (method, path, actual, required) => {
+    const response = await call(
+      env(),
+      path,
+      { authorization: `Bearer ${await token({}, 'web', actual)}` },
+      method
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'insufficient_scope', scope: required });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${required}", ${METADATA_CHALLENGE}`
+    );
+    expect(tracker.deleteAttribution).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token with the wrong audience', async () => {
+    await expectRefused({ aud: 'web' });
+  });
+
+  it('refuses an expired token', async () => {
+    await expectRefused({ exp: 1, iat: 0 });
+  });
+
+  it('refuses a token from another issuer', async () => {
+    await expectRefused({ iss: STS_ISSUERS.staging });
+  });
+
+  it('refuses a token of another environment', async () => {
+    await expectRefused({ env: 'staging' });
+  });
+
+  it('refuses a token whose workload is not web', async () => {
+    const response = await call(env(), '/admin/attribution-events', {
+      authorization: `Bearer ${await token({}, 'kilo-chat')}`,
+    });
+    expect(response.status).toBe(403);
+  });
+
+  it('refuses both credentials together without running either check', async () => {
+    const response = await call(env(), '/admin/attribution-events', {
+      authorization: `Bearer ${await token()}`,
+      'X-Admin-Secret': LEGACY_SECRET,
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_request", ${METADATA_CHALLENGE}`
+    );
+  });
+
+  it.each([HEALTH, ATTRIBUTIONS])('accepts a valid read token on %s', async path => {
+    const response = await call(env(), path, { authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(200);
+  });
+});
+
+describe('sts-only', () => {
+  it.each(ADMIN_ROUTES)('refuses the legacy secret on %s', async path => {
+    const method = path === DELETE ? 'DELETE' : 'GET';
+    const response = await call(env(), path, { 'X-Admin-Secret': LEGACY_SECRET }, method);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(`Bearer ${METADATA_CHALLENGE}`);
+  });
+
+  it.each(READ_ROUTES)('accepts a valid web read token on GET %s', async path => {
+    const response = await call(env(), path, { authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(200);
+  });
+
+  it('accepts a valid write token on the delete route', async () => {
+    const response = await call(
+      env(),
+      DELETE,
+      { authorization: `Bearer ${await token({}, 'web', ADMIN_WRITE_ROUTE.scope)}` },
+      'DELETE'
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it('accepts a valid token and serves the metadata document', async () => {
+    const valid = await call(env(), '/admin/debug-data', {
+      authorization: `Bearer ${await token()}`,
+    });
+    expect(valid.status).toBe(200);
+    const metadata = await call(env(), METADATA_PATH);
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(await metadata.json()).toMatchObject({
+      resource: ORIGIN,
+      authorization_servers: [ISSUER],
+      scopes_supported: [ADMIN_READ_ROUTE.scope, ADMIN_WRITE_ROUTE.scope],
+    });
+  });
+});
+
+it('keeps development on the legacy secret', async () => {
+  const configured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'staging' });
+  const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
+  const wrong = await call(configured, READ, { 'X-Admin-Secret': 'not-the-secret' });
+  const metadata = await call(configured, METADATA_PATH);
+  expect(legacy.status).toBe(200);
+  expect(wrong.status).toBe(401);
+  expect(metadata.status).toBe(404);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('fails closed on every credential when the deployment environment does not match the STS environment', async () => {
+  // Production pins `sts-only`, so the receiver builds a verifier before it reads a credential.
+  // A mismatched `STS_ENVIRONMENT` leaves nothing to verify against, and a broken deployment
+  // answers 500 to both credential families rather than admitting the legacy secret.
+  const configured = env({ ENVIRONMENT: 'production', STS_ENVIRONMENT: 'staging' });
+  const claims = { env: 'staging', iss: STS_ISSUERS.staging };
+  const bearer = await call(configured, READ, { authorization: `Bearer ${await token(claims)}` });
+  const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
+  for (const response of [bearer, legacy]) {
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'server_misconfigured' });
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+});

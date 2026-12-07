@@ -27,7 +27,11 @@ function shouldNotify(run) {
   return (
     workflow.on.workflow_run.workflows.includes(run.name) &&
     runInNewContext(job.if, {
-      github: { repository: 'Kilo-Org/cloud', event: { workflow_run: run } },
+      github: {
+        ref: 'refs/heads/main',
+        repository: 'Kilo-Org/cloud',
+        event: { workflow_run: run },
+      },
     })
   );
 }
@@ -69,8 +73,8 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   });
 }
 
-test('does not notify for staging, unrelated workflows, another branch or repository', () => {
-  assert.equal(shouldNotify({ ...failedRun, name: readWorkflow('deploy-staging').name }), false);
+test('does not notify for unrelated workflows, another branch or repository', () => {
+  assert.equal(shouldNotify({ ...failedRun, name: readWorkflow('deploy-workers').name }), false);
   assert.equal(shouldNotify({ ...failedRun, name: 'CI' }), false);
   assert.equal(shouldNotify({ ...failedRun, head_branch: 'feature/test' }), false);
   assert.equal(shouldNotify({ ...failedRun, head_repository: { full_name: 'fork/cloud' } }), false);
@@ -89,8 +93,8 @@ test('Slack payload links the failed deployment and safely serializes its metada
       },
     }
   );
-  assert.equal(payload.text, `Production deployment failed on main: ${run.html_url}`);
-  assert.equal(payload.blocks[0].text.text, 'Production deployment failed');
+  assert.equal(payload.text, `bot: Production deployment failed on main: ${run.html_url}`);
+  assert.equal(payload.blocks[0].text.text, 'bot: Production deployment failed');
   assert.deepEqual(payload.blocks[1].text, { type: 'plain_text', text: run.name });
   assert.deepEqual(payload.blocks[2].fields, [
     { type: 'plain_text', text: 'Branch: main' },
@@ -99,11 +103,11 @@ test('Slack payload links the failed deployment and safely serializes its metada
   assert.equal(payload.blocks[3].text.text, `<${run.html_url}|View failed production deployment>`);
 });
 
-test('sends the payload to the existing Slack webhook and surfaces delivery failures', () => {
+test('sends the payload to the CI Slack webhook and surfaces delivery failures', () => {
   const slack = job.steps[1];
   assert.match(slack.uses, /^slackapi\/slack-github-action@[a-f0-9]{40}$/);
   assert.equal(slack.with.errors, true);
-  assert.equal(slack.with.webhook, '${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}');
+  assert.equal(slack.with.webhook, '${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}');
   assert.equal(slack.with['webhook-type'], 'incoming-webhook');
   assert.equal(slack.with.payload, '${{ steps.payload.outputs.payload }}');
   assert.equal(slack['continue-on-error'], undefined);

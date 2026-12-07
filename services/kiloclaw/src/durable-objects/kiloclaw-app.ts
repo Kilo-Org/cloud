@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 /**
  * KiloClawApp Durable Object
  *
@@ -21,6 +22,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { z } from 'zod';
 import type { KiloClawEnv } from '../types';
 import * as apps from '../fly/apps';
@@ -55,6 +57,14 @@ const ENV_KEY_SECRET_NAME = 'KILOCLAW_ENV_KEY';
 // -- DO --
 
 export class KiloClawApp extends DurableObject<KiloClawEnv> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads: loadState() only hydrates in-memory fields from storage and
+    // these three return that state unchanged.
+    retryable(this.prototype.getEnvKey, this.prototype.getAppName, this.prototype.getDiagnostics);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private loaded = false;
   private userId: string | null = null;
   private flyAppName: string | null = null;
@@ -103,7 +113,7 @@ export class KiloClawApp extends DurableObject<KiloClawEnv> {
       throw new Error(`ownerKey mismatch: DO has ${this.userId}, caller passed ${ownerKey}`);
     }
 
-    const apiToken = this.env.FLY_API_TOKEN;
+    const apiToken = await readProviderSecret(this.env, 'FLY_API_TOKEN');
     if (!apiToken) throw new Error('FLY_API_TOKEN is not configured');
     const orgSlug = this.env.FLY_ORG_SLUG;
     if (!orgSlug) throw new Error('FLY_ORG_SLUG is not configured');
@@ -255,7 +265,7 @@ export class KiloClawApp extends DurableObject<KiloClawEnv> {
       return { key: this.envKey, secretsVersion: 0 };
     }
 
-    const apiToken = this.env.FLY_API_TOKEN;
+    const apiToken = await readProviderSecret(this.env, 'FLY_API_TOKEN');
     if (!apiToken) throw new Error('FLY_API_TOKEN is not configured');
 
     // Always re-set the Fly secret (idempotent) to self-heal if deleted externally.
@@ -306,7 +316,7 @@ export class KiloClawApp extends DurableObject<KiloClawEnv> {
 
     if (!this.flyAppName) return;
 
-    const apiToken = this.env.FLY_API_TOKEN;
+    const apiToken = await readProviderSecret(this.env, 'FLY_API_TOKEN');
     if (!apiToken) throw new Error('FLY_API_TOKEN is not configured');
 
     await apps.deleteApp({ apiToken }, this.flyAppName);

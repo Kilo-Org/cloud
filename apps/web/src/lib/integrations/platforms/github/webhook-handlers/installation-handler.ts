@@ -33,7 +33,7 @@ import { buildInstallationData } from '../webhook-helpers';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import type { GitHubAppType } from '../app-selector';
 
@@ -293,6 +293,7 @@ export async function handleInstallationDeleted(
     // The bot identity store has no app-type dimension and the lite app has no
     // bot-link flow, so only the standard app unlinks team bot identities.
     if (appType !== 'lite') {
+      const bot = await getBot(PLATFORM.GITHUB);
       await bot.initialize();
       await unlinkTeamKiloUsers(bot.getState(), PLATFORM.GITHUB, installationIdStr);
     }

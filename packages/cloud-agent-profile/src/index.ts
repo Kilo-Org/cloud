@@ -182,6 +182,8 @@ export {
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_AGENT_LENGTH,
+  MAX_KILO_COMMAND_MODEL_LENGTH,
   BUILTIN_COMMAND_NAMES,
   kiloCommandNameSchema,
   kiloCommandReorderIdsSchema,
@@ -352,6 +354,11 @@ export {
   type EnvironmentSessionResolution,
   type EnvironmentTransaction,
 } from './environment-service';
+export {
+  networkSecretWrites,
+  type AwsNetworkSecretStore,
+  type NetworkSecretWrites,
+} from './network-secret-storage';
 
 // Repository environment setup runs
 export {

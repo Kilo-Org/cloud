@@ -7,7 +7,12 @@ import {
 /* eslint-disable class-methods-use-this -- the File mock mirrors the instance-only native File surface. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
+// The upload names the gateway origin, which a test build has no expo config to resolve.
+vi.mock('@/lib/auth/uts-api', () => ({ gatewayOrigin: () => 'https://api.example.com' }));
 
 const createUploadTaskMock = vi.fn();
 const fileUris: string[] = [];
@@ -78,7 +83,7 @@ describe('transcribeRecording', () => {
     expect(result).toEqual({ ok: true, text: 'hello' });
     expect(createUploadTaskMock).toHaveBeenCalledTimes(1);
     const { url, fileUri, options } = lastTaskCall();
-    expect(url).toBe('https://api.example.com/api/gateway/audio/transcriptions');
+    expect(url).toBe('https://api.example.com/api/v1/audio/transcriptions');
     expect(fileUri).toBe('file:///recordings/rec.m4a');
     expect(options.httpMethod).toBe('POST');
     expect(options.uploadType).toBe(1);

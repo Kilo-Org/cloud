@@ -27,6 +27,7 @@ afterEach(() => {
 /** The parts of the fixture the cases mutate; the rest passes through untouched. */
 type AppExtension = { targetName: string; entitlements: Record<string, unknown> };
 type MutableFixture = {
+  scheme: string | string[];
   ios: { entitlements: Record<string, unknown> };
   extra: {
     [key: string]: unknown;
@@ -90,6 +91,21 @@ describe('assert-expo-config', () => {
     const { status, output } = run(['--config', fixturePath, '--profile', 'development']);
     expect(status).toBe(0);
     expect(output).toContain('profile: development');
+  });
+
+  it('requires both schemes, with Kilo links first', () => {
+    const both = writeVariant(config => {
+      config.scheme = ['kiloapp', 'com.kilocode.kiloapp'];
+    });
+    const reversed = writeVariant(config => {
+      config.scheme = ['com.kilocode.kiloapp', 'kiloapp'];
+    });
+    const onlyLegacy = writeVariant(config => {
+      config.scheme = 'kiloapp';
+    });
+    expect(run(['--config', both]).status).toBe(0);
+    expect(run(['--config', onlyLegacy]).status).toBe(1);
+    expect(run(['--config', reversed]).output).toContain('with Kilo links first');
   });
 
   it('fails the File Provider testing-mode entitlement under production', () => {

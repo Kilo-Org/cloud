@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type RetryOutcome =
-  | { outcome: 'retried' | 'already_in_flight' }
+  | { outcome: 'retried' | 'already_in_flight' | 'active_review' }
   | { outcome: 'still_failed'; errorMessage: string | null }
   | {
       outcome: 'refused';
@@ -41,6 +41,7 @@ const mockGetBotUserId = jest.fn<Promise<string | null>, unknown[]>();
 const mockGetAgentConfig = jest.fn<Promise<unknown>, unknown[]>();
 const mockCouncilEntitled = jest.fn<Promise<boolean>, unknown[]>();
 const mockAssertAuthorized = jest.fn<Promise<void>, unknown[]>();
+const mockResolveRouting = jest.fn<Promise<unknown>, unknown[]>();
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   getAgentConfigForOwner: (...args: unknown[]) => mockGetAgentConfig(...args),
@@ -109,6 +110,10 @@ jest.mock('@/lib/bot-users/bot-user-service', () => ({
     mockGetBotUserId(organizationId, botType),
 }));
 
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  resolveReviewRoutingIntegration: (...args: unknown[]) => mockResolveRouting(...args),
+}));
+
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: (...args: unknown[]) => mockAssertAuthorized(...args),
   GitHubRuntimeAuthorizationError: class extends Error {
@@ -135,6 +140,7 @@ jest.mock('@/lib/code-reviews/review-memory/github-feedback', () => ({
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { captureException } from '@sentry/nextjs';
 import type { OpenPullRequest } from '@/lib/integrations/platforms/github/adapter';
 import {
   RECOVER_CONCURRENCY,
@@ -278,7 +284,11 @@ function installedSlice(
     unaddressable: 0,
   }
 ): void {
-  const slice = rows.map(row => ({ integration_id: row.integrationId, full_name: row.fullName }));
+  const slice = rows.map(row => ({
+    integration_id: row.integrationId,
+    repository_id: 501,
+    full_name: row.fullName,
+  }));
   mockDbExecute.mockReset();
   mockDbExecute.mockImplementation(async query => {
     const { sql: text } = new PgDialect().sqlToQuery(query as SQL);
@@ -308,11 +318,49 @@ beforeEach(() => {
   mockGetAgentConfig.mockResolvedValue({ config: {}, is_enabled: true });
   mockCouncilEntitled.mockResolvedValue(false);
   mockAssertAuthorized.mockResolvedValue();
+  mockResolveRouting.mockResolvedValue({ status: 'workflow' });
   handlerVerdict = 'started';
   mockHandlePullRequestCodeReview.mockClear();
 });
 
 describe('recoverMissedReviews', () => {
+  it('recovers an assigned repository as the delegated organization', async () => {
+    const delegated = makeIntegration({
+      id: 'child-integration',
+      owned_by_organization_id: 'child-organization',
+    });
+    mockSelectIntegrations.mockResolvedValue([makeIntegration(), delegated]);
+    mockResolveRouting.mockResolvedValue({ status: 'assigned', integration: delegated });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary.reviewsStarted).toBe(1);
+    expect(mockHandlePullRequestCodeReview).toHaveBeenCalledTimes(1);
+    const [, integration] = mockHandlePullRequestCodeReview.mock.calls[0];
+    expect(integration).toMatchObject({ id: 'child-integration' });
+    expect(mockAssertAuthorized).toHaveBeenCalledWith(
+      '123456',
+      'standard',
+      'child-integration',
+      'code_review',
+      501
+    );
+    expect(mockFindExistingReview).toHaveBeenCalledWith(
+      expect.objectContaining({ platformIntegrationId: 'child-integration' }),
+      'abc123'
+    );
+  });
+
+  it('skips an assigned repository whose delegated organization is unavailable', async () => {
+    mockResolveRouting.mockResolvedValue({ status: 'unavailable' });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary.reviewsStarted).toBe(0);
+    expect(summary.skippedAssignedUnavailable).toBe(1);
+    expect(mockHandlePullRequestCodeReview).not.toHaveBeenCalled();
+  });
+
   it('hands a pull request without a review row to the webhook handler once per head', async () => {
     const first = await recoverMissedReviews({ now: FROZEN_NOW });
     expect(first).toMatchObject({
@@ -500,6 +548,32 @@ describe('recoverMissedReviews', () => {
       repositoriesConsidered: 2,
       reviewsStarted: 1,
     });
+  });
+
+  it('skips a repository GitHub blocks without reporting it as a failure', async () => {
+    mockFetchOpenPullRequests.mockRejectedValue(
+      Object.assign(new Error('Repository access blocked'), { status: 403 })
+    );
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      blockedRepositories: 1,
+      providerFailures: 0,
+      reviewsStarted: 0,
+    });
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('still reports a 403 permission refusal that is not a repository block', async () => {
+    mockFetchOpenPullRequests.mockRejectedValue(
+      Object.assign(new Error('Resource not accessible by integration'), { status: 403 })
+    );
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ blockedRepositories: 0, providerFailures: 1 });
+    expect(captureException).toHaveBeenCalledTimes(1);
   });
 
   it('counts a restart against the same per-run budget as a new review', async () => {
@@ -734,6 +808,24 @@ describe('recoverMissedReviews', () => {
     });
   });
 
+  it('reports a retry blocked by an active review as a skip, not a failure', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+    });
+    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'active_review' });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      reviewsRetried: 0,
+      reviewsStarted: 0,
+      skippedActiveReview: 1,
+      providerFailures: 0,
+    });
+  });
+
   it('reports a restart the reviewer configuration refuses as skipped, not failed', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
@@ -793,6 +885,51 @@ describe('recoverMissedReviews', () => {
 
     expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a review whose source branch is excluded', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      manual_config: null,
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        excluded_base_branches: ['feature'],
+        repository_excluded_base_branches: [
+          { repository_id: 501, repo_full_name: 'acme/widgets', branches: ['release'] },
+        ],
+      },
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('restarts a manual review on an excluded source branch', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      manual_config: {
+        agentConfig: { review_style: 'balanced', focus_areas: [], model_slug: 'kilo/test' },
+        instructions: null,
+        outputMode: 'kilo',
+      },
+    });
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: { excluded_base_branches: ['feature'] },
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 1, skippedRetryRefused: 0 });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
   });
 
   it('does not restart a configuration that cannot be read', async () => {

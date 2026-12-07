@@ -1,12 +1,10 @@
 import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
-import { USAGE_SOURCE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/usage-source';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import { describe, expect, it } from 'vitest';
 
 import {
   isAccountBlockedTrpcError,
   isControlPlaneTimeout,
-  isUsageSourceUnavailable,
   readTrpcServerMessage,
   trpcErrorVariant,
 } from '@/lib/trpc-error';
@@ -167,8 +165,6 @@ describe('readTrpcServerMessage', () => {
   });
 
   it('yields no sentence for a context auth failure, whatever the envelope carries', () => {
-    // The session failure carries the server's diagnostic text and is handled
-    // by the sign-out path, so it is not a sentence for this sheet.
     const signedOut = Object.assign(
       new Error('User not authenticated - no user to set on context'),
       {
@@ -196,8 +192,6 @@ describe('readTrpcServerMessage', () => {
   });
 
   it('yields no sentence for a procedure-level auth denial', () => {
-    // Every procedure-level denial carries an org-access diagnostic, so the
-    // caller states its own line instead of showing that text.
     const denied = Object.assign(
       new Error('You do not have the required organizational role to access this feature'),
       {
@@ -236,8 +230,6 @@ describe('readTrpcServerMessage', () => {
   });
 
   it('yields no sentence for a framework code, whatever human-looking text it carries', () => {
-    // The allowlist decides, not the presence of text: a framework code is not
-    // a refusal the application wrote for a person.
     for (const code of [
       'PARSE_ERROR',
       'METHOD_NOT_SUPPORTED',
@@ -308,30 +300,5 @@ describe('readTrpcServerMessage', () => {
     expect(readTrpcServerMessage(new Error('network down'))).toBeUndefined();
     expect(readTrpcServerMessage(undefined)).toBeUndefined();
     expect(readTrpcServerMessage(null)).toBeUndefined();
-  });
-});
-
-describe('isUsageSourceUnavailable', () => {
-  it('recognizes the unconfigured-source message under the tRPC envelope', () => {
-    expect(
-      isUsageSourceUnavailable({ data: { message: USAGE_SOURCE_NOT_CONFIGURED_MESSAGE } })
-    ).toBe(true);
-  });
-
-  it('recognizes the message on a bare Error of the same text', () => {
-    expect(isUsageSourceUnavailable(new Error(USAGE_SOURCE_NOT_CONFIGURED_MESSAGE))).toBe(true);
-  });
-
-  it('refuses the sanitized warehouse-failure message, which stays retryable', () => {
-    expect(
-      isUsageSourceUnavailable({ data: { message: 'Usage data temporarily unavailable' } })
-    ).toBe(false);
-  });
-
-  it('refuses other messages, shaped errors without one, and non-errors', () => {
-    expect(isUsageSourceUnavailable(new Error('network down'))).toBe(false);
-    expect(isUsageSourceUnavailable(trpcCode('INTERNAL_SERVER_ERROR'))).toBe(false);
-    expect(isUsageSourceUnavailable(undefined)).toBe(false);
-    expect(isUsageSourceUnavailable(null)).toBe(false);
   });
 });

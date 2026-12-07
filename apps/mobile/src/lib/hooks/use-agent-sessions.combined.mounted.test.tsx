@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
 const STORED_KEY = [['cliSessionsV2', 'list'], { type: 'infinite' }] as const;
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
+    hasSession: true,
     token: 'account',
     isLoading: false,
     isSigningOut: isSignOutActive(),

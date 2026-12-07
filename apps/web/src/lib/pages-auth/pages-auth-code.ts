@@ -22,6 +22,12 @@ const CODE_PURPOSE = 'pages-auth';
 export const PAGES_AUTH_STATE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
 /**
+ * Pages' binding of a sign-in code to the browser that started it: base64url(SHA-256(verifier)),
+ * the `challenge` its scoped callback sends.
+ */
+export const PAGES_AUTH_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
  * What a code stands for: this person, signing in to the deployment this
  * `audience` names, in the sign-in this `state` names.
  */
@@ -29,6 +35,8 @@ export type PagesAuthGrant = {
   userId: string;
   audience: string;
   state: string;
+  /** base64url(SHA-256(verifier)) the exchange must see, when the deployment sent one. */
+  challenge?: string;
 };
 
 function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant | null {
@@ -38,10 +46,17 @@ function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant |
   if (typeof payload.state !== 'string' || !PAGES_AUTH_STATE_PATTERN.test(payload.state)) {
     return null;
   }
+  if (
+    payload.challenge !== undefined &&
+    (typeof payload.challenge !== 'string' || !PAGES_AUTH_CHALLENGE_PATTERN.test(payload.challenge))
+  ) {
+    return null;
+  }
   return {
     userId: payload.userId,
     audience: payload.audience,
     state: payload.state,
+    ...(payload.challenge === undefined ? {} : { challenge: payload.challenge }),
   };
 }
 
@@ -58,16 +73,16 @@ function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant |
  * reaches another browser ends that sign-in, so the code it carried can't be
  * taken back to the browser that started.
  */
-export function createPagesAuthCode(grant: PagesAuthGrant): string {
-  return createSignedToken({ purpose: CODE_PURPOSE, ...grant });
+export async function createPagesAuthCode(grant: PagesAuthGrant): Promise<string> {
+  return await createSignedToken({ purpose: CODE_PURPOSE, ...grant });
 }
 
 /**
  * The grant a code stands for, or null when it is missing, forged, stale or not
  * a Pages code.
  */
-export function verifyPagesAuthCode(code: string | null): PagesAuthGrant | null {
-  return verifySignedToken(code, {
+export async function verifyPagesAuthCode(code: string | null): Promise<PagesAuthGrant | null> {
+  return await verifySignedToken(code, {
     ttlSeconds: CODE_TTL_SECONDS,
     parse: parsePagesAuthGrant,
   });

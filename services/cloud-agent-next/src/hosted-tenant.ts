@@ -1,0 +1,23 @@
+import { TRPCError } from '@trpc/server';
+
+/**
+ * The tenant a hosted CLI token is bound to: its verified organization, or `null` for the
+ * caller's personal sessions. Membership in another organization never widens it.
+ */
+export type HostedTenant = { organizationId: string | null };
+
+/**
+ * Refuses a hosted CLI caller when an input or a resource belongs to another tenant than its
+ * token. An absent organization means personal. Callers without a hosted tenant keep the
+ * membership checks of each handler.
+ */
+export function assertHostedTenant(
+  tenant: HostedTenant | undefined,
+  organizationId: string | null | undefined
+): void {
+  if (tenant === undefined || (organizationId ?? null) === tenant.organizationId) return;
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Credential is bound to another organization',
+  });
+}

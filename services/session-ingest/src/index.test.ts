@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { testSts } from './sts-test-fixture';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -38,11 +39,17 @@ vi.mock('./dos/UserConnectionDO', () => ({
 }));
 
 import { app } from './index';
+import { STS_ENV, invalidateBearer, stsOnlyFetch } from './test-support/sts-request-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { signSessionShareToken } from './services/session-share-token';
+import {
+  resolveAccessibleKiloSession,
+  type AccessibleKiloSession,
+} from './services/session-access';
+import type { Env } from './env';
 
 type TestBindings = {
   HYPERDRIVE: { connectionString: string };
@@ -50,10 +57,9 @@ type TestBindings = {
   SESSION_ACCESS_CACHE_DO: unknown;
   NEXTAUTH_SECRET: unknown;
   NEXTAUTH_SECRET_RAW?: string;
-  INTERNAL_API_SECRET_PROD: { get(): Promise<string> };
-  SESSION_ROWS_EXPORT_TOKEN: { get(): Promise<string> };
-  SESSION_SHARE_JWT_SECRET_PROD: { get(): Promise<string> };
+  STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  SESSION_INGEST_LIVE_ROSTER?: 'on' | 'off';
 };
 
 function makeDbFakes() {
@@ -77,23 +83,29 @@ function makeDbFakes() {
   return { db, selectResult, selectCondition: () => whereCondition };
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 const defaultEnv: TestBindings = {
+  ...STS_ENV,
   HYPERDRIVE: { connectionString: 'postgres://test' },
   SESSION_INGEST_DO: {},
   SESSION_ACCESS_CACHE_DO: {},
   NEXTAUTH_SECRET: {},
   NEXTAUTH_SECRET_RAW: 'secret',
-  INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
-  SESSION_ROWS_EXPORT_TOKEN: { get: async () => 'session-rows-export-token' },
-  SESSION_SHARE_JWT_SECRET_PROD: {
-    get: async () => 'session-share-secret-for-tests-32-bytes',
-  },
+  STS: testSts({
+    NEXTAUTH_SECRET: 'secret',
+    INTERNAL_API_SECRET: 'internal-secret',
+    SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+  }),
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
 
 describe('session access invalidation route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.stubGlobal('fetch', stsOnlyFetch);
   });
 
   it('rejects invalidation without the internal secret', async () => {
@@ -166,7 +178,7 @@ describe('session access invalidation route', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+          Authorization: `Bearer ${await invalidateBearer()}`,
         },
         body: JSON.stringify({
           kiloUserId: 'usr_removed',
@@ -185,41 +197,67 @@ describe('session access invalidation route', () => {
     );
   });
 
-  it('closes the removed member viewer sockets', async () => {
-    const cache = { invalidateOrganization: vi.fn(async () => undefined) };
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
-      cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
-    );
-    const closeViewerSockets = vi.fn(async () => 1);
-    vi.mocked(getUserConnectionDO).mockReturnValue({
-      closeViewerSockets,
-    } as unknown as ReturnType<typeof getUserConnectionDO>);
-
-    const res = await app.request(
-      '/internal/session-access/invalidate',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+  it.each(['on', 'off'] as const)(
+    'refuses a viewer that reconnects during revocation with roster %s',
+    async roster => {
+      const organizationId = '11111111-1111-4111-8111-111111111111';
+      const sessionId = 'ses_12345678901234567890123456';
+      let cached = true;
+      const cache = {
+        async getAccess() {
+          return cached ? { sessionId, organizationId, cloudAgentSessionScopeId: null } : null;
         },
-        body: JSON.stringify({
-          kiloUserId: 'usr_removed',
-          organizationId: '11111111-1111-4111-8111-111111111111',
+        invalidateOrganization: vi.fn(async () => {
+          await Promise.resolve();
+          cached = false;
         }),
-      },
-      defaultEnv
-    );
+      };
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue(
+        cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
+      );
+      const env = { ...defaultEnv, SESSION_INGEST_LIVE_ROSTER: roster };
+      let resumed: AccessibleKiloSession | null | undefined;
+      const closeViewerSockets = vi.fn(async () => {
+        resumed = await resolveAccessibleKiloSession(env as unknown as Env, {
+          kiloUserId: 'usr_removed',
+          kiloSessionId: sessionId,
+        });
+        return 1;
+      });
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        closeViewerSockets,
+      } as unknown as ReturnType<typeof getUserConnectionDO>);
+      const update = vi.fn(() => {
+        throw new Error('Postgres unavailable');
+      });
+      const { db } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue({ ...db, update } as unknown as ReturnType<
+        typeof getWorkerDb
+      >);
 
-    expect(res.status).toBe(204);
-    expect(getUserConnectionDO).toHaveBeenCalledWith(defaultEnv, {
-      kiloUserId: 'usr_removed',
-    });
-    expect(closeViewerSockets).toHaveBeenCalled();
-    expect(cache.invalidateOrganization).toHaveBeenCalledWith(
-      '11111111-1111-4111-8111-111111111111'
-    );
-  });
+      const res = await app.request(
+        '/internal/session-access/invalidate',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${await invalidateBearer()}`,
+          },
+          body: JSON.stringify({
+            kiloUserId: 'usr_removed',
+            organizationId,
+          }),
+        },
+        env
+      );
+
+      expect(res.status).toBe(204);
+      expect(resumed).toBeNull();
+      if (roster === 'off') expect(update).not.toHaveBeenCalled();
+      else expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+      expect(cache.invalidateOrganization).toHaveBeenCalledWith(organizationId);
+    }
+  );
 });
 
 describe('internal-secret middleware', () => {
@@ -237,7 +275,7 @@ describe('internal-secret middleware', () => {
     expect(res.status).toBe(401);
   });
 
-  it('returns 503 when the Secrets Store cannot resolve the internal secret', async () => {
+  it('returns 503 when STS cannot resolve the internal secret', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const suppliedSecret = 'caller-supplied-secret';
 
@@ -251,24 +289,20 @@ describe('internal-secret middleware', () => {
       },
       {
         ...defaultEnv,
-        INTERNAL_API_SECRET_PROD: {
-          get: async () => {
-            throw new Error('secret store unavailable');
-          },
-        },
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       }
     );
 
     const body = await res.json();
     expect(res.status).toBe(503);
     expect(body).toEqual({ success: false, error: 'Service temporarily unavailable' });
-    expect(JSON.stringify(body)).not.toContain('secret store unavailable');
+    expect(JSON.stringify(body)).not.toContain('STS denied');
     expect(JSON.stringify(body)).not.toContain(suppliedSecret);
     expect(error).toHaveBeenCalledWith(
       'Auth infrastructure failure',
       expect.objectContaining({
         operation: 'internal-api-secret-get',
-        errorClass: 'Error',
+        errorClass: 'SecretUnavailableError',
       })
     );
     expect(JSON.stringify(error.mock.calls)).not.toContain(suppliedSecret);
@@ -648,257 +682,5 @@ describe('public session route', () => {
       created_at: '2026-08-19T10:00:00.000Z',
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-});
-
-describe('internal session-rows export route', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-  });
-
-  const route = '/internal/session-rows/export';
-  const exportToken = 'session-rows-export-token';
-  const headers = {
-    'content-type': 'application/json',
-    'X-Session-Rows-Export-Token': exportToken,
-  };
-  const body = { kiloUserId: 'usr_export', sessionId: 'ses_12345678901234567890123456' };
-
-  it('rejects a request without the export token', async () => {
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(401);
-    expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-
-  it('rejects the shared internal API secret', async () => {
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'X-Internal-Secret': 'internal-secret' },
-        body: JSON.stringify(body),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(401);
-    expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-
-  it('rejects an incorrect export token', async () => {
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers: { ...headers, 'X-Session-Rows-Export-Token': `${exportToken}x` },
-        body: JSON.stringify(body),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(401);
-    expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-
-  it('reports an unavailable export token as a service failure', async () => {
-    const res = await app.request(
-      route,
-      { method: 'POST', headers, body: JSON.stringify(body) },
-      {
-        ...defaultEnv,
-        SESSION_ROWS_EXPORT_TOKEN: {
-          get: async () => {
-            throw new Error('secrets store unavailable');
-          },
-        },
-      }
-    );
-
-    expect(res.status).toBe(503);
-    expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-
-  it('rejects a request whose session id cannot address a Durable Object', async () => {
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ ...body, sessionId: 'ses_/../escape' }),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(400);
-    expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-
-  it('accepts a stored session id that predates the canonical shape', async () => {
-    const legacySessionId = 'legacy-session_1';
-    const stub = { exportSessionRowsStream: vi.fn(async () => new Response('').body!) };
-    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
-
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ ...body, sessionId: legacySessionId, requireSessionRow: false }),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(200);
-    expect(getSessionIngestDO).toHaveBeenCalledWith(defaultEnv, {
-      kiloUserId: body.kiloUserId,
-      sessionId: legacySessionId,
-    });
-    expect(stub.exportSessionRowsStream).toHaveBeenCalledOnce();
-  });
-
-  it('writes one audit line per export without row bodies', async () => {
-    const stub = { exportSessionRowsStream: vi.fn(async () => new Response('').body!) };
-    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      const res = await app.request(
-        route,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            ...body,
-            requireSessionRow: false,
-            exportId: 'export-job-1',
-          }),
-        },
-        defaultEnv
-      );
-
-      expect(res.status).toBe(200);
-      expect(log).toHaveBeenCalledWith('Raw session row export', {
-        operation: 'session-rows-export',
-        sessionId: body.sessionId,
-        exportId: 'export-job-1',
-      });
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  it('returns 404 without touching a Durable Object when the session row is absent', async () => {
-    const { db } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db as never);
-
-    const res = await app.request(
-      route,
-      { method: 'POST', headers, body: JSON.stringify(body) },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ success: false, error: 'no_session_row' });
-    expect(getSessionIngestDO).not.toHaveBeenCalled();
-  });
-
-  it('streams the Durable Object rows as uncached NDJSON when the session row exists', async () => {
-    const { db, selectResult } = makeDbFakes();
-    selectResult.mockResolvedValue([{ session_id: body.sessionId }]);
-    vi.mocked(getWorkerDb).mockReturnValue(db as never);
-    const payload = '{"t":"meta","key":"sessionId","value":"x"}\n{"t":"end","rows":0}\n';
-    const stub = { exportSessionRowsStream: vi.fn(async () => new Response(payload).body!) };
-    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
-
-    const res = await app.request(
-      route,
-      { method: 'POST', headers, body: JSON.stringify(body) },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toBe('application/x-ndjson; charset=utf-8');
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.text()).toBe(payload);
-    expect(stub.exportSessionRowsStream).toHaveBeenCalledOnce();
-    expect(getSessionIngestDO).toHaveBeenCalledWith(defaultEnv, {
-      kiloUserId: body.kiloUserId,
-      sessionId: body.sessionId,
-    });
-  });
-
-  it('skips the existence gate when the caller asks for an ungated probe', async () => {
-    const stub = { exportSessionRowsStream: vi.fn(async () => new Response('').body!) };
-    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
-
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ ...body, requireSessionRow: false }),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(200);
-    expect(getWorkerDb).not.toHaveBeenCalled();
-    expect(stub.exportSessionRowsStream).toHaveBeenCalledOnce();
-    expect(stub.exportSessionRowsStream).toHaveBeenCalledWith({ deleteIfEmpty: false });
-  });
-
-  it('passes the opt-in empty cleanup to the Durable Object', async () => {
-    const stub = {
-      exportSessionRowsStream: vi.fn(
-        async () => new Response('{"t":"end","rows":0,"empty_cleanup_scheduled":true}\n').body!
-      ),
-    };
-    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
-
-    const res = await app.request(
-      route,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ ...body, requireSessionRow: false, deleteIfEmpty: true }),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(200);
-    expect(await res.text()).toBe('{"t":"end","rows":0,"empty_cleanup_scheduled":true}\n');
-    expect(stub.exportSessionRowsStream).toHaveBeenCalledWith({ deleteIfEmpty: true });
-  });
-
-  it('does not let the export token authenticate other internal routes', async () => {
-    const cache = { invalidateOrganization: vi.fn(async () => undefined) };
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue(cache as never);
-
-    const res = await app.request(
-      '/internal/session-access/invalidate',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'X-Session-Rows-Export-Token': exportToken,
-        },
-        body: JSON.stringify({
-          kiloUserId: 'usr_removed',
-          organizationId: '11111111-1111-4111-8111-111111111111',
-        }),
-      },
-      defaultEnv
-    );
-
-    expect(res.status).toBe(401);
-    expect(cache.invalidateOrganization).not.toHaveBeenCalled();
   });
 });

@@ -45,6 +45,11 @@ export const routes = sqliteTable('routes', {
   attempt_id: text('attempt_id').notNull(),
   attempt_deadline_at: integer('attempt_deadline_at'),
   reason: text('reason'),
+  /**
+   * The bounded workspace failure subtype of the failed route, or null. Null for
+   * rows written before this column and cleared by the next attempt.
+   */
+  failure_subtype: text('failure_subtype'),
   billing_failure: text('billing_failure'),
   updated_at: integer('updated_at').notNull(),
 });

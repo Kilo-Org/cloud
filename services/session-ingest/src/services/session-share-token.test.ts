@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { testSts } from '../sts-test-fixture';
 import { jwtVerify, SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -33,7 +34,7 @@ const FIXED_CLOCK: SessionShareTokenOptions = { now: () => NOW };
 
 function makeEnv(minIat = '0'): SessionShareTokenEnv {
   return {
-    SESSION_SHARE_JWT_SECRET_PROD: { get: async () => SECRET },
+    STS: testSts({ SESSION_SHARE_JWT_SECRET: SECRET }),
     SESSION_SHARE_TOKEN_MIN_IAT: minIat,
     HYPERDRIVE: { connectionString: 'postgres://test' },
   };

@@ -6,6 +6,7 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import { decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -23,6 +24,15 @@ import {
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
+import { readGitTokenServiceSecret } from './secrets';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { z } from 'zod';
+
+/** Only the grant id is read from the integration metadata the Web app writes at connect. */
+const WorkflowGrantMetadataSchema = z.object({
+  workflowGrantId: z.uuid(),
+  workflowGrantSubjectId: z.string().min(1).optional(),
+});
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   integrationId: string;
@@ -36,6 +46,11 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   accountId: string | null;
   accountLogin: string | null;
   authInvalidAt: string | null;
+  /** The member who connected the integration; the subject of its `git-forge` grant. */
+  createdByUserId: string | null;
+  /** The `git-forge` workflow grant stored on the row at connect, when there is one. */
+  workflowGrantId: string | null;
+  workflowGrantSubjectId: string | null;
   tokenEncrypted: string;
   providerCredentialType: string;
   providerScopes: string[];
@@ -56,7 +71,11 @@ export type BitbucketWorkspaceAccessTokenAuthorizationStore = {
     userId: string;
     organizationId: string;
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationCandidate | null>;
-  markUsed(fence: BitbucketWorkspaceAccessTokenAuthorizationFence, at: string): Promise<boolean>;
+  markUsed(
+    fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
+    at: string,
+    requireCurrent?: boolean
+  ): Promise<boolean>;
   invalidate(
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
     reason: BitbucketWorkspaceAccessTokenInvalidationReason,
@@ -82,11 +101,9 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type Secret = SecretsStoreSecret | string | undefined;
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY?: Secret;
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
 };
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;
@@ -190,6 +207,8 @@ export function buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
       accountId: platform_integrations.platform_account_id,
       accountLogin: platform_integrations.platform_account_login,
       authInvalidAt: platform_integrations.auth_invalid_at,
+      createdByUserId: platform_integrations.created_by_user_id,
+      metadata: platform_integrations.metadata,
       credential: platform_access_token_credentials,
     })
     .from(platform_integrations)
@@ -335,6 +354,12 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       accountId: candidate.accountId,
       accountLogin: candidate.accountLogin,
       authInvalidAt: candidate.authInvalidAt,
+      createdByUserId: candidate.createdByUserId,
+      workflowGrantId:
+        WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantId ?? null,
+      workflowGrantSubjectId:
+        WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantSubjectId ??
+        null,
       tokenEncrypted: credential.data.token_encrypted,
       providerCredentialType: credential.data.provider_credential_type,
       providerScopes: credential.data.provider_scopes,
@@ -346,10 +371,18 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
 
   async markUsed(
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
-    at: string
+    at: string,
+    requireCurrent = false
   ): Promise<boolean> {
     const updated = await buildBitbucketWorkspaceAccessTokenMarkUsedQuery(this.db, fence, at);
-    return updated.length === 1;
+    if (updated.length === 1) return true;
+    if (!requireCurrent) return false;
+    // A concurrent use can win the timestamp update without replacing the credential.
+    const [current] = await buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
+      this.db,
+      fence
+    );
+    return current !== undefined;
   }
 
   async invalidate(
@@ -371,16 +404,14 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
           reason,
           at
         );
+        await fenceInstallationWorkGrants(
+          tx,
+          updated.map(row => row.id)
+        );
         return updated.length === 1;
       }
     );
   }
-}
-
-async function resolveSecret(secret: Secret): Promise<string | null> {
-  if (!secret) return null;
-  const value = typeof secret === 'string' ? secret : await secret.get();
-  return value || null;
 }
 
 function temporarilyUnavailable(reason: string): { status: 'temporarily_unavailable' } {
@@ -391,12 +422,19 @@ function temporarilyUnavailable(reason: string): { status: 'temporarily_unavaila
 export class BitbucketWorkspaceAccessTokenAuthorizationService {
   constructor(
     private env: AuthorizationEnv,
-    private dependencies: AuthorizationDependencies = {}
+    private dependencies: AuthorizationDependencies = {},
+    private readonly ctx?: SecretsExecutionContext
   ) {}
 
   async getAuthorization(input: {
     userId: string;
     orgId?: string;
+    workflow?: {
+      grantId: string | null;
+      integrationId: string;
+      workspaceUuid: string;
+      workspaceSlug: string;
+    };
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationResult> {
     const organizationId = input.orgId ? normalizeOrganizationId(input.orgId) : null;
     if (!organizationId) return { status: 'invalid_request' };
@@ -413,6 +451,18 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       return temporarilyUnavailable('lookup_failed');
     }
     if (!candidate) return { status: 'not_connected' };
+    const workflow = input.workflow;
+    if (
+      workflow &&
+      (workflow.grantId === null ||
+        candidate.workflowGrantId !== workflow.grantId ||
+        (candidate.workflowGrantSubjectId ?? candidate.createdByUserId) !== input.userId ||
+        candidate.integrationId !== workflow.integrationId ||
+        candidate.accountId !== workflow.workspaceUuid ||
+        candidate.accountLogin !== workflow.workspaceSlug)
+    ) {
+      return { status: 'reconnect_required' };
+    }
     const providerScopes = getVerifiedCredentialScopes(candidate);
     if (!hasActiveParent(candidate, organizationId) || !providerScopes) {
       return { status: 'reconnect_required' };
@@ -445,7 +495,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
 
     try {
-      await store.markUsed(authorizationFence(candidate), currentTime.toISOString());
+      const current = await store.markUsed(
+        authorizationFence(candidate),
+        currentTime.toISOString(),
+        workflow !== undefined
+      );
+      if (workflow && !current) return { status: 'reconnect_required' };
     } catch {
       return temporarilyUnavailable('mark_used_failed');
     }
@@ -498,15 +553,15 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     | { status: 'temporarily_unavailable' }
     | { status: 'unreadable' }
   > {
-    let keyId: string | null;
-    let encodedPublicKey: string | null;
-    let encodedPrivateKey: string | null;
+    const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
+    const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
+    let encodedPrivateKey: string;
     try {
-      [keyId, encodedPublicKey, encodedPrivateKey] = await Promise.all([
-        resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID),
-        resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY),
-        resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY),
-      ]);
+      encodedPrivateKey = await readGitTokenServiceSecret(
+        this.env,
+        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
+        this.ctx
+      );
     } catch {
       return temporarilyUnavailable('secret_resolution_failed');
     }

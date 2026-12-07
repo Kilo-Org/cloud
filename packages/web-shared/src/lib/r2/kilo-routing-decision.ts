@@ -9,7 +9,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import {
   aiProviderMetadataKey,
-  getAiProviderMetadataBucket,
+  aiProviderMetadataBucketName,
   scheduleAiProviderMetadataArchive,
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import { createVercelProviderMetadataCollector } from '@kilocode/web-shared/lib/r2/vercel-provider-metadata';
@@ -32,8 +32,8 @@ export type AiProviderMetadataCapture = {
 export function createAiProviderMetadataCapture(
   usageId: string
 ): AiProviderMetadataCapture | undefined {
-  const target = getAiProviderMetadataBucket(LOG_SOURCE);
-  if (!target) return undefined;
+  const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
+  if (!bucket) return undefined;
 
   const vercel = createVercelProviderMetadataCollector();
   let record: KiloRoutingDecisionRecord | undefined;
@@ -60,7 +60,7 @@ export function createAiProviderMetadataCapture(
         ...decision,
       };
       scheduleAiProviderMetadataArchive({
-        target,
+        bucket,
         logSource: LOG_SOURCE,
         logContext: { usageId },
         key: aiProviderMetadataKey(usageId),

@@ -66,8 +66,9 @@ don't need to manage tokens manually.
 
 One-time prerequisites:
 
-1. Link the Vercel project (from monorepo root): `vercel link`
-2. Accept Fly.io org invites and `fly auth login` (see above)
+1. Create `apps/web/.env.local` with `NEXTAUTH_SECRET`, `INTERNAL_API_SECRET`, `GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET` and `GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY`; the dev-start script syncs them into `.dev.vars`
+2. Set `AGENT_ENV_VARS_PRIVATE_KEY` in `dev-start.conf` or `.dev.vars` directly
+3. Accept Fly.io org invites and `fly auth login` (see above)
 
 Then, from the `kiloclaw/` directory:
 
@@ -75,8 +76,8 @@ Then, from the `kiloclaw/` directory:
 ./scripts/dev-start.sh
 ```
 
-The script handles everything: creates `.dev.vars` if missing, pulls Vercel
-env, syncs secrets, validates/refreshes the Fly token, installs dependencies,
+The script handles everything: creates `.dev.vars` if missing, syncs secrets
+from `apps/web/.env.local`, validates/refreshes the Fly token, installs dependencies,
 starts the database, runs migrations, starts a Cloudflare tunnel (and captures
 the URL into `.dev.vars`), and launches all three processes.
 
@@ -224,8 +225,8 @@ are auto-managed and which require manual setup.
 
 | Variable | Description | How to generate | Source | Auto-managed |
 |---|---|---|---|---|
-| `NEXTAUTH_SECRET` | JWT signing key (HS256). Must match the Next.js app's secret. | `openssl rand -hex 32` | Vercel | Yes |
-| `INTERNAL_API_SECRET` | Shared key for platform API routes (`x-internal-api-key` header). Must match Next.js internal API secrets. | `openssl rand -hex 32` | Vercel | Yes |
+| `NEXTAUTH_SECRET` | JWT signing key (HS256). Must match the Next.js app's secret. | `openssl rand -hex 32` | `apps/web/.env.local` | Yes |
+| `INTERNAL_API_SECRET` | Shared key for platform API routes (`x-internal-api-key` header). Must match Next.js internal API secrets. | `openssl rand -hex 32` | `apps/web/.env.local` | Yes |
 | `GATEWAY_TOKEN_SECRET` | HMAC key for per-sandbox gateway tokens. Worker-only (Next.js reads derived tokens from the API). Can be any arbitrary value in dev. | `openssl rand -hex 32` | Example | No |
 
 For local dev, any placeholder values work (the example file has defaults).
@@ -290,7 +291,7 @@ Required for decrypting user-provided secrets (BYOK API keys, channel tokens).
 
 | Variable | Description | Source | Auto-managed |
 |---|---|---|---|
-| `AGENT_ENV_VARS_PRIVATE_KEY` | RSA private key (PEM). Get the **dev** version from 1Password (engineering vault). Quote the value in `.dev.vars`. The matching public key lives in the Next.js backend as `AGENT_ENV_VARS_PUBLIC_KEY`. | 1Password | No |
+| `AGENT_ENV_VARS_PRIVATE_KEY` | RSA private key (PEM). Set the private key your environment uses; quote the value in `.dev.vars`. The matching public key lives in the Next.js backend as `AGENT_ENV_VARS_PUBLIC_KEY`. | Local | No |
 
 The Next.js app encrypts user secrets with the public key before sending them to
 the worker. The worker decrypts them at container startup. Without this key,
@@ -333,16 +334,17 @@ localhost-hosted dev worker never sees a Host header matching
 `.kiloclaw.ai`, so host-based routing stays inert and traffic falls
 through to the path-based flow.
 
-### `.env.local` (Next.js, monorepo root)
+### `.env.local` (Next.js, `apps/web`)
 
 The Next.js app also needs these two variables to talk to the KiloClaw worker.
-Both are included in `vercel env pull` (run automatically by the dev-start
-script):
+Set them in `apps/web/.env.local` by hand:
 
 | Variable | Description |
 |---|---|
 | `KILOCLAW_API_URL` | Worker URL, e.g. `http://localhost:8795` |
 | `INTERNAL_API_SECRET` | Must match `INTERNAL_API_SECRET` in `.dev.vars` |
+
+Migrations and the root dev commands read the root `.env.local` (for example `POSTGRES_URL`); `pnpm dev:setup-env` writes it. The Next.js dev server reads `apps/web/.env.local`, which wins over the root file (`scripts/dev.sh` symlinks the root file only when the app copy is absent), so both files must set the same local `POSTGRES_URL`.
 
 ## Wrangler Bindings
 
@@ -591,7 +593,7 @@ Then run one of:
     no token -> `401`, correct proxy token -> pass-through.
   - Use this when changing proxy token logic or route/auth ordering.
 - `bash scripts/tests/single-image/live-provider.sh`
-  - Runs the packaged image against the real Kilo Gateway with a paid route (`kilocode/kilo-auto/balanced` by default; free routes are rejected), verifying `openclaw config validate --json`, Control UI proxying, packaged Kilo Chat loading, and one live agent turn per leg. In `--upgrade` mode the candidate is asserted both on the baseline's persisted root and on a fresh root.
+  - Runs the packaged image against the real Kilo Gateway with a paid route (`kilocode/kilo-auto/efficient` by default; free routes are rejected), verifying `openclaw config validate --json`, Control UI proxying, packaged Kilo Chat loading, and one live agent turn per leg. In `--upgrade` mode the candidate is asserted both on the baseline's persisted root and on a fresh root.
   - Reads `KILOCODE_API_KEY` from the environment, or falls back locally to the active `kilocodeToken` and matching organization scope in `~/.kilocode/cli/config.json`. The credential is passed to the temporary container as an environment variable; the script does not print it or dump potentially sensitive controller logs on startup failure.
   - Publishes the temporary controller only on loopback and generates a random controller/proxy token unless `TOKEN` is explicitly set.
   - Uses a generated non-sensitive nonce prompt because Auto Free can route to upstream providers that log prompts.

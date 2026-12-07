@@ -1,3 +1,5 @@
+import '@/tests/setup/mock-device-session-realtime';
+
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/auth/apple-jwks', () => ({
   ...jest.requireActual('@/lib/auth/apple-jwks'),
@@ -9,15 +11,17 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => {
 });
 
 import { NextRequest } from 'next/server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type jwt from 'jsonwebtoken';
 import {
+  auth_audit_logs,
   device_refresh_tokens,
   device_sessions,
   kilocode_users,
   user_auth_provider,
 } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
+import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -189,6 +193,102 @@ describe('POST /api/auth/apple-notifications', () => {
     expect(await providerRow('apple-sub-other')).toBeDefined();
     expect(mockRevokeWebSessions).not.toHaveBeenCalled();
     expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("records the unlink under the account's email, not the Apple identity's", async () => {
+    const user = await insertTestUser();
+    await insertAppleProvider(user.id, SUB);
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        events: JSON.stringify({ type: 'consent-revoked', sub: SUB, event_time: 1_700_000_000 }),
+      })
+    );
+
+    expect((await POST(applePost())).status).toBe(200);
+
+    expect(
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in_method.unlink',
+        outcome: 'success',
+        method: 'apple',
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
+        metadata: { reason: 'consent_revoked' },
+      }),
+    ]);
+  });
+
+  it('keeps the unlink and its row when the email lookup for the row fails after commit', async () => {
+    const user = await insertTestUser();
+    await insertAppleProvider(user.id, SUB);
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        events: JSON.stringify({ type: 'account-delete', sub: SUB, event_time: 1_700_000_000 }),
+      })
+    );
+    const selectFromPool = db.select.bind(db);
+    const lookupError = new Error('read failed');
+    const select = jest.spyOn(db, 'select').mockImplementation(fields => {
+      if (fields && 'email' in fields && 'userId' in fields) throw lookupError;
+      return selectFromPool(fields);
+    });
+
+    const response = await POST(applePost()).finally(() => select.mockRestore());
+
+    expect(response.status).toBe(200);
+    expect(await providerRow(SUB)).toBeUndefined();
+    expect(
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in_method.unlink',
+        outcome: 'success',
+        subject_email_hash: null,
+        metadata: { reason: 'account_delete' },
+      }),
+    ]);
+    expect(mockCaptureException).toHaveBeenCalledWith(lookupError, {
+      tags: { operation: 'apple_unlink_audit_email' },
+    });
+  });
+
+  it('waits for recovery without locking the provider before the account', async () => {
+    const user = await insertTestUser();
+    await insertAppleProvider(user.id, SUB);
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        events: JSON.stringify({ type: 'consent-revoked', sub: SUB, event_time: 1_700_000_000 }),
+      })
+    );
+    let pending: Promise<Response> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx.select().from(kilocode_users).where(eq(kilocode_users.id, user.id)).for('update');
+        const {
+          rows: [{ pid }],
+        } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        pending = POST(applePost());
+        let waiting = false;
+        for (let attempt = 0; attempt < 2000 && !waiting; attempt++) {
+          const { rows } = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
+          `);
+          waiting = rows.length > 0;
+        }
+        expect(waiting).toBe(true);
+        // Recovery can still acquire the provider row while it owns the user.
+        await tx
+          .select()
+          .from(user_auth_provider)
+          .where(eq(user_auth_provider.provider_account_id, SUB))
+          .for('update', { noWait: true });
+      });
+      expect((await pending)?.status).toBe(200);
+      expect(await providerRow(SUB)).toBeUndefined();
+    } finally {
+      await pending;
+    }
   });
 
   it('rolls back the provider delete and session revocation when a later statement throws', async () => {

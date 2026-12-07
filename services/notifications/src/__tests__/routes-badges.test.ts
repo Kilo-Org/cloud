@@ -1,8 +1,16 @@
-import { env, SELF, runInDurableObject } from 'cloudflare:test';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  SELF,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { signKiloToken } from '@kilocode/worker-utils';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import type * as do_module from '../dos/NotificationChannelDO';
+import { NotificationsService } from '../index';
 
 type DOStub = DurableObjectStub<do_module.NotificationChannelDO>;
 
@@ -162,5 +170,99 @@ describe('badge HTTP routes', () => {
       const remaining = await getDO(userId).listNonZeroBuckets();
       expect(remaining).toEqual([{ badgeBucket: 'conv2', badgeCount: 5 }]);
     });
+  });
+});
+
+// A UTS caller is admitted without the legacy signer, so these routes serve it from the feed
+// alone. `WORKER_ENV` fixes the secrets source; neither bearer family reads a signer in an
+// unsupported environment.
+describe('badge HTTP routes with a UTS caller', () => {
+  const READ = 'notifications:badges.read';
+  const WRITE = 'notifications:badges.write';
+  // One fixture for the file: the module-scope gate keeps the first feed binding it sees.
+  const fixture = createUtsFixture();
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(env.NEXTAUTH_SECRET, 'get').mockResolvedValue(TEST_JWT_SECRET);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function call(request: Request, workerEnv = 'development') {
+    const { feed } = await fixture;
+    const ctx = createExecutionContext();
+    const service = new NotificationsService(ctx, {
+      WORKER_ENV: workerEnv,
+      UTS_FEED: feed,
+      NEXTAUTH_SECRET: env.NEXTAUTH_SECRET,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      NOTIFICATION_CHANNEL_DO: env.NOTIFICATION_CHANNEL_DO,
+    } as never);
+    const response = await service.fetch(request);
+    await waitOnExecutionContext(ctx);
+    return response;
+  }
+
+  const mint = async (scope: string, sub: string) =>
+    (await fixture).mint({ aud: 'notifications', scope, sub, client_id: 'kilo-mobile' });
+
+  const markRead = (authorization: string) =>
+    new Request('https://example.com/v1/badges/mark-read', {
+      method: 'POST',
+      headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({ badgeBucket: 'conv1' }),
+    });
+
+  it('lists badges for a UTS caller', async () => {
+    const userId = 'user-uts-routes-list';
+    await seedBuckets(getDO(userId), { conv1: 3 });
+
+    const res = await call(
+      new Request('https://example.com/v1/badges', {
+        headers: { authorization: `Bearer ${await mint(READ, userId)}` },
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ buckets: [{ badgeBucket: 'conv1', badgeCount: 3 }] });
+  });
+
+  it('marks a bucket read for a UTS caller', async () => {
+    const userId = 'user-uts-routes-mark';
+    await seedBuckets(getDO(userId), { conv1: 2, conv2: 5 });
+
+    const res = await call(markRead(`Bearer ${await mint(WRITE, userId)}`));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ badgeCount: 5 });
+    await expect(getDO(userId).listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv2', badgeCount: 5 },
+    ]);
+  });
+
+  it('refuses unsupported environments before reading a signer', async () => {
+    const userId = 'user-uts-routes-legacy';
+    const legacy = `Bearer ${await tokenFor(userId)}`;
+    const uts = `Bearer ${await mint(READ, userId)}`;
+
+    const list = await call(
+      new Request('https://example.com/v1/badges', { headers: { authorization: legacy } }),
+      'preview'
+    );
+    const mark = await call(markRead(legacy), 'preview');
+    const utsList = await call(
+      new Request('https://example.com/v1/badges', { headers: { authorization: uts } }),
+      'preview'
+    );
+
+    for (const res of [list, mark]) {
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: 'Unauthorized' });
+    }
+    expect(utsList.status).toBe(500);
+    expect(env.NEXTAUTH_SECRET.get).not.toHaveBeenCalled();
   });
 });

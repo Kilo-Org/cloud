@@ -1,8 +1,11 @@
 import { captureException } from '@sentry/nextjs';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { Organization } from '@kilocode/db/schema';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
+import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   normalizeInferenceProviderId,
@@ -16,6 +19,13 @@ import {
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
+import {
+  isSnapshotSuperseded,
+  modelAccessListsAfterSync,
+  modelIdListsEqual,
+  withModelAllowList,
+} from '@/lib/organizations/model-allow-list';
+import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 
 export type RelevantChanges = {
   /** providerSlug -> sorted list of normalized model ids newly accessible via that provider */
@@ -36,6 +46,13 @@ type PrecomputedRestrictions = {
   providerAllowSet: Set<string> | undefined;
 };
 
+/**
+ * Changes are judged against the deny list, which is derived from the allow list: it holds every
+ * catalog model the organization has seen and that is off the allow list (see
+ * `model-allow-list.ts`). A model new to the catalog is on neither list, so it counts as available
+ * until this step or the reconcile pass that follows it classifies it, which is how the audit
+ * reports it: as added, or with `disable_new_models` as disabled.
+ */
 function precompute(restrictions: ModelRestrictions): PrecomputedRestrictions {
   return {
     modelDenySet: new Set(restrictions.modelDenyList.map(normalizeModelId)),
@@ -165,17 +182,24 @@ export function relevantChangesIsEmpty(changes: RelevantChanges): boolean {
  *   Added models from provider {slug}: {id1}, {id2}
  *   Removed models (no longer available): {id1}, {id2}
  *   Removed models (no longer offered by any allowed provider): {id1}, {id2}
+ *
+ * When `addedModelsDisabled` is set, the additions were also put on the deny list and read
+ * `Disabled new models from provider {slug}: {id1}, {id2}` instead.
  */
-export function buildAutoChangeMessage(changes: RelevantChanges): string {
+export function buildAutoChangeMessage(
+  changes: RelevantChanges,
+  { addedModelsDisabled }: { addedModelsDisabled: boolean }
+): string {
   const segments: string[] = [];
 
   const sortedProviders = [...changes.addedByReasonProvider.keys()].sort((a, b) =>
     a.localeCompare(b)
   );
+  const addedPrefix = addedModelsDisabled ? 'Disabled new models' : 'Added models';
   for (const providerSlug of sortedProviders) {
     const models = changes.addedByReasonProvider.get(providerSlug);
     if (models && models.length > 0) {
-      segments.push(`Added models from provider ${providerSlug}: ${models.join(', ')}`);
+      segments.push(`${addedPrefix} from provider ${providerSlug}: ${models.join(', ')}`);
     }
   }
 
@@ -193,6 +217,7 @@ export function buildAutoChangeMessage(changes: RelevantChanges): string {
 }
 
 export type LogResult = {
+  /** Organizations whose changes are audited. */
   orgCount: number;
   logCount: number;
 };
@@ -219,18 +244,205 @@ const orgHasCurrentEntitlement = sql<boolean>`(
   ), false)
 )`;
 
+const orgDisablesNewModels = sql<boolean>`(${organizations.settings}->>'disable_new_models' = 'true')`;
+
+function auditDetails(changes: RelevantChanges, addedModelsDisabled: boolean) {
+  return {
+    id: 'autoRouting.models' as const,
+    // The mobile detail line reads these as enabled additions, so disabled ones are
+    // left to the message.
+    added: addedModelsDisabled
+      ? []
+      : [...changes.addedByReasonProvider].map(([provider, models]) => ({ provider, models })),
+    removed: [...changes.removedFromCatalog, ...changes.removedFromAllowedProviders],
+  };
+}
+
+type SyncContext = {
+  previousCatalog: ReadonlySet<string>;
+  currentCatalog: ReadonlySet<string>;
+  /** Providers serving each model of `currentCatalog`. */
+  currentModelProvidersIndex: ReadonlyMap<string, Set<string>>;
+  /** The `models_by_provider` row this sync published, when known. */
+  snapshotId: number | undefined;
+};
+
+/**
+ * The organization's settings after one sync: `modelsToDisable` are added to the deny list, and
+ * both lists follow the catalog change (`modelAccessListsAfterSync`), the allow list written with
+ * its marker. An unmarked list counts as uninitialized. A default model the write disables is
+ * cleared. Returns `settings` itself when nothing changes, which `mutateOrganizationSettings`
+ * treats as a no-op.
+ */
+function settingsAfterSync(
+  settings: OrganizationSettings,
+  modelsToDisable: readonly string[],
+  sync: SyncContext,
+  superseded: boolean
+): OrganizationSettings {
+  const storedModelDenyList = settings.model_deny_list ?? [];
+  const currentModelAllowList = readModelAllowList(settings);
+  const lists = modelAccessListsAfterSync({
+    modelAllowList: currentModelAllowList,
+    modelDenyList:
+      modelsToDisable.length > 0
+        ? [...new Set([...storedModelDenyList, ...modelsToDisable])]
+        : settings.model_deny_list,
+    disablesNewModels: settings.disable_new_models === true,
+    superseded,
+    previousCatalog: sync.previousCatalog,
+    currentCatalog: sync.currentCatalog,
+  });
+  let next = settings;
+  const modelDenyList = lists.modelDenyList ?? [];
+  if (!modelIdListsEqual(storedModelDenyList, modelDenyList)) {
+    const previouslyDenied = new Set(storedModelDenyList.map(normalizeModelId));
+    const defaultModel = settings.default_model;
+    const defaultModelDisabled =
+      defaultModel !== undefined &&
+      !previouslyDenied.has(normalizeModelId(defaultModel)) &&
+      modelDenyList.some(modelId => normalizeModelId(modelId) === normalizeModelId(defaultModel));
+    next = {
+      ...next,
+      model_deny_list: [...modelDenyList],
+      ...(defaultModelDisabled ? { default_model: undefined } : {}),
+    };
+  }
+  if (
+    lists.modelAllowList !== undefined &&
+    !modelIdListsEqual(currentModelAllowList, lists.modelAllowList)
+  ) {
+    next = withModelAllowList(next, lists.modelAllowList);
+  }
+  return next;
+}
+
+/**
+ * `changes` plus the other models the write from `organization`'s settings to `nextSettings`
+ * disabled that the organization can reach. A write disables every catalog model the organization
+ * has not seen yet, which includes models an overlapping sync added that this sync's diff does not
+ * name; that sync then finds them already disabled and does not audit them, so this write names
+ * them.
+ */
+function withAllDisabledAdditions(
+  organization: Organization,
+  changes: RelevantChanges,
+  nextSettings: OrganizationSettings,
+  sync: SyncContext
+): RelevantChanges {
+  const previouslyDenied = new Set(
+    (organization.settings.model_deny_list ?? []).map(normalizeModelId)
+  );
+  const audited = new Set([...changes.addedByReasonProvider.values()].flat());
+  const precomputed = precompute(getEffectiveModelRestrictions(organization));
+  const addedByReasonProvider = new Map(
+    [...changes.addedByReasonProvider].map(([provider, models]) => [provider, [...models]])
+  );
+  for (const modelId of new Set((nextSettings.model_deny_list ?? []).map(normalizeModelId))) {
+    if (previouslyDenied.has(modelId) || audited.has(modelId)) continue;
+    const { allowed, reasonProvider } = checkAvailability(
+      sync.currentModelProvidersIndex.get(modelId),
+      modelId,
+      precomputed
+    );
+    if (!allowed || !reasonProvider) continue;
+    addedByReasonProvider.set(reasonProvider, [
+      ...(addedByReasonProvider.get(reasonProvider) ?? []),
+      modelId,
+    ]);
+  }
+  for (const models of addedByReasonProvider.values()) {
+    models.sort((a, b) => a.localeCompare(b));
+  }
+  return { ...changes, addedByReasonProvider };
+}
+
+/**
+ * Add the models `changes` newly admits to the organization's deny list, update its allow list,
+ * and record the change, in one transaction. The policy is read again under the row lock, so an
+ * organization that turned it off since the sync read it only gets the audit row and the allow
+ * list update.
+ */
+async function disableAddedModelsAndLog(
+  organizationId: string,
+  changes: RelevantChanges,
+  sync: SyncContext
+) {
+  const addedModels = [...changes.addedByReasonProvider.values()].flat();
+  await db.transaction(async tx => {
+    // Same lock order as `updateAllowLists`: the group policy revision, then the organization row.
+    await bumpOrganizationGroupPolicyRevision(tx, organizationId, null);
+    let addedModelsDisabled = false;
+    let auditedChanges = changes;
+    await mutateOrganizationSettings(
+      organizationId,
+      async organization => {
+        if (organization.plan !== 'enterprise') {
+          return organization.settings;
+        }
+        addedModelsDisabled = organization.settings.disable_new_models === true;
+        const nextSettings = settingsAfterSync(
+          organization.settings,
+          addedModelsDisabled ? addedModels : [],
+          sync,
+          await isSnapshotSuperseded(tx, sync.snapshotId)
+        );
+        if (addedModelsDisabled) {
+          auditedChanges = withAllDisabledAdditions(organization, changes, nextSettings, sync);
+        }
+        return nextSettings;
+      },
+      tx
+    );
+    await createAuditLog({
+      action: 'organization.settings.auto_change',
+      actor_id: null,
+      actor_email: null,
+      actor_name: null,
+      details: auditDetails(auditedChanges, addedModelsDisabled),
+      message: buildAutoChangeMessage(auditedChanges, { addedModelsDisabled }),
+      organization_id: organizationId,
+      tx,
+    });
+  });
+}
+
+function reportOrganizationFailure(organizationId: string, err: unknown, message: string | null) {
+  console.error(
+    `[auto-model-change-log] failed to apply catalog change for org ${organizationId}`,
+    err
+  );
+  captureException(err, {
+    tags: { component: 'auto-model-change-log' },
+    extra: { organization_id: organizationId, message },
+  });
+}
+
+const ORGANIZATION_PAGE_SIZE = 500;
+
 /**
  * Compute the diff between the previous and current OpenRouter snapshots and
  * write one audit log row per active enterprise organization with explicit
  * model/provider restrictions whose effective model availability changed.
  * Attributed to `System` via null actor fields.
  *
+ * An enterprise organization with the `disable_new_models` advanced policy is
+ * always included, whatever its restrictions or entitlement. The models that
+ * become available to it are recorded on its deny list, and both of its lists
+ * follow the catalog change, in the same row-locked write as the audit row (see
+ * `model-allow-list.ts`). They were never on its allow list, so if that write
+ * fails they stay disabled. `snapshotId` is the `models_by_provider` row holding
+ * `newSnapshot`, so a sync that finishes after a newer one does not undo its
+ * lists. Every other list update is left to `reconcileModelAllowLists`, which the
+ * sync runs after this.
+ *
  * Safe to call from inside a background job; individual per-org failures are
  * reported to Sentry and do not break the rest of the loop.
  */
 export async function logAutoModelChangesForAllOrgs(
   oldSnapshot: NormalizedOpenRouterResponse | null,
-  newSnapshot: NormalizedOpenRouterResponse
+  newSnapshot: NormalizedOpenRouterResponse,
+  snapshotId?: number
 ): Promise<LogResult> {
   const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
 
@@ -238,53 +450,70 @@ export async function logAutoModelChangesForAllOrgs(
     return { orgCount: 0, logCount: 0 };
   }
 
-  const enterpriseOrgs = await db
-    .select()
-    .from(organizations)
-    .where(
-      and(
-        eq(organizations.plan, 'enterprise'),
-        isNull(organizations.deleted_at),
-        orgHasModelRestrictions,
-        orgHasCurrentEntitlement
-      )
-    );
+  const sync: SyncContext = {
+    previousCatalog: new Set(diff.oldModelProvidersIndex.keys()),
+    currentCatalog: new Set(diff.newModelProvidersIndex.keys()),
+    currentModelProvidersIndex: diff.newModelProvidersIndex,
+    snapshotId,
+  };
 
+  let orgCount = 0;
   let logCount = 0;
-  for (const organization of enterpriseOrgs) {
-    const changes = computeRelevantChangesForOrg(organization, diff);
-    if (relevantChangesIsEmpty(changes)) continue;
+  let afterId: string | null = null;
+  for (;;) {
+    const page: Organization[] = await db
+      .select()
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.plan, 'enterprise'),
+          isNull(organizations.deleted_at),
+          or(and(orgHasModelRestrictions, orgHasCurrentEntitlement), orgDisablesNewModels),
+          afterId === null ? undefined : gt(organizations.id, afterId)
+        )
+      )
+      .orderBy(asc(organizations.id))
+      .limit(ORGANIZATION_PAGE_SIZE);
+    if (page.length === 0) break;
+    afterId = page[page.length - 1].id;
+    orgCount += page.length;
 
-    const message = buildAutoChangeMessage(changes);
-    try {
-      await createAuditLog({
-        action: 'organization.settings.auto_change',
-        actor_id: null,
-        actor_email: null,
-        actor_name: null,
-        details: {
-          id: 'autoRouting.models',
-          added: [...changes.addedByReasonProvider].map(([provider, models]) => ({
-            provider,
-            models,
-          })),
-          removed: [...changes.removedFromCatalog, ...changes.removedFromAllowedProviders],
-        },
-        message,
-        organization_id: organization.id,
-      });
-      logCount++;
-    } catch (err) {
-      console.error(
-        `[auto-model-change-log] failed to write audit log for org ${organization.id}`,
-        err
-      );
-      captureException(err, {
-        tags: { component: 'auto-model-change-log' },
-        extra: { organization_id: organization.id, message },
-      });
+    for (const organization of page) {
+      const relevantChanges = computeRelevantChangesForOrg(organization, diff);
+      const changes = relevantChangesIsEmpty(relevantChanges) ? null : relevantChanges;
+      const message = changes
+        ? buildAutoChangeMessage(changes, { addedModelsDisabled: false })
+        : null;
+      const disablesNewModels = organization.settings.disable_new_models === true;
+
+      if (changes && disablesNewModels && changes.addedByReasonProvider.size > 0) {
+        try {
+          await disableAddedModelsAndLog(organization.id, changes, sync);
+          logCount++;
+        } catch (err) {
+          reportOrganizationFailure(organization.id, err, message);
+        }
+        continue;
+      }
+
+      if (changes && message) {
+        try {
+          await createAuditLog({
+            action: 'organization.settings.auto_change',
+            actor_id: null,
+            actor_email: null,
+            actor_name: null,
+            details: auditDetails(changes, false),
+            message,
+            organization_id: organization.id,
+          });
+          logCount++;
+        } catch (err) {
+          reportOrganizationFailure(organization.id, err, message);
+        }
+      }
     }
   }
 
-  return { orgCount: enterpriseOrgs.length, logCount };
+  return { orgCount, logCount };
 }

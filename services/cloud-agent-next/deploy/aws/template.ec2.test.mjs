@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
+const resources = template.Resources;
+const statements = role =>
+  Object.fromEntries(
+    resources[role].Properties.Policies.flatMap(policy =>
+      policy.PolicyDocument.Statement.map(statement => [statement.Sid, statement])
+    )
+  );
+const controller = statements('ControllerRole');
+const proxy = statements('ProxyRole');
+const actions = role => Object.values(role).flatMap(statement => [statement.Action].flat());
+const ofType = type => Object.values(resources).filter(({ Type }) => Type === type);
+const PROXY_ADDRESS = '10.84.0.10';
+
+test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', () => {
+  assert.equal(template.Metadata.KiloProvider, 'aws-ec2');
+  assert.equal(template.Outputs.Provider.Value, 'aws-ec2');
+  for (const [name, { Type }] of Object.entries(resources)) {
+    assert.doesNotMatch(Type, /^AWS::(?:ECS|Lambda)::/, name);
+    assert.notEqual(Type, 'AWS::EC2::NatGateway', name);
+    assert.notEqual(Type, 'AWS::EC2::VPCEndpoint', name);
+  }
+  assert.equal(resources.Vpc.Properties.EnableDnsSupport, false);
+  assert.equal(resources.Vpc.Properties.EnableDnsHostnames, false);
+  assert.deepEqual(resources.DhcpOptions.Properties.DomainNameServers, [PROXY_ADDRESS]);
+  // The only route leaves the public subnet; the sandbox subnet keeps the implicit local route.
+  assert.deepEqual(
+    ofType('AWS::EC2::Route').map(({ Properties }) => Properties.RouteTableId),
+    [{ Ref: 'PublicRoutes' }]
+  );
+  assert.deepEqual(resources.PrivateRoutesAssociation.Properties, {
+    SubnetId: { Ref: 'PrivateSubnet' },
+    RouteTableId: { Ref: 'PrivateRoutes' },
+  });
+
+  const sandbox = resources.HostLaunchTemplate.Properties.LaunchTemplateData;
+  assert.deepEqual(sandbox.ImageId, { Ref: 'HostAmiId' });
+  assert.equal(sandbox.InstanceType, 'm7i.large');
+  assert.equal(sandbox.IamInstanceProfile, undefined);
+  assert.equal(sandbox.UserData, undefined);
+  assert.equal(sandbox.MetadataOptions.HttpEndpoint, 'disabled');
+  assert.deepEqual(sandbox.NetworkInterfaces, [
+    {
+      DeviceIndex: 0,
+      AssociatePublicIpAddress: false,
+      DeleteOnTermination: true,
+      SubnetId: { Ref: 'PrivateSubnet' },
+      Groups: [{ Ref: 'HostSecurityGroup' }],
+    },
+  ]);
+  assert.deepEqual(sandbox.BlockDeviceMappings, [
+    {
+      DeviceName: '/dev/xvda',
+      Ebs: {
+        Encrypted: true,
+        DeleteOnTermination: true,
+        VolumeType: 'gp3',
+        VolumeSize: 32,
+        // A new disk loads its image blocks at this rate, not lazily on first read.
+        VolumeInitializationRate: 300,
+      },
+    },
+  ]);
+
+  const sandboxGroup = resources.HostSecurityGroup.Properties;
+  assert.equal(sandboxGroup.SecurityGroupIngress, undefined);
+  assert.ok(sandboxGroup.SecurityGroupEgress.length > 0);
+  for (const rule of sandboxGroup.SecurityGroupEgress) {
+    assert.deepEqual(rule.DestinationSecurityGroupId, { Ref: 'ProxySecurityGroup' });
+    assert.equal(rule.CidrIp, undefined);
+  }
+  const proxyIngress = ofType('AWS::EC2::SecurityGroupIngress');
+  assert.deepEqual(
+    proxyIngress.map(({ Properties }) => `${Properties.IpProtocol}/${Properties.FromPort}`).sort(),
+    ['tcp/3129', 'tcp/443', 'tcp/53', 'tcp/80', 'udp/53']
+  );
+  for (const { Properties } of proxyIngress) {
+    assert.deepEqual(Properties.GroupId, { Ref: 'ProxySecurityGroup' });
+    assert.deepEqual(Properties.SourceSecurityGroupId, { Ref: 'HostSecurityGroup' });
+  }
+});
+
+test('the stack permits only the approved sandbox size tiers', () => {
+  // Keep in sync with AWS_EC2_INSTANCE_TYPES in packages/worker-utils/src/aws-ec2.ts.
+  assert.deepEqual(controller.CreateSandboxInstance.Condition.StringEquals['ec2:InstanceType'], [
+    'm7i.large',
+    'c7i.large',
+    'c7i.xlarge',
+    'm7i.xlarge',
+  ]);
+  // The launch path refuses a size tier when this output is absent from an older stack.
+  assert.equal(template.Outputs.SandboxTierSupport.Value, '1');
+});
+
+test('the stack proxy owns the static egress address and learns its configuration at boot', () => {
+  const port = resources.ProxyInterface.Properties;
+  assert.equal(port.PrivateIpAddress, PROXY_ADDRESS);
+  assert.deepEqual(port.SubnetId, { Ref: 'PublicSubnet' });
+  assert.equal(resources.EgressAddress.Condition, 'CreateEgressAddress');
+  assert.deepEqual(resources.EgressAssociation.Properties, {
+    AllocationId: template.Outputs.EgressAllocationId.Value,
+    NetworkInterfaceId: { Ref: 'ProxyInterface' },
+  });
+  assert.equal(template.Parameters.EgressAllocationId.Default, '');
+
+  const instance = resources.ProxyInstance.Properties;
+  assert.deepEqual(instance.ImageId, { Ref: 'HostAmiId' });
+  assert.deepEqual(instance.NetworkInterfaces, [
+    { DeviceIndex: '0', NetworkInterfaceId: { Ref: 'ProxyInterface' } },
+  ]);
+  const metadata = resources.ProxyLaunchTemplate.Properties.LaunchTemplateData.MetadataOptions;
+  assert.equal(metadata.HttpTokens, 'required');
+  assert.equal(metadata.HttpPutResponseHopLimit, 1);
+  // The image has cloud-init off. kilo-role writes this env file to /etc/kilo/proxy.env, and
+  // kilo-role.test.mjs runs it on this user data.
+  assert.equal(
+    instance.UserData['Fn::Base64']['Fn::Sub'],
+    [
+      '#kilo-proxy-env v1',
+      'KILO_ORIGIN=${KiloOrigin}',
+      'KILO_INSTALLATION_ID=${InstallationId}',
+      `KILO_PROXY_ADDRESS=${PROXY_ADDRESS}`,
+      'KILO_LAUNCH_BUCKET=${Artifacts}',
+      'KILO_KMS_KEY_ARN=${StackKey.Arn}',
+      '',
+    ].join('\n')
+  );
+});
+
+test('the proxy role reads launch documents and secrets, and keeps only its own CA', () => {
+  const role = resources.ProxyRole.Properties;
+  // Keep in sync with awsStackProxyRoleName in packages/worker-utils/src/aws-stack-proxy.ts.
+  assert.deepEqual(role.RoleName, { 'Fn::Sub': 'kilo-proxy-${InstallationId}' });
+  assert.deepEqual(role.AssumeRolePolicyDocument.Statement, [
+    { Effect: 'Allow', Principal: { Service: 'ec2.amazonaws.com' }, Action: 'sts:AssumeRole' },
+  ]);
+  assert.equal(role.ManagedPolicyArns, undefined);
+  assert.deepEqual(actions(proxy).sort(), [
+    'kms:Decrypt',
+    'kms:Encrypt',
+    's3:GetObject',
+    's3:PutObject',
+    'ssm:GetParameter',
+    'ssm:GetParameter',
+    'ssm:PutParameter',
+  ]);
+  assert.deepEqual(proxy.ReadLaunchDocuments.Resource, {
+    'Fn::Sub': '${Artifacts.Arn}/kilo/launch/*',
+  });
+  assert.deepEqual(proxy.RecordCleanStops.Resource, {
+    'Fn::Sub': '${Artifacts.Arn}/kilo/stopped/*',
+  });
+  assert.match(
+    proxy.KeepProxyAuthority.Resource['Fn::Sub'],
+    /:parameter\/kilo\/\$\{InstallationId\}\/proxy-ca$/
+  );
+  assert.match(
+    proxy.ReadSandboxSecrets.Resource['Fn::Sub'],
+    /:parameter\/kilo\/\$\{InstallationId\}\/secrets\/\*$/
+  );
+  assert.deepEqual(proxy.UseStackKeyThroughSsm.Condition, {
+    StringEquals: { 'kms:ViaService': { 'Fn::Sub': 'ssm.${AWS::Region}.amazonaws.com' } },
+  });
+  assert.deepEqual(resources.Artifacts.Properties.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true,
+    BlockPublicPolicy: true,
+    IgnorePublicAcls: true,
+    RestrictPublicBuckets: true,
+  });
+});
+
+test('the controller writes secrets and images but never reads secrets or passes a role', () => {
+  const granted = actions(controller);
+  for (const action of ['iam:PassRole', 'ssm:GetParameter', 'kms:Decrypt', 'ec2:CreateSnapshot'])
+    assert.ok(!granted.includes(action), action);
+  assert.deepEqual(controller.WriteSandboxSecrets.Action, [
+    'ssm:PutParameter',
+    'ssm:DeleteParameter',
+  ]);
+  assert.match(
+    controller.WriteSandboxSecrets.Resource['Fn::Sub'],
+    /:parameter\/kilo\/\$\{InstallationId\}\/secrets\/\*$/
+  );
+  // Values over 4 KB use the advanced tier, which encrypts with a data key.
+  assert.deepEqual(controller.EncryptSandboxSecrets.Action, ['kms:Encrypt', 'kms:GenerateDataKey']);
+  assert.deepEqual(controller.EncryptSandboxSecrets.Condition, {
+    StringEquals: { 'kms:ViaService': { 'Fn::Sub': 'ssm.${AWS::Region}.amazonaws.com' } },
+  });
+  for (const sid of [
+    'ManageOwnedInstances',
+    'DeleteOwnedDetachedVolumes',
+    'CaptureOwnedInstances',
+    'DeregisterOwnedImages',
+    'DeleteOwnedSnapshots',
+  ]) {
+    assert.deepEqual(
+      controller[sid].Condition.StringEquals,
+      { 'aws:ResourceTag/KiloInstallation': { Ref: 'InstallationId' } },
+      sid
+    );
+  }
+  for (const sid of ['UseOwnEnvironmentImages', 'UseOwnEnvironmentSnapshots']) {
+    assert.deepEqual(
+      controller[sid].Condition,
+      {
+        ArnEquals: { 'ec2:LaunchTemplate': controller.UseOwnLaunchTemplate.Resource },
+        StringEquals: { 'aws:ResourceTag/KiloInstallation': { Ref: 'InstallationId' } },
+        Null: { 'aws:ResourceTag/KiloSnapshotCapture': 'false' },
+      },
+      sid
+    );
+  }
+  assert.deepEqual(controller.CreateTaggedImages.Condition, {
+    StringEquals: { 'aws:RequestTag/KiloInstallation': { Ref: 'InstallationId' } },
+    Null: {
+      'aws:RequestTag/KiloSandboxGeneration': 'false',
+      'aws:RequestTag/KiloSnapshotCapture': 'false',
+    },
+  });
+  assert.deepEqual(controller.CreateSandboxVolumes.Condition.Bool, { 'ec2:Encrypted': 'true' });
+});
+
+test('the EC2 controller role name follows the installation, so Kilo knows its ARN before launch', () => {
+  // Keep in sync with awsEc2ControllerRoleArn in src/byoc/aws-ec2-setup.ts.
+  assert.deepEqual(resources.ControllerRole.Properties.RoleName, {
+    'Fn::Sub': 'kilo-controller-${InstallationId}',
+  });
+  assert.match(template.Parameters.InstallationId.AllowedPattern, /^\[a-f0-9\]\{8\}-/);
+});

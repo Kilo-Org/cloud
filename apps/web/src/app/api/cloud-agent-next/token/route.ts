@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { decodeJwt } from 'jose';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { KILO_WEB_CLIENT_ID, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -11,11 +16,23 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 
-const requestSchema = z.object({ organizationId: z.uuid().optional() }).strict();
+const operationSchema = z.literal('sessions.read');
+const legacyRequestSchema = z.object({ organizationId: z.uuid().optional() }).strict();
+/** A mixed-case organization id is canonicalized before it is validated. */
+const canonicalOrganizationIdSchema = z
+  .string()
+  .transform(value => value.toLowerCase())
+  .pipe(z.uuid());
+const utsRequestSchema = z
+  .object({ organizationId: canonicalOrganizationIdSchema.optional(), operation: operationSchema })
+  .strict();
 const responseHeaders = { 'Cache-Control': 'no-store' };
 
-function errorResponse(status: number, error: string) {
-  return NextResponse.json(failureResult(error), { status, headers: responseHeaders });
+function errorResponse(status: number, error: string, headers: Record<string, string> = {}) {
+  return NextResponse.json(failureResult(error), {
+    status,
+    headers: { ...responseHeaders, ...headers },
+  });
 }
 
 async function isLegacySource(request: Request): Promise<boolean> {
@@ -27,25 +44,141 @@ async function isLegacySource(request: Request): Promise<boolean> {
   }
 }
 
+/** The minted token's claims, read without verifying the signature: only the mint's binding is
+ * checked here, and the Worker verifies the signature. */
+function mintedClaims(token: string) {
+  try {
+    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Exchange a personal CLI/API bearer for a Cloud Agent control token.
- * POST JSON: {} for personal scope, or { organizationId } for organization scope.
- * Without a body organizationId, the x-kilocode-organizationid header selects the scope.
+ * Exchange a browser request for one operation-scoped Cloud Agent control token.
+ * POST JSON: { operation } for a personal token, or { operation, organizationId } for one bound
+ * to an organization the account is an active member of.
  *
- * The token has the cloud-agent-next audience and lasts at most 15 minutes, capped by the
- * source credential's expiry. The Cloud Agent Worker and /api/cloud-agent-next/balance accept
- * it; /api/trpc/* and /api/cloud-agent-next/sessions/stream-ticket do not, so the client keeps
- * the source credential for those. Organization-bound source credentials are rejected.
+ * The browser must carry the account's live `kilo-web` browser session; the token is minted from
+ * that session alone and has exactly the operation's scope. A request that carries an
+ * `Authorization` bearer keeps the exchange below, which the installed CLI and the modern device
+ * and API credentials still use.
  *
- * 200 { token, expiresAt }; errors are { success: false, error }:
- * - 400 invalid JSON, unknown fields, or body/header organization mismatch
- * - 401 missing, invalid, expired, revoked, exchanged, or modern org-bound bearer; body
- *   organization non-member
- * - 403 delegated or restricted legacy (including org-bound) credential; header organization
- *   non-member
- * - 503 issuance disabled for this credential (rollout gate off)
+ * 200 { token, expiresAt, scope }; errors are { success: false, error }:
+ * - 400 invalid JSON, unknown fields, a missing or unknown operation, or a body/header
+ *   organization mismatch
+ * - 401 no live browser session, a stale or foreign one, or an ended UTS session
+ * - 403 the account cannot act in the requested organization
+ * - 503 UTS is unavailable or this deployment has no browser-session setup
  */
-async function postTokenHandler(request: Request) {
+async function postUtsTokenHandler(request: Request) {
+  // Authentication comes first: an unauthenticated caller learns nothing about the body contract,
+  // and the installed clients' 401 expectation survives the browser arm.
+  const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, utsBrowserSession } =
+    await getUserFromAuth({ adminOnly: false });
+  if (authFailedResponse) {
+    authFailedResponse.headers.set('Cache-Control', 'no-store');
+    return authFailedResponse;
+  }
+  if (
+    scopedUtsBrowserSession !== true ||
+    webSessionId === undefined ||
+    utsBrowserSession === undefined
+  ) {
+    return errorResponse(401, 'A live browser session is required');
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, 'Invalid JSON body');
+  }
+  const input = utsRequestSchema.safeParse(body);
+  if (!input.success) {
+    return errorResponse(400, 'Expected an operation and an optional organizationId');
+  }
+
+  const rawHeaderOrg = request.headers.get(ORGANIZATION_ID_HEADER);
+  const headerOrg =
+    rawHeaderOrg === null ? undefined : canonicalOrganizationIdSchema.safeParse(rawHeaderOrg);
+  if (headerOrg !== undefined && !headerOrg.success) {
+    return errorResponse(400, 'Expected a valid organization id in the organization header');
+  }
+  if (
+    input.data.organizationId !== undefined &&
+    headerOrg?.success === true &&
+    input.data.organizationId !== headerOrg.data
+  ) {
+    return errorResponse(400, 'organizationId does not match the organization header');
+  }
+  const org = input.data.organizationId ?? headerOrg?.data;
+  const sessionDeadline = Math.floor(Date.parse(utsBrowserSession.expiresAt) / 1000);
+  if (!Number.isFinite(sessionDeadline)) {
+    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
+  }
+
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) {
+    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
+  }
+
+  const scope = 'cloud-agent-next:sessions.read';
+  const minted = await setup.client.mintAccountToken(utsBrowserSession.handle, {
+    scope,
+    ...(org === undefined ? {} : { org }),
+  });
+  if (minted.kind === 'invalid_session') {
+    return errorResponse(401, 'A live browser session is required');
+  }
+  if (minted.kind === 'retryable') {
+    return errorResponse(
+      503,
+      'Cloud Agent token issuance is unavailable',
+      minted.retryAfterSeconds === null ? {} : { 'Retry-After': String(minted.retryAfterSeconds) }
+    );
+  }
+  if (minted.kind !== 'ok') {
+    if (minted.httpStatus === 403) {
+      return errorResponse(403, 'The account cannot act in this organization');
+    }
+    if (minted.httpStatus === 401) {
+      return errorResponse(401, 'A live browser session is required');
+    }
+    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
+  }
+
+  const claims = mintedClaims(minted.value);
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    claims?.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
+    claims.scope !== scope ||
+    claims.sid !== webSessionId ||
+    claims.sub !== user.id ||
+    claims.org !== org ||
+    claims.act !== undefined ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined ||
+    claims.exp <= now ||
+    claims.exp > sessionDeadline
+  ) {
+    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
+  }
+
+  return NextResponse.json(
+    {
+      token: minted.value,
+      expiresAt: new Date(claims.exp * 1000).toISOString(),
+      scope,
+    },
+    { headers: responseHeaders }
+  );
+}
+
+async function postLegacyTokenHandler(request: Request) {
   if (!extractBearerToken(request.headers.get('authorization'))) {
     return errorResponse(401, 'Bearer authentication is required');
   }
@@ -64,7 +197,7 @@ async function postTokenHandler(request: Request) {
   } catch {
     return errorResponse(400, 'Invalid JSON body');
   }
-  const input = requestSchema.safeParse(body);
+  const input = legacyRequestSchema.safeParse(body);
   if (!input.success) {
     return errorResponse(400, 'Expected an object with an optional organizationId');
   }
@@ -92,6 +225,17 @@ async function postTokenHandler(request: Request) {
     }
     throw error;
   }
+}
+
+/**
+ * A bearer caller — an installed CLI, a modern device credential or a personal API token — keeps
+ * the exchange it has always used. A browser request mints its operation-scoped token from the
+ * live UTS session instead.
+ */
+async function postTokenHandler(request: Request) {
+  if (extractBearerToken(request.headers.get('authorization')))
+    return postLegacyTokenHandler(request);
+  return postUtsTokenHandler(request);
 }
 
 export const POST = withRestTiming('/api/cloud-agent-next/token', postTokenHandler);

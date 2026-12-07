@@ -12,7 +12,6 @@ import {
   revokeStoredGitHubUserAuthorization,
 } from './user-authorization';
 import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
-import { evictGitHubUserAccessTokenCache } from './user-token-client';
 
 const mockGetAuthenticated = jest.fn();
 const mockEncryptKeyedEnvelope = jest.fn(
@@ -21,7 +20,6 @@ const mockEncryptKeyedEnvelope = jest.fn(
 const mockDisconnectStoredGitHubUserAuthorization = jest.mocked(
   disconnectStoredGitHubUserAuthorization
 );
-const mockEvictGitHubUserAccessTokenCache = jest.mocked(evictGitHubUserAccessTokenCache);
 const mockTokenEncryptionConfig = {
   keyId: 'github-token-key-v1',
   publicKey: Buffer.from('test-public-key').toString('base64'),
@@ -62,10 +60,6 @@ jest.mock('./user-authorization-client', () => ({
   disconnectStoredGitHubUserAuthorization: jest.fn(),
 }));
 
-jest.mock('./user-token-client', () => ({
-  evictGitHubUserAccessTokenCache: jest.fn(),
-}));
-
 function exchangeResponse() {
   return Response.json({
     access_token: 'new-access-token',
@@ -89,6 +83,27 @@ describe('GitHub user authorization', () => {
     await db.delete(kilocode_users);
   });
 
+  it('rejects malformed token JSON before looking up or storing an identity', async () => {
+    const user = await insertTestUser();
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response('synthetic-github-user-token-detail'));
+
+    const request = exchangeAndStoreGitHubUserAuthorization({
+      kiloUserId: user.id,
+      code: 'authorization-code',
+      codeVerifier: 'code-verifier',
+      expected: await getGitHubUserAuthorizationStatus(user.id),
+    });
+    await expect(request).rejects.toHaveProperty(
+      'message',
+      'GitHub user authorization exchange returned invalid JSON'
+    );
+    await expect(request).rejects.not.toHaveProperty('cause');
+    expect(mockGetAuthenticated).not.toHaveBeenCalled();
+    expect(mockEncryptKeyedEnvelope).not.toHaveBeenCalled();
+  });
+
   it('stores access and refresh tokens as owner-scoped keyed envelopes', async () => {
     const user = await insertTestUser();
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
@@ -102,8 +117,6 @@ describe('GitHub user authorization', () => {
         expected: await getGitHubUserAuthorizationStatus(user.id),
       })
     ).resolves.toMatchObject({ status: 'connected', githubLogin: 'octocat' });
-
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
 
     const accessAad = `github-user-authorization:v1:${user.id}:standard:101:access`;
     const refreshAad = `github-user-authorization:v1:${user.id}:standard:101:refresh`;
@@ -158,7 +171,9 @@ describe('GitHub user authorization', () => {
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
     mockGetAuthenticated
       .mockResolvedValueOnce({ data: { id: 101, login: 'octocat' } })
-      .mockRejectedValueOnce(new Error('GitHub grant revoked'));
+      .mockRejectedValueOnce(
+        Object.assign(new Error('synthetic-github-grant-detail'), { status: 401 })
+      );
 
     await expect(
       exchangeAndStoreGitHubUserAuthorization({
@@ -167,7 +182,10 @@ describe('GitHub user authorization', () => {
         codeVerifier: 'code-verifier',
         expected: await getGitHubUserAuthorizationStatus(user.id),
       })
-    ).rejects.toThrow('GitHub grant revoked');
+    ).rejects.toMatchObject({
+      message: 'GitHub user authorization authenticated user lookup failed (401)',
+      status: 401,
+    });
 
     await expect(
       db
@@ -198,9 +216,9 @@ describe('GitHub user authorization', () => {
 
     expect(mockDisconnectStoredGitHubUserAuthorization).toHaveBeenCalledWith(
       user.id,
-      expect.objectContaining({ credentialVersion: 1 })
+      expect.objectContaining({ credentialVersion: 1 }),
+      undefined
     );
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(
       db
@@ -219,7 +237,6 @@ describe('GitHub user authorization', () => {
       disconnectGitHubUserAuthorization(user.id, await getGitHubUserAuthorizationStatus(user.id))
     ).rejects.toThrow(serviceError);
 
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(captureException).toHaveBeenCalledWith(serviceError, {
       tags: { source: 'github_user_authorization_disconnect' },
     });
@@ -235,7 +252,6 @@ describe('GitHub user authorization', () => {
       disconnectGitHubUserAuthorization(user.id, await getGitHubUserAuthorizationStatus(user.id))
     ).rejects.toBeInstanceOf(GitHubIdentityConflictError);
 
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(captureException).not.toHaveBeenCalled();
   });
 
@@ -256,7 +272,6 @@ describe('GitHub user authorization', () => {
       revokeStoredGitHubUserAuthorization('101', 'standard', 'github_app_authorization')
     ).resolves.toEqual({ kiloUserId: user.id });
 
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     const [authorization] = await db
       .select()
       .from(user_github_app_tokens)
@@ -272,8 +287,6 @@ describe('GitHub user authorization', () => {
     await expect(
       revokeStoredGitHubUserAuthorization('101', 'lite', 'github_app_authorization')
     ).resolves.toBeNull();
-
-    expect(mockEvictGitHubUserAccessTokenCache).not.toHaveBeenCalled();
   });
 
   it('revokes the transient callback grant when replacing an existing identity', async () => {

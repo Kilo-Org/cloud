@@ -19,6 +19,8 @@
   },
   "devDependencies": {
     "@jest/globals": "30.3.0",
+    "@kilocode/auto-routing-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@playwright/test": "1.65.0",
     "@swc/core": "1.15.18",
     "@types/jest": "30.0.0",

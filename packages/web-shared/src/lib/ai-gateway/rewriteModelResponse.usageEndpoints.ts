@@ -1,4 +1,3 @@
-import type { CustomPricingConfig } from '@kilocode/db/schema-types';
 import { NextResponse } from 'next/server';
 import {
   getOutputHeaders,
@@ -24,10 +23,7 @@ import {
 type UsageEndpointBody = ResponseMetadata & { usage?: ResponseUsage | null };
 
 /** The slice of the accounting context that decides what the response reports. */
-export function responseUsageContext(
-  usageContext: MicrodollarUsageContext,
-  customPricingConfig: CustomPricingConfig
-): ResponseUsageContext {
+export function responseUsageContext(usageContext: MicrodollarUsageContext): ResponseUsageContext {
   return {
     requested_model: usageContext.requested_model,
     provider: usageContext.provider,
@@ -35,7 +31,6 @@ export function responseUsageContext(
     is_free: usageContext.is_free,
     user_byok: usageContext.user_byok,
     custom_llm_pricing: usageContext.custom_llm_pricing,
-    custom_pricing_config: customPricingConfig,
   };
 }
 

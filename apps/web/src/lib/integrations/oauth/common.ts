@@ -5,12 +5,14 @@ import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { User } from '@kilocode/db/schema';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { createOAuthState, verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
-import { loadAppShellUser } from '@/lib/app-shell/session';
+import { loadAppShellUser, type AppShellSession } from '@/lib/app-shell/session';
 import {
   APP_SHELL_FLOW_COOKIE,
   appShellFlowCookieOptions,
@@ -28,7 +30,7 @@ import type { OAuthConnectPlatform, StandardOAuthPlatform } from '@/lib/integrat
 
 /**
  * Maps an organization-access denial to a user-facing OAuth error code.
- * `ensureOrganizationAccess` throws the same UNAUTHORIZED code for both
+ * `ensureMemberOrganizationAccess` throws the same UNAUTHORIZED code for both
  * "no membership" and "insufficient role", so the message distinguishes them.
  * Returns null when the error is not an expected access denial.
  */
@@ -40,10 +42,15 @@ export function organizationAccessDenialErrorCode(error: unknown): string | null
   return 'permission_required';
 }
 
-type AuthenticatedOAuthUser = Parameters<typeof ensureOrganizationAccess>[0]['user'];
+type AuthenticatedOAuthUser = User;
 
+/**
+ * An organization OAuth connect stores a credential, so it is membership-only:
+ * a staff or support grant never stands in (SUPPORT_NEVER_KEYS), and OAuth
+ * state never carries staff authority.
+ */
 export type ResolveConnectOwnerOptions = {
-  organizationRoles?: Parameters<typeof ensureOrganizationAccess>[2];
+  organizationRoles?: readonly OrganizationRole[];
   requireActiveOrganizationSubscription?: boolean;
 };
 
@@ -56,12 +63,8 @@ export type HandleStatefulOAuthConnectOptions = ResolveConnectOwnerOptions & {
 export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions & {
   /** The caller the flow is minted for; the shell supplies its own session. */
   user: AuthenticatedOAuthUser;
-  /**
-   * Set when the app shell started the flow: the state says so, every redirect
-   * stays on the shell page that owns the connection, and the callback may
-   * identify the user from the state itself.
-   */
-  appShell?: boolean;
+  /** Present only when the attempt was started with a validated shell session. */
+  shellSession?: AppShellSession;
 };
 
 function ownerToOAuthStateOwner(owner: Owner): string {
@@ -93,12 +96,12 @@ export async function cancelMissingCodeProviderOAuthAttempt(input: {
   user: AuthenticatedOAuthUser;
   provider: ReservedOAuthProvider;
 }): Promise<boolean> {
-  const verified = verifyOAuthState(input.state);
+  const verified = await verifyOAuthState(input.state);
   if (!input.state || !verified || verified.purpose !== 'provider_install') return false;
   if (verified.userId !== input.user.id) return false;
   const owner = parseOAuthStateOwner(verified.owner);
   if (!owner) return false;
-  if (owner.type === 'org') await ensureOrganizationAccess({ user: input.user }, owner.id);
+  if (owner.type === 'org') await ensureMemberOrganizationAccess(input.user, owner.id);
   else if (owner.id !== input.user.id) return false;
   return cancelProviderOAuthAttempt({
     actorUserId: input.user.id,
@@ -144,12 +147,12 @@ export function buildIntegrationOAuthRedirectPathFromOwner(
   );
 }
 
-export function buildIntegrationOAuthRedirectPathFromState(
+export async function buildIntegrationOAuthRedirectPathFromState(
   platform: StandardOAuthPlatform,
   state: string | null,
   queryParam: string
-): string {
-  const verified = state ? verifyOAuthState(state) : null;
+): Promise<string> {
+  const verified = state ? await verifyOAuthState(state) : null;
 
   return buildIntegrationOAuthRedirectPathFromOwner(
     platform,
@@ -196,7 +199,7 @@ export async function resolveOAuthConnectOwner(
     };
   }
 
-  await ensureOrganizationAccess({ user }, organizationId, options.organizationRoles);
+  await ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles);
 
   if (options.requireActiveOrganizationSubscription) {
     await requireActiveSubscriptionOrTrial(organizationId);
@@ -226,7 +229,7 @@ export async function handleStatefulPlatformOAuthConnect(
 /**
  * Starts the provider dance for an already-identified caller. The web entry
  * point supplies the web session's user; the app shell supplies the shell
- * session's user and `appShell`, which keeps the flow inside the shell.
+ * session, which keeps the flow inside the shell.
  */
 export async function startStatefulOAuthConnect(
   request: NextRequest,
@@ -234,7 +237,7 @@ export async function startStatefulOAuthConnect(
 ): Promise<Response> {
   const {
     user,
-    appShell,
+    shellSession,
     platform,
     buildOAuthUrl,
     organizationRoles,
@@ -246,18 +249,23 @@ export async function startStatefulOAuthConnect(
     requireActiveOrganizationSubscription,
   });
   const returnToParam = request.nextUrl.searchParams.get('returnTo');
-  const returnTo = appShell
+  const returnTo = shellSession
     ? buildAppShellIntegrationPath(platform, organizationId ?? undefined)
     : returnToParam
       ? validateReturnPath(returnToParam)
       : null;
-  const state = createOAuthState(ownerToOAuthStateOwner(owner), user.id, returnTo ?? undefined, {
-    provider: platform,
-    appShell,
-    ...(platform === 'slack' || platform === 'linear' || platform === 'discord'
-      ? { purpose: 'provider_install' as const }
-      : {}),
-  });
+  const state = await createOAuthState(
+    ownerToOAuthStateOwner(owner),
+    user.id,
+    returnTo ?? undefined,
+    {
+      provider: platform,
+      appShell: shellSession !== undefined,
+      ...(platform === 'slack' || platform === 'linear' || platform === 'discord'
+        ? { purpose: 'provider_install' as const }
+        : {}),
+    }
+  );
   if (platform === 'slack' || platform === 'linear' || platform === 'discord') {
     await beginProviderOAuthAttempt({
       actorUserId: user.id,
@@ -269,10 +277,13 @@ export async function startStatefulOAuthConnect(
   }
 
   const response = NextResponse.redirect(buildOAuthUrl(state));
-  if (appShell) {
+  if (shellSession) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
-      createAppShellFlowToken({ userId: user.id, state }),
+      await createAppShellFlowToken({
+        session: shellSession,
+        state,
+      }),
       appShellFlowCookieOptions()
     );
   }
@@ -364,28 +375,26 @@ export type OAuthCallbackActor =
 /**
  * Who is completing this OAuth callback.
  *
- * A web session wins when there is one. Otherwise only a state the app shell
- * minted can identify the caller, and only together with the flow cookie the
- * shell's connect route set for that exact state — so a callback URL on its own
- * never acts as a login. The state names a user id, so it runs the same account
- * gates the web session path runs before it becomes an actor. Callbacks
- * re-check organization membership from the database for whichever user this
- * returns.
+ * Shell state requires the matching flow cookie and its still-current session
+ * binding. A full web session is only an actor for flows started on the web.
  */
 export async function resolveOAuthCallbackActor(input: {
   request: NextRequest;
   rawState: string | null;
   verified: { userId: string; appShell?: boolean } | null;
 }): Promise<OAuthCallbackActor> {
-  const { user } = await getUserFromAuth({ adminOnly: false });
-  if (user) return { status: 'web_session', user };
+  if (!input.verified?.appShell) {
+    const { user } = await getUserFromAuth({ adminOnly: false });
+    return user ? { status: 'web_session', user } : { status: 'unauthenticated' };
+  }
+  if (!input.rawState) return { status: 'unauthenticated' };
 
-  if (!input.verified?.appShell || !input.rawState) return { status: 'unauthenticated' };
-
-  const flow = verifyAppShellFlowToken(input.request, input.rawState);
+  const flow = await verifyAppShellFlowToken(input.request, input.rawState);
   if (!flow || flow.userId !== input.verified.userId) return { status: 'unauthenticated' };
 
-  const lookup = await loadAppShellUser(input.verified.userId);
+  const lookup = await loadAppShellUser(flow, {
+    cookieHeader: input.request.headers.get('cookie'),
+  });
   return lookup.status === 'active'
     ? { status: 'app_shell', user: lookup.user }
     : { status: 'unauthenticated' };

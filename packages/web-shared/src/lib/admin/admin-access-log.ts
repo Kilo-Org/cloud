@@ -8,7 +8,10 @@ import type {
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { SupportDecision } from '@kilocode/web-shared/lib/admin/support-access';
-import { deriveCredentialKind } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  deriveCredentialKind,
+  isBrowserSessionCredential,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
 
 /**
@@ -76,7 +79,7 @@ export type KiloAdminElevationReason =
   | 'organization_fetch'
   /** CLI session query ran with the org-membership filter removed entirely. */
   | 'cli_session_cross_org_query'
-  /** Code-index read/write redirected to another org or user via `overrideUser`. */
+  /** Code-index stats read redirected to another org or user via `overrideUser`. */
   | 'code_index_user_override'
   /** Security Agent audit report assembled with Kilo-admin visibility. */
   | 'security_agent_audit_report'
@@ -92,6 +95,7 @@ export type AdminAccessAttribution = {
   event: 'admin_access';
   surface: AdminAccessSurface;
   kiloUserId: string;
+  /** Canary account operations replace the email with a redaction marker. */
   email: string;
   adminTier: AdminAccessTier;
   /**
@@ -282,12 +286,20 @@ export type AdminAccessEventInput = AdminAccessEventEnvelope & {
 
 export type PrivilegedAccessEventInput = AdminAccessEventEnvelope & PrivilegedAccessArm;
 
+/** Canary telemetry carries no raw actor email or IP. */
+export function redactUtsCanaryActor(trpcPath: string | null | undefined): boolean {
+  return (
+    trpcPath === 'admin.utsAccount.importAccount' || trpcPath === 'admin.utsAccount.checkAccount'
+  );
+}
+
 /**
  * Build and emit an `admin_access` event. Called from both admin guard choke
  * points; elevation sites should use {@link elevateViaKiloAdmin} or
  * {@link recordKiloAdminElevation} instead of calling this directly.
  */
 export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
+  const redactEmailAndIp = params.surface === 'trpc' && redactUtsCanaryActor(params.route);
   const credential =
     params.credential ??
     deriveCredentialKind({
@@ -300,11 +312,11 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
     credential,
     membershipRole: params.membershipRole ?? null,
     wouldPassWithoutAdmin: params.wouldPassWithoutAdmin ?? null,
-    wouldBlock: params.wouldBlock ?? credential !== 'session',
+    wouldBlock: params.wouldBlock ?? !isBrowserSessionCredential(credential),
     userAgentProduct: params.userAgentProduct ?? null,
     route: params.route,
     method: params.method,
-    ip: params.ip,
+    ip: redactEmailAndIp ? null : params.ip,
     supportDecision: params.supportDecision ?? null,
     supportGrantId: params.supportGrantId ?? null,
     supportActionId: params.supportActionId ?? null,
@@ -319,7 +331,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'kilo_admin_elevation',
-        ...attributionFor(params.user),
+        ...attributionFor(params.user, redactEmailAndIp),
         ...transport,
         reason: params.reason,
         target: params.target,
@@ -330,7 +342,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'privileged_access',
-        ...nullableAttributionFor(params.user),
+        ...nullableAttributionFor(params.user, redactEmailAndIp),
         ...transport,
         issuanceId: null,
         credential: params.credential,
@@ -344,7 +356,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'admin_guard',
-        ...attributionFor(params.user),
+        ...attributionFor(params.user, redactEmailAndIp),
         ...transport,
         issuanceId: null,
         reason: null,
@@ -361,10 +373,10 @@ export function adminTierFor(user: Pick<User, 'is_super_admin'>): AdminAccessTie
   return user.is_super_admin ? 'super_admin' : 'platform_admin';
 }
 
-function attributionFor(user: AdminAccessUser) {
+function attributionFor(user: AdminAccessUser, redactEmail: boolean) {
   return {
     kiloUserId: user.id,
-    email: user.google_user_email,
+    email: redactEmail ? '[redacted]' : user.google_user_email,
     adminTier: adminTierFor(user),
   };
 }
@@ -372,14 +384,14 @@ function attributionFor(user: AdminAccessUser) {
 /**
  * Attribution for a credential that may have been refused before a user was
  * resolved. Only the unresolved case nulls every identity field; a resolved
- * caller always records its id and email, and gets a tier only when it carries
- * one (see {@link PrivilegedAccessAttribution}).
+ * caller records its id, an email or redaction marker, and a tier only when
+ * it carries one (see {@link PrivilegedAccessAttribution}).
  */
-function nullableAttributionFor(user: AdminAccessUser | undefined) {
+function nullableAttributionFor(user: AdminAccessUser | undefined, redactEmail: boolean) {
   if (!user) return { kiloUserId: null, email: null, adminTier: null };
   return {
     kiloUserId: user.id,
-    email: user.google_user_email,
+    email: redactEmail ? '[redacted]' : user.google_user_email,
     adminTier: user.is_admin ? adminTierFor(user) : null,
   };
 }
@@ -393,7 +405,7 @@ export function emitPrivilegedAccessEvent(params: PrivilegedAccessEventInput): v
   emitAdminAccessEvent({
     ...params,
     kind: 'privileged_access',
-    authViaToken: params.credential !== 'session',
+    authViaToken: !isBrowserSessionCredential(params.credential),
   });
 }
 
@@ -578,7 +590,7 @@ function emitElevation(
  * Surface-agnostic on purpose. Several elevation sites live in helpers that are
  * shared between tRPC procedures and REST route handlers — `ensureOrganizationAccess`
  * is called both from `organizationMemberProcedure` and from route handlers such
- * as `/api/cloud-agent/sessions/stream-ticket`, which hand-roll a `{ user }`
+ * as `/api/claw/openclaw-export`, which hand-roll a `{ user }`
  * context. A context carrying `trpcPath` is attributed from the context; anything
  * else is attributed from the request headers, so a REST caller is not mislabeled
  * as a tRPC session request. That distinction matters most for `authVia`: guessing
@@ -597,11 +609,13 @@ export async function recordKiloAdminElevation(
     // is always correct. `tokenSource` only adds granularity *within* the token
     // case, and null is already one of its documented values.
     await recordKiloAdminElevationForRequest({
+      // The elevation record passes through unchanged, so a field added to it
+      // reaches this sink without being listed again here. The transport
+      // fields follow the spread and always win.
+      ...params,
       user: ctx.user,
       tokenSource: ctx.tokenSource,
       internalApiUse: ctx.internalApiUse,
-      reason: params.reason,
-      target: params.target,
       surface: ctx.auditSurface,
       method: ctx.auditMethod,
       route: ctx.auditRoute,
@@ -610,14 +624,6 @@ export async function recordKiloAdminElevation(
       // read from the ambient store would attribute one event to two requests.
       headersList: ctx.headersList,
       delegatedWorkload: ctx.delegatedWorkload,
-      membershipRole: params.membershipRole,
-      wouldPassWithoutAdmin: params.wouldPassWithoutAdmin,
-      supportDecision: params.supportDecision,
-      supportGrantId: params.supportGrantId,
-      supportActionId: params.supportActionId,
-      inventoryId: params.inventoryId,
-      supportInheritedFromOrganizationId: params.supportInheritedFromOrganizationId,
-      issuanceId: params.issuanceId,
     });
     return;
   }
@@ -657,11 +663,16 @@ export async function elevateViaKiloAdmin<const TGrant>(
   return params.grant;
 }
 
-export type KiloAdminElevationRequestParams = {
+/**
+ * Request params for a route handler or server-component elevation: the
+ * transport-independent {@link ElevationRecord} plus the request's own
+ * attribution. Deriving from the record rather than re-listing its fields keeps
+ * both transports in step: a field added to an elevation is part of these params
+ * by construction, so the headers path cannot silently drop it.
+ */
+export type KiloAdminElevationRequestParams = ElevationRecord & {
   user: AdminAccessUser;
   tokenSource?: string | null;
-  reason: KiloAdminElevationReason;
-  target: string;
   surface?: AdminAccessSurface;
   /** The actual Request method when the caller has one. */
   method?: string;
@@ -671,13 +682,7 @@ export type KiloAdminElevationRequestParams = {
   headersList?: Headers;
   internalApiUse?: boolean;
   delegatedWorkload?: boolean;
-  supportDecision?: SupportDecision | null;
-  supportGrantId?: string | null;
-  supportActionId?: string | null;
-  inventoryId?: string | null;
-  supportInheritedFromOrganizationId?: string | null;
-  issuanceId?: string | null;
-} & ElevationMembershipObservation;
+};
 
 /**
  * {@link recordKiloAdminElevation} for route handlers and server components,
@@ -724,13 +729,12 @@ function actionClassForElevation(
     case 'organization_fetch':
     case 'cli_session_cross_org_query':
     case 'security_agent_audit_report':
+    case 'code_index_user_override':
       return 'support_read';
     case 'organization_access':
       return method === 'mutation' ? 'support_write' : 'support_read';
     case 'organization_access_rest':
       return method === 'GET' || method === 'HEAD' ? 'support_read' : 'support_write';
-    case 'code_index_user_override':
-      return 'support_write';
     case 'service_token_mint':
     case 'delegated_resource_token_mint':
     case 'worker_capability_mint':

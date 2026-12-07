@@ -1,16 +1,17 @@
 import { createHash } from 'node:crypto';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   consumeGitHubConnectionOAuthState,
   createGitHubConnectionOAuthState,
 } from './connection-state';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'connection-state-test-secret',
-}));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { set: jest.fn(), getdel: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { set: jest.fn(), getdel: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const mockedSet = jest.mocked(redisClient.set);
 const mockedGetDel = jest.mocked(redisClient.getdel);

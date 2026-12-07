@@ -31,9 +31,7 @@ import {
   Trash2,
   Github,
 } from 'lucide-react';
-import { useSession } from 'next-auth/react';
 import { usePathname } from 'next/navigation';
-import type { Session } from 'next-auth';
 import KiloCrabIcon from '@/components/KiloCrabIcon';
 
 import {
@@ -56,9 +54,9 @@ import { cn } from '@/lib/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 
 type MenuItem = {
-  title: (session: Session | null) => string;
+  title: () => string;
   url: string;
-  icon: (session: Session | null) => React.ReactElement;
+  icon: () => React.ReactElement;
 };
 
 type MenuSection = {
@@ -118,6 +116,11 @@ const userManagementItems: MenuItem[] = [
     title: () => 'Blacklisted Domains',
     url: '/admin/blacklisted-domains',
     icon: () => <Shield />,
+  },
+  {
+    title: () => 'Maintenance',
+    url: '/admin/maintenance',
+    icon: () => <Bell />,
   },
   {
     title: () => 'Backfills',
@@ -311,7 +314,6 @@ function isAdminMenuItemActive(pathname: string, itemUrl: string) {
 type AppSidebarViewProps = {
   children: React.ReactNode;
   pathname: string;
-  session: Session | null;
   pendingDisputesCount?: number;
   canViewSessions?: boolean;
   isSuperadmin?: boolean;
@@ -321,7 +323,6 @@ type AppSidebarViewProps = {
 export function AppSidebarView({
   children,
   pathname,
-  session,
   pendingDisputesCount = 0,
   canViewSessions = false,
   isSuperadmin = false,
@@ -379,8 +380,8 @@ export function AppSidebarView({
                             prefetch={false}
                             aria-current={isActive ? 'page' : undefined}
                           >
-                            {item.icon(session)}
-                            <span>{item.title(session)}</span>
+                            {item.icon()}
+                            <span>{item.title()}</span>
                           </Link>
                         </SidebarMenuButton>
                         {item.url === '/admin/disputes' && pendingDisputesCount > 0 ? (
@@ -411,7 +412,6 @@ export function AppSidebar({
 }: { children: React.ReactNode; supportAccessEnabled: boolean } & React.ComponentProps<
   typeof Sidebar
 >) {
-  const session = useSession();
   const pathname = usePathname();
   const trpc = useTRPC();
   const { canViewSessions, isSuperadmin } = useAdminPermissions();
@@ -425,7 +425,6 @@ export function AppSidebar({
     <AppSidebarView
       {...props}
       pathname={pathname}
-      session={session.data}
       pendingDisputesCount={pendingDisputesCount}
       canViewSessions={canViewSessions}
       isSuperadmin={isSuperadmin}

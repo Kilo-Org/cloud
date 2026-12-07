@@ -49,11 +49,11 @@ describe('apple-store-sdk', () => {
     expect(mockSignedDataVerifier).toHaveBeenCalledTimes(1);
   });
 
-  it('reuses server API client setup for unchanged Apple config', () => {
+  it('reuses server API client setup for unchanged Apple config', async () => {
     const { createAppleStoreServerApiClient } = loadAppleStoreSdk();
 
-    const first = createAppleStoreServerApiClient();
-    const second = createAppleStoreServerApiClient();
+    const first = await createAppleStoreServerApiClient();
+    const second = await createAppleStoreServerApiClient();
 
     expect(second).toBe(first);
     expect(mockAppStoreServerAPIClient).toHaveBeenCalledTimes(1);

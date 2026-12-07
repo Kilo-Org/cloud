@@ -1,7 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  utsBotTokenAnswer,
+} from './test-support/uts-bot-token';
 import {
   BenchmarkModelSummarySchema,
   BenchmarkRegistryResponseSchema,
@@ -14,7 +18,16 @@ import {
   type BenchmarkRun,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+} from '@kilocode/uts-contracts';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import type * as DbModule from './db';
 import type * as ExecutableModelsModule from './executable-models';
 import type * as ProfilesModule from './profiles';
@@ -142,6 +155,7 @@ vi.mock('./db', async importOriginal => {
     listCurrentPlatformProfileStatuses: vi.fn(),
     listCurrentFailedProfiles: vi.fn().mockResolvedValue([]),
     requeueRetryableCurrentProfiles: vi.fn(),
+    countRequeueableCurrentProfiles: vi.fn().mockResolvedValue(0),
     markProfilesFailedForRun: vi.fn(),
     markProfilesRunningForRun: vi.fn(),
     markProfilesReadyForRun: vi.fn(),
@@ -183,6 +197,7 @@ import {
   listCurrentFailedProfiles,
   listCurrentPlatformProfileStatuses,
   countCurrentProfilesByStatus,
+  requeueRetryableCurrentProfiles,
   listRuns,
   listRunningRunIds,
   listRunProgressCounts,
@@ -237,8 +252,11 @@ function schedulerDatabase(db: DatabaseSync): D1Database {
 }
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
-  BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: mintingStsBinding({
+    INTERNAL_API_SECRET: 'bench-token',
+  }),
   BENCH_DB: undefined,
   BENCH_QUEUE: { sendBatch: queueSendBatch, send: queueSend },
   BENCHMARK_SCHEDULER_CONFIG: '{}',
@@ -261,23 +279,28 @@ function request(path: string, init: RequestInit = {}) {
   return app.request(`https://bench.example.com${path}`, init, env, executionCtx);
 }
 
-function authedGet(path: string) {
-  return request(path, { headers: { authorization: 'Bearer bench-token' } });
+async function authedGet(path: string) {
+  return request(path, {
+    headers: { authorization: `Bearer ${await stsBearer('GET', path.split('?')[0] ?? path)}` },
+  });
 }
 
-function authedPost(path: string, body: unknown) {
+async function authedPost(path: string, body: unknown) {
   return request(path, {
     method: 'POST',
-    headers: { authorization: 'Bearer bench-token', 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${await stsBearer('POST', path.split('?')[0] ?? path)}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
 }
 
-function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
+async function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
   return request(path, {
     method: 'PUT',
     headers: {
-      authorization: 'Bearer bench-token',
+      authorization: `Bearer ${await stsBearer('PUT', path.split('?')[0] ?? path)}`,
       'content-type': 'application/json',
       ...extraHeaders,
     },
@@ -290,7 +313,9 @@ afterEach(() => {
   sqlite.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   vi.clearAllMocks();
   sqlite = new DatabaseSync(':memory:');
   // The real migration set, not a hand-written subset: the save path drains a queue that
@@ -406,7 +431,7 @@ describe('auth middleware', () => {
   it('rejects requests without a bearer token', async () => {
     const res = await request('/admin/config');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
   });
 
   it('rejects requests with the wrong bearer token', async () => {
@@ -423,7 +448,7 @@ describe('auth middleware', () => {
       body: JSON.stringify(TEST_CONFIG),
     });
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getConfigRows).not.toHaveBeenCalled();
     expect(replaceConfig).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
@@ -444,7 +469,7 @@ describe('auth middleware', () => {
   it('requires a bearer token to read the routing table', async () => {
     const res = await request('/admin/routing-table');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getLatestRoutingTable).not.toHaveBeenCalled();
   });
 
@@ -589,7 +614,7 @@ describe('PUT /admin/config', () => {
     const res = await request('/admin/config', {
       method: 'PUT',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('PUT', '/admin/config')}`,
         'content-type': 'application/json',
       },
       body: 'not json {{{',
@@ -1033,12 +1058,23 @@ describe('PUT /admin/config', () => {
       Promise.withResolvers<{ model: string; variant: string; requested_at: string }[]>();
     vi.mocked(listPendingCurrentProfiles).mockReturnValue(pendingGate.promise);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.useFakeTimers();
+    const authorization = `Bearer ${await stsBearer('PUT', '/admin/config')}`;
+    // The STS guard verifies with WebCrypto, a real async boundary: keep real macrotasks so the
+    // handler reaches its deadline timer, then advance that faked timer.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     try {
-      const pending = authedPut('/admin/config', TEST_CONFIG);
-      await vi.advanceTimersByTimeAsync(5_001);
-      const res = await pending;
+      const pending = request('/admin/config', {
+        method: 'PUT',
+        headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify(TEST_CONFIG),
+      });
+      let res: Response | undefined;
+      while (res === undefined) {
+        await new Promise(resolve => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(5_001);
+        res = await Promise.race([pending, Promise.resolve(undefined)]);
+      }
 
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
@@ -1524,7 +1560,7 @@ describe('POST /admin/runs', () => {
     const res = await request('/admin/runs', {
       method: 'POST',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('POST', '/admin/runs')}`,
         'content-type': 'application/json',
       },
       body: '<<<',
@@ -1913,6 +1949,77 @@ describe('POST /admin/debug-cli', () => {
     });
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('mints separate inference, router list, gateway catalog and organization catalog grants', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const runnerFetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const runnerEnv = env as unknown as Record<string, unknown>;
+    runnerEnv.BENCH_RUNNER = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: runnerFetch }),
+    };
+    runnerEnv.KILO_CLI_API_URL = 'http://localhost:3000';
+    const gateway = utsBotTokenAnswer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
+    const api = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
+    const catalog = utsBotTokenAnswer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
+    const organizationCatalog = utsBotTokenAnswer(
+      KILO_API_AUDIENCE,
+      KILO_API_BENCHMARK_CATALOG_SCOPE
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(gateway))
+        .mockResolvedValueOnce(Response.json(api))
+        .mockResolvedValueOnce(Response.json(catalog))
+        .mockResolvedValueOnce(Response.json(organizationCatalog))
+    );
+    try {
+      const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
+
+      expect(res.status).toBe(200);
+      expect(
+        vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(init?.body as string))
+      ).toEqual([
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+        },
+      ]);
+      const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
+        kiloToken: string;
+        kiloApiToken?: string;
+        debugCatalogToken?: string;
+        debugOrganizationCatalogToken?: string;
+      };
+      expect(runBody.kiloToken).toBe(gateway.access_token);
+      expect(runBody.kiloApiToken).toBe(api.access_token);
+      expect(runBody.debugCatalogToken).toBe(catalog.access_token);
+      expect(runBody.debugOrganizationCatalogToken).toBe(organizationCatalog.access_token);
+    } finally {
+      delete runnerEnv.BENCH_RUNNER;
+      delete runnerEnv.KILO_CLI_API_URL;
+    }
+  });
 });
 
 describe('GET /admin/registry', () => {
@@ -1938,6 +2045,7 @@ describe('GET /admin/registry', () => {
       user: { pending: 0, running: 0, ready: 0, failed: 0 },
       platformEntries: [],
       failedEntries: [],
+      requeueablePlatformFailed: 0,
     });
     expect(BenchmarkRegistryResponseSchema.parse(body).router).toBe(router);
     expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, router);
@@ -1988,6 +2096,140 @@ describe('GET /admin/registry', () => {
       router: 'efficient',
       engineIdentity: body.engineIdentity,
       repetitions: body.repetitions,
+    });
+  });
+});
+
+describe('POST /admin/registry/requeue', () => {
+  it('moves every retryable row now on the immediate route', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(3);
+
+    const response = await authedPost('/admin/registry/requeue-immediate', {
+      scope: 'platform',
+      router: 'efficient',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ requeued: 3 });
+    expect(requeueRetryableCurrentProfiles).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ router: 'efficient' }),
+      'platform',
+      undefined,
+      { ignoreBackoff: true }
+    );
+  });
+
+  it('keeps the plain route due-only even when the body asks to ignore backoff', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(0);
+
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'both',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ requeued: 0 });
+    expect(requeueRetryableCurrentProfiles).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ router: 'efficient' }),
+      'both',
+      undefined,
+      { ignoreBackoff: false }
+    );
+  });
+
+  it('returns 400 without a benchmark config', async () => {
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'platform',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'benchmark config not set: save it in the admin panel first',
+    });
+    expect(requeueRetryableCurrentProfiles).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid body before requeueing', async () => {
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'nope',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: 'Invalid requeue request',
+    });
+    expect(requeueRetryableCurrentProfiles).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /admin/registry/readmit', () => {
+  it('routes a failedOnly refresh fallback to the readmit transition', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const engineIdentity = computeEngineIdentity('decider', 'efficient');
+    // A historical permanent row at a repetition count no current config selects. A
+    // generic refresh clears it from the catalog; readmit requires this batch's reset
+    // row, and a readmit with no current row inserts none.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'a/b', '', ?, 7, 'unavailable', 'gone', 'catalog_absent', 1,
+          't0', NULL, 't0', 't0', 0, 1)`
+      )
+      .run(engineIdentity);
+
+    const response = await authedPost('/admin/registry/refresh', {
+      entries: [{ model: 'a/b', variant: null }],
+      mode: 'refresh',
+      failedOnly: true,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [{ model: 'a/b', variant: null }],
+      refusals: [],
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_profiles WHERE model = 'a/b' AND repetitions = 7`)
+        .get()
+    ).toEqual({ status: 'unavailable' });
+  });
+
+  it('pins the dedicated route to readmit even when the body asks for refresh', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const engineIdentity = computeEngineIdentity('decider', 'efficient');
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'a/b', '', ?, 3, 'pending', 't0', 't0', 1, 0)`
+      )
+      .run(engineIdentity);
+
+    const response = await authedPost('/admin/registry/readmit', {
+      entries: [{ model: 'a/b', variant: null }],
+      mode: 'refresh',
+    });
+
+    expect(response.status).toBe(200);
+    // A refresh would have matched the pending row and reported it refreshed; the
+    // dedicated route only performs the failed/unavailable readmit transition.
+    await expect(response.json()).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [{ model: 'a/b', variant: null }],
+      refusals: [],
     });
   });
 });
@@ -2465,64 +2707,49 @@ describe('POST /admin/profiles/register', () => {
     ]);
   });
 
-  it.each(['benchmark-org', null])(
+  it.each([DEFAULT_BENCHMARK_ORG_ID, null])(
     'uses configured benchmark credentials rather than the requesting owner (%s)',
     async benchmarkOrgId => {
       const expectedOrganization = benchmarkOrgId ?? DEFAULT_BENCHMARK_ORG_ID;
-      const catalogToken = 'scope-catalog-token';
-      const server = createServer(async (request, response) => {
-        response.setHeader('content-type', 'application/json');
-        if (request.url === '/api/internal/bot-token') {
-          const chunks: Buffer[] = [];
-          for await (const chunk of request) {
-            if (!Buffer.isBuffer(chunk)) throw new Error('Expected a binary request chunk.');
-            chunks.push(chunk);
-          }
-          const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
-          if (
-            request.headers.authorization !== 'Bearer mint-secret' ||
-            typeof body !== 'object' ||
-            body === null ||
-            !('userId' in body) ||
-            body.userId !== 'bot-internal-benchmark-user' ||
-            !('organizationId' in body) ||
-            body.organizationId !== expectedOrganization
-          ) {
-            response.writeHead(403).end('{}');
-            return;
-          }
-          response.end(JSON.stringify({ token: catalogToken, expiresAt: '2030-01-01T00:00:00Z' }));
-          return;
-        }
-        if (
-          request.url !== `/api/organizations/${expectedOrganization}/models` ||
-          request.headers.authorization !== `Bearer ${catalogToken}` ||
-          request.headers['x-kilocode-organizationid'] !== expectedOrganization
-        ) {
-          response.writeHead(403).end('{}');
-          return;
-        }
-        response.end(JSON.stringify({ data: [{ id: 'a/b', supported_parameters: ['tools'] }] }));
-      });
-      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      const address = server.address();
-      if (address === null || typeof address === 'string')
-        throw new Error('Expected a loopback port.');
-      const originalWebUrl = env.KILO_WEB_API_BASE_URL;
       const originalCliUrl = env.KILO_CLI_API_URL;
-      env.KILO_WEB_API_BASE_URL = `http://127.0.0.1:${address.port}`;
-      env.KILO_CLI_API_URL = env.KILO_WEB_API_BASE_URL;
-      vi.unstubAllGlobals();
+      env.KILO_CLI_API_URL = 'http://localhost:3000';
       const actual = await vi.importActual<typeof ExecutableModelsModule>('./executable-models');
       vi.mocked(fetchExecutableBenchmarkModelCatalog).mockImplementation(
         actual.fetchExecutableBenchmarkModelCatalog
+      );
+      const catalog = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+      const mints: unknown[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.href === UTS_TEST_MINT_URL) {
+            if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+            const body = JSON.parse(init.body) as {
+              account: string;
+              audience: string;
+              scope: string;
+            };
+            mints.push(body);
+            return Response.json(utsBotTokenAnswer(body.audience, body.scope));
+          }
+          if (
+            url.href !== `http://localhost:3000/api/organizations/${expectedOrganization}/models`
+          ) {
+            return new Response('{}', { status: 404 });
+          }
+          const headers = new Headers(init?.headers);
+          expect(headers.get('authorization')).toBe(`Bearer ${catalog.access_token}`);
+          expect(headers.get('x-kilocode-organizationid')).toBe(expectedOrganization);
+          return Response.json({ data: [{ id: 'a/b', supported_parameters: ['tools'] }] });
+        })
       );
       try {
         vi.mocked(getConfigRows).mockResolvedValueOnce({
           ...TEST_CONFIG_ROWS,
           config: {
             ...TEST_CONFIG_ROWS.config,
-            benchmark_user_id: 'bot-internal-benchmark-user',
+            benchmark_user_id: DEFAULT_BENCHMARK_USER_ID,
             benchmark_org_id: benchmarkOrgId,
           },
         });
@@ -2541,6 +2768,14 @@ describe('POST /admin/profiles/register', () => {
         });
         expect(response.status).toBe(200);
         await expect(response.json()).resolves.toEqual({ statuses });
+        // The mint names the configured benchmark identity, never the requesting owner.
+        expect(mints).toEqual([
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+          },
+        ]);
         expect(registerProfiles).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
           ownerType: 'org',
           ownerId: 'requesting-org',
@@ -2561,11 +2796,7 @@ describe('POST /admin/profiles/register', () => {
           },
         ]);
       } finally {
-        env.KILO_WEB_API_BASE_URL = originalWebUrl;
         env.KILO_CLI_API_URL = originalCliUrl;
-        await new Promise<void>((resolve, reject) =>
-          server.close(error => (error ? reject(error) : resolve()))
-        );
       }
     }
   );

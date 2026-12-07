@@ -10,7 +10,7 @@ jobs:
     # marks/closes PRs and posts comments via GITHUB_TOKEN. Only the
     # canonical repo needs this automation.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       issues: write

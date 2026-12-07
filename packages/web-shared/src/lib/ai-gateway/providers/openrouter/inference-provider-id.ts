@@ -1,5 +1,6 @@
 import { DIRECT_BYOK_PROVIDER_IDS } from '@kilocode/worker-utils/direct-byok-model';
 import * as z from 'zod';
+import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kilocode/db/schema-types';
 // The canonical provider-slug rule lives in app-shared so the mobile editor and
 // every web read path compare with the same rule.
 import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
@@ -97,7 +98,6 @@ export const VercelUserByokInferenceProviderIdSchema = z.enum([
   'fireworks',
   'gmicloud',
   'google', // Google AI Studio
-  'inception',
   'openai',
   'minimax',
   'mistral',
@@ -120,23 +120,6 @@ export const DirectUserByokInferenceProviderIdSchema = z.enum([
   'codestral',
 ]);
 
-/**
- * Direct BYOK providers in proof of concept. Keys for them can only be added
- * where `isExperimentalByokEnabled` allows it.
- */
-export const ExperimentalByokProviderIdSchema = DirectUserByokInferenceProviderIdSchema.extract([
-  'bedrock-byok',
-  'vertex-byok',
-]);
-
-export type ExperimentalByokProviderId = z.infer<typeof ExperimentalByokProviderIdSchema>;
-
-export function isExperimentalByokProviderId(
-  providerId: string
-): providerId is ExperimentalByokProviderId {
-  return ExperimentalByokProviderIdSchema.safeParse(providerId).success;
-}
-
 export type DirectUserByokInferenceProviderId = z.infer<
   typeof DirectUserByokInferenceProviderIdSchema
 >;
@@ -156,9 +139,14 @@ export function isGatewayUserByokProviderId(
   return GatewayUserByokProviderIdSchema.safeParse(providerId).success;
 }
 
+/** An organization's own private provider (`ByokPrivateProviderDefinition`) under its random provider id. */
+export { ByokPrivateProviderIdSchema, type ByokPrivateProviderId };
+
 export const UserByokProviderIdSchema = VercelUserByokInferenceProviderIdSchema.or(
   DirectUserByokInferenceProviderIdSchema
-).or(GatewayUserByokProviderIdSchema);
+)
+  .or(GatewayUserByokProviderIdSchema)
+  .or(ByokPrivateProviderIdSchema);
 
 export type UserByokProviderId = z.infer<typeof UserByokProviderIdSchema>;
 
@@ -170,7 +158,6 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v3.2',
   [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'openai/gpt-oss-20b',
   [VercelUserByokInferenceProviderIdSchema.enum.gmicloud]: 'zai/glm-5.3-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.inception]: 'inception/mercury-2',
   [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.5',
   [VercelUserByokInferenceProviderIdSchema.enum.nebius]: 'openai/gpt-oss-120b',
   [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'openai/gpt-oss-20b',
@@ -184,7 +171,6 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2-flash',
   [VercelUserByokInferenceProviderIdSchema.enum.zai]: 'zai/glm-4.7-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'deepseek-v3.2',
-  [DirectUserByokInferenceProviderIdSchema.enum['bedrock-byok']]: 'openai.gpt-oss-120b-1:0',
   [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'bytedance-seed-code',
   [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'Qwen/Qwen3-30B-A3B',
   [DirectUserByokInferenceProviderIdSchema.enum.codestral]: 'mistral/codestral',
@@ -199,13 +185,12 @@ export const UserByokTestModels = {
   [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.1',
   [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'kimi-k2.6:cloud',
   [DirectUserByokInferenceProviderIdSchema.enum['opencode-go']]: 'qwen3.7-plus',
-  [DirectUserByokInferenceProviderIdSchema.enum['vertex-byok']]: 'google/gemini-3.5-flash-lite',
   [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-4.7',
   [GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']]: 'openai/gpt-5-nano',
   [GatewayUserByokProviderIdSchema.enum.openrouter]: 'openai/gpt-5-nano',
-} satisfies Record<UserByokProviderId, string>;
+} satisfies Record<Exclude<UserByokProviderId, ByokPrivateProviderId>, string>;
 
 // This is a registry of provider IDs referenced explicitly in our mappings, not
 // an exhaustive schema for the open-ended provider IDs returned by Vercel.

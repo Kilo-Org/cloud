@@ -22,6 +22,9 @@
   ],
   "observability": {
     "enabled": true,
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "routes": [
@@ -33,6 +36,8 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://session-sync.kiloapps.io",
     "USER_TENANT_SESSIONS": "10000",
     "USER_TENANT_BYTES": "107374182400",
     "ORGANIZATION_TENANT_SESSIONS": "200000",
@@ -43,6 +48,31 @@
       "binding": "CLOUD_AGENT_SYNC_AUTH",
       "service": "cloud-agent-next",
       "entrypoint": "SessionSyncAuthorization",
+    },
+    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // session-sync.yaml grants NEXTAUTH_SECRET and SESSION_SYNC_SECRET. The erasure route stopped
+    // reading INTERNAL_API_SECRET (#13653); its Secrets Store binding stays as a retired
+    // production binding until Layer-3 cleanup.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "session-sync" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "session-sync" },
+    },
+    // UTS consumes the one-use live tickets this Worker redeems (contract C3). The binding's
+    // caller is this Worker's deployed name; UTS lists it for the `session-sync-live` audience.
+    {
+      "binding": "UTS_TICKETS",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
+      "props": { "caller": "session-sync" },
     },
   ],
   "ratelimits": [
@@ -83,23 +113,6 @@
       "id": "2dd5d842a72e432c96b83f8757585ddc",
     },
   ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "SESSION_SYNC_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "SESSION_SYNC_SECRET_PROD",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-  ],
   "durable_objects": {
     "bindings": [
       {
@@ -132,6 +145,7 @@
     // NEXTAUTH_SECRET and SESSION_SYNC_SECRET come from .dev.vars.
     "local": {
       "name": "session-sync-local",
+      "logpush": true,
       "workers_dev": false,
       "routes": [],
       "services": [
@@ -140,8 +154,21 @@
           "service": "cloud-agent-next-dev",
           "entrypoint": "SessionSyncAuthorization",
         },
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "session-sync-local" },
+        },
+        {
+          "binding": "UTS_TICKETS",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "session-sync-local" },
+        },
       ],
       "vars": {
+        "SESSION_SYNC_LOCAL_SECRET_BINDINGS": "true",
         "ENVIRONMENT": "development",
         "USER_TENANT_SESSIONS": "10000",
         "USER_TENANT_BYTES": "107374182400",

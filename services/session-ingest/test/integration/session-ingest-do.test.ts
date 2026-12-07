@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -23,6 +23,40 @@ import {
 } from '../../src/dos/session-metrics-window';
 import { INGEST_CHUNK_MAX_BYTES, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 import type { SessionMetricsParamsInput } from '@kilocode/worker-utils';
+import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { finalizeCompletedAnalysisCallbackFromEnv } from '../../../security-auto-analysis/src/callbacks';
+
+const analysisCallbackFixture = vi.hoisted(() => ({
+  getFinding: vi.fn(),
+  getActiveClaim: vi.fn(),
+  getActor: vi.fn(),
+  settle: vi.fn(),
+}));
+
+vi.mock('../../../security-auto-analysis/src/db/queries', () => ({
+  getSecurityFindingById: analysisCallbackFixture.getFinding,
+  getActiveAnalysisAttemptToken: analysisCallbackFixture.getActiveClaim,
+  getAnalysisActorById: analysisCallbackFixture.getActor,
+}));
+vi.mock('../../../security-auto-analysis/src/analysis-start-lifecycle', () => ({
+  transitionAnalysisCallbackLifecycle: analysisCallbackFixture.settle,
+}));
+vi.mock('../../../security-auto-analysis/src/extraction', () => ({
+  extractSandboxAnalysis: async ({ rawMarkdown }: { rawMarkdown: string }) => ({
+    rawMarkdown,
+    extractionStatus: 'succeeded',
+  }),
+}));
+vi.mock('../../../security-auto-analysis/src/auto-dismiss', () => ({
+  maybeAutoDismissCompletedAnalysis: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/posthog', () => ({
+  trackSecurityAnalysisCompleted: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/remediation', () => ({
+  maybeAdmitAutoRemediationForCompletedAnalysis: async () => undefined,
+  dispatchSecurityLifecycleEventForFinding: async () => undefined,
+}));
 
 const encoder = new TextEncoder();
 
@@ -88,6 +122,235 @@ describe('SessionIngestDO integration', () => {
       } finally {
         await stub.clear();
       }
+    });
+  });
+
+  describe('latest assistant result', () => {
+    it('uses only the newest assistant text in ingest order across stored part layouts', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture01');
+      await runInDurableObject(stub, (_instance, { storage }) => {
+        const rows: Array<[string, string, object, number]> = [
+          ['message/msg_old', 'message', { role: 'assistant' }, 1],
+          ['msg_old/part_old', 'part', { type: 'text', text: 'Older turn' }, 2],
+          ['message/msg_result', 'message', { role: 'assistant' }, 3],
+          ['part/msg_result/part_b', 'part', { type: 'text', text: 'result' }, 5],
+          ['msg_result/part_a', 'part', { type: 'text', text: 'Final ' }, 4],
+          ['message/msg_tool', 'message', { role: 'assistant' }, 6],
+          ['part/msg_tool/part_tool', 'part', { type: 'tool', text: 'Unrelated tool' }, 7],
+          ['message/msg_user', 'message', { role: 'user' }, 8],
+          ['part/msg_user/part_user', 'part', { type: 'text', text: 'Unrelated prompt' }, 9],
+          ['session_diff', 'session_diff', { patch: 'Unrelated workspace diff' }, 10],
+        ];
+        for (const [id, type, data, at] of rows) {
+          storage.sql.exec(
+            'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
+            id,
+            type,
+            JSON.stringify(data),
+            at
+          );
+        }
+      });
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+        kind: 'value',
+        text: 'Final result',
+      });
+    });
+
+    it('reads the final answer without loading the offloaded tool result beside it', async () => {
+      const sessionId = 'ses_assistant_result_fixture03';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_tool';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_tool', messageID: 'msg_result', type: 'other' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('recovers offloaded text whose kind was omitted by an earlier writer', async () => {
+      const sessionId = 'ses_assistant_result_fixture04';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_text';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(key, JSON.stringify({ type: 'text', text: 'Final result' }));
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+            {
+              type: 'part',
+              data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+            },
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_text', messageID: 'msg_result' } },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('uses the legacy transcript for an existing attempt with an oversized unclassified part', async () => {
+      const sessionId = 'ses_assistant_result_fixture05';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_large';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      const origin = SESSION_INGEST_PRODUCTION_ORIGIN;
+      const findingId = crypto.randomUUID();
+      const claim = crypto.randomUUID();
+      const cloudAgentSessionId = 'agent_fixture';
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ id: 'part_large', type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_large', messageID: 'msg_result' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'unavailable' });
+        analysisCallbackFixture.getFinding.mockResolvedValue({
+          id: findingId,
+          session_id: cloudAgentSessionId,
+          cli_session_id: sessionId,
+          ignored_reason: null,
+          analysis_status: 'running',
+          analysis: { triggeredByUserId: kiloUserId, analyzedAt: new Date().toISOString() },
+        });
+        analysisCallbackFixture.getActiveClaim.mockResolvedValue(claim);
+        analysisCallbackFixture.getActor.mockResolvedValue({
+          id: kiloUserId,
+          api_token_pepper: null,
+        });
+        analysisCallbackFixture.settle.mockResolvedValue({ status: 'completed' });
+        const mintTokens = vi.fn(async () => {
+          throw new Error('Legacy results do not mint STS');
+        });
+        const fetchExport = vi.fn(async (url: string) => {
+          expect(url).toBe(`${origin}/api/session/${sessionId}/export`);
+          return new Response(await stub.getAllStream());
+        });
+        vi.stubGlobal('fetch', fetchExport);
+        const callbackEnv = {
+          HYPERDRIVE: { connectionString: 'postgres://postgres@127.0.0.1:5432/postgres' },
+          ENVIRONMENT: 'development',
+          NEXTAUTH_SECRET: { get: async () => crypto.randomUUID() },
+          SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
+          SESSION_INGEST_WORKER_URL: origin,
+          STS: { mintTokens },
+        } as unknown as Parameters<typeof finalizeCompletedAnalysisCallbackFromEnv>[0]['env'];
+        await expect(
+          finalizeCompletedAnalysisCallbackFromEnv({
+            env: callbackEnv,
+            findingId,
+            attemptToken: claim,
+            payload: {
+              sessionId,
+              cloudAgentSessionId,
+              kiloSessionId: sessionId,
+              executionId: 'exec_fixture',
+              status: 'completed',
+            },
+          })
+        ).resolves.toEqual({ status: 'completed-finalized' });
+        expect(analysisCallbackFixture.settle).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            findingId,
+            attemptToken: claim,
+            outcome: {
+              type: 'completed',
+              analysis: expect.objectContaining({ rawMarkdown: 'Final result' }),
+            },
+          })
+        );
+        expect(fetchExport).toHaveBeenCalledOnce();
+        expect(mintTokens).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('refuses an over-limit UTF-8 result rather than returning a partial or older turn', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture02');
+      await stub.ingest(
+        [
+          { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+          {
+            type: 'part',
+            data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+          },
+          { type: 'message', data: { id: 'msg_later', role: 'assistant' } },
+          {
+            type: 'part',
+            data: {
+              id: 'part_later',
+              messageID: 'msg_later',
+              type: 'text',
+              text: 'é'.repeat(128 * 1024 + 1),
+            },
+          },
+        ],
+        kiloUserId,
+        'ses_assistant_result_fixture02',
+        1
+      );
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'too_large' });
     });
   });
 
@@ -2494,6 +2757,138 @@ describe('SessionIngestDO integration', () => {
       });
     });
 
+    it('serves a stored native display part instead of failing the page as invalid_data', async () => {
+      const sessionId = 'ses_sdk_page_native_part_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const info = {
+        id: 'msg_native',
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created: 100 },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      };
+      // Persistence stores a part under `id` + `messageID` only, and the native
+      // v2 display projection keeps its own id family: the message id plus the
+      // display suffix. Neither family may turn the whole page into invalid_data.
+      const part = {
+        id: 'msg_native_000001',
+        messageID: info.id,
+        type: 'text',
+        text: 'native display',
+      };
+      await stub.ingest([{ type: 'message', data: info }], kiloUserId, sessionId, 1);
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)',
+          `part/${info.id}/${part.id}`,
+          'part',
+          JSON.stringify(part)
+        );
+      });
+
+      await expect(stub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        messages: [{ info, parts: [part] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+    });
+
+    it('counts a native display part when later-shell rows are counted instead of hydrated', async () => {
+      const sessionId = 'ses_sdk_page_native_count_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const message = (id: string, created: number) => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      });
+      const older = message('msg_100_older_parts', 100);
+      const newest = message('msg_200_newest_parts', 200);
+      // Enough part bytes on the newest message to exhaust the aggregate budget, so the older
+      // message's parts are only counted (the `partHydrationStopped` branch) and never hydrated.
+      const newestParts = [
+        'prt_200_first',
+        'prt_300_second',
+        'prt_400_third',
+        'prt_500_fourth',
+        'prt_600_fifth',
+        'prt_700_sixth',
+      ].map(id => ({
+        id,
+        sessionID: sessionId,
+        messageID: newest.id,
+        type: 'text' as const,
+        text: 'x'.repeat(1536 * 1024),
+      }));
+      const olderPart = {
+        id: 'msg_100_older_parts_000001',
+        messageID: older.id,
+        type: 'text' as const,
+        text: 'native display child of the counted shell',
+      };
+      await stub.ingest(
+        [
+          { type: 'message', data: older },
+          { type: 'part' as const, data: olderPart },
+          { type: 'message', data: newest },
+          ...newestParts.map(data => ({ type: 'part' as const, data })),
+        ],
+        kiloUserId,
+        sessionId,
+        1
+      );
+
+      const page = await stub.readKiloSdkMessages({ limit: 2 });
+      expect(page.messages.map(entry => entry.info.id)).toEqual([older.id, newest.id]);
+      expect(page.messages[0].parts).toEqual([]);
+      expect(page.messages[1].parts.map(part => part.id)).toEqual([
+        'prt_200_first',
+        'prt_300_second',
+        'prt_400_third',
+        'prt_500_fourth',
+        'prt_600_fifth',
+      ]);
+      expect(page.omittedItemCount).toBe(2);
+      expect(page.nextCursor).toBeNull();
+    });
+
+    it('returns invalid_data for a native display part id that names another message', async () => {
+      const sessionId = 'ses_sdk_page_native_foreign_0001';
+      const stub = getStub(kiloUserId, sessionId);
+      const info = {
+        id: 'msg_native',
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created: 100 },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      };
+      // The stored item id puts the part under this message, but the native display id names
+      // another one. The client contract rejects that pair, so the DO must not serve it.
+      const part = {
+        id: 'msg_other_000001',
+        messageID: info.id,
+        type: 'text',
+        text: 'native display naming another message',
+      };
+      await stub.ingest([{ type: 'message', data: info }], kiloUserId, sessionId, 1);
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)',
+          `part/${info.id}/${part.id}`,
+          'part',
+          JSON.stringify(part)
+        );
+      });
+
+      await expect(stub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        kind: 'invalid_data',
+      });
+    });
+
     it('returns invalid_data for a persisted slash-bearing part body identity', async () => {
       const sessionId = 'ses_sdk_page_part_slash_body_001';
       const stub = getStub(kiloUserId, sessionId);
@@ -4719,368 +5114,5 @@ describe('SessionIngestDO clone stage', () => {
       })
     ).resolves.toEqual({ status: 'rejected', code: 'clone_setup_failed' });
     expect(await destinationRowCount(destination)).toBe(0);
-  });
-});
-
-describe('SessionIngestDO raw row export', () => {
-  function parseNdjson(raw: string): Record<string, unknown>[] {
-    return raw
-      .trimEnd()
-      .split('\n')
-      .map(line => {
-        const parsed: unknown = JSON.parse(line);
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          throw new Error('NDJSON line was not an object');
-        }
-        // Every line kind is a flat object; the reads below stay field-guarded.
-        return parsed as Record<string, unknown>;
-      });
-  }
-
-  /** The stored body of one exported row, parsed and checked for the field asked for. */
-  function storedBodyField(row: Record<string, unknown>, field: 'id' | 'text' | 'content'): string {
-    const body: unknown = JSON.parse(String(row.item_data));
-    if (typeof body !== 'object' || body === null || !(field in body)) {
-      throw new Error(`stored body did not carry ${field}`);
-    }
-    const value = body[field];
-    if (typeof value !== 'string') throw new Error(`stored body carried a non-string ${field}`);
-    return value;
-  }
-
-  it('streams every stored item type in ingest order with its R2 reference', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-    const offloadedKey = `items/${kiloUserId}/${sessionId}/message/msg_big/1000`;
-
-    await stub.ingest(
-      [
-        { type: 'session', data: { title: 'Raw export' } },
-        { type: 'message', data: { id: 'msg_1', role: 'user' } },
-        { type: 'part', data: { id: 'part_1', messageID: 'msg_1', type: 'text', text: 'hello' } },
-        { type: 'session_status', data: { status: 'busy' } },
-        { type: 'message', data: { id: 'msg_big', role: 'assistant' } },
-      ],
-      kiloUserId,
-      sessionId,
-      1,
-      1000,
-      { 'message/msg_big': offloadedKey }
-    );
-
-    const lines = parseNdjson(await new Response(await stub.exportSessionRowsStream()).text());
-    const rows = lines.filter(line => line.t === 'row');
-
-    expect(rows.map(row => row.item_type)).toEqual([
-      'session',
-      'message',
-      'part',
-      'session_status',
-      'message',
-    ]);
-    expect(rows.at(-1)).toMatchObject({
-      item_id: 'message/msg_big',
-      item_data: '{}',
-      item_data_r2_key: offloadedKey,
-    });
-    expect(lines.some(line => line.t === 'meta')).toBe(true);
-    expect(lines.at(-1)).toEqual({ t: 'end', rows: rows.length });
-  });
-
-  it('orders rows by id even when a row is rewritten with a later ingest time', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_order_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    await stub.ingest(
-      [
-        { type: 'message', data: { id: 'msg_one', role: 'user' } },
-        { type: 'message', data: { id: 'msg_two', role: 'assistant' } },
-      ],
-      kiloUserId,
-      sessionId,
-      1,
-      1000
-    );
-    // `ingested_at` moves, `id` does not: `(ingested_at, id)` order would put
-    // `msg_one` after `msg_two`.
-    await stub.ingest(
-      [{ type: 'message', data: { id: 'msg_one', role: 'user', content: 'rewritten' } }],
-      kiloUserId,
-      sessionId,
-      1,
-      3000
-    );
-
-    const rows = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream()).text()
-    ).filter(line => line.t === 'row');
-
-    expect(rows.map(row => row.item_id)).toEqual(['message/msg_one', 'message/msg_two']);
-    expect(storedBodyField(rows[0], 'content')).toBe('rewritten');
-  });
-
-  it('never repeats or appends a row written after the stream was created', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_frozen_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-    const firstPage = Array.from({ length: 205 }, (_, index) => ({
-      type: 'message' as const,
-      data: { id: `msg_${index}`, role: 'user' },
-    }));
-
-    await stub.ingest(firstPage, kiloUserId, sessionId, 1, 1000);
-
-    // One page was already read when the stream was created: the first row is
-    // behind the cursor, and the only remaining page ends at the frozen id.
-    const stream = await stub.exportSessionRowsStream();
-    await stub.ingest(
-      [
-        { type: 'message', data: { id: 'msg_0', role: 'user', content: 'rewritten' } },
-        { type: 'message', data: { id: 'msg_new', role: 'assistant' } },
-      ],
-      kiloUserId,
-      sessionId,
-      1,
-      3000
-    );
-
-    const rows = parseNdjson(await new Response(stream).text()).filter(line => line.t === 'row');
-
-    expect(rows).toHaveLength(205);
-    expect(new Set(rows.map(row => row.item_id)).size).toBe(205);
-    expect(rows.at(-1)).toMatchObject({ item_id: 'message/msg_204' });
-  });
-
-  it('pages past one SQLite page without dropping or reordering rows', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_page_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-    const parts = Array.from({ length: 205 }, (_, index) => ({
-      type: 'part' as const,
-      data: {
-        id: `part_${index}`,
-        messageID: 'msg_1',
-        type: 'text' as const,
-        text: `chunk-${index}`,
-      },
-    }));
-
-    await stub.ingest(
-      [{ type: 'message', data: { id: 'msg_1', role: 'user' } }, ...parts],
-      kiloUserId,
-      sessionId,
-      1,
-      1000
-    );
-
-    const rows = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream()).text()
-    ).filter(line => line.t === 'row');
-
-    expect(rows).toHaveLength(206);
-    expect(rows[0]).toMatchObject({ item_id: 'message/msg_1' });
-    expect(rows.at(-1)).toMatchObject({ item_id: 'part/msg_1/part_204' });
-    expect(rows.slice(1).map(row => storedBodyField(row, 'text'))).toEqual(
-      parts.map(part => part.data.text)
-    );
-  });
-
-  it('keeps a byte-capped page from dropping the rows it trimmed', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_bytes_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-    // Three bodies at the inline maximum exceed the 4 MiB pull cap, so the
-    // stream must carry two and re-read the third from the same cursor.
-    const items = ['msg_a', 'msg_b', 'msg_c'].map(id =>
-      makeMessageWithDataBytes(id, MAX_INGEST_ITEM_BYTES)
-    );
-
-    await stub.ingest(items, kiloUserId, sessionId, 1, 1000);
-
-    const rows = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream()).text()
-    ).filter(line => line.t === 'row');
-
-    expect(rows.map(row => storedBodyField(row, 'id'))).toEqual(['msg_a', 'msg_b', 'msg_c']);
-  });
-
-  it('resets an object that stores nothing when asked to clean an empty export', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_empty_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    const lines = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream({ deleteIfEmpty: true })).text()
-    );
-
-    expect(lines).toEqual([{ t: 'end', rows: 0, empty_cleanup_scheduled: true }]);
-
-    // The reset is applied by the alarm, so it cannot race this response. The
-    // abort that follows the reset surfaces to the alarm's caller.
-    await expect(runDurableObjectAlarm(stub)).rejects.toThrow(/abort/i);
-
-    // The object restarted with a fresh schema and no prior data.
-    const afterCleanup = parseNdjson(
-      await new Response(await getStub(kiloUserId, sessionId).exportSessionRowsStream()).text()
-    );
-
-    expect(afterCleanup).toEqual([{ t: 'end', rows: 0 }]);
-  });
-
-  it('keeps rows written between the cleanup request and the reset alarm', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_late_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    const lines = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream({ deleteIfEmpty: true })).text()
-    );
-    expect(lines).toEqual([{ t: 'end', rows: 0, empty_cleanup_scheduled: true }]);
-
-    // A row lands before the alarm runs, from a batch that does not arm metrics.
-    // The reset must stand down, and because this alarm belongs to the cleanup
-    // it must neither emit metrics nor latch the emitted flag. The O11Y stub
-    // fails the test if metrics run; the DO keeps its bindings on a plain
-    // property, so a test can replace them.
-    await stub.ingest(
-      [{ type: 'message', data: { id: 'msg_late', role: 'user' } }],
-      kiloUserId,
-      sessionId,
-      1,
-      1000
-    );
-    await runInDurableObject(stub, instance => {
-      const doInstance = instance as unknown as { env: Record<string, unknown> };
-      Object.defineProperty(doInstance, 'env', {
-        value: {
-          ...doInstance.env,
-          O11Y: {
-            ingestSessionMetrics: async () => {
-              throw new Error('cleanup alarm must not emit metrics');
-            },
-          },
-        },
-        configurable: true,
-      });
-    });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-
-    const metricsEmitted = await runInDurableObject(stub, (_instance, state) => [
-      ...state.storage.sql.exec<{ value: string }>(
-        "SELECT value FROM ingest_meta WHERE key = 'metricsEmitted'"
-      ),
-    ]);
-    expect(metricsEmitted).toEqual([]);
-
-    const after = parseNdjson(await new Response(await stub.exportSessionRowsStream()).text());
-    expect(after.filter(line => line.t === 'row').map(row => row.item_id)).toEqual([
-      'message/msg_late',
-    ]);
-  });
-
-  it('never resets an object that holds rows', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_keep_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    await stub.ingest(
-      [{ type: 'message', data: { id: 'msg_kept', role: 'user' } }],
-      kiloUserId,
-      sessionId,
-      1,
-      1000
-    );
-
-    const lines = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream({ deleteIfEmpty: true })).text()
-    );
-    expect(lines.filter(line => line.t === 'row').map(row => row.item_id)).toEqual([
-      'message/msg_kept',
-    ]);
-    expect(lines.at(-1)).toEqual({ t: 'end', rows: 1 });
-
-    // Nothing was deleted: an export without the flag still reads the row.
-    const again = parseNdjson(await new Response(await stub.exportSessionRowsStream()).text());
-    expect(again.filter(line => line.t === 'row').map(row => row.item_id)).toEqual([
-      'message/msg_kept',
-    ]);
-  });
-
-  it('never resets an object that holds only a session row', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_session_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec("INSERT INTO sessions (session_id) VALUES ('legacy-session')");
-    });
-
-    const lines = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream({ deleteIfEmpty: true })).text()
-    );
-    expect(lines).toEqual([{ t: 'end', rows: 0 }]);
-
-    const rows = await runInDurableObject(stub, (_instance, state) => [
-      ...state.storage.sql.exec<{ session_id: string }>('SELECT session_id FROM sessions'),
-    ]);
-    expect(rows).toEqual([{ session_id: 'legacy-session' }]);
-  });
-
-  it('never resets an object that holds only a dispatch row', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_dispatch_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec(
-        "INSERT INTO agent_notification_dispatch (identity, state, created_at) VALUES ('agent_notification/notification-1', 'pending', 1)"
-      );
-    });
-
-    const lines = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream({ deleteIfEmpty: true })).text()
-    );
-    expect(lines).toEqual([{ t: 'end', rows: 0 }]);
-
-    const rows = await runInDurableObject(stub, (_instance, state) => [
-      ...state.storage.sql.exec<{ identity: string }>(
-        'SELECT identity FROM agent_notification_dispatch'
-      ),
-    ]);
-    expect(rows).toEqual([{ identity: 'agent_notification/notification-1' }]);
-  });
-
-  it('stands the reset alarm down for an object that gained only a session row', async () => {
-    const suffix = crypto.randomUUID().replaceAll('-', '');
-    const kiloUserId = `usr_raw_export_session_alarm_${suffix}`;
-    const sessionId = `ses_${suffix.slice(0, 26)}`;
-    const stub = getStub(kiloUserId, sessionId);
-
-    const lines = parseNdjson(
-      await new Response(await stub.exportSessionRowsStream({ deleteIfEmpty: true })).text()
-    );
-    expect(lines).toEqual([{ t: 'end', rows: 0, empty_cleanup_scheduled: true }]);
-
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec("INSERT INTO sessions (session_id) VALUES ('legacy-session')");
-    });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-
-    const rows = await runInDurableObject(stub, (_instance, state) => [
-      ...state.storage.sql.exec<{ session_id: string }>('SELECT session_id FROM sessions'),
-    ]);
-    expect(rows).toEqual([{ session_id: 'legacy-session' }]);
   });
 });

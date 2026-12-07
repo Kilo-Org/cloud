@@ -8,6 +8,7 @@ import {
 } from '../container-usage-context.js';
 import type {
   ContainersLaunchInput,
+  ContainersLaunchResult,
   ContainersObservation,
   ContainersStartSource,
   SandboxContainers,
@@ -21,7 +22,10 @@ import {
 } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import type { VercelSandboxRuntimeConfig } from '../agent-sandbox/vercel/vercel-runtime-config.js';
 import { encodeCloudflareProviderRef } from './provider-ref.js';
-import { createCloudflareContainersProviderAdapter } from './cloudflare-containers-provider.js';
+import {
+  createCloudflareContainersProviderAdapter,
+  NativeStartupProbeTimeoutError,
+} from './cloudflare-containers-provider.js';
 import {
   createVercelProviderAdapter,
   encodeVercelProviderRef,
@@ -35,7 +39,9 @@ import {
 import type { SessionCredentialGrant } from './session-credentials.js';
 import { buildControlNetworkPolicy } from './session-credentials.js';
 import { CONTROL_SUPERVISOR_PATH, CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { LEGACY_CONTROL_WRAPPER_LOG_PATH } from './control-wrapper-log.js';
 import { leaseAtLeastMs } from './deadlines.js';
+import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 
 /**
  * The shared provider-adapter contract, exercised against the two real
@@ -83,6 +89,8 @@ const vercelConfig: VercelSandboxRuntimeConfig = {
  * implements them over one adapter and its backend's observed state.
  */
 type ContractHarness = {
+  expectedRuntime?: CloudAgentRunContainer;
+  leaseModel?: 'fixed';
   name: AgentSandboxProvider;
   adapter: ProviderAdapter;
   /** Resolve a fresh owned ref through the adapter's own `create`. */
@@ -119,6 +127,10 @@ type ContractHarness = {
   /** Container providers: how many backend billing reads the adapter made. */
   billingReads?(): number;
   launchSudo?(): boolean | undefined;
+  /** Container and Vercel providers: paths the adapter asked the backend to read. */
+  logReadPaths?(): string[];
+  /** Container and Vercel providers: override one path's body, or make it throw. */
+  setLogResult?(path: string, result: string | Error): void;
 };
 
 async function requireRef(adapter: ProviderAdapter): Promise<string> {
@@ -128,7 +140,11 @@ async function requireRef(adapter: ProviderAdapter): Promise<string> {
 }
 
 function containersHarness(
-  options: { startSource?: ContainersStartSource; failLaunchLease?: boolean } = {}
+  options: {
+    startSource?: ContainersStartSource;
+    failLaunchLease?: boolean;
+    launchResult?: ContainersLaunchResult;
+  } = {}
 ): ContractHarness {
   const state = {
     observation: {
@@ -144,6 +160,8 @@ function containersHarness(
     leaseMs: [] as number[],
     billingBlocked: false,
     billingReads: 0,
+    logReads: [] as string[],
+    logsByPath: new Map<string, string | Error>(),
   };
   const container = {
     isBillingBlocked: async () => {
@@ -171,7 +189,7 @@ function containersHarness(
     launchWrapper: async (input: ContainersLaunchInput) => {
       state.launchInputs.push(input);
       state.observation = { ...state.observation, currentAllocationRef: input.allocationRef };
-      return { started: true, startSource: options.startSource ?? 'image' };
+      return options.launchResult ?? { started: true, startSource: options.startSource ?? 'image' };
     },
     ensureLeaseAtLeast: async (_ref: string, ms: number) => {
       state.leaseMs.push(ms);
@@ -185,7 +203,12 @@ function containersHarness(
       if (state.stopThrows) throw new Error('containers stop failed');
       return state.stopResult;
     },
-    readLog: async () => 'container-log-body',
+    readLog: async (_ref: string, path: string) => {
+      state.logReads.push(path);
+      const entry = state.logsByPath.get(path);
+      if (entry instanceof Error) throw entry;
+      return entry ?? 'container-log-body';
+    },
   } as unknown as DurableObjectStub<SandboxContainers>;
   const adapter = createCloudflareContainersProviderAdapter({
     logicalSandboxId: SANDBOX,
@@ -236,6 +259,10 @@ function containersHarness(
       state.billingBlocked = blocked;
     },
     billingReads: () => state.billingReads,
+    logReadPaths: () => [...state.logReads],
+    setLogResult: (path, result) => {
+      state.logsByPath.set(path, result);
+    },
   };
 }
 function vercelHarness(): ContractHarness {
@@ -250,6 +277,8 @@ function vercelHarness(): ContractHarness {
     extendedMs: [] as number[],
     policies: [] as unknown[],
     grantReads: 0,
+    logReads: [] as string[],
+    logsByPath: new Map<string, string | Error>(),
   };
   const session = (status: VercelSandboxSession['status']): VercelSandboxSession => ({
     id: 'session-1',
@@ -302,7 +331,12 @@ function vercelHarness(): ContractHarness {
       if (state.stopThrows) throw new Error('vercel stop failed');
       return session(state.stopStatus);
     },
-    readFile: async () => new TextEncoder().encode('vercel-log-body'),
+    readFile: async (_sessionId, path) => {
+      state.logReads.push(path);
+      const entry = state.logsByPath.get(path);
+      if (entry instanceof Error) throw entry;
+      return new TextEncoder().encode(entry ?? 'vercel-log-body');
+    },
     updateNetworkPolicy: async (_sessionId, _sandboxName, policy) => {
       state.policies.push(policy);
       return session('running');
@@ -345,6 +379,10 @@ function vercelHarness(): ContractHarness {
     grantReads: () => state.grantReads,
     appliedPolicies: () => [...state.policies],
     launchSudo: () => state.commands.at(-1)?.sudo,
+    logReadPaths: () => [...state.logReads],
+    setLogResult: (path, result) => {
+      state.logsByPath.set(path, result);
+    },
   };
 }
 
@@ -356,7 +394,7 @@ function vercelHarness(): ContractHarness {
  * starts no compute and has no harness.
  */
 const harnessFactories: Record<
-  Exclude<AgentSandboxProvider, 'cloudflare'>,
+  Exclude<AgentSandboxProvider, 'cloudflare' | 'aws-ec2'>,
   () => ContractHarness
 > = {
   'cloudflare-containers': () => containersHarness(),
@@ -372,20 +410,22 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
       harness.failObserve();
       harness.failCreate();
       const container = harness.adapter.describeRuntime?.(ref);
-      expect(container).toEqual({
-        provider: harness.name,
-        sandboxId: SANDBOX,
-        instanceId: harness.name === 'vercel' ? 'session-1' : intent.intentId,
-        ...(harness.name === 'vercel'
-          ? {
-              region: 'fra1',
-              instanceType: 'small',
-              snapshotId: 'snapshot',
-              runtimeBuildId: 'build',
-              startSource: 'snapshot',
-            }
-          : { instanceType: 'standard-3' }),
-      });
+      expect(container).toEqual(
+        harness.expectedRuntime ?? {
+          provider: harness.name,
+          sandboxId: SANDBOX,
+          instanceId: harness.name === 'vercel' ? 'session-1' : intent.intentId,
+          ...(harness.name === 'vercel'
+            ? {
+                region: 'fra1',
+                instanceType: 'small',
+                snapshotId: 'snapshot',
+                runtimeBuildId: 'build',
+                startSource: 'snapshot',
+              }
+            : { instanceType: 'standard-3' }),
+        }
+      );
       expect(harness.adapter.describeRuntime?.(harness.foreignRef())).toBeUndefined();
       expect(harness.adapter.describeRuntime?.('invalid')).toBeUndefined();
     });
@@ -405,7 +445,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
         PROVIDER_INSTANCE_ID: ref,
         WRAPPER_LOG_PATH: CONTROL_WRAPPER_LOG_PATH,
       });
-      expect(harness.launchedEnv()?.WRAPPER_LOG_PATH).toBe('/tmp/kilocode-control-wrapper.log');
+      expect(harness.launchedEnv()?.WRAPPER_LOG_PATH).toBe(CONTROL_WRAPPER_LOG_PATH);
     });
 
     it('runs exactly the supplied argv, preserving shell metacharacters and empty arguments', async () => {
@@ -427,6 +467,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
     it('observes an owned ref active, then terminal once the backend reports it gone', async () => {
       const harness = factory();
       const ref = await harness.create();
+      await harness.adapter.launch(ref, { command: supervisorStartup(), env: {} });
 
       harness.setRunning(true);
       await expect(harness.adapter.observe(ref, intent)).resolves.toMatchObject({
@@ -442,6 +483,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
     it('observes a backend failure as unknown, not as a lost sandbox', async () => {
       const harness = factory();
       const ref = await harness.create();
+      await harness.adapter.launch(ref, { command: supervisorStartup(), env: {} });
 
       harness.failObserve();
       await expect(harness.adapter.observe(ref, intent)).resolves.toMatchObject({
@@ -452,6 +494,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
     it('stops an owned ref as terminal when the backend confirms', async () => {
       const harness = factory();
       const ref = await harness.create();
+      await harness.adapter.launch(ref, { command: supervisorStartup(), env: {} });
 
       await expect(harness.adapter.stop(ref)).resolves.toBe('terminal');
     });
@@ -459,6 +502,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
     it('reports a retryable stop when the backend has not confirmed', async () => {
       const harness = factory();
       const ref = await harness.create();
+      await harness.adapter.launch(ref, { command: supervisorStartup(), env: {} });
 
       harness.failStop();
       await expect(harness.adapter.stop(ref)).resolves.toBe('retryable');
@@ -481,7 +525,8 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
       const ref = await harness.create();
 
       await harness.adapter.ensureLeaseAtLeast(ref, OWNED_LEASE_MS);
-      expect(harness.leaseCalls()).toBeGreaterThan(0);
+      if (harness.leaseModel !== undefined) expect(harness.leaseCalls()).toBe(0);
+      else expect(harness.leaseCalls()).toBeGreaterThan(0);
     });
 
     it('returns non-empty logs for an owned ref', async () => {
@@ -501,7 +546,94 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
   }
 );
 
+describe('wrapper log fallback', () => {
+  const factories = [
+    ['cloudflare-containers', containersHarness],
+    ['vercel', vercelHarness],
+  ] as const;
+
+  describe.each(factories)('%s', (_name, factory) => {
+    it('prefers the current path and never reads the legacy path', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, 'current-body');
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
+
+      await expect(harness.adapter.logs(ref)).resolves.toBe('current-body');
+      expect(harness.logReadPaths!()).toEqual([CONTROL_WRAPPER_LOG_PATH]);
+    });
+
+    it('reads the exact legacy path when an old container DO rejects the current path with an empty read', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, '');
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
+
+      await expect(harness.adapter.logs(ref)).resolves.toBe('legacy-body');
+      expect(harness.logReadPaths!()).toEqual([
+        CONTROL_WRAPPER_LOG_PATH,
+        LEGACY_CONTROL_WRAPPER_LOG_PATH,
+      ]);
+    });
+
+    it('reads the exact legacy path when the current read is rejected', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(
+        CONTROL_WRAPPER_LOG_PATH,
+        new VercelSandboxRestError('request_failed', 'read-file', 404)
+      );
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
+
+      await expect(harness.adapter.logs(ref)).resolves.toBe('legacy-body');
+      expect(harness.logReadPaths!()).toEqual([
+        CONTROL_WRAPPER_LOG_PATH,
+        LEGACY_CONTROL_WRAPPER_LOG_PATH,
+      ]);
+    });
+
+    it('returns the empty log for two empty reads and either order of empty and throw', async () => {
+      for (const [current, legacy] of [
+        ['', ''],
+        ['', new Error('legacy read failed')],
+        [new Error('current read failed'), ''],
+      ] as const) {
+        const harness = factory();
+        const ref = await harness.create();
+        harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, current);
+        harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, legacy);
+
+        await expect(harness.adapter.logs(ref)).resolves.toBe('');
+      }
+    });
+
+    it('reports the existing unavailable text when both reads throw', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, new Error('current read failed'));
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, new Error('legacy read failed'));
+
+      await expect(harness.adapter.logs(ref)).resolves.toMatch(/logs unavailable$/);
+    });
+  });
+});
+
 describe('provider-specific contract differences', () => {
+  it('sends a native startup timeout to allocation recovery without renewing the lease', async () => {
+    const harness = containersHarness({
+      launchResult: {
+        started: false,
+        startSource: 'image',
+        startupFailure: 'native_startup_probe_timeout',
+      },
+    });
+    const ref = await harness.create();
+    await expect(
+      harness.adapter.launch(ref, { command: supervisorStartup(), env: {} })
+    ).rejects.toBeInstanceOf(NativeStartupProbeTimeoutError);
+    expect(harness.leaseCalls()).toBe(0);
+  });
+
   it('reports the actual snapshot launch source even if its initial lease renewal fails', async () => {
     const harness = containersHarness({ startSource: 'repository', failLaunchLease: true });
     const ref = await harness.create();
@@ -515,8 +647,18 @@ describe('provider-specific contract differences', () => {
     const harness = containersHarness();
     const ref = await harness.create();
 
-    expect(harness.adapter.environmentSnapshots).toBe('launch');
-    const snapshot = { snapshotId: 'snap-env', baseImage: 'registry.example/app:1' };
+    expect(harness.adapter.environmentSnapshots).toEqual({
+      provider: 'cloudflare-containers',
+      phase: 'launch',
+    });
+    const snapshot = {
+      kind: 'environment' as const,
+      provider: 'cloudflare-containers' as const,
+      buildId: 'build-test',
+      snapshotId: 'snap-env',
+      baseImage: 'registry.example/app:1',
+      currentBaseImage: 'registry.example/app:2',
+    };
     const snapshotDiagnostic = {
       allocationId: 'allocation-test',
       source: 'environment' as const,
@@ -528,7 +670,10 @@ describe('provider-specific contract differences', () => {
       { command: supervisorStartup(), env: {} },
       { snapshot, snapshotDiagnostic }
     );
-    expect(harness.launchInputs!().at(-1)?.snapshot).toEqual(snapshot);
+    expect(harness.launchInputs!().at(-1)?.snapshot).toEqual({
+      snapshotId: snapshot.snapshotId,
+      baseImage: snapshot.currentBaseImage,
+    });
     expect(harness.launchInputs!().at(-1)?.snapshotDiagnostic).toEqual(snapshotDiagnostic);
     await harness.adapter.launch(ref, { command: supervisorStartup(), env: {} });
     expect(harness.launchInputs!().at(-1)).not.toHaveProperty('snapshot');
@@ -644,7 +789,7 @@ describe('provider-specific contract differences', () => {
     const leases = harness.leaseMs().length;
     await harness.adapter.ensureLeaseAtLeast(harness.foreignRef(), OWNED_LEASE_MS);
     expect(harness.leaseMs()).toHaveLength(leases);
-    expect(harness.adapter.environmentSnapshots).toBe('create');
+    expect(harness.adapter.environmentSnapshots).toEqual({ provider: 'vercel', phase: 'create' });
 
     await expect(
       harness.adapter.applyContainedCredentials!(ref, [] as readonly SessionCredentialGrant[])

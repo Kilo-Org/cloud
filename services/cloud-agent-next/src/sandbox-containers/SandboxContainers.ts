@@ -1,12 +1,14 @@
-import {
-  classifySnapshotStartFailure,
-  type SnapshotStartFailureReason,
-  type SnapshotLaunchDiagnosticContext,
-} from './snapshot-start-failures.js';
+import { classifySnapshotStartFailure } from './snapshot-start-failures.js';
+import type {
+  SnapshotCaptureResult,
+  SnapshotStartFailureReason,
+  SnapshotLaunchDiagnosticContext,
+} from '../sandbox-control/snapshots.js';
 import { billingFailureFromAdmission } from '../billing-failure.js';
 import { getBillingContext } from '@kilocode/container-usage';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
+import { markRetryable } from '../utils/retryable-registry.js';
 import { containerCapacityEnforced } from '../container-concurrency.js';
 import type { SandboxBillingAdmissionResult } from '../container-usage-context.js';
 import { billingHeartbeatSeconds } from '../container-usage.js';
@@ -14,11 +16,8 @@ import { resolveControlPlaneTimers } from '../shared/control-plane-timers.js';
 import { logger } from '../logger.js';
 import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
-import { withDORetry } from '../utils/do-retry.js';
-import {
-  CONTROL_PROCESS_MATCH,
-  CONTROL_WRAPPER_LOG_PATH,
-} from '../sandbox-control/container-paths.js';
+import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
+import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
 import { DEADLINE_MS } from '../sandbox-control/deadlines.js';
 import {
   diagnosticCause,
@@ -48,6 +47,7 @@ import {
   observeCmdline,
   type MainProcessIdentity,
   type MainProcessObservation,
+  type MainProcessProbePhase,
   type NativeMainProcess,
 } from './main-process.js';
 import {
@@ -66,7 +66,6 @@ import {
   parseCaptureRecord,
   retainCaptureIds,
   type CaptureRecord,
-  type NativeCaptureResult,
 } from './native-capture.js';
 import type { Env } from '../types.js';
 import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
@@ -79,7 +78,6 @@ import { ContainersLaunchInterruptedError } from './launch-interrupted.js';
 import { readSentryIdentity, sentryIdentityFromBilling } from '../sentry-identity.js';
 
 export type { ContainerInstanceSize, ContainersStartSource } from './native-start.js';
-export type { NativeCaptureResult } from './native-capture.js';
 
 export type ContainersState = 'idle' | 'launching' | 'running' | 'stopping';
 
@@ -121,6 +119,7 @@ export type ContainersLaunchResult = {
   startSource: ContainersStartSource;
   snapshotFailed?: true;
   snapshotFailureReason?: SnapshotStartFailureReason;
+  startupFailure?: 'native_startup_probe_timeout';
 };
 
 export type ContainersObservation = {
@@ -219,6 +218,8 @@ class WrapperExecTimeoutError extends Error {
   }
 }
 
+class NativeStartupProbeTimeout extends WrapperExecTimeoutError {}
+
 /**
  * Settlement of a retained handle's `exitCode`, observed without racing it. A
  * fulfilled value is terminal for that handle; a rejection is fenced.
@@ -272,6 +273,12 @@ function stopPath(
 }
 
 export class SandboxContainers extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    markRetryable(this.prototype.getEgressAudit, this.prototype.currentImage);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private queue: Promise<unknown> = Promise.resolve();
   private readonly pendingStarts = new Set<{
     allocationRef: string;
@@ -280,19 +287,23 @@ export class SandboxContainers extends DurableObject<Env> {
   private billing: ContainersBilling | undefined;
   private schedules: ContainersBillingScheduler | undefined;
   /** Snapshot calls still awaited in this isolate, by capture id. */
-  private readonly inflightCaptures = new Map<string, Promise<NativeCaptureResult>>();
+  private readonly inflightCaptures = new Map<string, Promise<SnapshotCaptureResult>>();
   private readonly egressAuditStore = new EgressAuditStore(this.ctx.storage);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const container = this.ctx.container;
     if (container?.running) {
-      void this.ctx.blockConcurrencyWhile(() =>
-        container.setInactivityTimeout(
-          resolveControlPlaneTimers(this.env as { CONTROL_PLANE_TIMER_DIVISOR?: string }).sandbox
-            .providerLeaseMs
-        )
-      );
+      void this.ctx.blockConcurrencyWhile(async () => {
+        try {
+          await container.setInactivityTimeout(
+            resolveControlPlaneTimers(this.env as { CONTROL_PLANE_TIMER_DIVISOR?: string }).sandbox
+              .providerLeaseMs
+          );
+        } catch {
+          // A rejected blockConcurrencyWhile callback resets the object.
+        }
+      });
     }
   }
 
@@ -357,7 +368,16 @@ export class SandboxContainers extends DurableObject<Env> {
         }
       }
       signal.throwIfAborted();
-      return this.launchEntry(stored, ref, input, signal);
+      try {
+        return await this.launchEntry(stored, ref, input, signal);
+      } catch (error) {
+        if (!(error instanceof NativeStartupProbeTimeout)) throw error;
+        return {
+          started: false,
+          startSource: 'image',
+          startupFailure: 'native_startup_probe_timeout',
+        };
+      }
     });
   }
 
@@ -927,7 +947,7 @@ export class SandboxContainers extends DurableObject<Env> {
   async readLog(allocationRef: string, path: string, maxBytes: number): Promise<string> {
     const record = await this.readRecord();
     if (record.allocationRef !== allocationRef) return '';
-    if (path !== CONTROL_WRAPPER_LOG_PATH) return '';
+    if (!CONTROL_WRAPPER_LOG_READ_PATHS.some(allowed => allowed === path)) return '';
     const clamped = Number.isFinite(maxBytes)
       ? Math.min(Math.max(0, Math.floor(maxBytes)), MAX_LOG_BYTES)
       : 0;
@@ -1294,11 +1314,13 @@ export class SandboxContainers extends DurableObject<Env> {
     command: ProviderStartupCommand,
     deadlineAt: number
   ): Promise<MainProcessObservation> {
+    let phase: MainProcessProbePhase | undefined = Date.now() < deadlineAt ? 'exec' : undefined;
     try {
       const proc = await this.awaitContainerCall(
         container.exec(['cat', '/proc/1/cmdline']),
         deadlineAt
       );
+      phase = Date.now() < deadlineAt ? 'output' : undefined;
       const output = await this.awaitContainerCall(proc.output(), deadlineAt);
       if (output.exitCode !== 0) {
         return { kind: 'exit_code', identity: 'ambiguous', exitCode: output.exitCode };
@@ -1306,7 +1328,7 @@ export class SandboxContainers extends DurableObject<Env> {
       return observeCmdline(new Uint8Array(output.stdout), command);
     } catch (error) {
       if (error instanceof WrapperExecTimeoutError)
-        return { kind: 'deadline', identity: 'ambiguous' };
+        return { kind: 'deadline', identity: 'ambiguous', phase };
       return { kind: 'error', identity: 'ambiguous', error };
     }
   }
@@ -1376,8 +1398,12 @@ export class SandboxContainers extends DurableObject<Env> {
       if (Date.now() >= deadlineAt) {
         this.logSupervisorConfirm('timeout', start, issuedAt, checks, {
           finalCutOff: observation.kind === 'deadline',
+          timeoutPhase: observation.kind === 'deadline' ? observation.phase : undefined,
           ...mainProcessObservationFields(lastCompleted),
         });
+        if (start.mainProcess === 'supervisor' && start.source === 'image') {
+          throw new NativeStartupProbeTimeout();
+        }
         throw new WrapperExecTimeoutError();
       }
       await this.sleepWithinDeadline(deadlineAt);
@@ -1472,7 +1498,7 @@ export class SandboxContainers extends DurableObject<Env> {
    * no longer running in this isolate is `uncertain`. It does not take the
    * operation queue: a capture of unknown duration must not delay a stop.
    */
-  async captureSnapshot(allocationRef: string, captureId: string): Promise<NativeCaptureResult> {
+  async captureSnapshot(allocationRef: string, captureId: string): Promise<SnapshotCaptureResult> {
     const key = captureKey(captureId);
     const inflight = this.inflightCaptures.get(captureId);
     if (inflight) return inflight;
@@ -1493,7 +1519,7 @@ export class SandboxContainers extends DurableObject<Env> {
     return this.containerImage(nativeImage);
   }
 
-  async readCapture(captureId: string): Promise<NativeCaptureResult | null> {
+  async readCapture(captureId: string): Promise<SnapshotCaptureResult | null> {
     const record = parseCaptureRecord(await this.ctx.storage.get(captureKey(captureId)));
     if (record === null) return null;
     return captureResult(record, this.inflightCaptures.has(captureId));
@@ -1503,7 +1529,7 @@ export class SandboxContainers extends DurableObject<Env> {
     allocationRef: string,
     captureId: string,
     key: string
-  ): Promise<NativeCaptureResult> {
+  ): Promise<SnapshotCaptureResult> {
     const container = this.ctx.container;
     if (
       !container ||
@@ -1568,7 +1594,7 @@ export class SandboxContainers extends DurableObject<Env> {
     captureId: string,
     key: string,
     record: CaptureRecord
-  ): Promise<NativeCaptureResult> {
+  ): Promise<SnapshotCaptureResult> {
     const { index, evicted } = retainCaptureIds(
       parseCaptureIndex(await this.ctx.storage.get(CAPTURE_INDEX_KEY)),
       captureId
@@ -1767,13 +1793,7 @@ export class SandboxContainers extends DurableObject<Env> {
     };
     this.ctx.waitUntil(
       Promise.resolve()
-        .then(() =>
-          withDORetry(
-            () => getSandboxControlStub(this.env, context.instanceId),
-            stub => stub.requestBillingStop(request),
-            'requestNativeBillingStop'
-          )
-        )
+        .then(() => getSandboxControlStub(this.env, context.instanceId).requestBillingStop(request))
         .then(async owned => {
           if (!owned && (await this.stop(request.allocationRef)) === 'retryable') {
             throw new Error('Native billing stop remained retryable');

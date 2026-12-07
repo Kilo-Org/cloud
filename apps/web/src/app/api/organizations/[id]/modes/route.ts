@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getAuthorizedOrgContextOrSupport } from '@/lib/organizations/organization-auth';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { NextRequest } from 'next/server';
 import type { OrganizationMode } from '@/lib/organizations/organization-modes';
 import { getAllOrganizationModes } from '@/lib/organizations/organization-modes';
@@ -13,7 +14,7 @@ export async function GET(
     organizationId,
     '/api/organizations/[id]/modes',
     undefined,
-    { requestMethod: request.method }
+    { requestMethod: request.method, uts: KILO_API_UTS_SCOPES.organizationsRead }
   );
   if (!success) {
     return nextResponse;

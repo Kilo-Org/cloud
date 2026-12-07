@@ -2,11 +2,13 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
+  markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
   type SecurityFindingRecord,
@@ -19,11 +21,17 @@ import { logger } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
+import { securityBindingTarget } from './callback-credential.js';
+import {
+  CloudAgentPrepareAuthError,
+  cloudAgentPrepareHeaders,
+} from './cloud-agent-prepare-auth.js';
 import {
   SESSION_CLEANUP_TIMEOUT_MS,
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
+import { resultReadSelector } from './session-result.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -108,20 +116,24 @@ Provide a markdown analysis with:
 type StartSecurityAnalysisParams = {
   db: WorkerDb;
   env: CloudflareEnv;
+  /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
+  ctx?: ExecutionContext;
   findingId: string;
   actorUser: {
     id: string;
     api_token_pepper: string | null;
   };
   githubToken?: string;
+  /** Current repository name, resolved from the finding's immutable repository ID. */
+  githubRepo?: string;
   triageModel: string;
   analysisModel: string;
   analysisMode: AnalysisMode;
   nextAuthSecret: string;
-  internalApiSecret: string;
   callbackTokenSecret: string;
   forceSandbox?: boolean;
   retrySandboxOnly?: boolean;
+  manualCommandId?: string;
   /**
    * True when the caller already claimed the per-finding lease (the web
    * admission reservation flipped the finding to `pending` before the command
@@ -132,7 +144,7 @@ type StartSecurityAnalysisParams = {
   lifecycleClaim: AnalysisStartLifecycleClaim;
 };
 
-export function buildSecurityAnalysisCallbackTarget(
+export async function buildSecurityAnalysisCallbackTarget(
   env: Pick<
     CloudflareEnv,
     | 'SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE'
@@ -140,18 +152,28 @@ export function buildSecurityAnalysisCallbackTarget(
     | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
   >,
   findingId: string,
-  callbackToken: string,
+  callbackTokenSecret: string,
   attemptToken: string
-): {
-  url: string;
-  headers: { 'X-Callback-Token': string };
-} {
+): Promise<{ url: string; headers: Record<string, string> }> {
+  const resourceParts = [findingId, attemptToken];
+  const headers: Record<string, string> = {
+    'X-Callback-Token': await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-callback',
+      resourceParts,
+    }),
+  };
   const encodedAttemptToken = encodeURIComponent(attemptToken);
   if (env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web') {
     const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '');
+    headers['X-Security-Analysis-Attempt-Proof'] = await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-attempt-proof',
+      resourceParts,
+    });
     return {
       url: `${baseUrl}/api/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-      headers: { 'X-Callback-Token': callbackToken },
+      headers,
     };
   }
 
@@ -164,7 +186,7 @@ export function buildSecurityAnalysisCallbackTarget(
 
   return {
     url: `${baseUrl}/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-    headers: { 'X-Callback-Token': callbackToken },
+    headers,
   };
 }
 
@@ -173,6 +195,7 @@ export type StartSecurityAnalysisResult = {
   error?: string;
   triageOnly?: boolean;
   failureNeedsLifecycleTransition?: boolean;
+  registrationUnconfirmed?: true;
   /**
    * Declared classification of a failed start. Callers must use it instead of
    * classifying `error` text when it is present.
@@ -205,8 +228,11 @@ export async function startSecurityAnalysis(
     return { started: false, error: 'Analysis already in progress' };
   }
 
-  const existingTriage = params.retrySandboxOnly ? finding.analysis?.triage : undefined;
-  const skipTriage = params.retrySandboxOnly === true && existingTriage !== undefined;
+  const replayingManualTriage =
+    params.manualCommandId !== undefined &&
+    finding.analysis?.manualTriageCommandId === params.manualCommandId;
+  const existingTriage =
+    params.retrySandboxOnly || replayingManualTriage ? finding.analysis?.triage : undefined;
 
   let controlToken: string | undefined;
   let preparedAttempt: { cloudAgentSessionId: string; kiloSessionId: string } | null = null;
@@ -256,32 +282,45 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    await setFindingPending(
+    const selector = resultReadSelector(params.env);
+    const pending = await setFindingPending(
       params.db,
-      params.findingId,
-      skipTriage ? (finding.analysis ?? null) : null
+      params.lifecycleClaim,
+      existingTriage !== undefined ? (finding.analysis ?? null) : null,
+      { phase: 'reserve', selector }
     );
+    if (pending === 'stale') {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
+    if (pending === 'invalid-selector') {
+      return {
+        started: false,
+        error: 'Invalid security analysis result credential selection',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'PERMISSION_DENIED_PERMANENT',
+      };
+    }
 
-    const triageToken = await generateTriageToken(
-      params.actorUser,
-      params.nextAuthSecret,
-      environment,
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
-      finding.owned_by_organization_id ?? undefined
-    );
-    const triage = skipTriage
-      ? existingTriage
-      : await triageSecurityFinding({
-          finding,
-          authToken: triageToken,
-          model: params.triageModel,
-          backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
-          organizationId: finding.owned_by_organization_id ?? undefined,
-        });
+    const triage =
+      existingTriage ??
+      (await triageSecurityFinding({
+        finding,
+        authToken: await generateTriageToken(
+          params.actorUser,
+          params.nextAuthSecret,
+          environment,
+          params.env.SHARED_RESOURCE_TOKENS_ENABLED,
+          finding.owned_by_organization_id ?? undefined
+        ),
+        model: params.triageModel,
+        backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+        organizationId: finding.owned_by_organization_id ?? undefined,
+      }));
 
     const runSandbox =
       params.forceSandbox === true ||
-      skipTriage ||
+      (params.retrySandboxOnly === true && existingTriage !== undefined) ||
       params.analysisMode === 'deep' ||
       (params.analysisMode === 'auto' && triage.needsSandboxAnalysis);
 
@@ -317,7 +356,7 @@ export async function startSecurityAnalysis(
       return { started: true, triageOnly: true };
     }
 
-    const partialAnalysis: SecurityFindingAnalysis = {
+    const partialAnalysis: NonNullable<SecurityFindingRecord['analysis']> = {
       triage,
       findingDataSnapshot,
       analyzedAt: new Date().toISOString(),
@@ -325,51 +364,89 @@ export async function startSecurityAnalysis(
       triageModel: params.triageModel,
       analysisModel: params.analysisModel,
       triggeredByUserId: params.actorUser.id,
+      manualTriageCommandId: params.manualCommandId,
       correlationId,
     };
 
-    await setFindingPending(params.db, params.findingId, partialAnalysis);
+    if (
+      (await setFindingPending(params.db, params.lifecycleClaim, partialAnalysis, {
+        phase: 'prepare',
+      })) !== 'written'
+    ) {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
 
-    const callbackToken = await deriveCallbackToken({
-      secret: params.callbackTokenSecret,
-      scope: 'security-analysis-callback',
-      resourceParts: [params.findingId, params.lifecycleClaim.claimToken],
-    });
-    const callbackTarget = buildSecurityAnalysisCallbackTarget(
-      params.env,
-      params.findingId,
-      callbackToken,
-      params.lifecycleClaim.claimToken
-    );
+    const attemptToken = params.lifecycleClaim.claimToken;
+    const callbackTarget =
+      securityBindingTarget(params.env, 'analysis', params.findingId, attemptToken) ??
+      (await buildSecurityAnalysisCallbackTarget(
+        params.env,
+        params.findingId,
+        params.callbackTokenSecret,
+        attemptToken
+      ));
 
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
       model: params.analysisModel,
-      githubRepo: finding.repo_full_name,
+      githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
       callbackTarget,
+      // A finding with a repository ID binds the sandbox credentials to that ID for the whole
+      // session, so a later rename or reused name cannot redirect them.
+      ...(finding.provider_repository_id && finding.platform_integration_id
+        ? {
+            githubIntegrationId: finding.platform_integration_id,
+            githubRepositoryId: Number(finding.provider_repository_id),
+          }
+        : {}),
     };
 
+    let prepareHeaders: HeadersInit;
+    try {
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken, params.ctx);
+    } catch (error) {
+      if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
+      return {
+        started: false,
+        error: error.message,
+        failureNeedsLifecycleTransition: true,
+        failureCode: error.failureCode,
+      };
+    }
+    if (
+      params.lifecycleClaim.source === 'scheduled' &&
+      !(await markScheduledAnalysisRegistrationUnconfirmed(params.db, params.lifecycleClaim))
+    ) {
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
       new Request('https://cloud-agent-next/trpc/prepareSession', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${controlToken}`,
-          'x-internal-api-key': params.internalApiSecret,
-        },
+        headers: prepareHeaders,
+        redirect: 'manual',
         body: JSON.stringify(prepareInput),
       })
     );
 
     if (!prepareResponse.ok) {
-      const errorText = await prepareResponse.text();
+      const body = await prepareResponse.text();
+      const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, body);
+      if (unconfirmed) {
+        return {
+          started: false,
+          error: unconfirmed.message,
+          registrationUnconfirmed: true,
+          failureNeedsLifecycleTransition: true,
+        };
+      }
       return {
         started: false,
-        error: errorText,
+        error: body.replaceAll(attemptToken, '[redacted]'),
         failureNeedsLifecycleTransition: true,
       };
     }
@@ -438,7 +515,9 @@ export async function startSecurityAnalysis(
       throw error;
     }
 
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    const proof = params.lifecycleClaim.claimToken;
+    const errorMessage = proof ? message.replaceAll(proof, '[redacted]') : message;
     logger.error('startSecurityAnalysis failed', {
       finding_id: params.findingId,
       correlation_id: correlationId,

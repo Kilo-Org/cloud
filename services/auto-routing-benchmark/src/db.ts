@@ -2,7 +2,6 @@ import type {
   AutoRouter,
   BenchmarkKind,
   BenchmarkModelSummary,
-  BenchmarkProfileFailureClass,
   BenchmarkProfileStatus,
   BenchmarkRegistryFailedEntry,
   BenchmarkRun,
@@ -30,14 +29,15 @@ import {
   isNotNull,
   isNull,
   lt,
-  lte,
   ne,
   notInArray,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
+import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
 import {
   benchmarkConfig,
   benchmarkProfiles,
@@ -61,7 +61,12 @@ import {
 } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
-import { platformCoverageStatements } from './paid-case-store';
+import {
+  platformCoverageStatements,
+  recoverablePendingOutputPayloadSql,
+  settledMissingSettlementId,
+} from './paid-case-store';
+import { SCHEDULER_SETTLED_RUN_PREDICATE } from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -73,8 +78,14 @@ import {
   profileFailureAssignments,
   profileFailureResetAssignments,
   wireProfileFailure,
+  type BenchmarkLaneFailureClass,
   type ProfileFailure,
 } from './profile-failure';
+import {
+  copiedValidCaseSlotsStatement,
+  parseCopiedValidCaseSlots,
+  type CopiedCaseSlotRow,
+} from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
@@ -183,7 +194,9 @@ export async function getConfigRows(
   deciderModels: ConfigDeciderModelRow[];
 }> {
   const orm = drizzle(db);
-  const [configRows, classifierRows, deciderRows] = await Promise.all([
+  // One D1 batch instead of three round trips: the config page is read on every settings
+  // load, and each separate query is visible as load on the shared benchmark database.
+  const [configRows, classifierRows, deciderRows] = await orm.batch([
     orm.select().from(benchmarkConfig).where(eq(benchmarkConfig.router, router)).limit(1),
     orm.select().from(configClassifierModels).where(eq(configClassifierModels.router, router)),
     orm.select().from(configDeciderModels).where(eq(configDeciderModels.router, router)),
@@ -363,6 +376,26 @@ const ADMIT_DECIDER_RUN_SQL = `
 `;
 
 /**
+ * Extra admission predicate for a user-purpose run whose launch claimed registry rows first
+ * (see `insertRun`'s `requireProfileClaims`). Every planned pair must still be claimed by this
+ * exact run, so a concurrent release between the claim and this insert can never commit a run
+ * whose snapshot names pairs nobody owns (which initialization would fail forever). The pairs
+ * travel as one JSON list (?20) and the expected total is ?21.
+ */
+const PROFILE_CLAIM_FENCE_SQL = `
+  AND (
+    SELECT COUNT(*) FROM benchmark_profiles AS claimed_profile
+    WHERE claimed_profile.router = ?2
+      AND claimed_profile.engine_identity = ?14
+      AND claimed_profile.repetitions = ?12
+      AND claimed_profile.status = 'running'
+      AND claimed_profile.run_id = ?1
+      AND (claimed_profile.model || char(31) || claimed_profile.variant)
+        IN (SELECT value FROM json_each(?20))
+  ) = ?21
+`;
+
+/**
  * Inserts a classifier run only while no operator pause holds the dispatch lock (?17). The
  * classifier path keeps no occupancy or starting-run predicate: the admin start picks the one
  * run, and the unique partial index is its backstop. Like the decider insert, it stamps the
@@ -422,7 +455,8 @@ export async function insertRun(
     purpose?: BenchmarkRunPurpose;
   },
   models: RunModelRow[],
-  carriedSummaries: BenchmarkModelSummary[]
+  carriedSummaries: BenchmarkModelSummary[],
+  options: { requireProfileClaims?: boolean } = {}
 ): Promise<RunAdmission> {
   const orm = drizzle(db);
   const row = {
@@ -455,6 +489,24 @@ export async function insertRun(
   for (let i = 0; i < models.length; i += RUN_MODEL_INSERT_BATCH_SIZE) {
     dependents.push(orm.insert(runModels).values(models.slice(i, i + RUN_MODEL_INSERT_BATCH_SIZE)));
   }
+
+  // Only a caller that claimed registry rows before writing this run opts in: the admission
+  // statement then re-proves those exact claims, so a concurrent release cannot commit a run
+  // whose snapshot names pairs nobody owns. Run-model rows are deduplicated by pair, which is
+  // also the registry's primary-key scope for this (router, engine, repetitions).
+  const claimedPairs = options.requireProfileClaims
+    ? [
+        ...new Map(
+          models.map(
+            model =>
+              [
+                `${model.model}\u001f${model.variant}`,
+                { model: model.model, variant: model.variant },
+              ] as const
+          )
+        ).values(),
+      ]
+    : [];
 
   for (let i = 0; i < carriedSummaries.length; i += MODEL_SUMMARY_INSERT_BATCH_SIZE) {
     const summaryChunk = carriedSummaries.slice(i, i + MODEL_SUMMARY_INSERT_BATCH_SIZE);
@@ -533,8 +585,9 @@ export async function insertRun(
     return { admitted: false, operatorHold: true };
   }
 
+  const claimFence = claimedPairs.length > 0;
   const [inserted, occupancy] = await db.batch([
-    db.prepare(ADMIT_DECIDER_RUN_SQL).bind(
+    db.prepare(`${ADMIT_DECIDER_RUN_SQL}${claimFence ? PROFILE_CLAIM_FENCE_SQL : ''}`).bind(
       row.id,
       row.router,
       row.accuracy_noise_band,
@@ -555,7 +608,13 @@ export async function insertRun(
       // The same post-cutover admission marker the classifier insert stamps.
       row.admission_marker,
       // The admission instant the operator-hold predicate compares the lease against.
-      Date.now()
+      Date.now(),
+      ...(claimFence
+        ? [
+            JSON.stringify(claimedPairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+            claimedPairs.length,
+          ]
+        : [])
     ),
     db.prepare(QUEUE_RUN_OCCUPANCY_SQL).bind(row.router, row.purpose),
     ...dependentStatements,
@@ -989,6 +1048,11 @@ export async function adoptReusableCaseResult(
   return 'none';
 }
 
+/** SQL for {@link laneCaseExpectations}; shared with the settled-lane snapshot batch. */
+export const LANE_CASE_EXPECTATIONS_SQL = `SELECT model, variant, rep,
+  SUM(json_array_length(case_ids)) AS n
+  FROM scheduler_chunks WHERE run_id = ? GROUP BY model, variant, rep`;
+
 /**
  * Cases each lane is expected to produce, from its materialized chunks. A run whose
  * chunks hold only the slots that actually need measuring (a paid request after reuse)
@@ -1000,10 +1064,7 @@ export async function laneCaseExpectations(
   runId: string
 ): Promise<Map<string, number>> {
   const rows = await db
-    .prepare(
-      `SELECT model, variant, rep, SUM(json_array_length(case_ids)) AS n
-      FROM scheduler_chunks WHERE run_id = ? GROUP BY model, variant, rep`
-    )
+    .prepare(LANE_CASE_EXPECTATIONS_SQL)
     .bind(runId)
     .all<{ model: string; variant: string; rep: number; n: number }>();
   return new Map(
@@ -1220,6 +1281,27 @@ export async function quarantineProfileClaimsForRuns(
 }
 
 /**
+ * Cancelled-and-unusable case counts per lane of one run.
+ *
+ * The join order is load-bearing: SQLite reorders a plain `JOIN benchmark_case_runs` ahead
+ * of `json_each`, which then seeks only four of the five case-run primary-key columns and
+ * scans more rows than D1's per-window resource limit allows. Forcing the case-run join
+ * after the planned slots keeps the five-column PK seek for every planned case.
+ */
+export const LANE_CANCELLED_CASE_COUNTS_SQL = `SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
+  FROM benchmark_runs AS run
+  CROSS JOIN scheduler_chunks AS chunk
+  CROSS JOIN json_each(chunk.case_ids) AS planned
+  CROSS JOIN benchmark_case_runs AS case_run
+  WHERE run.id = ?
+    AND chunk.run_id = run.id
+    AND case_run.engine_identity = run.engine_identity
+    AND case_run.model = chunk.model AND case_run.variant = chunk.variant
+    AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
+    AND case_run.status IN ('cancelled', 'paused') AND case_run.result_usable = 0
+  GROUP BY chunk.model, chunk.variant, chunk.rep`;
+
+/**
  * Slots a paid lane no longer has to produce because their case run was cancelled (a
  * payer paused or the platform run was cancelled) and holds no usable result. They are
  * subtracted from the lane's materialized expectation so the run settles instead of
@@ -1230,19 +1312,7 @@ export async function laneCancelledCaseCounts(
   runId: string
 ): Promise<Map<string, number>> {
   const rows = await db
-    .prepare(
-      `SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
-      FROM benchmark_runs AS run
-      CROSS JOIN scheduler_chunks AS chunk
-      CROSS JOIN json_each(chunk.case_ids) AS planned
-      JOIN benchmark_case_runs AS case_run
-        ON case_run.engine_identity = run.engine_identity
-        AND case_run.model = chunk.model AND case_run.variant = chunk.variant
-        AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
-      WHERE chunk.run_id = ? AND run.id = chunk.run_id
-        AND case_run.status IN ('cancelled', 'paused') AND case_run.result_usable = 0
-      GROUP BY chunk.model, chunk.variant, chunk.rep`
-    )
+    .prepare(LANE_CANCELLED_CASE_COUNTS_SQL)
     .bind(runId)
     .all<{ model: string; variant: string; rep: number; n: number }>();
   return new Map(
@@ -1253,7 +1323,9 @@ export async function laneCancelledCaseCounts(
 /**
  * The generation of a case run this run is executing right now, if any. A result written
  * by this run settles exactly that generation; an adopted result (executed by another run)
- * resolves to null and never touches a payer set.
+ * resolves to null and never touches a payer set. A generation this run closed without a
+ * result (`settled-missing:<runId>`) still belongs to it: late recoverable output grades
+ * into the terminal row instead of being dropped.
  */
 export async function readOwnedCaseGeneration(
   db: D1Database,
@@ -1264,9 +1336,18 @@ export async function readOwnedCaseGeneration(
     .prepare(
       `SELECT executor_token, generation FROM benchmark_case_runs
       WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND executor_run_id = ? AND executor_token IS NOT NULL AND status = 'running'`
+        AND executor_run_id = ? AND executor_token IS NOT NULL
+        AND (status = 'running' OR (status = 'failed' AND settlement_id = ?))`
     )
-    .bind(key.engineIdentity, key.model, key.variant, key.rep, key.caseId, runId)
+    .bind(
+      key.engineIdentity,
+      key.model,
+      key.variant,
+      key.rep,
+      key.caseId,
+      runId,
+      settledMissingSettlementId(runId)
+    )
     .first<{ executor_token: string; generation: number }>();
   if (!row) return null;
   return { runId, token: row.executor_token, generation: row.generation };
@@ -1854,25 +1935,68 @@ export async function deferPaidCancellation(
 
 export type LaneCaseCount = { model: string; variant: string; rep: number; n: number };
 
+/** SQL for {@link countCaseResultsByLane}; shared with the settled-lane snapshot batch. */
+export const COUNT_CASE_RESULTS_BY_LANE_SQL = `SELECT model, variant, rep, COUNT(*) AS n
+  FROM case_results WHERE run_id = ? GROUP BY model, variant, rep`;
+
 /** Per-lane case counts for run-completion accounting. Variant is storage form. */
 export async function countCaseResultsByLane(
   db: D1Database,
   runId: string
 ): Promise<LaneCaseCount[]> {
-  return drizzle(db)
-    .select({
-      model: caseResults.model,
-      variant: caseResults.variant,
-      rep: caseResults.rep,
-      n: count(),
-    })
-    .from(caseResults)
-    .where(eq(caseResults.run_id, runId))
-    .groupBy(caseResults.model, caseResults.variant, caseResults.rep);
+  const rows = await db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId).all<LaneCaseCount>();
+  return rows.results;
 }
 
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
   return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
+}
+
+/** `case_results` columns D1 stores as 0/1 and Drizzle decodes to booleans. */
+type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
+  route_hit: number | null;
+  retried: number | null;
+};
+
+/**
+ * This run's case results together with its copied valid slots, read in ONE `db.batch` so
+ * both come from the same SQLite snapshot. Two separate reads could compare a snapshot row
+ * against a slot a recovery grader overwrote in between, settling a copy as fresh progress.
+ *
+ * The slots statement projects only identity columns, so the batch's two result sets are
+ * told apart by the full-row statement's `score` column.
+ */
+export async function getCaseResultsWithCopiedSlots(
+  db: D1Database,
+  input: { runId: string; router: AutoRouter; engineIdentity: string }
+): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
+  const { sql: rowsSql, params } = drizzle(db)
+    .select()
+    .from(caseResults)
+    .where(eq(caseResults.run_id, input.runId))
+    .toSQL();
+  const results = await db.batch<RawCaseResultRow | CopiedCaseSlotRow>([
+    db.prepare(rowsSql).bind(...params),
+    copiedValidCaseSlotsStatement(db, input),
+  ]);
+  const rows: CaseResultRow[] = [];
+  const slotRows: CopiedCaseSlotRow[] = [];
+  for (const result of results) {
+    for (const row of result.results) {
+      if (!('score' in row)) {
+        slotRows.push(row);
+        continue;
+      }
+      // Match `getCaseResults`' Drizzle decoding exactly: only these two columns carry a
+      // boolean mode, and null stays null.
+      rows.push({
+        ...row,
+        route_hit: row.route_hit === null ? null : Boolean(row.route_hit),
+        retried: row.retried === null ? null : Boolean(row.retried),
+      });
+    }
+  }
+  return { rows, copiedSlots: parseCopiedValidCaseSlots(slotRows) };
 }
 
 export async function getRoutingCaseResultsForEntries(
@@ -2138,6 +2262,34 @@ export async function savePendingDeciderOutput(
   return inserted.meta.changes > 0;
 }
 
+/**
+ * Claim the one grading lease for a durable pending output. An expired still-running
+ * generation stops getting fresh leases: its wait is bounded by the recovery window plus one
+ * active lease, and the settled-run sweep closes it instead of grading forever. Legacy rows,
+ * open generations inside the window, and already-closed generations still grade normally.
+ */
+export const CLAIM_DECIDER_GRADING_SQL = `
+  UPDATE pending_decider_outputs SET grading_token = ?6, grading_lease_until = ?7
+  WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+    AND grading_lease_until <= ?8
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results
+      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      JOIN benchmark_runs AS run ON run.id = ?1
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = ?2
+        AND case_run.variant = ?3
+        AND case_run.rep = ?5
+        AND case_run.case_id = ?4
+        AND case_run.executor_run_id = ?1
+        AND case_run.status = 'running'
+        AND case_run.result_usable = 0
+        AND COALESCE(case_run.started_at, case_run.updated_at) <= ?9
+    )
+`;
 export async function claimDeciderGrading(
   db: D1Database,
   key: PendingDeciderOutputKey,
@@ -2145,16 +2297,18 @@ export async function claimDeciderGrading(
   now: number
 ): Promise<boolean> {
   const result = await db
-    .prepare(`
-      UPDATE pending_decider_outputs SET grading_token = ?6, grading_lease_until = ?7
-      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-        AND grading_lease_until <= ?8
-        AND NOT EXISTS (
-          SELECT 1 FROM case_results
-          WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-        )
-    `)
-    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token, now + 5 * 60_000, now)
+    .prepare(CLAIM_DECIDER_GRADING_SQL)
+    .bind(
+      key.run_id,
+      key.model,
+      key.variant,
+      key.case_id,
+      key.rep,
+      token,
+      now + 5 * 60_000,
+      now,
+      settledPendingRecoveryCutoffIso(now)
+    )
     .run();
   return result.meta.changes > 0;
 }
@@ -2162,15 +2316,16 @@ export async function claimDeciderGrading(
 export async function releaseDeciderGrading(
   db: D1Database,
   key: PendingDeciderOutputKey,
-  token: string
+  token: string,
+  retryAfterMs: number = 0
 ): Promise<void> {
   await db
     .prepare(`
-      UPDATE pending_decider_outputs SET grading_token = NULL, grading_lease_until = 0
+      UPDATE pending_decider_outputs SET grading_token = NULL, grading_lease_until = ?7
       WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
         AND grading_token = ?6
     `)
-    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token)
+    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token, retryAfterMs)
     .run();
 }
 
@@ -2181,30 +2336,67 @@ export async function deletePendingDeciderOutput(
   await drizzle(db).delete(pendingDeciderOutputs).where(pendingDeciderOutputPredicate(key));
 }
 
+/** SQL for {@link needsPendingOutputRecovery}; exported for the query-plan test. */
+export const NEEDS_PENDING_OUTPUT_RECOVERY_SQL = `
+  SELECT 1 AS needed FROM benchmark_runs AS run
+  WHERE run.id = ?1 AND (
+    run.status != 'running' OR EXISTS (
+      SELECT 1 FROM run_lane_failures
+      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND rep = ?5
+    ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE}
+  ) AND EXISTS (
+    SELECT 1 FROM pending_decider_outputs
+    WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+  ) AND NOT EXISTS (
+    SELECT 1 FROM case_results
+    WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+  )
+`;
+
 export async function needsPendingOutputRecovery(
   db: D1Database,
   key: PendingDeciderOutputKey
 ): Promise<boolean> {
   const row = await db
-    .prepare(`
-      SELECT 1 AS needed FROM benchmark_runs AS run
-      WHERE run.id = ?1 AND (
-        run.status != 'running' OR EXISTS (
-          SELECT 1 FROM run_lane_failures
-          WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND rep = ?5
-        )
-      ) AND EXISTS (
-        SELECT 1 FROM pending_decider_outputs
-        WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-      ) AND NOT EXISTS (
-        SELECT 1 FROM case_results
-        WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-      )
-    `)
+    .prepare(NEEDS_PENDING_OUTPUT_RECOVERY_SQL)
     .bind(key.run_id, key.model, key.variant, key.case_id, key.rep)
     .first<{ needed: number }>();
   return row !== null;
 }
+
+/** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
+export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
+  SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
+  FROM pending_decider_outputs AS p
+  JOIN benchmark_runs AS run ON run.id = p.run_id
+  WHERE run.router = ?1 AND run.engine_identity = ?2
+    AND p.grading_lease_until <= ?3
+    AND (run.status != 'running' OR EXISTS (
+      SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id
+        AND f.model = p.model AND f.variant = p.variant AND f.rep = p.rep
+    ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE})
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
+        AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
+    )
+    AND ${recoverablePendingOutputPayloadSql('p')}
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      JOIN benchmark_runs AS run ON run.id = p.run_id
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = p.model
+        AND case_run.variant = p.variant
+        AND case_run.rep = p.rep
+        AND case_run.case_id = p.case_id
+        AND case_run.executor_run_id = p.run_id
+        AND case_run.status = 'running'
+        AND case_run.result_usable = 0
+        AND COALESCE(case_run.started_at, case_run.updated_at) <= ?4
+    )
+  ORDER BY CASE WHEN run.status = 'running' THEN 0 ELSE 1 END,
+    p.grading_lease_until ASC, p.run_id, p.model, p.variant, p.case_id, p.rep
+  LIMIT ?5
+`;
 
 export async function listPendingOutputRecoveries(
   db: D1Database,
@@ -2213,28 +2405,8 @@ export async function listPendingOutputRecoveries(
   limit: number
 ): Promise<PendingDeciderOutputKey[]> {
   const rows = await db
-    .prepare(`
-    SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
-    FROM pending_decider_outputs AS p
-    JOIN benchmark_runs AS run ON run.id = p.run_id
-    WHERE run.router = ?1 AND run.engine_identity = ?2
-      AND p.grading_lease_until <= ?3
-      AND (run.status != 'running' OR EXISTS (
-        SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id
-          AND f.model = p.model AND f.variant = p.variant AND f.rep = p.rep
-      ))
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
-          AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
-      )
-      AND (
-        json_extract(p.payload, '$.result.unavailableModelId') IS NULL
-        OR lower(json_extract(p.payload, '$.result.stderrTail')) LIKE '%failed to load%model catalog%'
-      )
-    ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
-    LIMIT ?4
-  `)
-    .bind(router, engineIdentity, Date.now(), limit)
+    .prepare(LIST_PENDING_OUTPUT_RECOVERIES_SQL)
+    .bind(router, engineIdentity, Date.now(), settledPendingRecoveryCutoffIso(Date.now()), limit)
     .all<PendingDeciderOutputKey>();
   return rows.results;
 }
@@ -2645,7 +2817,8 @@ export async function markProfilesRunningForRun(
   runId: string,
   entries: readonly BenchmarkPair[],
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  options: { includeRemeasures?: boolean } = {}
 ): Promise<BenchmarkPair[]> {
   if (entries.length === 0) return [];
   const orm = drizzle(db);
@@ -2680,6 +2853,10 @@ export async function markProfilesRunningForRun(
       claimed.push(entry);
       continue;
     }
+    // A paid launch never re-measures an already-served pair, and a remeasure it claimed
+    // would be orphaned by the guarded release that only returns `benchmark_profiles` rows.
+    // So a caller that proves it owns only fresh slots opts out of this fallback entirely.
+    if (options.includeRemeasures === false) continue;
     const remeasure = await orm
       .update(profileRemeasures)
       .set({ run_id: runId, claimed_at: nowIso })
@@ -3150,7 +3327,7 @@ export function recordLaneFailureStatement(
     rep: number;
     chunk: number;
     shard: number;
-    failureClass: BenchmarkProfileFailureClass;
+    failureClass: BenchmarkLaneFailureClass;
     failedAtIso: string;
   }
 ) {
@@ -3180,19 +3357,24 @@ export async function recordLaneFailure(
     rep: number;
     chunk: number;
     shard: number;
-    failureClass: BenchmarkProfileFailureClass;
+    failureClass: BenchmarkLaneFailureClass;
   },
   failedAtIso: string = new Date().toISOString()
 ): Promise<void> {
   await recordLaneFailureStatement(drizzle(db), { ...row, failedAtIso });
 }
 
+/** SQL for {@link listLaneFailures}; shared with the settled-lane snapshot batch. */
+export const LIST_LANE_FAILURES_SQL = `SELECT run_id, model, variant, rep, chunk, shard,
+  failed_at, failure_class FROM run_lane_failures WHERE run_id = ?`;
+
 /** Lane-death records of a run, at (model, variant, rep, chunk, shard) granularity. */
 export async function listLaneFailures(
   db: D1Database,
   runId: string
 ): Promise<RunLaneFailureRow[]> {
-  return drizzle(db).select().from(runLaneFailures).where(eq(runLaneFailures.run_id, runId));
+  const rows = await db.prepare(LIST_LANE_FAILURES_SQL).bind(runId).all<RunLaneFailureRow>();
+  return rows.results;
 }
 
 /**
@@ -3383,27 +3565,58 @@ export async function listCurrentPlatformProfileStatuses(
 }
 
 /**
- * Admin requeue: put retryable failed current-engine rows of a queue whose retry window
- * has passed back to `pending`. Permanently failed rows are never bulk re-admitted. The
- * failure history stays so the retry budgets keep counting. Charges no owner quota —
- * this is the admin's own escape hatch, distinct from an owner's Retry. Returns how
- * many rows moved.
+ * The rows a bulk requeue can move: retryable failed current-engine rows of a queue,
+ * excluding pairs another chunk is measuring. Shared by the write and the count so the
+ * console's eligible number is exactly what a requeue moves.
+ */
+function requeueableCurrentProfileConditions(
+  current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
+  queue: BenchmarkRunPurpose | 'both',
+  nowIso: string,
+  options: { ignoreBackoff?: boolean }
+): SQL[] {
+  const queueFilter: SQL =
+    queue === 'both'
+      ? sql`(${benchmarkProfiles.platform_requested} = 1 OR ${benchmarkProfiles.user_requested} = 1)`
+      : queue === 'platform'
+        ? sql`${benchmarkProfiles.platform_requested} = 1`
+        : sql`${benchmarkProfiles.user_requested} = 1`;
+  return [
+    eq(benchmarkProfiles.status, 'failed'),
+    ...(options.ignoreBackoff
+      ? []
+      : [
+          sql`(${benchmarkProfiles.retry_after} IS NULL OR ${benchmarkProfiles.retry_after} <= ${nowIso})`,
+        ]),
+    eq(benchmarkProfiles.router, current.router ?? 'efficient'),
+    eq(benchmarkProfiles.engine_identity, current.engineIdentity),
+    eq(benchmarkProfiles.repetitions, current.repetitions),
+    noLiveBenchmarkChunks({
+      router: benchmarkProfiles.router,
+      model: benchmarkProfiles.model,
+      variant: benchmarkProfiles.variant,
+      engineIdentity: benchmarkProfiles.engine_identity,
+      repetitions: benchmarkProfiles.repetitions,
+    }),
+    queueFilter,
+  ];
+}
+
+/**
+ * Admin requeue: put retryable failed current-engine rows of a queue back to `pending`.
+ * By default only rows whose retry window has passed move; `ignoreBackoff` drops that
+ * wait so every retryable failed row moves now. Permanently failed rows are never bulk
+ * re-admitted. The failure history stays so the retry budgets keep counting. Charges no
+ * owner quota — this is the admin's own escape hatch, distinct from an owner's Retry.
+ * Returns how many rows moved.
  */
 export async function requeueRetryableCurrentProfiles(
   db: D1Database,
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
   queue: BenchmarkRunPurpose | 'both',
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  options: { ignoreBackoff?: boolean } = {}
 ): Promise<number> {
-  const queueFilter =
-    queue === 'both'
-      ? or(
-          eq(benchmarkProfiles.platform_requested, true),
-          eq(benchmarkProfiles.user_requested, true)
-        )
-      : queue === 'platform'
-        ? eq(benchmarkProfiles.platform_requested, true)
-        : eq(benchmarkProfiles.user_requested, true);
   const result = await drizzle(db)
     .update(benchmarkProfiles)
     .set({
@@ -3415,24 +3628,23 @@ export async function requeueRetryableCurrentProfiles(
       updated_at: nowIso,
       completed_at: null,
     })
-    .where(
-      and(
-        eq(benchmarkProfiles.status, 'failed'),
-        or(isNull(benchmarkProfiles.retry_after), lte(benchmarkProfiles.retry_after, nowIso)),
-        eq(benchmarkProfiles.router, current.router ?? 'efficient'),
-        eq(benchmarkProfiles.engine_identity, current.engineIdentity),
-        eq(benchmarkProfiles.repetitions, current.repetitions),
-        noLiveBenchmarkChunks({
-          router: benchmarkProfiles.router,
-          model: benchmarkProfiles.model,
-          variant: benchmarkProfiles.variant,
-          engineIdentity: benchmarkProfiles.engine_identity,
-          repetitions: benchmarkProfiles.repetitions,
-        }),
-        queueFilter
-      )
-    );
+    .where(and(...requeueableCurrentProfileConditions(current, queue, nowIso, options)));
   return result.meta.changes ?? 0;
+}
+
+/** How many rows `requeueRetryableCurrentProfiles` would move with the same arguments. */
+export async function countRequeueableCurrentProfiles(
+  db: D1Database,
+  current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
+  queue: BenchmarkRunPurpose | 'both',
+  nowIso: string = new Date().toISOString(),
+  options: { ignoreBackoff?: boolean } = {}
+): Promise<number> {
+  const [row] = await drizzle(db)
+    .select({ count: count() })
+    .from(benchmarkProfiles)
+    .where(and(...requeueableCurrentProfileConditions(current, queue, nowIso, options)));
+  return row?.count ?? 0;
 }
 
 /**

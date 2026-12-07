@@ -4544,6 +4544,30 @@ describe('createSessionManager', () => {
 
       await mgr.send({
         payload: {
+          type: 'command',
+          command: 'review',
+          arguments: 'main',
+          mode: 'locked-bot',
+          model: 'payload/model',
+          variant: 'payload-variant',
+        },
+      });
+      expect(mockSession.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payload: {
+            type: 'command',
+            command: 'review',
+            arguments: 'main',
+            mode: 'locked-bot',
+            model: { providerID: 'kilo', modelID: 'openai/gpt-5' },
+            variant: 'high',
+          },
+        })
+      );
+      expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(override);
+
+      await mgr.send({
+        payload: {
           type: 'prompt',
           prompt: 'pinned without variant',
           mode: 'plain-bot',
@@ -4972,11 +4996,14 @@ describe('createSessionManager', () => {
           data: { code: 'BAD_REQUEST', httpStatus: 400 },
         })
       );
+      const onModelUnavailable = jest.fn();
       const accepted = await mgr.send({
         payload: { type: 'prompt', prompt: 'Hello', mode: 'code', model: 'removed-model' },
+        onModelUnavailable,
       });
 
       expect(accepted).toBe(false);
+      expect(onModelUnavailable).toHaveBeenCalledTimes(1);
       expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Hello');
       expect(
         atomValue<{ type: string; message: string } | null>(config.store, mgr.atoms.statusIndicator)
@@ -7392,6 +7419,199 @@ describe('createSessionManager', () => {
   });
 
   describe('interrupt', () => {
+    const stopRetryMessage = 'Could not stop workspace preparation. Try Stop again.';
+
+    it('keeps the retry after one chat becomes ready and clears it only when the workspace settles', async () => {
+      const notify: Array<() => void> = [];
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notify.push(callback);
+        callback();
+        return () => {};
+      });
+      const chatA = createMockConfig();
+      const managerA = createSessionManager(chatA);
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing' });
+      await managerA.switchSession(kiloId('ses-1'));
+      const receiveA = mockSessionCallbacks.onEvent;
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(stopRetryMessage), { data: { code: 'CONFLICT' } })
+      );
+      await managerA.interrupt();
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+
+      const chatB = createMockConfig();
+      const managerB = createSessionManager(chatB);
+      await managerB.switchSession(kiloId('ses-2'));
+      expect(chatB.store.get(managerB.atoms.cloudStatus)?.type).toBe('preparing');
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'ready' });
+      expect(notify).toHaveLength(2);
+      notify[0]?.();
+      expect(chatA.store.get(managerA.atoms.cloudStatus)?.type).toBe('ready');
+      expect(chatB.store.get(managerB.atoms.cloudStatus)?.type).toBe('preparing');
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+      notify[1]?.();
+      expect(chatB.store.get(managerB.atoms.cloudStatus)?.type).toBe('ready');
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+
+      receiveA?.({ type: 'workspace.preparation.settled', cloudSessionId: 'agent-1' });
+      expect(chatA.store.get(managerA.atoms.statusIndicator)).toBeNull();
+      mockSession.send.mockResolvedValueOnce(undefined);
+      await managerA.send({
+        payload: { type: 'prompt', prompt: 'Continue', mode: 'code', model: 'test-model' },
+      });
+      expect(mockSession.send).toHaveBeenCalledTimes(1);
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).not.toBe(stopRetryMessage);
+    });
+
+    it.each([false, true])(
+      'handles local readiness before the 409 (workspace settled: %s)',
+      async settled => {
+        let notifyStateChange: (() => void) | undefined;
+        mockSession.state.subscribe.mockImplementation(callback => {
+          notifyStateChange = callback;
+          callback();
+          return () => {};
+        });
+        mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing' });
+        const config = createMockConfig();
+        const manager = createSessionManager(config);
+        await manager.switchSession(kiloId('ses-1'));
+        const response = deferred<never>();
+        mockSession.interrupt.mockReturnValueOnce(response.promise);
+        const interrupt = manager.interrupt();
+        mockSession.state.getCloudStatus.mockReturnValue({ type: 'ready' });
+        notifyStateChange?.();
+        expect(config.store.get(manager.atoms.cloudStatus)?.type).toBe('ready');
+        if (settled) {
+          mockSessionCallbacks.onEvent?.({
+            type: 'workspace.preparation.settled',
+            cloudSessionId: 'agent-1',
+          });
+        }
+        response.reject(Object.assign(new Error(stopRetryMessage), { data: { code: 'CONFLICT' } }));
+        await interrupt;
+        expect(config.store.get(manager.atoms.statusIndicator)?.message === stopRetryMessage).toBe(
+          !settled
+        );
+      }
+    );
+
+    it('replaces the retry prompt with a terminal runtime error in the same cloud phase', async () => {
+      let notifyStateChange: (() => void) | undefined;
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      const cloudStatus = { type: 'ready' } as const;
+      mockSession.state.getCloudStatus.mockReturnValue(cloudStatus);
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(stopRetryMessage), { data: { code: 'CONFLICT' } })
+      );
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.interrupt();
+      expect(config.store.get(mgr.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+      const message = 'Agent runtime failed';
+      mockSessionCallbacks.onError?.(message);
+      mockSession.state.getStatus.mockReturnValue({ type: 'error', message });
+      notifyStateChange?.();
+      expect(config.store.get(mgr.atoms.cloudStatus)).toBe(cloudStatus);
+      expect(config.store.get(mgr.atoms.statusIndicator)).toMatchObject({ type: 'error', message });
+    });
+
+    it('shows the workspace Stop retry prompt and restores Stop', async () => {
+      let notifyStateChange = (): void => {
+        throw new Error('Expected service state subscription');
+      };
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      mockSession.state.getActivity.mockReturnValue({ type: 'busy' });
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing', step: 'clone' });
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      const message = 'Could not stop workspace preparation. Try Stop again.';
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(message), { data: { code: 'CONFLICT' } })
+      );
+
+      await mgr.switchSession(kiloId('ses-1'));
+      expect(atomValue(config.store, mgr.atoms.isStreaming)).toBe(true);
+      await mgr.interrupt();
+
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({
+        type: 'error',
+        message,
+      });
+      expect(atomValue(config.store, mgr.atoms.canInterrupt)).toBe(true);
+      expect(atomValue(config.store, mgr.atoms.isStreaming)).toBe(true);
+      mockSession.state.getCloudStatus.mockReturnValue({
+        type: 'preparing',
+        step: 'setup_commands',
+        message: 'Installing dependencies',
+      });
+      notifyStateChange();
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({
+        type: 'error',
+        message,
+      });
+      expect(atomValue(config.store, mgr.atoms.canInterrupt)).toBe(true);
+      await mgr.interrupt();
+      expect(mockSession.interrupt).toHaveBeenCalledTimes(2);
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({
+        code: 'session-stopped',
+      });
+    });
+
+    it.each([
+      'workspace settled',
+      'stopped',
+      'disconnected',
+      'interrupt unavailable',
+      'switched',
+    ] as const)('clears the workspace Stop retry prompt when %s', async reason => {
+      let notifyStateChange = (): void => {
+        throw new Error('Expected service state subscription');
+      };
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing', step: 'clone' });
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      const message = 'Could not stop workspace preparation. Try Stop again.';
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(message), { data: { code: 'CONFLICT' } })
+      );
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.interrupt();
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({ message });
+
+      if (reason === 'switched') {
+        await mgr.switchSession(kiloId('ses-2'));
+      } else if (reason === 'workspace settled') {
+        mockSessionCallbacks.onEvent?.({
+          type: 'workspace.preparation.settled',
+          cloudSessionId: 'agent-1',
+        });
+      } else {
+        if (reason === 'stopped')
+          mockSession.state.getStatus.mockReturnValue({ type: 'interrupted' });
+        if (reason === 'disconnected')
+          mockSession.state.getStatus.mockReturnValue({ type: 'disconnected' });
+        if (reason === 'interrupt unavailable') mockSession.canInterrupt = false;
+        notifyStateChange();
+      }
+
+      expect(config.store.get(mgr.atoms.statusIndicator)?.message).not.toBe(message);
+    });
+
     it('calls session.interrupt and sets info indicator', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);

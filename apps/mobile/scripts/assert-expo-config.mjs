@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,7 +27,8 @@ import {
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
-const SCHEME = 'kiloapp';
+const LEGACY_SCHEME = 'kiloapp';
+const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
 // passkey relying-party claim and the Expo Head origin below derive from it, so
 // the three forms cannot name different hosts.
@@ -66,8 +68,8 @@ const NOTIFICATIONS_PLUGIN = 'expo-notifications';
 // creates — CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS in
 // src/lib/android-notification-channels.js, which src/lib/notifications.ts
 // builds its writer from — or Android drops the fallback push, and it must be
-// created with sound: the fallback carries needs-input/chat alerts, so the
-// silent progress channel must never be named here.
+// created with sound: the fallback carries needs-input/chat alerts for an
+// unversioned token, so the silent progress channel must never be named here.
 const ANDROID_DEFAULT_NOTIFICATION_CHANNEL = 'needs-input';
 // expo-task-manager instantiates its headless app loader by name from
 // AndroidManifest metadata. R8 does not keep it (its `@DoNotStrip` is on the
@@ -211,9 +213,16 @@ if (args.config !== undefined) {
   }
 } else {
   try {
+    const childEnv = { ...process.env };
+    const fromApp = createRequire(join(mobileDir, 'package.json'));
+    const fromExpo = createRequire(fromApp.resolve('expo/package.json'));
+    const cliDir = dirname(fromExpo.resolve('@expo/cli/package.json'));
+    const { getConfigEnvMode, loadEnvFiles } = fromExpo(join(cliDir, 'build/src/utils/nodeEnv.js'));
+    loadEnvFiles(mobileDir, { mode: getConfigEnvMode(), silent: true });
     raw = execFileSync('npx', ['expo', 'config', '--json'], {
       cwd: mobileDir,
       encoding: 'utf8',
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'inherit'],
     });
   } catch (error) {
@@ -266,7 +275,13 @@ check(
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
 check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
-check(config.scheme === SCHEME, `scheme must be "${SCHEME}"`);
+check(
+  Array.isArray(config.scheme) &&
+    config.scheme.length === 2 &&
+    config.scheme[0] === LEGACY_SCHEME &&
+    config.scheme[1] === UTS_CALLBACK_SCHEME,
+  'the scheme must register both schemes, with Kilo links first'
+);
 
 // Rotation and resizing contract: all device orientations enabled (portrait +
 // both landscapes on iOS, all orientations on Android) and continuous window
@@ -484,15 +499,10 @@ check(
   notificationsPlugin?.options?.defaultChannel === ANDROID_DEFAULT_NOTIFICATION_CHANNEL,
   `plugins "${NOTIFICATIONS_PLUGIN}" must set defaultChannel: "${ANDROID_DEFAULT_NOTIFICATION_CHANNEL}"`
 );
-// The fallback carries needs-input/chat alerts for an unversioned token, so it
-// must not name a channel the app creates silent. The list is the same one
-// src/lib/notifications.ts writes its channels from.
 check(
   !SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS.includes(ANDROID_DEFAULT_NOTIFICATION_CHANNEL),
   `the FCM default channel must not be silent (${SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS.join(', ')})`
 );
-// Android drops a push addressed to a channel the app never created, so the
-// fallback has to name one the writer sets up.
 check(
   CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS.includes(ANDROID_DEFAULT_NOTIFICATION_CHANNEL),
   `the FCM default channel must be a channel the app creates (${CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS.join(', ')})`

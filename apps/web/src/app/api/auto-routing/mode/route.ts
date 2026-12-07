@@ -11,9 +11,23 @@ import {
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  KILO_API_UTS_SCOPES,
+  type KiloApiUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  ensureOrganizationAccess,
+  organizationRestAccessContext,
+  StaffRequestRefusal,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import {
+  addAdminAuditMetadata,
+  adminActionContextFromHeaders,
+  runElevatedOrganizationWrite,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import type { User } from '@kilocode/db/schema';
 
 function workerResultResponse(result: { status: number; body: unknown }): NextResponse {
   if (result.status >= 400) {
@@ -24,8 +38,9 @@ function workerResultResponse(result: { status: number; body: unknown }): NextRe
   });
 }
 
-function trpcErrorResponse(error: unknown): NextResponse<{ error: string }> | null {
+function trpcErrorResponse(error: unknown): NextResponse | null {
   if (!(error instanceof TRPCError)) return null;
+  if (error.cause instanceof StaffRequestRefusal) return error.cause.response;
   const status =
     error.code === 'UNAUTHORIZED'
       ? 401
@@ -39,41 +54,95 @@ function trpcErrorResponse(error: unknown): NextResponse<{ error: string }> | nu
 
 async function resolveOwner(
   request: NextRequest,
+  utsScope: KiloApiUtsScope,
   roles?: Parameters<typeof ensureOrganizationAccess>[2]
-): Promise<AutoRoutingModeOwnerQuery | { response: NextResponse<{ error: string }> }> {
-  const { user, tokenSource, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-  if (!user || authFailedResponse) {
+): Promise<{ owner: AutoRoutingModeOwnerQuery; user: User } | { response: NextResponse }> {
+  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: utsScope, ...(organizationId !== null && { organizationId }) },
+  });
+  // The UTS gate's answer keeps its status and challenge; a 503 must not become a 401. Trusted
+  // shared code marks a genuinely anonymous, UTS-ready 401 the same way: the caller learns where
+  // to get a token instead of reading a bare sign-in error. A selected UTS browser session's final
+  // refusal (`utsBrowserRefusal`) also goes out unchanged: its 503 and `Retry-After` when it could
+  // not be checked, its 401 when the session ended.
+  if (
+    auth.authFailedResponse &&
+    (auth.utsRefusal || auth.utsDiscoveryChallenge === true || auth.utsBrowserRefusal === true)
+  ) {
+    return { response: auth.authFailedResponse };
+  }
+  if (!auth.user || auth.authFailedResponse) {
     return { response: NextResponse.json({ error: 'Authentication required' }, { status: 401 }) };
   }
+  const { user } = auth;
 
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
   if (organizationId === null) {
-    return { ownerType: 'user', ownerId: user.id };
+    return { owner: { ownerType: 'user', ownerId: user.id }, user };
   }
-  if (!z.uuid().safeParse(organizationId).success) {
+  // A UTS caller's organization is the one the gate bound to its token; the URL may spell the
+  // same UUID in another case. A UTS request whose trusted organization is absent or malformed
+  // fails closed here, before any Worker read or write, never falling back to the raw URL value.
+  // Legacy requests keep the raw URL value exactly as before.
+  const trustedOrganizationId =
+    auth.userBearerFamily === 'uts' ? auth.organizationId : organizationId;
+  if (
+    trustedOrganizationId === undefined ||
+    trustedOrganizationId === null ||
+    !z.uuid().safeParse(trustedOrganizationId).success
+  ) {
     return { response: NextResponse.json({ error: 'Invalid organization ID' }, { status: 400 }) };
   }
 
   try {
-    await ensureOrganizationAccess({ user, tokenSource }, organizationId, roles);
+    // Staff without a membership pass only the shared staff guard, with this
+    // request's real credential, method and headers.
+    await ensureOrganizationAccess(
+      organizationRestAccessContext(auth, { headers: request.headers, method: request.method }),
+      trustedOrganizationId,
+      roles
+    );
   } catch (error) {
     const response = trpcErrorResponse(error);
     if (response) return { response };
     throw error;
   }
-  return { ownerType: 'org', ownerId: organizationId };
+  return { owner: { ownerType: 'org', ownerId: trustedOrganizationId }, user };
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const owner = await resolveOwner(request);
-  if ('response' in owner) return owner.response;
+  const resolved = await resolveOwner(request, KILO_API_UTS_SCOPES.autoRoutingRead);
+  if ('response' in resolved) return resolved.response;
 
-  return workerResultResponse(await getAutoRoutingMode(owner));
+  return workerResultResponse(await getAutoRoutingMode(resolved.owner));
 }
 
 export async function PUT(request: NextRequest): Promise<NextResponse> {
-  const owner = await resolveOwner(request, ORGANIZATION_BILLING_ROLES);
-  if ('response' in owner) return owner.response;
+  const resolved = await resolveOwner(
+    request,
+    KILO_API_UTS_SCOPES.autoRoutingWrite,
+    ORGANIZATION_BILLING_ROLES
+  );
+  if ('response' in resolved) return resolved.response;
+  const { owner, user } = resolved;
+  if (owner.ownerType === 'user') return setMode(request, owner);
+  return runElevatedOrganizationWrite(
+    adminActionContextFromHeaders(user, request.headers),
+    {
+      organizationId: owner.ownerId,
+      requiredRoles: ORGANIZATION_BILLING_ROLES,
+      action: 'organization.auto_routing_mode.set',
+      message: 'Set the auto-routing mode',
+    },
+    () => setMode(request, owner)
+  );
+}
+
+async function setMode(
+  request: NextRequest,
+  owner: AutoRoutingModeOwnerQuery
+): Promise<NextResponse> {
   if (owner.ownerType === 'org') {
     try {
       await requireActiveSubscriptionOrTrial(owner.ownerId);
@@ -98,5 +167,6 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Invalid routing mode' }, { status: 400 });
   }
 
+  addAdminAuditMetadata({ mode: parsed.data });
   return workerResultResponse(await updateAutoRoutingMode({ ...owner, mode: parsed.data }));
 }

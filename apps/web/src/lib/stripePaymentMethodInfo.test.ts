@@ -1,15 +1,17 @@
 import Stripe from 'stripe';
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     paymentMethods: {
       retrieve: jest.fn(),
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { retrievePaymentMethodInfo } from './stripePaymentMethodInfo';
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 const mockRetrieve = client.paymentMethods.retrieve as jest.Mock;
 

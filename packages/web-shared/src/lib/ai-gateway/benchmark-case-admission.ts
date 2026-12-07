@@ -16,7 +16,14 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
-import { AUTO_ROUTING_BENCHMARK_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH,
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_BENCHMARK_WORKER_URL,
+} from '@kilocode/web-shared/lib/config.server';
+import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { NextResponse } from 'next/server';
 
 /** The assignment token lives no longer than one case attempt; the Worker mints it. */
 export const BENCHMARK_ASSIGNMENT_TTL_MS = 15 * 60_000;
@@ -33,8 +40,6 @@ export type BenchmarkRefusal = {
   reason: BenchmarkAdmissionRefusalReason;
   retryable: boolean;
 };
-
-import { NextResponse } from 'next/server';
 
 export function benchmarkRefusalResponse(
   reason: BenchmarkAdmissionRefusalReason,
@@ -75,16 +80,11 @@ export function benchmarkRefusalResponse(
   );
 }
 
-/**
- * Verify the signed assignment the Worker attached. Purpose-separated HMAC over every field
- * (so the payer and the usage id are bound to this one call), bounded TTL and encoding.
- * Nothing here reads a caller header other than the two the Worker sets.
- */
-export async function verifyBenchmarkAssignment(
+/** Parse a bounded, live assignment envelope after verifying the STS caller. */
+export function readBenchmarkAssignment(
   headers: Headers,
-  secret: string | undefined,
   now = Date.now()
-): Promise<BenchmarkAssignmentVerification> {
+): BenchmarkAssignmentVerification {
   // An unverifiable envelope proves nothing about the payer: nothing was dispatched, so the
   // account is never detached or charged for it.
   const invalid = (): BenchmarkAssignmentVerification => ({
@@ -92,13 +92,10 @@ export async function verifyBenchmarkAssignment(
     response: benchmarkRefusalResponse('assignment_invalid', false),
   });
   const encoded = headers.get(BENCHMARK_ASSIGNMENT_HEADER);
-  const authorization = headers.get('authorization');
   if (
-    !secret ||
     !encoded ||
     encoded.length > MAX_ENCODED_ASSIGNMENT_LENGTH ||
-    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
-    !authorization?.startsWith('Bearer ')
+    !/^[A-Za-z0-9_-]+$/.test(encoded)
   )
     return invalid();
 
@@ -116,13 +113,48 @@ export async function verifyBenchmarkAssignment(
     now - assignment.startedAt >= BENCHMARK_ASSIGNMENT_TTL_MS
   )
     return invalid();
+  return { ok: true, assignment };
+}
+
+/** Verify the legacy assignment HMAC during the sender drain. */
+export async function verifyBenchmarkAssignment(
+  headers: Headers,
+  secret: string | undefined,
+  now = Date.now()
+): Promise<BenchmarkAssignmentVerification> {
+  const read = readBenchmarkAssignment(headers, now);
+  if (!read.ok) return read;
+  const authorization = headers.get('authorization');
+  if (!secret || !authorization?.startsWith('Bearer ')) {
+    return { ok: false, response: benchmarkRefusalResponse('assignment_invalid', false) };
+  }
   const authenticated = await verifyCallbackToken({
     secret,
     token: authorization.slice('Bearer '.length),
     scope: BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
-    resourceParts: benchmarkGatewayAssignmentParts(assignment),
+    resourceParts: benchmarkGatewayAssignmentParts(read.assignment),
+    observation: { receiver: 'ai-gateway' },
   });
-  return authenticated ? { ok: true, assignment } : invalid();
+  return authenticated
+    ? read
+    : { ok: false, response: benchmarkRefusalResponse('assignment_invalid', false) };
+}
+
+async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | null> {
+  if (
+    process.env.KILO_STS_WORKLOAD !== 'ai-gateway' ||
+    process.env.VERCEL_ENV !== 'production' ||
+    process.env.VERCEL_TARGET_ENV !== 'production' ||
+    workerUrl !== AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN
+  ) {
+    console.warn(
+      '[benchmark-case-admission] STS requires the production gateway and benchmark origin'
+    );
+    return null;
+  }
+  // Keep the mint transport and Vercel OIDC out of the legacy deployment's module graph.
+  const { caseAdmissionToken } = await import('./benchmark-case-admission-sts');
+  return caseAdmissionToken();
 }
 
 /**
@@ -130,46 +162,60 @@ export async function verifyBenchmarkAssignment(
  * current payer selection and the platform latch; the gateway never overrides the payer it
  * signed, so a `payer_changed` here means "select again", not "bill someone else".
  *
+ * Sender authentication is independent of the Worker-to-gateway assignment HMAC above.
+ *
  * An unreachable callback is `admission_unavailable`: nothing was sent upstream, but the
  * Worker's admit may have committed, so the request must be fenced rather than replayed.
+ *
+ * Not one of the shared auto-routing senders: `/internal/case-admit` is the benchmark Worker's own
+ * `caseAdmit` route family and this callback has its own switch,
+ * `AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH` (ENVIRONMENT.md): `legacy` or unset sends the
+ * internal secret, `sts` the `auto-routing-benchmark:case-inference` token. Confirmed Vercel
+ * production pins `sts` (`config.server.ts`), because the Worker's route accepts only that token.
  */
 export async function requestBenchmarkAdmission(
   assignment: BenchmarkGatewayAssignment,
-  options: { secret: string; fetchImpl?: typeof fetch; workerUrl?: string } = {
-    secret: '',
-  }
+  options: { secret?: string; fetchImpl?: typeof fetch; workerUrl?: string } = {}
 ): Promise<BenchmarkRefusal | null> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const workerUrl = (options.workerUrl ?? AUTO_ROUTING_BENCHMARK_WORKER_URL).replace(/\/+$/, '');
-  const body = JSON.stringify({
-    phase: 'admit',
-    assignment,
-    usageId: assignment.usageId,
-  });
-  // The Worker admits on the constant-time Bearer check only, so an absent secret cannot be
-  // admitted. Refuse before sending rather than let an unauthenticated call reach it.
-  if (!options.secret) return { reason: 'admission_unavailable', retryable: true };
+  const unavailable = { reason: 'admission_unavailable', retryable: true } as const;
+  const auth = AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH;
+  const sts = auth === 'sts';
+  if (!sts && auth && auth !== 'legacy') {
+    console.warn(
+      '[benchmark-case-admission] AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH must be legacy or sts'
+    );
+    return unavailable;
+  }
+  if (!sts && !parseInternalServiceUrl(workerUrl)) return unavailable;
   let response: Response;
   try {
+    const deadline = sts ? performance.now() + ADMIT_TIMEOUT_MS : null;
+    const credential = sts
+      ? await benchmarkAdmissionStsToken(workerUrl)
+      : (options.secret ?? (await readInternalApiSecret()));
+    if (!credential) return unavailable;
+    const remaining =
+      deadline === null ? ADMIT_TIMEOUT_MS : Math.floor(deadline - performance.now());
+    if (remaining <= 0) return unavailable;
     response = await fetchImpl(`${workerUrl}${BENCHMARK_CASE_ADMIT_PATH}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        // The Worker's admit route authenticates this callback with its constant-time Bearer
-        // check; the secret stays on this internal hop and never reaches a runner or a public
-        // route.
-        authorization: `Bearer ${options.secret}`,
+        authorization: `Bearer ${credential}`,
       },
-      body,
-      signal: AbortSignal.timeout(ADMIT_TIMEOUT_MS),
+      body: JSON.stringify({ phase: 'admit', assignment, usageId: assignment.usageId }),
+      signal: AbortSignal.timeout(remaining),
+      ...(sts ? { redirect: 'error' } : {}),
     });
   } catch {
-    return { reason: 'admission_unavailable', retryable: true };
+    return unavailable;
   }
   const parsed = BenchmarkCaseAdmitResponseSchema.safeParse(
     await response.json().catch(() => null)
   );
-  if (!parsed.success) return { reason: 'admission_unavailable', retryable: true };
+  if (!parsed.success) return unavailable;
   if (parsed.data.decision === 'admit') return null;
   return { reason: parsed.data.reason, retryable: parsed.data.retryable };
 }

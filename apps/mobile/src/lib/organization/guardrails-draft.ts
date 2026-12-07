@@ -386,11 +386,7 @@ export function applyKiloDefaultPreset(
   };
 }
 
-/** The mutation input a draft saves: output guardrails are left out where they are unavailable. */
-export function buildUpdateInput(
-  draft: GuardrailsDraft,
-  outputAvailable: boolean
-): OrgGuardrailsUpdate {
-  const { output, ...rest } = fromDraft(draft);
-  return outputAvailable ? { ...rest, output } : rest;
+/** The mutation input a draft saves. */
+export function buildUpdateInput(draft: GuardrailsDraft): OrgGuardrailsUpdate {
+  return fromDraft(draft);
 }

@@ -11,8 +11,18 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ChatGptUsageLimitDialog } from '@/components/chatgpt/ChatGptUsageLimitDialog';
 import { ChatGptUsageLinkView } from '@/components/chatgpt/ChatGptUsageLinkView';
+import {
+  CHATGPT_TURNED_OFF_BADGE_LABEL,
+  ChatGptEnabledSwitch,
+} from '@/components/chatgpt/ChatGptEnabledSwitch';
+import { toast } from 'sonner';
 import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
+import { SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES } from '@/lib/auth/sign-in-method-change-codes';
+import {
+  SignInMethodCodeDialog,
+  type SignInMethodChallenge,
+} from '@/components/profile/SignInMethodCodeDialog';
 
 /**
  * The organization's shared-services ChatGPT connection. It is one connection
@@ -43,7 +53,9 @@ const LOAD_ERROR_MESSAGE = "We couldn't load the shared services connection. Try
 const CONNECT_ERROR_MESSAGE = "We couldn't connect the shared services account. Try again.";
 const DISCONNECT_ERROR_MESSAGE =
   "We couldn't disconnect the shared services connection. Try again.";
-const CONNECT_FAILED_CODE = 'connect_failed';
+const TURNED_OFF_NOTE =
+  'Turned off. Shared services do not use this account until it is turned back on.';
+const SET_ENABLED_ERROR_MESSAGE = "We couldn't update the shared services connection. Try again.";
 
 const CARD_BODY_CLASS = 'flex min-h-[7rem] flex-col justify-center gap-3';
 const CARD_STATUS_SLOT_CLASS = 'flex min-w-[7.625rem] justify-end';
@@ -72,6 +84,9 @@ export type ChatGptSharedServicesCardViewProps = {
   onDisconnect?: () => void;
   onRetry?: () => void;
   onDismissUsageLimit?: () => void;
+  /** Turns the connected connection on or off without disconnecting it. */
+  onEnabledChange?: (enabled: boolean) => void;
+  isUpdatingEnabled?: boolean;
 };
 
 /** The email claim, or the issuer-scoped subject when the token has no email. */
@@ -118,6 +133,8 @@ function CardBody({
   onConnect,
   onDisconnect,
   onRetry,
+  onEnabledChange,
+  isUpdatingEnabled,
 }: ChatGptSharedServicesCardViewProps) {
   if (hasLoadError) {
     return (
@@ -133,7 +150,9 @@ function CardBody({
   if (authErrorCode) {
     return (
       <>
-        <p className="type-body text-muted-foreground">{CONNECT_ERROR_MESSAGE}</p>
+        <p className="type-body text-muted-foreground">
+          {SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[authErrorCode] ?? CONNECT_ERROR_MESSAGE}
+        </p>
         <ConnectAction label={TRY_AGAIN_LABEL} onConnect={onConnect} isConnecting={isConnecting} />
       </>
     );
@@ -161,14 +180,23 @@ function CardBody({
   }
 
   if (status.state === 'connected') {
+    const enabled = status.enabled !== false;
     return (
       <>
         <div className="space-y-1">
           <p className="type-body">Connected as {connectionIdentity(status)}</p>
           <p className="type-body text-muted-foreground">{SCOPE_NOTE}</p>
+          {enabled ? null : <p className="type-body text-muted-foreground">{TURNED_OFF_NOTE}</p>}
         </div>
         <ChatGptUsageLinkView />
-        <DisconnectAction onDisconnect={onDisconnect} isDisconnecting={isDisconnecting} />
+        <div className="flex flex-wrap items-center gap-4">
+          <ChatGptEnabledSwitch
+            enabled={enabled}
+            isUpdating={isUpdatingEnabled}
+            onEnabledChange={onEnabledChange}
+          />
+          <DisconnectAction onDisconnect={onDisconnect} isDisconnecting={isDisconnecting} />
+        </div>
       </>
     );
   }
@@ -212,7 +240,13 @@ export function ChatGptSharedServicesCardView(props: ChatGptSharedServicesCardVi
         <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
           <CardTitle>{CARD_TITLE}</CardTitle>
           <div className={CARD_STATUS_SLOT_CLASS}>
-            {status?.state === 'connected' ? <Badge variant="new">{CONNECTED_LABEL}</Badge> : null}
+            {status?.state === 'connected' ? (
+              status.enabled === false ? (
+                <Badge variant="beta">{CHATGPT_TURNED_OFF_BADGE_LABEL}</Badge>
+              ) : (
+                <Badge variant="new">{CONNECTED_LABEL}</Badge>
+              )
+            ) : null}
             {status?.state === 'error' || status?.state === 'reconnect_required' ? (
               <Badge variant="destructive">{RECONNECT_BADGE_LABEL}</Badge>
             ) : null}
@@ -237,7 +271,18 @@ export function ChatGptSharedServicesCardView(props: ChatGptSharedServicesCardVi
 
 const AUTH_ERROR_PARAM = 'openai_error';
 
-function ChatGptSharedServicesCardConnected({ organizationId }: { organizationId: string }) {
+type ChatGptSharedServicesCardProps = {
+  organizationId: string;
+  /** The page's last requested sign-in method code; see `OpenAiChatGptCard`. */
+  codeChallenge: SignInMethodChallenge | null;
+  onCodeChallengeChange: (challenge: SignInMethodChallenge | null) => void;
+};
+
+function ChatGptSharedServicesCardConnected({
+  organizationId,
+  codeChallenge,
+  onCodeChallengeChange,
+}: ChatGptSharedServicesCardProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const router = useRouter();
@@ -274,23 +319,55 @@ function ChatGptSharedServicesCardConnected({ organizationId }: { organizationId
       },
     })
   );
+  const setEnabledMutation = useMutation(
+    trpc.openAiChatGpt.setEnabled.mutationOptions({
+      // A status read already in flight may predate the change, so it must not
+      // land after it and put the old state back on the card.
+      onMutate: async () => {
+        await queryClient.cancelQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
+      },
+      onError: () => {
+        toast.error(SET_ENABLED_ERROR_MESSAGE);
+      },
+      onSettled: () => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
+      },
+    })
+  );
   const linkMutation = useMutation(trpc.user.linkAuthProvider.mutationOptions());
+  const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
 
   const handleConnect = () => {
     setAuthErrorCode(null);
+    // The code step below asks for the emailed code before it starts the link.
+    setIsCodeDialogOpen(true);
+  };
+
+  const handleCodeVerified = async (code: string, challengeId: string) => {
     setIsConnecting(true);
-    void startOpenAiChatGptConnect(
-      () =>
-        linkMutation.mutateAsync({
-          provider: 'openai',
-          organizationId,
-          chatGptScope: 'shared_services',
-        }),
-      organizationId
-    ).catch(() => {
+    try {
+      await startOpenAiChatGptConnect(
+        () =>
+          linkMutation.mutateAsync({
+            provider: 'openai',
+            openAiIntent: 'connect',
+            organizationId,
+            chatGptScope: 'shared_services',
+            code,
+            challengeId,
+          }),
+        organizationId
+      );
+    } catch (error) {
+      // Only a failed attempt releases the busy state; a successful one
+      // navigates away with the label still pending.
       setIsConnecting(false);
-      setAuthErrorCode(CONNECT_FAILED_CODE);
-    });
+      throw error;
+    }
   };
 
   const handleDisconnect = () => {
@@ -299,23 +376,37 @@ function ChatGptSharedServicesCardConnected({ organizationId }: { organizationId
   };
 
   return (
-    <ChatGptSharedServicesCardView
-      status={statusQuery.data}
-      authErrorCode={authErrorCode}
-      hasLoadError={statusQuery.isError}
-      hasDisconnectError={hasDisconnectError}
-      isConnecting={isConnecting}
-      isDisconnecting={disconnectMutation.isPending}
-      isUsageLimitDismissed={
-        statusQuery.data?.usageLimit?.reachedAt === dismissedUsageLimitReachedAt
-      }
-      onConnect={handleConnect}
-      onDisconnect={handleDisconnect}
-      onRetry={() => void statusQuery.refetch()}
-      onDismissUsageLimit={() =>
-        setDismissedUsageLimitReachedAt(statusQuery.data?.usageLimit?.reachedAt ?? null)
-      }
-    />
+    <>
+      <ChatGptSharedServicesCardView
+        status={statusQuery.data}
+        authErrorCode={authErrorCode}
+        hasLoadError={statusQuery.isError}
+        hasDisconnectError={hasDisconnectError}
+        isConnecting={isConnecting}
+        isDisconnecting={disconnectMutation.isPending}
+        onEnabledChange={enabled => setEnabledMutation.mutate({ ...ownerInput, enabled })}
+        isUpdatingEnabled={setEnabledMutation.isPending}
+        isUsageLimitDismissed={
+          statusQuery.data?.usageLimit?.reachedAt === dismissedUsageLimitReachedAt
+        }
+        onConnect={handleConnect}
+        onDisconnect={handleDisconnect}
+        onRetry={() => void statusQuery.refetch()}
+        onDismissUsageLimit={() =>
+          setDismissedUsageLimitReachedAt(statusQuery.data?.usageLimit?.reachedAt ?? null)
+        }
+      />
+      <SignInMethodCodeDialog
+        open={isCodeDialogOpen}
+        change="link"
+        provider="openai"
+        challenge={codeChallenge}
+        onChallengeChange={onCodeChallengeChange}
+        onOpenChange={setIsCodeDialogOpen}
+        onError={error => setAuthErrorCode(error)}
+        onVerified={handleCodeVerified}
+      />
+    </>
   );
 }
 
@@ -323,10 +414,10 @@ function ChatGptSharedServicesCardConnected({ organizationId }: { organizationId
  * The card on the organization BYOK page. `useSearchParams` needs a Suspense
  * boundary; the fallback is the card's own loading state.
  */
-export function ChatGptSharedServicesCard({ organizationId }: { organizationId: string }) {
+export function ChatGptSharedServicesCard(props: ChatGptSharedServicesCardProps) {
   return (
     <Suspense fallback={<ChatGptSharedServicesCardView status={undefined} />}>
-      <ChatGptSharedServicesCardConnected organizationId={organizationId} />
+      <ChatGptSharedServicesCardConnected {...props} />
     </Suspense>
   );
 }

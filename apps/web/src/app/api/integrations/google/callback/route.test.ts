@@ -12,9 +12,9 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-const mockedEnsureOrganizationAccess = jest.fn();
+const mockedEnsureMemberOrganizationAccess = jest.fn();
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: mockedEnsureOrganizationAccess,
+  ensureMemberOrganizationAccess: mockedEnsureMemberOrganizationAccess,
 }));
 const mockedRequireKiloClawAccess = jest.fn();
 jest.mock('@/lib/kiloclaw/access-gate', () => ({
@@ -72,7 +72,7 @@ describe('GET /api/integrations/google/callback', () => {
       authFailedResponse: null,
     } as never);
 
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'user', id: USER_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -129,7 +129,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects personal success flow to returnTo when state carries one', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'user', id: USER_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -147,7 +147,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects personal error flow to returnTo when state carries one', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'user', id: USER_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -165,7 +165,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects missing Calendar permission back to onboarding without capturing an exception', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'user', id: USER_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -231,7 +231,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects org success flow to org claw settings', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'org', id: ORG_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -254,7 +254,7 @@ describe('GET /api/integrations/google/callback', () => {
       response,
       `/organizations/${ORG_ID}/claw/settings?success=google_connected`
     );
-    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith({ user: { id: USER_ID } }, ORG_ID);
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith({ id: USER_ID }, ORG_ID);
     expect(mockedRequireOrganizationKiloClawComputeEntitlement).toHaveBeenCalledWith(ORG_ID);
     expect(mockedRequireKiloClawAccess).not.toHaveBeenCalled();
   });
@@ -262,7 +262,7 @@ describe('GET /api/integrations/google/callback', () => {
   test('allows different org admin than instance creator to complete callback', async () => {
     const CREATOR_ID = 'f19f4f22-b25e-4f8b-9f52-5b4ab2b4d9ec';
 
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'org', id: ORG_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -285,7 +285,7 @@ describe('GET /api/integrations/google/callback', () => {
       response,
       `/organizations/${ORG_ID}/claw/settings?success=google_connected`
     );
-    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith({ user: { id: USER_ID } }, ORG_ID);
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith({ id: USER_ID }, ORG_ID);
   });
 
   test('redirects personal OAuth provider errors to personal claw settings', async () => {
@@ -318,7 +318,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects org OAuth provider errors to org claw settings', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'org', id: ORG_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,
@@ -340,7 +340,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects invalid state to personal claw settings invalid_state', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue(null);
+    mockedVerifyGoogleOAuthState.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(
@@ -374,7 +374,7 @@ describe('GET /api/integrations/google/callback', () => {
   });
 
   test('redirects unexpected failures to org claw settings when state indicates org owner', async () => {
-    mockedVerifyGoogleOAuthState.mockReturnValue({
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'org', id: ORG_ID },
       userId: USER_ID,
       instanceId: INSTANCE_ID,

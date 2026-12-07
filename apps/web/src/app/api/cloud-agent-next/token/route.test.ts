@@ -21,7 +21,6 @@ import { POST } from './route';
 // Exercise the real control issuer, JWT policy and PostgreSQL authorization state.
 // Substitute the outer auth resolver and secret; the issuer revalidates the bearer.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'cloud-agent-exchange-test-secret',
   isResourceTokenIssuanceEnabled: jest.fn(() => true),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -30,6 +29,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 const secret = 'cloud-agent-exchange-test-secret';
+const originalEnv = process.env;
 const cleanupUsers: string[] = [];
 let user: User;
 
@@ -40,6 +40,7 @@ async function createUser() {
 }
 
 beforeEach(async () => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
   jest.clearAllMocks();
   jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
   user = await createUser();
@@ -47,6 +48,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  process.env = originalEnv;
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, cleanupUsers));
   cleanupUsers.length = 0;
 });
@@ -387,9 +389,10 @@ it.each([undefined, '', 'Basic synthetic', 'Bearer '])(
         body: '{}',
       })
     );
+    // A cookie without a bearer reaches the browser arm; it has no live browser session here, so
+    // it is refused before any mint.
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(getUserFromAuth).not.toHaveBeenCalled();
     expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
   }
 );

@@ -1,6 +1,6 @@
 // Must run before any billing module loads its Stripe configuration.
 import '../benchmark-billing-test-env';
-import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -13,11 +13,11 @@ import { benchmarkProjectId } from '@kilocode/auto-routing-contracts';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-terminal-receipt-secret',
 }));
 
 // `upstreamRequest` schedules a listener cleanup with `after`, which needs a Next request
@@ -36,7 +36,6 @@ jest.mock('next/server', () => {
 import type * as ProxyModule from './llm-proxy';
 import type * as UpstreamRequest from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type * as TerminalReceipt from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
-import type * as ReceiptRoute from './benchmark-usage-receipts';
 import type * as ProcessUsage from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 
 const SECRET = 'benchmark-terminal-receipt-secret';
@@ -44,7 +43,8 @@ const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
 const PROJECT = benchmarkProjectId({ scope: 'user', slug: 'paid-pool', routerId: ROUTER_ID });
 
 let benchmarkTerminalNoChargeStatus: typeof ProxyModule.benchmarkTerminalNoChargeStatus;
-let handleBenchmarkUsageReceipts: typeof ReceiptRoute.handleBenchmarkUsageReceipts;
+/** The handler as the web route serves it under its legacy credential. */
+let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 let recordTerminalNoChargeReceipt: typeof TerminalReceipt.recordTerminalNoChargeReceipt;
 let insertUsageRecord: typeof ProcessUsage.insertUsageRecord;
 let fetchUpstream: typeof UpstreamRequest.fetchUpstream;
@@ -52,12 +52,22 @@ let fetchUpstream: typeof UpstreamRequest.fetchUpstream;
 beforeAll(async () => {
   jest.resetModules();
   ({ benchmarkTerminalNoChargeStatus } = await import('./llm-proxy'));
-  ({ handleBenchmarkUsageReceipts } = await import('./benchmark-usage-receipts'));
+  const receipts = await import('./benchmark-usage-receipts');
+  handleBenchmarkUsageReceipts = request =>
+    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
   ({ recordTerminalNoChargeReceipt } =
     await import('@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt'));
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
   ({ fetchUpstream } =
     await import('@kilocode/web-shared/lib/ai-gateway/providers/upstream-request'));
+});
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, INTERNAL_API_SECRET: SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 const benchmark = {
@@ -121,9 +131,45 @@ function provider(overrides: Partial<Provider> = {}): Provider {
 
 /**
  * The provider layer's own proof. `notInvoked` must mean "no connection was opened", so a real
- * fetch call that throws is never marked, and only the two pre-connection refusals are.
+ * fetch call that throws is never marked, while pre-connection refusals are.
  */
 describe('provider layer marks only provable no-dial outcomes', () => {
+  it('counts a disconnect during OpenRouter key resolution as terminal no-charge', async () => {
+    // Use the same module instance as fetchUpstream, loaded after jest.resetModules().
+    const { OPENROUTER } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter');
+    const key = Promise.withResolvers<string>();
+    const readSecret = jest.fn(() => key.promise);
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    const controller = new AbortController();
+    try {
+      const pending = fetchUpstream({
+        provider: OPENROUTER,
+        method: 'POST',
+        body: { model: 'openai/gpt-4o' },
+        signal: controller.signal,
+        path: '/chat/completions',
+        durationBudgetMs: 1_000,
+      });
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      controller.abort();
+
+      const result = await pending;
+      if (result.type !== 'error') throw new Error('expected an error result');
+      expect(result.response.status).toBe(499);
+      expect(result.notInvoked).toBe(true);
+      expect(result.fetchFailure).toBeUndefined();
+      expect(benchmarkTerminalNoChargeStatus(benchmark, result)).toBe(499);
+      key.resolve('synthetic-key');
+      await key.promise;
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  });
+
   it('marks an already-aborted signal without calling fetch', async () => {
     const spy = jest.spyOn(globalThis, 'fetch');
     try {
@@ -201,9 +247,8 @@ function benchmarkContext(userId: string, usageId: string): MicrodollarUsageCont
     requested_model: 'openai/gpt-4o',
     is_free: false,
     custom_llm_pricing: null,
-    promptInfo: { system_prompt_prefix: '', system_prompt_length: 0, user_prompt_prefix: '' },
+    promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     max_tokens: 5,
-    has_middle_out_transform: false,
     isStreaming: false,
     prior_microdollar_usage: 0,
     project_id: PROJECT,

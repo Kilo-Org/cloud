@@ -1,4 +1,5 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { redirect } from 'next/navigation';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
@@ -12,7 +13,9 @@ export default async function GetStartedSlackPage({
 }: {
   searchParams: Promise<Record<string, string>>;
 }) {
-  const { user } = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  throwIfSessionCheckUnavailable(auth);
+  const { user } = auth;
 
   // If user is not authenticated, show sign-up form
   if (!user) {

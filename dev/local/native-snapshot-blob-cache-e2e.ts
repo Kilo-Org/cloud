@@ -2,18 +2,15 @@
  * Local-only proof that a native snapshot keeps its attachment bytes across reads.
  *
  * Runs against a real `wrangler dev` session-sync worker on this machine: real Durable
- * Object, real R2, real HTTP routes. It mints a sync grant directly with the worker's own
- * local `SESSION_SYNC_SECRET`, so no account, exchange, or Postgres row is involved.
+ * Object, real R2, real HTTP routes. It exchanges a local UTS token for a personal sync grant.
  *
  * Both sides of the change run in one process against the same stored session:
  *   - without a blob cache, the reader repeats every attachment download on the second read
  *     (the behaviour before the change);
  *   - with `NativeSnapshotBlobCache`, the second read repeats none of them.
  *
- * Usage, with the worker started from this checkout:
- *   pnpm --filter cloudflare-session-sync exec wrangler dev --env local --port 8817
- *   SESSION_SYNC_SECRET=<the worker's local value> \
- *     node --import tsx dev/local/native-snapshot-blob-cache-e2e.ts
+ * Usage with the development auth and Session Sync workers running, and an existing synthetic user:
+ *   node --import tsx dev/local/native-snapshot-blob-cache-e2e.ts <synthetic-email>
  */
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,26 +19,24 @@ import { syncGrant } from './native-sync-grant.ts';
 import { NativeSnapshotBlobCache } from '../../packages/cloud-agent-sdk/src/native-snapshot-blobs';
 import { fetchNativeSnapshot } from '../../packages/cloud-agent-sdk/src/native-sync-snapshot';
 
-const origin = process.env.SESSION_SYNC_ORIGIN ?? 'http://127.0.0.1:8817';
-const secret = process.env.SESSION_SYNC_SECRET;
-assert(secret && Buffer.byteLength(secret) >= 32, 'Set SESSION_SYNC_SECRET to the worker value');
+const email = process.argv[2];
+assert(email, 'Specify an existing synthetic local account email');
 const out = process.env.E2E_OUT ?? '/tmp/pr-proof/blob-cache-e2e';
 
-const userID = `user_${randomUUID().replaceAll('-', '')}`;
+const { origin, token: grant } = await syncGrant(email);
 const sessionID = `ses_${randomUUID().replaceAll('-', '')}`;
 const sourceID = randomUUID();
-
-const grant = syncGrant({ secret, userID, environment: 'development', ttlSeconds: 300 });
 
 const authorization = { authorization: `Bearer ${grant}` };
 
 function request<T>(path: string, init?: RequestInit): Promise<T> {
   return fetch(`${origin}${path}`, {
     ...init,
+    redirect: 'error',
     headers: { ...authorization, ...init?.headers },
   }).then(async response => {
+    assert(response.ok, `${init?.method ?? 'GET'} ${path} failed ${response.status}`);
     const text = await response.text();
-    assert(response.ok, `${init?.method ?? 'GET'} ${path} failed ${response.status}: ${text}`);
     return (text ? JSON.parse(text) : undefined) as T;
   });
 }
@@ -64,10 +59,11 @@ await request(`/v1/sessions/${sessionID}`, {
 });
 const upload = await fetch(`${origin}/v1/sessions/${sessionID}/blobs/${hash}`, {
   method: 'PUT',
+  redirect: 'error',
   headers: authorization,
   body: attachment,
 });
-assert(upload.ok, `Blob upload failed ${upload.status}: ${await upload.text()}`);
+assert(upload.ok, `Blob upload failed ${upload.status}`);
 await request(`/v1/sessions/${sessionID}/batches`, {
   method: 'POST',
   body: JSON.stringify({
@@ -106,6 +102,7 @@ async function readAsset(path: string, advertisedBytes: number, init?: RequestIn
   downloads.push(path);
   const response = await fetch(`${origin}${path}`, {
     ...init,
+    redirect: 'error',
     headers: { ...authorization, ...init?.headers },
   });
   assert(response.ok, `Attachment read failed ${response.status}: ${path}`);

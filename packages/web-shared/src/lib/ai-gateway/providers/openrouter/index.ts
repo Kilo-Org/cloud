@@ -2,11 +2,14 @@ import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 import { isPdfSupportingModel } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   getLocalFakeTranscriptionModelsUrl,
   LOCAL_FAKE_LLM_API_KEY,
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   OpenRouterModelsResponseSchema,
@@ -45,11 +48,6 @@ import {
   isFreeNemotronModel,
   NVIDIA_TRIAL_TOS,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/nvidia';
-import {
-  applyCustomPricingToModel,
-  applyCustomPricingToPricing,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   getCustomLlmsById,
   isPublicCustomLlm,
@@ -150,12 +148,20 @@ function buildAutoModels(): OpenRouterCatalogModel[] {
  * The name every consumer renders, without any locale-specific copy: the retirement note travels
  * as `retires_on` so each client words it in its own language. The English note the web and the
  * extension show is `modelNameWithRetirement` in `./retirement`.
+ *
+ * An entry listed in the custom pricing config's `expensive_models` carries `($$$$)` instead of
+ * `(new)`, since the price warning matters most.
  */
-export function formatName(model: OpenRouterCatalogModel, preferredIndex: number) {
+export function formatName(
+  model: OpenRouterCatalogModel,
+  preferredIndex: number,
+  isExpensive: boolean
+) {
   const name =
     model.id.startsWith('openrouter/') && !model.name.includes('OpenRouter')
       ? 'OpenRouter ' + model.name
       : model.name;
+  if (isExpensive) return name + ' ($$$$)';
   const marker = nameMarkerFor(model, preferredIndex);
   return marker === 'new' ? name + ' (new)' : name;
 }
@@ -165,18 +171,18 @@ export function formatName(model: OpenRouterCatalogModel, preferredIndex: number
  * short-context peak route price when the gateway metadata knows one, otherwise the entry's own
  * undiscounted catalog price. In `worstCase` mode, long-context surcharges count too.
  */
-export function pickerModelPricing(
+export async function pickerModelPricing(
   model: OpenRouterCatalogModel,
   endpointsMetadata: GatewayModelMap,
   preferredProviderOrderConfig: PreferredProviderOrderConfig,
   vercel: VercelPricingMetadata,
   mode: PricingMode
-): OpenRouterCatalogModel['pricing'] {
+): Promise<OpenRouterCatalogModel['pricing']> {
   const preferredProvider = resolvePreferredProviderOrder(
     preferredProviderOrderConfig,
     model.id
   ).at(0);
-  const vercelModel = getVercelModelForPricing(vercel, model.id);
+  const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const openRouterModel = endpointsMetadata[model.id];
   if (!openRouterModel && vercelModel) {
     // A model only Vercel serves is priced like its preferred provider's Vercel endpoint.
@@ -217,7 +223,6 @@ async function loadModelListInputs() {
     unavailableModelIds,
     preferredProviderOrderConfig,
     customLlmsById,
-    customPricingConfig,
     vercelPricingMetadata,
     latestAliasTargets,
   ] = await Promise.all([
@@ -227,7 +232,6 @@ async function loadModelListInputs() {
     getUnavailableModelIds(),
     getPreferredProviderOrderConfig(),
     getCustomLlmsById(),
-    getCustomPricingConfig(),
     getVercelPricingMetadata(),
     getLatestAliasTargets(),
   ]);
@@ -238,7 +242,6 @@ async function loadModelListInputs() {
     unavailableModelIds,
     preferredProviderOrderConfig,
     customLlmsById,
-    customPricingConfig,
     vercelPricingMetadata,
     latestAliasTargets,
   };
@@ -257,7 +260,6 @@ async function listCatalogModels(
     unavailableModelIds,
     preferredProviderOrderConfig,
     customLlmsById,
-    customPricingConfig,
     vercelPricingMetadata,
     latestAliasTargets,
   } = inputs;
@@ -275,8 +277,10 @@ async function listCatalogModels(
       definition.public.inference_providers,
     ])
   );
-  const publicCustomLlmModels = publicCustomLlms.map(({ public_id, definition }) =>
-    convertCustomLlmToCatalogModel(public_id, definition)
+  const publicCustomLlmModels = await Promise.all(
+    publicCustomLlms.map(({ public_id, definition }) =>
+      convertCustomLlmToCatalogModel(public_id, definition)
+    )
   );
   const isListableGatewayModelId = (modelId: string) =>
     // OpenRouter may add a model after a custom LLM claimed its id, and
@@ -297,9 +301,9 @@ async function listCatalogModels(
     }),
     getTerminalBenchSummaries({ fromDb }),
   ]);
-  const gatewayModels = listedModels
-    .map((model): OpenRouterCatalogModel => {
-      const pricing = pickerModelPricing(
+  const listedGatewayModels = await Promise.all(
+    listedModels.map(async (model): Promise<OpenRouterCatalogModel> => {
+      const pricing = await pickerModelPricing(
         model,
         endpointsMetadata,
         preferredProviderOrderConfig,
@@ -325,42 +329,30 @@ async function listCatalogModels(
         alias_target: aliasTarget,
       };
     })
-    .concat(
-      vercelOnlyCatalogModels
-        .filter(model => isListableGatewayModelId(model.id))
-        .map(model => ({
-          ...model,
-          pricing: pickerModelPricing(
-            model,
-            endpointsMetadata,
-            preferredProviderOrderConfig,
-            vercelPricingMetadata,
-            'shortContext'
-          ),
-        }))
-    )
-    .concat(autoModels);
-  // Kept beside its own entry because ids may repeat; only the alias lookup below goes by id.
-  const gatewayModelsWithPricing = gatewayModels.map(model => ({
-    model,
-    priced: applyCustomPricingToModel(customPricingConfig, model),
-  }));
-  const displayPricingById = new Map(
-    gatewayModelsWithPricing.map(({ priced }) => [priced.id, priced.pricing])
   );
-  // An alias keeps its own name and shows the price its listed target shows. An alias whose
-  // target is not listed shows its own price, replaced by its target's custom pricing as
-  // billing replaces it.
-  const catalogModels = gatewayModelsWithPricing
-    .map(({ model, priced }): OpenRouterCatalogModel =>
+  const listedVercelOnlyModels = await Promise.all(
+    vercelOnlyCatalogModels
+      .filter(model => isListableGatewayModelId(model.id))
+      .map(async model => ({
+        ...model,
+        pricing: await pickerModelPricing(
+          model,
+          endpointsMetadata,
+          preferredProviderOrderConfig,
+          vercelPricingMetadata,
+          'shortContext'
+        ),
+      }))
+  );
+  const gatewayModels = listedGatewayModels.concat(listedVercelOnlyModels).concat(autoModels);
+  const displayPricingById = new Map(gatewayModels.map(model => [model.id, model.pricing]));
+  // An alias keeps its own name and shows the price its listed target shows; an alias whose target
+  // is not listed shows its own price.
+  const catalogModels = gatewayModels
+    .map((model): OpenRouterCatalogModel =>
       model.alias_target
-        ? {
-            ...model,
-            pricing:
-              displayPricingById.get(model.alias_target) ??
-              applyCustomPricingToPricing(customPricingConfig, model.id, model.pricing),
-          }
-        : priced
+        ? { ...model, pricing: displayPricingById.get(model.alias_target) ?? model.pricing }
+        : model
     )
     // Public custom LLMs are complete as defined; id-based pricing, PDF, and
     // protocol guesses below would describe a model routing does not serve.
@@ -377,7 +369,11 @@ async function enrichCatalogModels(
 ) {
   const { dataCollectionRequiredModelIds, preferredModels } = inputs;
   const providerLookupId = (model: OpenRouterCatalogModel) => model.alias_target ?? model.id;
-  const indexedProviders = await getProviderSlugsForModels(catalogModels.map(providerLookupId));
+  const [indexedProviders, { expensive_models }] = await Promise.all([
+    getProviderSlugsForModels(catalogModels.map(providerLookupId)),
+    getCustomPricingConfig(),
+  ]);
+  const expensiveModelIds = new Set(expensive_models);
   return Promise.all(
     catalogModels.map(async (model: OpenRouterCatalogModel) => {
       const preferredIndex = preferredModels.indexOf(model.id);
@@ -391,7 +387,8 @@ async function enrichCatalogModels(
       const isPublicCustomLlmModel = publicCustomLlmProviders.has(model.id);
       // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
       const servedModelId = providerLookupId(model);
-      const isFree = isFreeModel(servedModelId);
+      const isFree = await isFreeModel(servedModelId);
+      const listedFree = model.isFree ?? isFree;
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&
@@ -403,11 +400,16 @@ async function enrichCatalogModels(
       return {
         ...model,
         inference_provider_ids: inferenceProviderIds,
-        name: formatName(model, preferredIndex),
+        name: formatName(
+          model,
+          preferredIndex,
+          // A free model is never marked expensive, whatever the config lists.
+          !listedFree && expensiveModelIds.has(servedModelId.toLowerCase())
+        ),
         retires_on: retirementDate(model, preferredIndex),
         description,
         preferredIndex: preferredIndex >= 0 ? preferredIndex : undefined,
-        isFree: model.isFree ?? isFree,
+        isFree: listedFree,
         mayTrainOnYourPrompts:
           model.mayTrainOnYourPrompts ??
           (isFree || dataCollectionRequiredModelIds.has(servedModelId)),
@@ -480,6 +482,20 @@ function removeUpstreamEnkrypt(response: unknown): unknown {
   };
 }
 
+function reportOpenRouterCatalogueResponseFailure(
+  subject: OpenRouterCatalogueSubject,
+  endpoint: string,
+  status: number,
+  reason: 'request returned an unsuccessful status' | 'response body could not be read as JSON'
+): Error {
+  const error = new Error(`OpenRouter ${subject} ${reason} (HTTP ${status})`);
+  captureException(error, {
+    tags: { endpoint, source: 'openrouter_api' },
+    extra: { status },
+  });
+  return error;
+}
+
 /**
  * Reads one OpenRouter catalogue: fetch, sanitize, validate and report.
  * Callers own the URL, the headers and the cache policy; the metadata cache readers use this
@@ -490,21 +506,33 @@ async function fetchOpenRouterModels(
   init: Parameters<typeof fetch>[1],
   { subject, endpoint }: { subject: OpenRouterCatalogueSubject; endpoint: string }
 ): Promise<OpenRouterModelsResponse> {
-  const response = await fetch(url, init);
-
-  if (!response.ok) {
-    const errorMessage = `Failed to fetch OpenRouter ${subject}: ${response.status} ${response.statusText}`;
-    captureException(new Error(errorMessage), {
-      tags: { endpoint, source: 'openrouter_api' },
-      extra: {
-        status: response.status,
-        statusText: response.statusText,
-      },
-    });
-    throw new Error(`Failed to fetch ${subject} from OpenRouter API`);
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new Error(`OpenRouter ${subject} request failed`);
   }
 
-  const raw: unknown = await response.json();
+  if (!response.ok) {
+    throw reportOpenRouterCatalogueResponseFailure(
+      subject,
+      endpoint,
+      response.status,
+      'request returned an unsuccessful status'
+    );
+  }
+
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw reportOpenRouterCatalogueResponseFailure(
+      subject,
+      endpoint,
+      response.status,
+      'response body could not be read as JSON'
+    );
+  }
 
   try {
     return parseOpenRouterCatalogue(raw, url, subject);
@@ -527,17 +555,17 @@ function openRouterCatalogueHeaders(authorization: string) {
  * The transport policy of one live OpenRouter catalogue request: a GET, no cache, and the
  * catalogue timeout. Only the credential differs between the readers.
  */
-function openRouterCatalogueFetchInit(authorization: string): RequestInit {
+function openRouterCatalogueFetchInit(headers: Record<string, string>): RequestInit {
   return {
     method: 'GET',
-    headers: openRouterCatalogueHeaders(authorization),
+    headers,
     cache: 'no-store',
     signal: AbortSignal.timeout(OPENROUTER_MODELS_FETCH_TIMEOUT_MS),
   };
 }
 
-function openRouterModelsHeaders() {
-  return openRouterCatalogueHeaders(`Bearer ${OPENROUTER.apiKey}`);
+async function openRouterModelsHeaders() {
+  return openRouterCatalogueHeaders(await resolveProviderApiKey(OPENROUTER.apiKey, 'bearer'));
 }
 
 function parseOpenRouterModels(
@@ -585,10 +613,10 @@ function createOpenRouterModelsReader(
   return createCachedMetadataReader(source, {
     fromDb: readDb,
     ttlMs: OPENROUTER_MODELS_CACHE_TTL_MS,
-    fetchFallback: () =>
+    fetchFallback: async () =>
       fetchOpenRouterModels(
         source.url,
-        openRouterCatalogueFetchInit(`Bearer ${OPENROUTER.apiKey}`),
+        openRouterCatalogueFetchInit(await openRouterModelsHeaders()),
         { subject, endpoint }
       ),
   });
@@ -667,7 +695,9 @@ export async function getOpenRouterTranscriptionModels(): Promise<OpenRouterMode
   }
   return fetchOpenRouterModels(
     localFakeModelsUrl,
-    openRouterCatalogueFetchInit(`Bearer ${LOCAL_FAKE_LLM_API_KEY}`),
+    openRouterCatalogueFetchInit(
+      openRouterCatalogueHeaders(providerApiKeyHeaderValue(LOCAL_FAKE_LLM_API_KEY, 'bearer'))
+    ),
     TRANSCRIPTION_CATALOGUE
   );
 }

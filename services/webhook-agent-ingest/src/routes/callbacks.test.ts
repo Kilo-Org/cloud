@@ -1,12 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import { logger } from '../util/logger';
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
+vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
 import { callbacks } from './callbacks';
 
@@ -31,13 +28,17 @@ type CallbackHeaders = {
 };
 
 function createRouteHarness(cloudAgentSessionId = CLOUD_AGENT_SESSION_ID) {
-  const getRequest = vi.fn(async () => ({
-    processStatus: 'inprogress',
-    cloudAgentSessionId,
-  }));
-  const updateRequest = vi.fn(async () => undefined);
-  const stub = { getRequest, updateRequest };
+  const updateRequest = vi.fn(async (_requestId: string, _updates: unknown) => undefined);
+  const settleExecutionCallback = vi.fn(
+    async (requestId: string, claimedSessionId: string, updates: unknown) => {
+      if (claimedSessionId !== cloudAgentSessionId) return 'session-mismatch';
+      await updateRequest(requestId, updates);
+      return 'settled';
+    }
+  );
+  const stub = { settleExecutionCallback };
   const env = {
+    ENVIRONMENT: 'development',
     CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => CALLBACK_SECRET) },
     TRIGGER_DO: {
       idFromName: vi.fn((name: string) => name),
@@ -45,7 +46,7 @@ function createRouteHarness(cloudAgentSessionId = CLOUD_AGENT_SESSION_ID) {
     },
   } as unknown as Env;
 
-  return { env, getRequest, updateRequest };
+  return { env, settleExecutionCallback, updateRequest };
 }
 
 function callbackHeaders(headers: CallbackHeaders): HeadersInit {
@@ -195,7 +196,7 @@ describe('webhook execution callback auth', () => {
     { namespace: NAMESPACE, triggerId: 'trigger-tampered', requestId: REQUEST_ID },
     { namespace: NAMESPACE, triggerId: TRIGGER_ID, requestId: 'request-tampered' },
   ])('rejects identity header tampering for %o', async identity => {
-    const { env, getRequest } = createRouteHarness();
+    const { env, settleExecutionCallback } = createRouteHarness();
     const callbackToken = await deriveCallbackToken({
       secret: CALLBACK_SECRET,
       scope: 'webhook-execution-callback',
@@ -205,7 +206,7 @@ describe('webhook execution callback auth', () => {
     const response = await requestCallback(env, { ...identity, callbackToken });
 
     expect(response.status).toBe(401);
-    expect(getRequest).not.toHaveBeenCalled();
+    expect(settleExecutionCallback).not.toHaveBeenCalled();
   });
 
   it('keeps session mismatch guard after callback authentication', async () => {
@@ -221,4 +222,123 @@ describe('webhook execution callback auth', () => {
     expect(response.status).toBe(403);
     expect(updateRequest).not.toHaveBeenCalled();
   });
+});
+
+// Synthetic fixture values only. Each source holds a different value, so a route that checked
+// against the wrong source, or fell back to it, answers differently.
+const STORE_CALLBACK_SECRET = 'store-callback-fixture-0123456789abcdef';
+const BUNDLE_CALLBACK_SECRET = 'bundle-callback-fixture-0123456789abcdef';
+
+type BundleResult = Awaited<ReturnType<BundleBinding['getBundle']>>;
+
+function bundleWith(secrets: Record<string, string>): BundleResult {
+  return {
+    status: 'ok',
+    workload: 'cloudflare-webhook-agent-ingest',
+    environment: 'production',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing: [],
+  };
+}
+
+/** A fresh STS binding per call: the reader keeps one bundle per binding for the isolate. */
+function sourceHarness(
+  environment: string | undefined,
+  bundle: BundleResult | 'no-binding' = bundleWith({
+    CALLBACK_TOKEN_SECRET: BUNDLE_CALLBACK_SECRET,
+  })
+) {
+  const { env: base, settleExecutionCallback, updateRequest } = createRouteHarness();
+  const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
+    bundle === 'no-binding' ? bundleWith({}) : bundle
+  );
+  const storeGet = vi.fn(async () => STORE_CALLBACK_SECRET);
+  const env = {
+    ...base,
+    ENVIRONMENT: environment,
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
+    CALLBACK_TOKEN_SECRET: { get: storeGet },
+    STS: bundle === 'no-binding' ? undefined : { getBundle },
+  } as unknown as Env;
+  return { env, getBundle, storeGet, settleExecutionCallback, updateRequest };
+}
+
+function tokenFor(secret: string) {
+  return deriveCallbackToken({
+    secret,
+    scope: 'webhook-execution-callback',
+    resourceParts: [NAMESPACE, TRIGGER_ID, REQUEST_ID],
+  });
+}
+
+describe('webhook execution callback secrets source', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+  });
+
+  it('accepts only a token from the Secrets Store value and reads no bundle in development', async () => {
+    const { env, getBundle, storeGet } = sourceHarness('development');
+
+    const fromBundle = await tokenFor(BUNDLE_CALLBACK_SECRET);
+    expect((await requestCallback(env, { callbackToken: fromBundle })).status).toBe(401);
+    expect((await requestCallback(env, {})).status).toBe(401);
+    const fromStore = await tokenFor(STORE_CALLBACK_SECRET);
+    expect((await requestCallback(env, { callbackToken: fromStore })).status).toBe(200);
+    expect(storeGet).toHaveBeenCalledTimes(3);
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses legacy callback tokens in production without reading either source', async () => {
+    const { env, getBundle, storeGet, updateRequest } = sourceHarness('production');
+
+    expect((await requestCallback(env, {})).status).toBe(401);
+    expect(
+      (await requestCallback(env, { callbackToken: await tokenFor(STORE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(
+      (await requestCallback(env, { callbackToken: await tokenFor(BUNDLE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(updateRequest).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string | undefined, BundleResult | 'no-binding', string]>([
+    ['a staging ENVIRONMENT', 'staging', bundleWith({}), 'unsupported_environment'],
+    ['no ENVIRONMENT', undefined, bundleWith({}), 'unsupported_environment'],
+  ])(
+    'answers a generic 503 on %s before any Durable Object call, with no fallback',
+    async (_case, environment, bundle, reason) => {
+      const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const { env, getBundle, storeGet, settleExecutionCallback } = sourceHarness(
+        environment,
+        bundle
+      );
+      const callbackToken = await tokenFor(STORE_CALLBACK_SECRET);
+
+      const response = await requestCallback(env, { callbackToken });
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      await expect(response.json()).resolves.toEqual({
+        success: false,
+        error: 'Internal key unavailable',
+      });
+      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith('Webhook verifier secret unavailable', {
+        route: 'execution-callback',
+        reason,
+      });
+      expect(storeGet).not.toHaveBeenCalled();
+      expect(settleExecutionCallback).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
+    }
+  );
 });

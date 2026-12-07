@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { organizationAIAdoptionRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 
 const CACHE_TTL_SECONDS = 60 * 60;
@@ -12,7 +12,8 @@ export async function readCachedAIAdoption<T>(
   schema: z.ZodType<T>
 ): Promise<T | null> {
   try {
-    const cached = await redisClient.get<string>(organizationAIAdoptionRedisKey(input));
+    const redis = await getRedisClient();
+    const cached = await redis.get<string>(organizationAIAdoptionRedisKey(input));
     if (typeof cached !== 'string') return null;
     const parsed = schema.safeParse(JSON.parse(cached));
     return parsed.success ? parsed.data : null;
@@ -27,7 +28,8 @@ export async function readCachedAIAdoption<T>(
 
 export async function writeCachedAIAdoption(input: CacheKeyInput, value: unknown): Promise<void> {
   try {
-    await redisClient.set(organizationAIAdoptionRedisKey(input), JSON.stringify(value), {
+    const redis = await getRedisClient();
+    await redis.set(organizationAIAdoptionRedisKey(input), JSON.stringify(value), {
       ex: CACHE_TTL_SECONDS,
     });
   } catch (error) {

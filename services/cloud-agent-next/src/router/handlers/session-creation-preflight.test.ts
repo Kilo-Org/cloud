@@ -1,9 +1,11 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '../../logger.js';
+import { serviceToken, stubKeySet, testSigner } from '../../internal-service-auth.test-fixture.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import type { TRPCContext } from '../../types.js';
 
@@ -185,7 +187,12 @@ describe('session creation preflight', () => {
     };
     const resolved = await preflightSessionCreation(creation, scopedContext, 'prepareSession');
     expect(parentSpawnContextMock).toHaveBeenCalledWith(authority);
-    expect(balanceMock).toHaveBeenCalledWith('trusted-parent-model-token', undefined, context.env);
+    expect(balanceMock).toHaveBeenCalledWith(
+      'trusted-parent-model-token',
+      undefined,
+      context.env,
+      undefined
+    );
     expect(assertRepositoryAccessMock).toHaveBeenCalled();
     expect(mergeProfileConfigurationMock).toHaveBeenCalled();
     expect(assertKiloModelAvailableMock).not.toHaveBeenCalled();
@@ -215,12 +222,86 @@ describe('session creation preflight', () => {
       'prepareSession'
     );
     expect(balanceMock).toHaveBeenCalledOnce();
+    balanceMock.mockClear();
     parentSpawnContextMock.mockRejectedValueOnce(new Error('parent revoked'));
     assertRepositoryAccessMock.mockClear();
     await expect(
       preflightSessionCreation(creation, scopedContext, 'prepareSession')
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('skips the parent balance under STS only with a bypass token of the admitting workload', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const signer = await testSigner();
+    const otherSigner = await testSigner();
+    stubKeySet(signer);
+    const authority = {
+      version: 1 as const,
+      ownerId: context.userId,
+      parentSessionId: PARENT_SESSION_ID,
+      organizationId: null,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+    };
+    const creation = request({ parentCloudAgentSessionId: authority.parentSessionId });
+    const bypass = (workload: string, by = signer) =>
+      serviceToken(by, { workload, scope: 'cloud-agent-next:balance.bypass' });
+    const stsContext = (headers: Record<string, string>, internalServiceWorkload?: string) => ({
+      ...context,
+      env: {
+        ...context.env,
+        INTERNAL_API_SECRET: 'fixture-internal-secret',
+        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      },
+      authToken: jwt.sign({ aud: 'cloud-agent-next' }, 'fixture'),
+      cloudAgentAuthority: authority,
+      internalServiceWorkload,
+      request: new Request('https://fixture.invalid/trpc/prepareSession', {
+        headers: { 'x-skip-balance-check': 'true', ...headers },
+      }),
+    });
+
+    await preflightSessionCreation(
+      creation,
+      stsContext({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web') }, 'web'),
+      'prepareSession'
+    );
+    expect(balanceMock).not.toHaveBeenCalled();
+
+    for (const [headers, workload] of [
+      [{ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('kilo-code-review-worker') }, 'web'],
+      [{ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web', otherSigner) }, 'web'],
+      [{ 'x-internal-api-key': 'fixture-internal-secret' }, 'web'],
+      [
+        {
+          'x-kilo-service-authorization': 'Bearer unverified-action',
+          [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web'),
+        },
+        undefined,
+      ],
+      [{ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web') }, undefined],
+    ] as const) {
+      balanceMock.mockClear();
+      await preflightSessionCreation(creation, stsContext(headers, workload), 'prepareSession');
+      expect(balanceMock).toHaveBeenCalledOnce();
+    }
+    expect(
+      warn.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('cloud_agent_next_balance_bypass_refused'))
+        .map(line => JSON.parse(line))
+        .map(line => [line.site, line.reason])
+    ).toEqual([
+      ['authority_preflight', 'workload_mismatch'],
+      ['authority_preflight', 'signature'],
+      ['authority_preflight', 'missing_bypass_credential'],
+      ['authority_preflight', 'unverified_action_credential'],
+      ['authority_preflight', 'delegated_authority'],
+    ]);
+    vi.unstubAllGlobals();
+    warn.mockRestore();
   });
 
   it.each(['cloud-agent-web', 'agent-manager', 'desktop'])(
@@ -257,15 +338,19 @@ describe('session creation preflight', () => {
       expect(balanceMock).toHaveBeenCalledWith(
         'trusted-parent-model-token',
         undefined,
-        context.env
+        context.env,
+        undefined
       );
     }
   );
 
-  it('rejects a non-interactive parent origin before billing or profile resolution', async () => {
+  it('inherits resolved configuration from a non-interactive parent and rechecks access', async () => {
+    const environment = environmentLoad({}, 'c78fbb23-49b8-4d57-8cdf-d93863ed26a1').reference;
+    const profile = { envVars: { PROFILE_MARKER: 'inherited' } };
     parentSpawnContextMock.mockResolvedValue({
       token: 'trusted-parent-model-token',
-      createdOnPlatform: 'slack',
+      createdOnPlatform: 'code-review',
+      configuration: { environment, profile },
     });
     const authority = {
       version: 1 as const,
@@ -282,11 +367,23 @@ describe('session creation preflight', () => {
         { ...context, cloudAgentAuthority: authority },
         'prepareSession'
       )
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).resolves.toMatchObject({
+      options: { createdOnPlatform: 'code-review' },
+      profile: { resolved: profile },
+      environment,
+    });
 
-    expect(balanceMock).not.toHaveBeenCalled();
+    expect(balanceMock).toHaveBeenCalledWith(
+      'trusted-parent-model-token',
+      undefined,
+      context.env,
+      undefined
+    );
+    expect(assertRepositoryAccessMock).toHaveBeenCalled();
+    expect(assertEnvironmentRepositoriesAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({ environment })
+    );
     expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
-    expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
   });
 
   it('does not bypass existing billing or accept mismatched lineage', async () => {

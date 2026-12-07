@@ -4,7 +4,19 @@ import { createHash } from 'crypto';
 
 import * as z from 'zod';
 
-import { BOUNCER_URL, INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import {
+  BOUNCER_ADMISSION_WAIT,
+  BOUNCER_AFTER_RESPONSE_WAIT,
+  BOUNCER_NO_WAIT,
+  BOUNCER_SIGNUP_WAIT,
+  bouncerAuthHeaders,
+  bouncerTokenRefused,
+  type BouncerAuthHeaders,
+  type BouncerTokenRefusal,
+  type BouncerTokenWait,
+} from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import type { BouncerScope } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
+import { BOUNCER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 
 /**
@@ -24,6 +36,12 @@ import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-
  * delivered. Webhooks and store notifications never call them: they only enqueue to the outbox.
  * Signup admission returns null on an unavailable or invalid verdict. The caller rejects signup
  * with a retryable error before creating a Stripe customer or account.
+ *
+ * Every call authenticates with the route's STS token alone, as `Authorization: Bearer`, from the
+ * `BouncerAuth` the app installed (`sts-auth.ts`), which also names the app in `x-kilo-caller`; no
+ * call sends `x-internal-api-key`. A missing token fails locally, without sending. A call that
+ * carried a token is sent once more, at once and within its deadline, when Bouncer could not check
+ * that token in time (`isStsUnavailable`).
  */
 
 /** Bouncer keeps ids to 128 characters. */
@@ -444,10 +462,36 @@ function compact<T extends Record<string, unknown>>(body: T): Record<string, unk
   return Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined));
 }
 
+let targetMismatchLogged = false;
+
+/**
+ * Whether this process calls Bouncer at all. Bouncer runs in production only. `VERCEL_ENV`, which
+ * Vercel always sets, decides: `production` calls it; `preview` (previews and the `staging` custom
+ * environment) never does, whatever `BOUNCER_URL` says, and takes the same path as an unset
+ * `BOUNCER_URL` (signup admission is skipped as in development). Anything else (outside Vercel,
+ * or `development`) keeps today's behaviour: `BOUNCER_URL` alone decides. A production deployment
+ * whose `VERCEL_TARGET_ENV` names another environment keeps calling Bouncer, so production never
+ * loses it silently, and logs one config error per instance.
+ */
+export function bouncerEnabledForDeployment(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
+  if (environment === 'production') {
+    if (target !== undefined && target !== 'production' && !targetMismatchLogged) {
+      targetMismatchLogged = true;
+      console.error('[bouncer] config error: VERCEL_TARGET_ENV is not production', { target });
+    }
+    return true;
+  }
+  return environment !== 'preview';
+}
+
 type PostResult =
   | { ok: true; status: number; response: Response }
-  /** The endpoint or the key is absent, or the endpoint is not one this client sends to. */
+  /** The endpoint is absent, or not one this client sends to. */
   | { ok: false; kind: 'unconfigured' }
+  | { ok: false; kind: 'token_unavailable'; status: null; error: 'sts_token_unavailable' }
   | { ok: false; kind: 'failed'; status: number | null; error: string };
 
 /**
@@ -459,27 +503,76 @@ type PostResult =
  *
  * The request URL comes from the shared endpoint helper, so it derives from the value the transport
  * rule accepted instead of from concatenation. A configured endpoint that carries a trailing
- * separator therefore still reaches the worker's own path, and a value outside the rule, or a
- * missing key, is `unconfigured` and sends nothing.
+ * separator therefore still reaches the worker's own path, and a value outside the rule is
+ * `unconfigured` and sends nothing. The STS headers are read within
+ * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
+ * `sts-auth.ts`; outbox deliveries never wait) and the request, so the call never takes longer
+ * than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In `sts`, a missing token fails
+ * locally without sending. The body is serialized once, before the first await: every send carries
+ * the same bytes, so a caller cannot change a resend or its dedup id. A call that
+ * carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
+ * more with the same headers and body, within the same deadline, when enough of it is left
+ * (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
+ * reason and never resent: without the token a call is a certain refusal.
  */
 async function postWithResult(
-  path: string,
+  path: BouncerApiPath,
   body: unknown,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  wait: BouncerTokenWait = BOUNCER_ROUTES[path].wait
 ): Promise<PostResult> {
-  const endpoint = parseInternalServiceEndpoint(BOUNCER_URL, path);
-  if (!endpoint || !INTERNAL_API_SECRET) return { ok: false, kind: 'unconfigured' };
-  const timeout = AbortSignal.timeout(timeoutMs);
+  const endpoint = bouncerEnabledForDeployment()
+    ? parseInternalServiceEndpoint(BOUNCER_URL, path)
+    : null;
+  if (!endpoint) return { ok: false, kind: 'unconfigured' };
+  let payload: string;
   try {
-    const response = await fetch(endpoint, {
+    payload = JSON.stringify(body);
+  } catch (error) {
+    // A body that cannot be serialized (a bigint, a cycle) is a failed call, never a rejection.
+    return failedWithoutResponse(error);
+  }
+  const timeout = AbortSignal.timeout(timeoutMs);
+  // Monotonic, so a wall-clock step cannot move the resend budget or `elapsed_ms`.
+  const startedAt = performance.now();
+  const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  const { scope } = BOUNCER_ROUTES[path];
+  const auth = await bouncerAuthHeaders({
+    scope,
+    wait,
+    origin: endpoint.origin,
+    signal: deadline,
+  }).catch((): BouncerAuthHeaders => ({}));
+  const carriedToken = auth.authorization !== undefined;
+  if (!carriedToken) {
+    return { ok: false, kind: 'token_unavailable', status: null, error: 'sts_token_unavailable' };
+  }
+  const send = async () =>
+    await fetch(endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-internal-api-key': INTERNAL_API_SECRET },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: payload,
+      signal: deadline,
       cache: 'no-store',
+      // The request carries an STS token: a redirect is never followed, and a 3xx is a failed call.
+      redirect: 'manual',
     });
+  try {
+    let response = await send();
+    if (carriedToken && (await isStsUnavailable(response))) {
+      const elapsedMs = performance.now() - startedAt;
+      response = await retryStsUnavailable(path, {
+        refused: response,
+        elapsedMs: Math.round(elapsedMs),
+        remainingMs: timeoutMs - elapsedMs,
+        send,
+      });
+    }
+    const refusal = carriedToken ? tokenRefusal(response) : null;
+    if (refusal !== null) bouncerTokenRefused(scope, refusal);
     if (!response.ok) {
+      if (response.status >= 300 && response.status < 400) await response.body?.cancel();
       return {
         ok: false,
         kind: 'failed',
@@ -489,14 +582,118 @@ async function postWithResult(
     }
     return { ok: true, status: response.status, response };
   } catch (error) {
-    const name = (error as { name?: unknown } | null)?.name;
-    return {
-      ok: false,
-      kind: 'failed',
-      status: null,
-      error: typeof name === 'string' ? name : String(error),
-    };
+    return failedWithoutResponse(error);
   }
+}
+
+/** The exact body of Bouncer's pre-handler STS 503 (`isStsUnavailable`). */
+const stsUnavailableBodySchema = z.strictObject({ error: z.literal('temporarily_unavailable') });
+
+/**
+ * Whether Bouncer refused the call before any route handler ran because it could not check the
+ * token in time: the 503 of Bouncer's `stsUnavailable` (`src/sts-deadline.ts`: `jwks_deadline`
+ * when the STS module or the key set missed the deadline, `verifier_unavailable` when the module
+ * failed), and of the vendored verifier's `unavailable` failure
+ * (`src/vendor/kilocode-verify/failure.ts`, the key set unreachable). All of them answer 503 with
+ * a `retry-after` header and the exact JSON body `{"error":"temporarily_unavailable"}`, and all
+ * come from `authorize`, which every API handler awaits (`readBody`, `src/api-body.ts`) before it
+ * parses the body or touches any state. No handler-level 503 has that shape: credit-event's full
+ * queue has no body and no `retry-after`, signup-history names its own error, and an edge 503 is
+ * not that JSON. Reads the body only of a 503 with `retry-after` and a JSON content type, under
+ * the call's deadline; a failed read rejects, so a timeout stays a timeout.
+ */
+async function isStsUnavailable(response: Response): Promise<boolean> {
+  if (response.status !== 503 || !response.headers.has('retry-after')) return false;
+  if (!response.headers.get('content-type')?.startsWith('application/json')) return false;
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  return stsUnavailableBodySchema.safeParse(body).success;
+}
+
+/**
+ * The least of the call's deadline worth a resend. The resend usually reaches an isolate that
+ * has just loaded its key set and answers in milliseconds, and the shared deadline still bounds a
+ * slow one, so the floor stays small: a cold refusal (about 500 ms into decide's 1,000 ms, after up
+ * to 250 ms of token wait) is still resent.
+ */
+const STS_RETRY_MIN_REMAINING_MS = 150;
+
+/**
+ * The one resend of a call Bouncer refused with `isStsUnavailable`: the same token, headers and
+ * body, at once, under the call's own deadline (`send` carries it), so it adds no time beyond the
+ * caller's budget. With less than `STS_RETRY_MIN_REMAINING_MS` of that budget left it sends
+ * nothing and returns `refused`. Bouncer has run no handler for the refused request, so the resend
+ * cannot double a decide, a rate token, or a usage or credit write. It is never repeated, whatever
+ * it gets back. Each refusal it handles logs `[bouncer] sts_retry` with the route, the outcome
+ * and `elapsed_ms` (the call's time when the resend began or was skipped), never the token or an
+ * id.
+ */
+async function retryStsUnavailable(
+  path: BouncerApiPath,
+  {
+    refused,
+    elapsedMs,
+    remainingMs,
+    send,
+  }: {
+    refused: Response;
+    elapsedMs: number;
+    remainingMs: number;
+    send: () => Promise<Response>;
+  }
+): Promise<Response> {
+  let outcome = 'unknown';
+  try {
+    if (remainingMs < STS_RETRY_MIN_REMAINING_MS) {
+      outcome = 'skipped_budget';
+      return refused;
+    }
+    const response = await send();
+    // A failed call's body is never read again, so the retry's 503 is read here.
+    outcome = response.ok
+      ? 'ok'
+      : (await isStsUnavailable(response))
+        ? 'sts_unavailable'
+        : `http_${response.status}`;
+    return response;
+  } catch (error) {
+    outcome = errorName(error);
+    throw error;
+  } finally {
+    console.warn('[bouncer] sts_retry', { route: path, outcome, elapsed_ms: elapsedMs });
+  }
+}
+
+/**
+ * Bouncer's refusal of a call that carried a token (`BouncerTokenRefusalReason`): a 401 or 403,
+ * read by the RFC 6750 `error` of its `WWW-Authenticate` header. Null for any other status.
+ */
+function tokenRefusal(response: Response): BouncerTokenRefusal | null {
+  const { status } = response;
+  if (status !== 401 && status !== 403) return null;
+  const error = /\berror="([a-z_]+)"/.exec(response.headers.get('www-authenticate') ?? '')?.[1];
+  if (status === 401) return { status, reason: error === 'invalid_token' ? error : 'http_401' };
+  return { status, reason: error === 'insufficient_scope' ? error : 'http_403' };
+}
+
+/** A request that got no answer: a transport error or a timeout. */
+function failedWithoutResponse(error: unknown): PostResult {
+  return { ok: false, kind: 'failed', status: null, error: errorName(error) };
+}
+
+/**
+ * The error's name, else `unknown`; never the error's text, which can carry a URL or a header.
+ * The name is kept because an abort reason is a DOMException, which is not always
+ * `instanceof Error`.
+ */
+function errorName(error: unknown): string {
+  const name = typeof error === 'object' && error !== null && 'name' in error ? error.name : null;
+  return typeof name === 'string' ? name : 'unknown';
 }
 
 /**
@@ -505,12 +702,13 @@ async function postWithResult(
  * verdict-shaped callers read a JSON body; a body-less/non-JSON success resolves to null.
  */
 async function post(
-  path: string,
+  path: BouncerApiPath,
   body: unknown,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  wait?: BouncerTokenWait
 ): Promise<unknown> {
-  const result = await postWithResult(path, body, timeoutMs, signal);
+  const result = await postWithResult(path, body, timeoutMs, signal, wait);
   if (result.ok) {
     try {
       return await result.response.json();
@@ -539,6 +737,32 @@ const DECIDE_PATH = '/api/v1/decide';
 const CHARGE_DECIDE_PATH = '/api/v1/charge-decide';
 const SIGNUP_DECIDE_PATH = '/api/v1/signup-decide';
 const RELEASE_PATH = '/api/v1/release';
+
+type BouncerApiPath =
+  | typeof CREDIT_EVENT_PATH
+  | typeof USAGE_EVENT_PATH
+  | typeof DECIDE_PATH
+  | typeof CHARGE_DECIDE_PATH
+  | typeof SIGNUP_DECIDE_PATH
+  | typeof RELEASE_PATH;
+
+/**
+ * The STS scope Bouncer requires on each route (`ROUTE_SCOPES` in bouncer's `src/api-auth.ts`),
+ * and how long a call on it waits for a token it does not hold (`BouncerTokenWait`): the admission
+ * calls wait; release waits after the response; the credit and usage event routes
+ * belong to the outbox drainers, whose refused rows are retried, so they never wait (the inline
+ * best-effort usage event passes its own wait, `reportUsageEvent`).
+ */
+const BOUNCER_ROUTES: Readonly<
+  Record<BouncerApiPath, { scope: BouncerScope; wait: BouncerTokenWait }>
+> = {
+  [CREDIT_EVENT_PATH]: { scope: 'bouncer:usage.write', wait: BOUNCER_NO_WAIT },
+  [USAGE_EVENT_PATH]: { scope: 'bouncer:usage.write', wait: BOUNCER_NO_WAIT },
+  [DECIDE_PATH]: { scope: 'bouncer:decide', wait: BOUNCER_ADMISSION_WAIT },
+  [CHARGE_DECIDE_PATH]: { scope: 'bouncer:decide', wait: BOUNCER_ADMISSION_WAIT },
+  [SIGNUP_DECIDE_PATH]: { scope: 'bouncer:signup.decide', wait: BOUNCER_SIGNUP_WAIT },
+  [RELEASE_PATH]: { scope: 'bouncer:decide', wait: BOUNCER_AFTER_RESPONSE_WAIT },
+};
 
 const STORE_EVENT_TYPES: Record<StoreCreditEvent['type'], true> = {
   'store.purchase': true,
@@ -658,7 +882,7 @@ export async function deliverUsageEventWireBody(
 }
 
 async function deliverWireBody(
-  path: string,
+  path: BouncerApiPath,
   body: Record<string, unknown>,
   timeoutMs: number,
   signal?: AbortSignal
@@ -703,9 +927,19 @@ export function usageEventWireBody(event: UsageEvent): Record<string, unknown> {
     : compact({ ...common, accountId: event.accountId, siwc: event.siwc === true || undefined });
 }
 
-/** Reports one inference request after its upstream response. Resolves on any failure. */
+/**
+ * Reports one inference request after its upstream response. Resolves on any failure. Nothing
+ * retries it durably (it has no outbox; only the one immediate resend after Bouncer's pre-handler
+ * STS refusal applies), so it waits up to 250 ms for its token.
+ */
 export async function reportUsageEvent(event: UsageEvent): Promise<void> {
-  await post(USAGE_EVENT_PATH, usageEventWireBody(event), USAGE_TIMEOUT_MS);
+  await post(
+    USAGE_EVENT_PATH,
+    usageEventWireBody(event),
+    USAGE_TIMEOUT_MS,
+    undefined,
+    BOUNCER_AFTER_RESPONSE_WAIT
+  );
 }
 
 /**

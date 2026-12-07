@@ -1,7 +1,6 @@
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
-import { performRefresh } from '@/lib/auth/credentials';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
@@ -157,13 +156,9 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
  * it, so the tap stays retryable and the notification keeps Approve with the
  * retry line.
  */
-async function classifyUnauthorized(): Promise<GlanceableApproveResult> {
-  try {
-    await performRefresh();
-  } catch {
-    // A transient refresh failure is the same retryable outcome as a refused one.
-  }
-  return { kind: 'retryable' };
+function classifyUnauthorized(): Promise<GlanceableApproveResult> {
+  // The grant renews its own token on the next request; a 401 here stays retryable.
+  return Promise.resolve({ kind: 'retryable' });
 }
 
 /**

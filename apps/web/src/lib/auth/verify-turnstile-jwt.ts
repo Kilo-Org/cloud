@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies, headers } from 'next/headers';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { TurnstileJwtPayload } from '@/lib/user/next-auth-options';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -34,7 +34,7 @@ export async function verifyTurnstileJWT(
 
   let verifiedToken: TurnstileJwtPayload;
   try {
-    verifiedToken = jwt.verify(turnstileJwtCookie.value, NEXTAUTH_SECRET, {
+    verifiedToken = jwt.verify(turnstileJwtCookie.value, await readNextAuthSecret(), {
       algorithms: ['HS256'],
     }) as unknown as TurnstileJwtPayload;
   } catch (error) {

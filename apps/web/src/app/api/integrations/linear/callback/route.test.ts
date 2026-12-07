@@ -6,7 +6,7 @@ import { kilocode_users, platform_integrations } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyOAuthState, createOAuthState } from '@/lib/integrations/oauth-state';
-import { bot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
@@ -24,7 +24,7 @@ import {
 } from '@/lib/bot/platform-helpers';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSignedToken } from '@/lib/signed-token';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
@@ -34,13 +34,14 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 const mockCancelProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@/lib/integrations/linear-service', () => {
   const actual = jest.requireActual('@/lib/integrations/linear-service');
   return {
@@ -62,19 +63,17 @@ jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(async () => 0),
 }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
-  verifyLinearBotLinkState: jest.fn(() => null),
+  verifyLinearBotLinkState: jest.fn(async () => null),
 }));
 jest.mock('@/lib/bot/platform-helpers', () => ({
   getPlatformIntegrationById: jest.fn(),
   canKiloUserAccessPlatformIntegration: jest.fn(),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    require: jest.fn(() => ({ isEnabledForBot: mockIsEnabledForBot })),
-  },
+  getBotPlatform: async () => ({ isEnabledForBot: mockIsEnabledForBot }),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
@@ -85,6 +84,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const bot = jest.requireMock<{ bot: PlatformBot<'linear'> }>('@/lib/bot').bot;
 const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
 const mockedUpsertLinearInstallation = jest.mocked(upsertLinearInstallation);
 const mockedUnlinkTeamKiloUsers = jest.mocked(unlinkTeamKiloUsers);
@@ -107,8 +107,8 @@ const PLATFORM_INTEGRATION_ID = 'pi_linear_1';
 // Different from the comment author's id, to prove the OAuth-derived id wins.
 const COMMENT_AUTHOR_LINEAR_ID = 'linear-user-A';
 const OAUTH_VIEWER_LINEAR_ID = 'linear-user-B';
-const createProviderState = (userId = USER_ID, returnTo?: string) =>
-  createOAuthState(`user_${userId}`, userId, returnTo, {
+const createProviderState = async (userId = USER_ID, returnTo?: string) =>
+  await createOAuthState(`user_${userId}`, userId, returnTo, {
     provider: 'linear',
     purpose: 'provider_install',
   });
@@ -142,7 +142,7 @@ describe('GET /api/integrations/linear/callback', () => {
     // Install-flow tests must take the install branch, not the bot-link
     // branch — explicitly null out the bot-link state so the dispatcher
     // falls through.
-    mockedVerifyLinearBotLinkState.mockReturnValue(null);
+    mockedVerifyLinearBotLinkState.mockResolvedValue(null);
 
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
@@ -186,7 +186,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('redirects with the oauth error when Linear returns one', async () => {
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?error=access_denied&state=${state}`)
     );
@@ -199,7 +199,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('redirects oauth errors to returnTo when signed state carries one', async () => {
-    const state = createProviderState(USER_ID, '/claw/new?step=linear');
+    const state = await createProviderState(USER_ID, '/claw/new?step=linear');
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?error=access_denied&state=${state}`)
     );
@@ -208,7 +208,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('encodes oauth error values before redirecting', async () => {
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(
         `/api/integrations/linear/callback?error=${encodeURIComponent(
@@ -224,7 +224,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('redirects with missing_code when no code is present', async () => {
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?state=${state}`)
     );
@@ -245,7 +245,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('rejects when the state was signed for a different user', async () => {
-    const state = createProviderState(OTHER_USER_ID);
+    const state = await createProviderState(OTHER_USER_ID);
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -257,7 +257,7 @@ describe('GET /api/integrations/linear/callback', () => {
     jest.useFakeTimers();
     try {
       jest.setSystemTime(new Date('2026-09-09T12:00:00.000Z'));
-      const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
         provider: 'linear',
       });
       jest.advanceTimersByTime(30_000);
@@ -281,7 +281,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('rejects a signed state payload without a provider claim', async () => {
-    const state = createSignedToken({
+    const state = await createSignedToken({
       owner: `user_${USER_ID}`,
       uid: USER_ID,
       purpose: 'provider_install',
@@ -297,7 +297,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('rejects a state minted for another provider', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
       purpose: 'provider_install',
     });
@@ -317,7 +317,7 @@ describe('GET /api/integrations/linear/callback', () => {
       integration: {} as never,
       previousWorkspace: null,
     });
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -327,7 +327,7 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('rejects a wrong-purpose signed state without provider mutation', async () => {
-    const state = createSignedToken({
+    const state = await createSignedToken({
       provider: 'linear',
       owner: `user_${USER_ID}`,
       uid: USER_ID,
@@ -351,7 +351,7 @@ describe('GET /api/integrations/linear/callback', () => {
       ).upsertLinearInstallation
     );
     try {
-      const state = createProviderState();
+      const state = await createProviderState();
       const response = await callLinearCallback(
         makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
       );
@@ -384,7 +384,7 @@ describe('GET /api/integrations/linear/callback', () => {
       integration: {} as never,
       previousWorkspace: null,
     });
-    const state = createProviderState(USER_ID, '/claw/new?step=linear');
+    const state = await createProviderState(USER_ID, '/claw/new?step=linear');
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -397,7 +397,7 @@ describe('GET /api/integrations/linear/callback', () => {
       integration: {} as never,
       previousWorkspace: null,
     });
-    const state = createProviderState(USER_ID, '/claw/new#calendar');
+    const state = await createProviderState(USER_ID, '/claw/new#calendar');
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -423,7 +423,7 @@ describe('GET /api/integrations/linear/callback', () => {
     });
 
     const before = Date.now();
-    const state = createProviderState();
+    const state = await createProviderState();
     await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -441,7 +441,7 @@ describe('GET /api/integrations/linear/callback', () => {
   test('leaves the stored installation and identity links untouched when another owner holds the workspace', async () => {
     mockedGetConflictingLinearInstallation.mockResolvedValue({ id: 'pi_other' } as never);
 
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -465,7 +465,7 @@ describe('GET /api/integrations/linear/callback', () => {
       new LinearWorkspaceAlreadyConnectedError('Acme')
     );
 
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -482,7 +482,7 @@ describe('GET /api/integrations/linear/callback', () => {
       new LinearWorkspaceAlreadyConnectedError('Acme')
     );
 
-    const state = createProviderState();
+    const state = await createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
@@ -517,7 +517,7 @@ describe('GET /api/integrations/linear/callback', () => {
         storedInstallations.delete(organizationId);
       });
       mockedUpsertLinearInstallation.mockRejectedValue(new Error('integration write failed'));
-      const state = createProviderState();
+      const state = await createProviderState();
 
       const response = await callLinearCallback(
         makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -558,7 +558,7 @@ describe('GET /api/integrations/linear/callback', () => {
         storedInstallations.delete(organizationId);
       });
       mockedUpsertLinearInstallation.mockRejectedValue(new Error('integration write failed'));
-      const state = createProviderState();
+      const state = await createProviderState();
 
       const failed = await callLinearCallback(
         makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -572,7 +572,7 @@ describe('GET /api/integrations/linear/callback', () => {
         integration: {} as never,
         previousWorkspace: { organizationId: priorWorkspaceId, accessToken: 'prior_tok' },
       });
-      const secondState = createProviderState();
+      const secondState = await createProviderState();
       const succeeded = await callLinearCallback(
         makeRequest(`/api/integrations/linear/callback?code=abc&state=${secondState}`)
       );
@@ -589,12 +589,12 @@ describe('GET /api/integrations/linear/callback', () => {
 });
 
 describe('verifyOAuthState (self-check, to keep tests honest)', () => {
-  test('rejects a tampered signature', () => {
-    expect(verifyOAuthState('payload.badsig')).toBeNull();
+  test('rejects a tampered signature', async () => {
+    expect(await verifyOAuthState('payload.badsig')).toBeNull();
   });
 });
 
-const mockedEnsureOrganizationAccess = jest.mocked(ensureOrganizationAccess);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedCaptureException = jest.mocked(captureException);
 
 const memberDeniedError = new TRPCError({
@@ -602,8 +602,8 @@ const memberDeniedError = new TRPCError({
   message: 'You do not have the required organizational role to access this feature',
 });
 
-function createOrgProviderState() {
-  return createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+async function createOrgProviderState() {
+  return await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
     provider: 'linear',
     purpose: 'provider_install',
   });
@@ -614,8 +614,8 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     jest.clearAllMocks();
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockCancelProviderOAuthAttempt.mockResolvedValue(true);
-    mockedVerifyLinearBotLinkState.mockReturnValue(null);
-    mockedEnsureOrganizationAccess.mockResolvedValue('billing_manager');
+    mockedVerifyLinearBotLinkState.mockResolvedValue(null);
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('billing_manager');
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
@@ -645,8 +645,8 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
   });
 
   test('requires the organization integration role to complete an organization install', async () => {
-    mockedEnsureOrganizationAccess.mockRejectedValue(memberDeniedError);
-    const state = createOrgProviderState();
+    mockedEnsureMemberOrganizationAccess.mockRejectedValue(memberDeniedError);
+    const state = await createOrgProviderState();
 
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -656,8 +656,8 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
       response,
       `/organizations/${ORGANIZATION_ID}/integrations/linear?error=permission_required`
     );
-    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith(
-      { user: expect.objectContaining({ id: USER_ID }) },
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
       ORGANIZATION_BILLING_ROLES
     );
@@ -668,13 +668,13 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
   });
 
   test('reports a lost organization membership with its own error code', async () => {
-    mockedEnsureOrganizationAccess.mockRejectedValue(
+    mockedEnsureMemberOrganizationAccess.mockRejectedValue(
       new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'You do not have access to this organization',
       })
     );
-    const state = createOrgProviderState();
+    const state = await createOrgProviderState();
 
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -690,8 +690,8 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
   test.each(['billing_manager', 'admin', 'owner'] as const)(
     'completes an organization install for a %s',
     async role => {
-      mockedEnsureOrganizationAccess.mockResolvedValue(role);
-      const state = createOrgProviderState();
+      mockedEnsureMemberOrganizationAccess.mockResolvedValue(role);
+      const state = await createOrgProviderState();
 
       const response = await callLinearCallback(
         makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -712,14 +712,14 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
   );
 
   test('does not require organization authority for a personal install', async () => {
-    const state = createProviderState();
+    const state = await createProviderState();
 
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
     );
 
     expectRedirectLocation(response, '/integrations/linear?success=installed');
-    expect(mockedEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(mockConsumeProviderOAuthAttempt).toHaveBeenCalledTimes(1);
   });
 });
@@ -743,7 +743,7 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
       deleteInstallation: jest.fn(async () => undefined),
     } as never);
 
-    mockedVerifyLinearBotLinkState.mockReturnValue({
+    mockedVerifyLinearBotLinkState.mockResolvedValue({
       userId: USER_ID,
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       organizationId: ORGANIZATION_ID,
@@ -775,7 +775,7 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
   });
 
   test('rejects when state.userId does not match the session user', async () => {
-    mockedVerifyLinearBotLinkState.mockReturnValue({
+    mockedVerifyLinearBotLinkState.mockResolvedValue({
       userId: OTHER_USER_ID,
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       organizationId: ORGANIZATION_ID,

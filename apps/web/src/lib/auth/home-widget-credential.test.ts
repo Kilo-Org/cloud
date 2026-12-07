@@ -16,9 +16,7 @@ import {
 } from './home-widget-credential';
 
 jest.mock('./resource-delegation', () => ({ getResourceDelegationAuthority: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'widget-contract-test-secret',
-}));
+const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     query: {
@@ -52,6 +50,7 @@ function headers(token: string): Headers {
 }
 
 beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: 'widget-contract-test-secret' };
   jest.clearAllMocks();
   currentUser.mockResolvedValue(user);
   session.mockResolvedValue({ id: deviceSessionId } as DeviceSession);
@@ -69,6 +68,10 @@ beforeEach(() => {
       authorizationPepper: user.api_token_pepper,
     },
   });
+});
+
+afterEach(() => {
+  process.env = originalEnv;
 });
 
 describe('dedicated Home widget credential', () => {
@@ -92,8 +95,13 @@ describe('dedicated Home widget credential', () => {
     expect(await authenticateHomeWidget(headers(issued.token))).toEqual({
       userId: user.id,
       organizationId,
+      grantId: null,
+      grantRevision: null,
+      grantExpiresAt: null,
     });
-    expect(validateAuthorizationHeader(headers(issued.token))).toHaveProperty('error');
+    await expect(validateAuthorizationHeader(headers(issued.token))).resolves.toHaveProperty(
+      'error'
+    );
   });
 
   it('refuses browser or human API principals without a native device session', async () => {
@@ -190,5 +198,23 @@ describe('dedicated Home widget credential', () => {
       code: 'UNAUTHORIZED',
     });
     expect(currentUser).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable unavailable for a UTS credential without a UTS transport', async () => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const uts = `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode({ sub: user.id })}.signature`;
+    currentUser.mockClear();
+    await expect(authenticateHomeWidget(headers(uts))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(currentUser).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a legacy credential', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId: null,
+    });
   });
 });

@@ -1,9 +1,6 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import {
-  INTERNAL_API_SECRET,
-  SECURITY_AUTO_ANALYSIS_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   type SecurityRemediationAdmissionRejectionReason,
@@ -14,6 +11,7 @@ import {
   SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
 } from '@kilocode/app-shared/security-agent';
 import {
+  SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
   isDefinitiveSecurityWorkerRejection,
   postSecurityWorkerJson,
 } from './security-worker-request';
@@ -124,13 +122,20 @@ function definitiveRejectionError(status: number): TRPCError {
   });
 }
 
-function requireWorkerConfig() {
-  if (!SECURITY_AUTO_ANALYSIS_WORKER_URL || !INTERNAL_API_SECRET) {
+/**
+ * The Worker's base URL. The credential (the internal API secret, or an STS
+ * token) is checked by `postSecurityWorkerJson`, with the same not-configured
+ * precondition for a missing secret.
+ */
+function requireWorkerUrl(): string {
+  const { url } = SECURITY_AUTO_ANALYSIS_WORKER_SENDER;
+  if (!url) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
     });
   }
+  return url;
 }
 
 /**
@@ -146,11 +151,13 @@ function ambiguousTransportError(message: string): TRPCError {
 export async function submitManualRemediationStart(
   params: ManualRemediationStartParams
 ): Promise<ManualRemediationStartResult> {
-  requireWorkerConfig();
+  const workerUrl = requireWorkerUrl();
 
   const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/remediation/start`,
+    url: `${workerUrl}/internal/remediation/start`,
     service: 'remediation',
+    worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
       schemaVersion: 1,
       findingId: params.findingId,
@@ -189,11 +196,13 @@ export async function submitManualRemediationStart(
 export async function submitRemediationCancellation(
   params: RemediationCancellationParams
 ): Promise<{ success: true; status: 'cancelled' | 'cancellation_requested' }> {
-  requireWorkerConfig();
+  const workerUrl = requireWorkerUrl();
 
   const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/remediation/cancel`,
+    url: `${workerUrl}/internal/remediation/cancel`,
     service: 'remediation',
+    worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
       schemaVersion: 1,
       attemptId: params.attemptId,
@@ -218,11 +227,13 @@ export async function submitRemediationCancellation(
 export async function submitApplyAutoRemediation(
   params: ApplyAutoRemediationParams
 ): Promise<{ queued: true; commandId: string }> {
-  requireWorkerConfig();
+  const workerUrl = requireWorkerUrl();
 
   const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/apply-auto-remediation`,
+    url: `${workerUrl}/internal/apply-auto-remediation`,
     service: 'remediation',
+    worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
       schemaVersion: 1,
       commandId: params.commandId,

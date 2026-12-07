@@ -12,9 +12,12 @@ import { clearStoredDrafts } from './agent-draft-storage';
  * with a new account-scoped store is only ever edited here. The in-memory
  * stores are cleared even when the storage removal fails.
  */
-export const clearAccountScopedState = async (queryClient: QueryClient): Promise<void> => {
+export const clearAccountScopedState = async (
+  queryClient: QueryClient,
+  subject: string | null
+): Promise<void> => {
   try {
-    await clearAccountStorage(storage);
+    await clearAccountStorage(storage, subject);
   } finally {
     clearPerConversationAtoms();
     await clearStoredDrafts();

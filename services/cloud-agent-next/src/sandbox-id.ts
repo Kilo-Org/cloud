@@ -32,6 +32,10 @@ const SANDBOX_ALLOCATION_ID_PREFIX: Record<SandboxAllocation, 'istd' | 'ses' | u
   'cloudflare-containers-standard-4': 'ses',
   'vercel-small': 'ses',
   'vercel-large': 'ses',
+  'aws-ec2-4g': 'ses',
+  'aws-ec2-8g': 'ses',
+  'aws-ec2-8g-4vcpu': 'ses',
+  'aws-ec2-16g': 'ses',
 };
 
 export const RETIRED_SHARED_SANDBOX_MESSAGE =

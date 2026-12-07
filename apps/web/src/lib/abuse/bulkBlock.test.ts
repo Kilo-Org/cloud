@@ -1,9 +1,11 @@
+import '@/tests/setup/mock-device-session-realtime';
+import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
 import { describe, test, expect } from '@jest/globals';
 import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
-import { inArray } from 'drizzle-orm';
+import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { count, eq, inArray } from 'drizzle-orm';
 
 describe('bulkBlockUsers (integration)', () => {
   test('blocks 2 via id and 2 via email only when there is no nonsense; with nonsense none are blocked', async () => {
@@ -22,6 +24,10 @@ describe('bulkBlockUsers (integration)', () => {
       google_user_email: `${unique2}@example.com`,
       api_token_pepper: 'pepper-4',
     });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: uByEmail1.id, user_agent: 'BulkBlockTest/1.0' })
+      .returning({ id: device_sessions.id });
 
     const ids = [uById1.id, uById2.id];
     const emails = [uByEmail1.google_user_email, uByEmail2.google_user_email];
@@ -63,6 +69,10 @@ describe('bulkBlockUsers (integration)', () => {
     const beforeBlock = Date.now();
     const resB = await bulkBlockUsers([...ids, ...emails], reasonB, admin.id);
     expect(resB.success).toBe(true);
+    expect(closeBlockedAccounts).toHaveBeenLastCalledWith(
+      expect.arrayContaining([uById1.id, uById2.id, uByEmail1.id, uByEmail2.id]),
+      undefined
+    );
     if (resB.success) {
       expect(resB.updatedCount).toBe(4);
     }
@@ -99,6 +109,106 @@ describe('bulkBlockUsers (integration)', () => {
     expect(rotatedPeppers).not.toContain('pepper-2');
     expect(rotatedPeppers).not.toContain('pepper-3');
     expect(rotatedPeppers).not.toContain('pepper-4');
+    expect(
+      await db.query.device_sessions.findFirst({ where: eq(device_sessions.id, session.id) })
+    ).toMatchObject({ revoked_at: expect.any(String), revoked_reason: 'user_blocked' });
+  });
+
+  test('skips both types of existing block without changing either group', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const alreadyBlocked = await insertTestUser({
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      api_token_pepper: 'initial-pepper',
+    });
+    const reasonOnly = await insertTestUser({ blocked_reason: 'existing reason' });
+    const unblocked = await insertTestUser();
+
+    const result = await bulkBlockUsers(
+      [alreadyBlocked.id, reasonOnly.id, unblocked.id],
+      'new group',
+      admin.id
+    );
+
+    expect(result).toEqual({
+      success: true,
+      updatedCount: 1,
+      alreadyBlockedCount: 2,
+      skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, alreadyBlocked.id) })
+    ).toMatchObject({
+      blocked_at: alreadyBlocked.blocked_at,
+      blocked_reason: null,
+      blocked_by_kilo_user_id: null,
+      api_token_pepper: 'initial-pepper',
+    });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, unblocked.id) })
+    ).toMatchObject({ blocked_reason: 'new group', blocked_by_kilo_user_id: admin.id });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, reasonOnly.id) })
+    ).toMatchObject({
+      blocked_at: null,
+      blocked_reason: 'existing reason',
+      api_token_pepper: reasonOnly.api_token_pepper,
+    });
+  });
+
+  test('commits and reports batches of up to 1,000 while preserving one unblock group', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const ids = Array.from({ length: 2000 }, () => crypto.randomUUID());
+    await db.insert(kilocode_users).values(
+      ids.map(id => ({
+        id,
+        google_user_email: `${id}@example.com`,
+        google_user_name: 'Bulk Block Test',
+        google_user_image_url: '',
+        stripe_customer_id: `fixture-${id}`,
+      }))
+    );
+    const reason = `bulk-batch-${crypto.randomUUID()}`;
+    const committedCounts: number[] = [];
+    const reportedIds: string[] = [];
+    const batchSizes: number[] = [];
+
+    jest
+      .mocked(closeBlockedAccounts)
+      .mockResolvedValueOnce({ 'session-ingest': 3, 'event-service': 2 })
+      .mockResolvedValueOnce({ 'session-ingest': 4, 'event-service': 9 });
+    const result = await bulkBlockUsers(ids, reason, admin.id, async blockedIds => {
+      batchSizes.push(blockedIds.length);
+      reportedIds.push(...blockedIds);
+      // A separate DB read in the callback can only see committed blocks.
+      const [{ total }] = await db
+        .select({ total: count() })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.blocked_reason, reason));
+      committedCounts.push(total);
+    });
+
+    expect(result).toEqual({
+      success: true,
+      updatedCount: 2000,
+      alreadyBlockedCount: 0,
+      skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 7, 'event-service': 11 },
+    });
+    expect({ batchSizes, committedCounts }).toEqual({
+      batchSizes: [1000, 1000],
+      committedCounts: [1000, 2000],
+    });
+    expect(reportedIds.sort()).toEqual(ids.sort());
+    const timestamps = await db
+      .selectDistinct({ blockedAt: kilocode_users.blocked_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.blocked_reason, reason));
+    expect(timestamps).toHaveLength(1);
+    const [{ blockedAt }] = timestamps;
+    if (!blockedAt) throw new Error('Expected a shared block timestamp');
+    const unblocked = await unblockBulkBlockedUsers(reason, blockedAt.slice(0, 10), admin.id);
+    expect(unblocked.updatedCount).toBe(2000);
   });
 
   test('unblocks a grouped bulk block by reason, date, and admin only', async () => {

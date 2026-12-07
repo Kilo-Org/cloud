@@ -1,5 +1,5 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Octokit } from '@octokit/rest';
 import {
   checkGitHubPaginationBounds,
@@ -45,26 +45,35 @@ export async function getGitHubAppTypeForOrganization(
   return organization.settings?.github_app_type ?? 'standard';
 }
 
-export function getGitHubAppCredentials(appType: GitHubAppType): GitHubAppCredentials {
-  if (appType === 'lite') {
-    return {
-      appId: process.env.GITHUB_LITE_APP_ID || '',
-      privateKey: getEnvVariable('GITHUB_LITE_APP_PRIVATE_KEY'),
-      clientId: process.env.GITHUB_LITE_APP_CLIENT_ID || '',
-      clientSecret: getEnvVariable('GITHUB_LITE_APP_CLIENT_SECRET'),
-      appName: process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite',
-      webhookSecret: getEnvVariable('GITHUB_LITE_APP_WEBHOOK_SECRET'),
-    };
-  }
+/** The configured numeric app id; empty when the deployment has none. */
+export function getGitHubAppId(appType: GitHubAppType): string {
+  return (appType === 'lite' ? process.env.GITHUB_LITE_APP_ID : process.env.GITHUB_APP_ID) || '';
+}
 
+export async function getGitHubAppCredentials(
+  appType: GitHubAppType
+): Promise<GitHubAppCredentials> {
+  const lite = appType === 'lite';
+  const [privateKey, clientSecret, webhookSecret] = await Promise.all([
+    readServerSecret(lite ? 'GITHUB_LITE_APP_PRIVATE_KEY' : 'GITHUB_APP_PRIVATE_KEY'),
+    readServerSecret(lite ? 'GITHUB_LITE_APP_CLIENT_SECRET' : 'GITHUB_APP_CLIENT_SECRET'),
+    getGitHubAppWebhookSecret(appType),
+  ]);
   return {
-    appId: process.env.GITHUB_APP_ID || '',
-    privateKey: getEnvVariable('GITHUB_APP_PRIVATE_KEY'),
-    clientId: process.env.GITHUB_APP_CLIENT_ID || '',
-    clientSecret: getEnvVariable('GITHUB_APP_CLIENT_SECRET'),
-    appName: process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect',
-    webhookSecret: getEnvVariable('GITHUB_APP_WEBHOOK_SECRET'),
+    appId: getGitHubAppId(appType),
+    privateKey,
+    clientId:
+      (lite ? process.env.GITHUB_LITE_APP_CLIENT_ID : process.env.GITHUB_APP_CLIENT_ID) || '',
+    clientSecret,
+    appName: getGitHubAppName(appType),
+    webhookSecret,
   };
+}
+
+export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite' ? 'GITHUB_LITE_APP_WEBHOOK_SECRET' : 'GITHUB_APP_WEBHOOK_SECRET'
+  );
 }
 
 /**

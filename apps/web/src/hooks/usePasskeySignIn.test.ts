@@ -19,7 +19,10 @@ jest.mock('next-auth/react', () => ({
 
 const { PasskeySignInError, runPasskeySignIn } = require('./usePasskeySignIn') as {
   PasskeySignInError: new (failure: string) => Error & { failure: string };
-  runPasskeySignIn: (callbackUrl: string) => Promise<void>;
+  runPasskeySignIn: (
+    callbackUrl: string,
+    checkBrowserSession?: boolean
+  ) => Promise<{ receipt: string } | undefined>;
 };
 
 const ASSERTION = {
@@ -37,6 +40,8 @@ const ASSERTION = {
 function jsonResponse(body: unknown, ok = true) {
   return { ok, json: async () => body };
 }
+
+const receipt = 'r'.repeat(43);
 
 function callBody(index: number): Record<string, unknown> {
   const call = mockFetch.mock.calls[index] as unknown as [string, { body: string }];
@@ -75,6 +80,109 @@ describe('runPasskeySignIn', () => {
       callbackUrl: '/users/after-sign-in',
     });
   });
+
+  it.each([
+    [409, 'browser_session_ended'],
+    [503, 'browser_session_unavailable'],
+  ])('stops before a passkey ceremony when binding returns %s', async (status, failure) => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: Number(status) }));
+    await expect(runPasskeySignIn('/next', true)).rejects.toMatchObject({ failure });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockStartAuthentication).not.toHaveBeenCalled();
+    expect(mockSignIn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, 409, 'different_browser_account', 'different_browser_account'],
+    [true, 409, 'browser_session_ended', 'browser_session_ended'],
+    [true, 403, 'browser_session_ended', 'expired'],
+    [false, 409, 'browser_session_ended', 'expired'],
+    [true, 403, 'browser_session_refused', 'browser_session_refused'],
+    [true, 503, 'browser_session_unavailable', 'browser_session_unavailable'],
+    [true, 401, 'different_browser_account', 'expired'],
+    [true, 409, 'SIGN-OUT-REQUIRED', 'expired'],
+    [false, 409, 'different_browser_account', 'expired'],
+  ] as const)(
+    'requires an opted-in ceremony and matching status and code (%s, %s, %s)',
+    async (optedIn, status, error, failure) => {
+      if (optedIn) mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(Response.json({ error }, { status }));
+      mockStartAuthentication.mockResolvedValue(ASSERTION);
+
+      await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({ failure });
+      expect(mockSignIn).not.toHaveBeenCalled();
+      expect(mockFetch.mock.calls[optedIn ? 2 : 1][1]).toMatchObject(
+        optedIn
+          ? {
+              headers: { 'x-kilo-web-passkey-sign-in': '1' },
+              mode: 'same-origin',
+              redirect: 'error',
+            }
+          : { headers: { 'Content-Type': 'application/json' } }
+      );
+      if (!optedIn) {
+        expect(mockFetch.mock.calls[1][1]).not.toHaveProperty('headers.x-kilo-web-passkey-sign-in');
+      }
+    }
+  );
+
+  it('keeps an already-current browser session without calling NextAuth', async () => {
+    mockFetch
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_current', receipt }));
+    mockStartAuthentication.mockResolvedValue(ASSERTION);
+
+    await expect(runPasskeySignIn('/next', true)).resolves.toEqual({ receipt });
+    expect(mockSignIn).not.toHaveBeenCalled();
+  });
+
+  it('settles a ready Web sign-in before navigating, without calling NextAuth', async () => {
+    const assign = jest.fn();
+    Object.assign(globalThis, {
+      window: { location: { origin: 'https://app.example.test', assign } },
+    });
+    try {
+      mockFetch
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_ready', receipt }))
+        .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_signed_in' }));
+      mockStartAuthentication.mockResolvedValue(ASSERTION);
+
+      await runPasskeySignIn('https://foreign.example.test', true);
+
+      expect(callBody(3)).toEqual({ action: 'continue', receipt });
+      expect(assign).toHaveBeenCalledWith('/users/after-sign-in');
+      expect(mockSignIn).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(globalThis, 'window');
+    }
+  });
+  it.each([
+    [false, 200, {}],
+    [true, 200, {}],
+    [true, 201, { receipt }],
+    [true, 200, { receipt, ticket: 'unexpected-ticket' }],
+  ] as const)(
+    'does not accept or redeem an inconsistent already-current outcome',
+    async (optedIn, status, payload) => {
+      if (optedIn) mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(
+          Response.json({ outcome: 'browser_session_current', ...payload }, { status })
+        );
+      mockStartAuthentication.mockResolvedValue(ASSERTION);
+
+      await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({
+        failure: 'expired',
+      });
+      expect(mockSignIn).not.toHaveBeenCalled();
+    }
+  );
 
   it('runs the ceremony with the options the server minted', async () => {
     const options = { challenge: 'server-challenge', rpId: 'localhost' };

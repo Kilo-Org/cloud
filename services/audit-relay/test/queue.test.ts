@@ -1,0 +1,478 @@
+import { decodeAuditBatch, encodeAuditBatch } from '@kilocode/sts-contracts';
+import type { AuditBatch } from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  createMessageBatch,
+  getQueueResult,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src';
+import type { Env } from '../src/env';
+import { archiveRetryDelaySeconds } from '../src/queue';
+import { deadLetterKey } from '../src/relay/archive';
+import { directBatchKey } from '../src/relay/direct-archive';
+import { auditBatch, env, listObjectKeys, uniqueStream } from './helpers';
+
+const AXIOM_PREFIX = 'https://axiom.test/';
+
+type AxiomPost = { url: string; ids: string[]; events: unknown[] };
+
+/** An Axiom sink that records every posted event body and answers through `respond`. */
+function axiomSink(respond: (post: AxiomPost, index: number) => Response, trace?: string[]) {
+  const posts: AxiomPost[] = [];
+  const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith(AXIOM_PREFIX)) {
+      posts.push({ url, ids: [], events: [] });
+      return new Response('unexpected sink', { status: 500 });
+    }
+    const events = JSON.parse(String(init?.body ?? '[]')) as { id: string }[];
+    const post = { url, ids: events.map(event => event.id), events };
+    posts.push(post);
+    trace?.push(`axiom:${post.ids.join(',')}`);
+    return respond(post, posts.length - 1);
+  };
+  return { impl, posts };
+}
+
+/** Axiom's legacy ingest receipt; the hot path requires both counts to prove the whole batch. */
+function receipt(ingested: number, failed = 0): Response {
+  return Response.json({ ingested, failed, failures: [], processedBytes: 1, blocksCreated: 1 });
+}
+
+type R2Counters = {
+  attempts: number;
+  conditional: number;
+  written: number;
+  existing: number;
+  open: number;
+  mostOpen: number;
+};
+
+function emptyCounters(): R2Counters {
+  return { attempts: 0, conditional: 0, written: 0, existing: 0, open: 0, mostOpen: 0 };
+}
+
+/**
+ * The real Workerd R2 bucket with its conditional PUTs counted. A valid delivery must use only
+ * create-only PUTs, so `conditional === attempts`; a null result is an existing object.
+ */
+function instrumentR2(target: Env, counters: R2Counters, trace?: string[]): Env {
+  const bucket = {
+    ...target.AUDIT_ARCHIVE,
+    put: async (...args: Parameters<R2Bucket['put']>) => {
+      counters.attempts += 1;
+      trace?.push('r2');
+      const options = args[2];
+      if (options?.onlyIf instanceof Headers && options.onlyIf.get('if-none-match') === '*') {
+        counters.conditional += 1;
+      }
+      counters.open += 1;
+      counters.mostOpen = Math.max(counters.mostOpen, counters.open);
+      try {
+        const stored = await target.AUDIT_ARCHIVE.put(...args);
+        if (stored === null) counters.existing += 1;
+        else counters.written += 1;
+        return stored;
+      } finally {
+        counters.open -= 1;
+      }
+    },
+  };
+  return {
+    ...target,
+    AUDIT_ARCHIVE: bucket,
+    // Any use of a stream object fails the delivery under test with the exact call site.
+    AUDIT_STREAM: new Proxy(target.AUDIT_STREAM, {
+      get() {
+        throw new Error('StreamDO must not be called by the direct hot path');
+      },
+    }),
+  };
+}
+
+type DeliveryMessage = { body: unknown; attempts: number; id?: string };
+
+/** Records ack/retry marks on the real messages, then forwards to the pool's own message. */
+function tracedBatch(batch: MessageBatch<unknown>, order: string[]): MessageBatch<unknown> {
+  const forwarded = batch.messages.map(
+    message =>
+      new Proxy(message, {
+        get(inner, property) {
+          if (property === 'ack') {
+            return () => {
+              order.push(`ack:${inner.id}`);
+              inner.ack();
+            };
+          }
+          if (property === 'retry') {
+            return (options?: { delaySeconds?: number }) => {
+              order.push(`retry:${inner.id}:${options?.delaySeconds ?? 'default'}`);
+              inner.retry(options);
+            };
+          }
+          const value = Reflect.get(inner, property, inner);
+          return typeof value === 'function' ? value.bind(inner) : value;
+        },
+      })
+  );
+  return new Proxy(batch, {
+    get(inner, property) {
+      if (property === 'messages') return forwarded;
+      const value = Reflect.get(inner, property, inner);
+      return typeof value === 'function' ? value.bind(inner) : value;
+    },
+  });
+}
+
+async function runDelivery(
+  queue: string,
+  messages: DeliveryMessage[],
+  target: Env = env,
+  order: string[] = []
+) {
+  const batch = createMessageBatch(
+    queue,
+    messages.map(message => ({
+      id: message.id ?? crypto.randomUUID(),
+      timestamp: new Date(),
+      attempts: message.attempts,
+      body: message.body,
+    }))
+  );
+  const ctx = createExecutionContext();
+  await worker.queue?.(tracedBatch(batch, order), target);
+  await waitOnExecutionContext(ctx);
+  return { batch, result: await getQueueResult(batch, ctx), order };
+}
+
+async function encoded(batch: AuditBatch): Promise<ArrayBuffer> {
+  const bytes = await encodeAuditBatch(batch);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+async function readDirect(key: string): Promise<AuditBatch> {
+  const object = await env.AUDIT_ARCHIVE.get(key);
+  if (!object) throw new Error(`object ${key} missing`);
+  return decodeAuditBatch(new Uint8Array(await object.arrayBuffer()));
+}
+
+async function stash(key: string): Promise<Uint8Array> {
+  const object = await env.AUDIT_ARCHIVE.get(key);
+  if (!object) throw new Error(`object ${key} missing`);
+  return new Uint8Array(await object.arrayBuffer());
+}
+
+describe('audit-relay direct hot path', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('writes out-of-order batches as immutable R2 objects and acks each after its sinks', async () => {
+    const first = uniqueStream('oorder-a');
+    const second = uniqueStream('oorder-b');
+    const batches = [
+      auditBatch(5, 6, first),
+      auditBatch(1, 2, second),
+      auditBatch(3, 4, first),
+      auditBatch(1, 2, first),
+      auditBatch(5, 6, second),
+      auditBatch(3, 4, second),
+    ];
+    const bodies = await Promise.all(batches.map(encoded));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const counters = emptyCounters();
+
+    const { result } = await runDelivery(
+      'kilo-audit',
+      bodies.map(body => ({ body, attempts: 1 })),
+      instrumentR2(env, counters)
+    );
+
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toHaveLength(6);
+    expect(counters).toMatchObject({ attempts: 6, conditional: 6, written: 6, existing: 0 });
+    expect(sink.posts).toHaveLength(6);
+    for (const stream of [first, second]) {
+      const keys = await listObjectKeys(`streams/${stream}/batches/`);
+      const expected = await Promise.all(
+        batches
+          .filter(batch => batch.stream === stream)
+          .sort((left, right) => left.fromSeq - right.fromSeq)
+          .map(batch => directBatchKey(stream, batch))
+      );
+      expect(keys).toEqual(expected);
+    }
+    for (const batch of batches) {
+      const key = await directBatchKey(batch.stream, batch);
+      expect(await readDirect(key)).toEqual(batch);
+    }
+  });
+
+  it('writes R2, then Axiom, then acks; no ack on a failed sink and the same ids retry', async () => {
+    const stream = uniqueStream('ack-order');
+    const batch = auditBatch(1, 2, stream);
+    const body = await encoded(batch);
+    const counters = emptyCounters();
+    const order: string[] = [];
+    const target = instrumentR2(env, counters, order);
+    const ids = batch.events.map(event => event.id);
+    const posted = `axiom:${ids.join(',')}`;
+
+    const good = axiomSink(post => receipt(post.ids.length), order);
+    vi.stubGlobal('fetch', good.impl);
+    const first = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target, order);
+    expect(order).toEqual(['r2', posted, `ack:${first.batch.messages[0].id}`]);
+
+    const down = axiomSink(() => new Response('down', { status: 503 }), order);
+    vi.stubGlobal('fetch', down.impl);
+    const second = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target, order);
+    expect(second.result.explicitAcks).toEqual([]);
+    expect(second.result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: second.batch.messages[0].id }),
+    ]);
+
+    vi.stubGlobal('fetch', good.impl);
+    const recovered = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target, order);
+    expect(recovered.result.explicitAcks).toHaveLength(1);
+    expect(order).toEqual([
+      'r2',
+      posted,
+      `ack:${first.batch.messages[0].id}`,
+      'r2',
+      posted,
+      `retry:${second.batch.messages[0].id}:60`,
+      'r2',
+      posted,
+      `ack:${recovered.batch.messages[0].id}`,
+    ]);
+    expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
+    // Every attempt posted the same CloudEvent ids; the reader dedupes at query time on `id`.
+    expect(good.posts).toHaveLength(2);
+    for (const post of good.posts) expect(post.ids).toEqual(ids);
+    expect(down.posts).toHaveLength(1);
+    expect(down.posts[0].ids).toEqual(ids);
+  });
+
+  it.each([
+    { queue: 'kilo-audit', attempts: 2, delay: archiveRetryDelaySeconds(2) },
+    { queue: 'kilo-audit-dlq', attempts: 101, delay: 900 },
+  ])(
+    'leaves a failed R2 write unacked on $queue without another copy or Axiom',
+    async ({ queue, attempts, delay }) => {
+      const stream = uniqueStream('primary-put-fail');
+      const body = await encoded(auditBatch(1, 2, stream));
+      const sink = axiomSink(post => receipt(post.ids.length));
+      vi.stubGlobal('fetch', sink.impl);
+      const counters = emptyCounters();
+      const target: Env = {
+        ...instrumentR2(env, counters),
+        AUDIT_ARCHIVE: {
+          ...env.AUDIT_ARCHIVE,
+          head: env.AUDIT_ARCHIVE.head.bind(env.AUDIT_ARCHIVE),
+          put: async () => {
+            throw new Error('r2 unavailable');
+          },
+        },
+      };
+
+      const order: string[] = [];
+      const { batch, result } = await runDelivery(queue, [{ body, attempts }], target, order);
+
+      expect(result.explicitAcks).toEqual([]);
+      expect(result.retryMessages).toEqual([
+        expect.objectContaining({ msgId: batch.messages[0].id }),
+      ]);
+      expect(order).toEqual([`retry:${batch.messages[0].id}:${delay}`]);
+      expect(sink.posts).toEqual([]);
+    }
+  );
+
+  it('retries a duplicate delivery as existing and still posts the same events to Axiom', async () => {
+    const stream = uniqueStream('duplicate');
+    const batch = auditBatch(1, 3, stream);
+    const body = await encoded(batch);
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const counters = emptyCounters();
+    const target = instrumentR2(env, counters);
+
+    const first = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target);
+    const second = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target);
+
+    expect(first.result.explicitAcks).toHaveLength(1);
+    expect(second.result.explicitAcks).toHaveLength(1);
+    expect(counters).toMatchObject({ attempts: 2, conditional: 2, written: 1, existing: 1 });
+    expect(await listObjectKeys(`streams/${stream}/batches/`)).toEqual([
+      await directBatchKey(stream, batch),
+    ]);
+    expect(sink.posts).toHaveLength(2);
+    const ids = batch.events.map(event => event.id);
+    for (const post of sink.posts) expect(post.ids).toEqual(ids);
+  });
+
+  it('quarantines invalid and foreign bodies without a sink, page or stream object', async () => {
+    const foreign = uniqueStream('foreign');
+    const forged = auditBatch(1, 2, `uts:production:3`);
+    forged.events = forged.events.map(event => ({
+      ...event,
+      source: 'kilo:uts:production' as const,
+    }));
+    const foreignBody = await encodeAuditBatch(forged);
+    const invalidBody = new TextEncoder().encode('not a gzip frame');
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const counters = emptyCounters();
+
+    const { batch, result } = await runDelivery(
+      'kilo-audit',
+      [
+        { body: invalidBody.buffer, attempts: 1 },
+        { body: foreignBody.buffer, attempts: 1 },
+      ],
+      instrumentR2(env, counters)
+    );
+
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toHaveLength(2);
+    expect(sink.posts).toEqual([]);
+    expect(counters.attempts).toBe(2);
+    expect(await listObjectKeys(`streams/${foreign}/batches/`)).toEqual([]);
+    for (const [index, raw] of [invalidBody, foreignBody].entries()) {
+      const message = batch.messages[index];
+      expect(await stash(deadLetterKey(null, message.timestamp, message.id))).toEqual(
+        new Uint8Array(raw)
+      );
+    }
+  });
+
+  it('retries incomplete Axiom receipts until the last DLQ attempt, then preserves the R2 copy', async () => {
+    const stream = uniqueStream('partial');
+    const batch = auditBatch(1, 3, stream);
+    const body = await encoded(batch);
+    const counters = emptyCounters();
+    const target = instrumentR2(env, counters);
+
+    const partial = axiomSink(post => receipt(post.ids.length - 1, 1));
+    vi.stubGlobal('fetch', partial.impl);
+    const primaryOrder: string[] = [];
+    const primary = await runDelivery('kilo-audit', [{ body, attempts: 1 }], target, primaryOrder);
+    expect(primary.result.explicitAcks).toEqual([]);
+    expect(primary.result.retryMessages).toHaveLength(1);
+    expect(primaryOrder).toEqual([
+      `retry:${primary.batch.messages[0].id}:${archiveRetryDelaySeconds(1)}`,
+    ]);
+    expect(partial.posts).toHaveLength(1);
+
+    const bad = axiomSink(() => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', bad.impl);
+    const dlqOrder: string[] = [];
+    const dlq = await runDelivery('kilo-audit-dlq', [{ body, attempts: 1 }], target, dlqOrder);
+    expect(dlq.result.explicitAcks).toEqual([]);
+    expect(dlq.result.retryMessages).toHaveLength(1);
+    expect(dlqOrder).toEqual([`retry:${dlq.batch.messages[0].id}:900`]);
+    expect(bad.posts).toHaveLength(1);
+
+    // The last DLQ delivery can ack only because this exact archive key is confirmed in R2.
+    vi.stubGlobal('fetch', partial.impl);
+    const finalOrder: string[] = [];
+    const final = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      target,
+      finalOrder
+    );
+    expect(final.result.explicitAcks).toEqual([final.batch.messages[0].id]);
+    expect(final.result.retryMessages).toEqual([]);
+    expect(finalOrder).toEqual([`ack:${final.batch.messages[0].id}`]);
+    expect(await readDirect(await directBatchKey(stream, batch))).toEqual(batch);
+    expect(await listObjectKeys(`dead-letter/${stream}/`)).toEqual([]);
+    expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
+  });
+
+  it('load: 864 shuffled deliveries across 8 streams, duplicates and DLQ redeliveries', async () => {
+    const started = performance.now();
+    const streams = Array.from({ length: 8 }, (_, index) => uniqueStream(`load-${index}`));
+    const unique = streams.flatMap(stream =>
+      Array.from({ length: 100 }, (_, index) => auditBatch(index * 2 + 1, index * 2 + 2, stream))
+    );
+    const encodedUnique = await Promise.all(
+      unique.map(async batch => ({ batch, body: await encoded(batch) }))
+    );
+    const messages = encodedUnique.map(({ body }) => ({ body, attempts: 1 }));
+    // Four duplicates per stream on the primary queue and four on the DLQ.
+    const duplicates = streams.flatMap((stream, streamIndex) =>
+      encodedUnique
+        .filter(({ batch }) => batch.stream === stream)
+        .slice(streamIndex % 2, (streamIndex % 2) + 4)
+        .map(({ body }) => ({ body, attempts: 1 }))
+    );
+    // Deterministic interleave instead of a random shuffle, so a rerun sees the same order.
+    const deliveries = [...messages, ...duplicates];
+    const ordered = deliveries
+      .map((message, index) => ({ message, key: (index * 97) % deliveries.length }))
+      .sort((left, right) => left.key - right.key)
+      .map(entry => entry.message);
+    const chunks = Array.from({ length: Math.ceil(ordered.length / 10) }, (_, index) =>
+      ordered.slice(index * 10, (index + 1) * 10)
+    );
+
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const counters = emptyCounters();
+    const target = instrumentR2(env, counters);
+    let acks = 0;
+    for (const chunk of chunks) {
+      const { result } = await runDelivery('kilo-audit', chunk, target);
+      expect(result.retryMessages).toEqual([]);
+      acks += result.explicitAcks.length;
+    }
+    const { result: dlqResult } = await runDelivery(
+      'kilo-audit-dlq',
+      duplicates.map(message => ({ ...message, attempts: 1 })),
+      target
+    );
+    expect(dlqResult.retryMessages).toEqual([]);
+    acks += dlqResult.explicitAcks.length;
+
+    const elapsedMs = performance.now() - started;
+    const delivered = ordered.length + duplicates.length;
+    console.log(
+      JSON.stringify({
+        event: 'audit_relay.direct_load',
+        deliveries: delivered,
+        invocations: chunks.length + 1,
+        uniqueBatches: unique.length,
+        elapsedMs: Math.round(elapsedMs),
+        deliveriesPerSecond: Math.round((delivered / elapsedMs) * 1000),
+        r2: counters,
+        axiomPosts: sink.posts.length,
+      })
+    );
+
+    expect(acks).toBe(delivered);
+    expect(delivered).toBeGreaterThanOrEqual(800);
+    expect(counters.conditional).toBe(counters.attempts);
+    expect(counters.attempts).toBe(delivered);
+    expect(counters.written).toBe(unique.length);
+    expect(counters.existing).toBe(delivered - unique.length);
+    expect(counters.mostOpen).toBeLessThanOrEqual(8);
+    expect(counters.mostOpen).toBeGreaterThan(1);
+    expect(sink.posts).toHaveLength(delivered);
+    expect(sink.posts.every(post => post.url.startsWith(AXIOM_PREFIX))).toBe(true);
+    for (const stream of streams) {
+      expect(await listObjectKeys(`streams/${stream}/batches/`)).toHaveLength(100);
+    }
+    for (const stream of streams) {
+      const sample = encodedUnique.find(entry => entry.batch.stream === stream);
+      if (sample === undefined) throw new Error(`no load batch for ${stream}`);
+      const key = await directBatchKey(stream, sample.batch);
+      expect(await readDirect(key)).toEqual(sample.batch);
+    }
+  }, 120_000);
+});

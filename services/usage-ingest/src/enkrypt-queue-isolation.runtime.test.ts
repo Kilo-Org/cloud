@@ -5,10 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import type { Env } from './publish-usage';
+import { stsStandIn } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'synthetic-isolation-publisher';
-const writerSecret = 'synthetic-isolation-writer';
 
 const ENKRYPT_PATH = '/api/internal/enkrypt-usage/record';
 const EXA_PATH = '/api/internal/exa-usage/record';
@@ -50,7 +50,6 @@ const queues = {
  */
 async function withRuntime(
   environment: 'production' | 'staging',
-  dedicatedSwitch: string | undefined,
   handleWrite: RequestListener,
   run: (runtime: {
     publish: (path: string, body: unknown) => Promise<Response>;
@@ -74,16 +73,11 @@ async function withRuntime(
           ...(environment === 'staging' ? { env: 'staging' } : {}),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}${LLM_PATH}`,
+            STS_ENVIRONMENT: 'staging',
           },
-          // The cutover switch is a secret binding in the runbook, so it is supplied the same way.
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: publishSecret,
-            USAGE_WRITER_SECRET: writerSecret,
-            ...(dedicatedSwitch === undefined
-              ? {}
-              : { USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: dedicatedSwitch }),
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
+        stsStandIn(environment === 'staging' ? 'staging' : undefined),
       ],
     });
     harness = server;
@@ -107,7 +101,6 @@ async function withRuntime(
     const logged = JSON.stringify(server.getLogs());
     for (const sensitive of [
       publishSecret,
-      writerSecret,
       enkryptRecord.kiloUserId,
       enkryptRecord.sessionId,
       enkryptRecord.organizationId,
@@ -177,59 +170,52 @@ function bodiesAt(calls: WriterCall[], path: string) {
 }
 
 describe.each(['production', 'staging'] as const)('%s queue routing', environment => {
-  it('with the switch on, publishes Enkrypt and Exa only to the tagged queue, never hedged, while LLM keeps the shared queue', async () => {
+  it('publishes Enkrypt and Exa only to the tagged queue, never hedged, while LLM keeps the shared queue', async () => {
     const calls: WriterCall[] = [];
-    await withRuntime(
-      environment,
-      'true',
-      recordingWriter(calls, dedupingReply()),
-      async runtime => {
-        const { publish, processing } = runtime;
-        expect((await publish('/enkrypt-usage', enkryptRecord)).status).toBe(202);
-        expect((await publish('/exa-usage', exaRecord)).status).toBe(202);
-        expect((await publish('/usage', usage)).status).toBe(202);
-        // Envelope or wrong-kind bodies are still rejected by the unchanged validation.
-        expect((await publish('/enkrypt-usage', enkryptMessage)).status).toBe(400);
-        expect((await publish('/exa-usage', exaMessage)).status).toBe(400);
-        expect((await publish('/exa-usage', enkryptRecord)).status).toBe(400);
+    await withRuntime(environment, recordingWriter(calls, dedupingReply()), async runtime => {
+      const { publish, processing } = runtime;
+      expect((await publish('/enkrypt-usage', enkryptRecord)).status).toBe(202);
+      expect((await publish('/exa-usage', exaRecord)).status).toBe(202);
+      expect((await publish('/usage', usage)).status).toBe(202);
+      // Envelope or wrong-kind bodies are still rejected by the unchanged validation.
+      expect((await publish('/enkrypt-usage', enkryptMessage)).status).toBe(400);
+      expect((await publish('/exa-usage', exaMessage)).status).toBe(400);
+      expect((await publish('/exa-usage', enkryptRecord)).status).toBe(400);
 
-        const onShared = (id: string) =>
-          processing().filter(
-            log => log.usage_id === id && log.queue === queues[environment].shared
-          );
-        await vi.waitFor(
-          () => {
-            const ids = processing().map(log => log.usage_id);
-            expect(ids).toContain(enkryptRecord.id);
-            expect(ids).toContain(exaRecord.id);
-            expect(onShared(usage.core.id)).toHaveLength(1);
-          },
-          { timeout: 15_000 }
-        );
-        // Past the 1 s hedge delay, so a tagged hedge copy would have been sent and consumed.
-        await setTimeout(1_500);
+      const onShared = (id: string) =>
+        processing().filter(log => log.usage_id === id && log.queue === queues[environment].shared);
+      await vi.waitFor(
+        () => {
+          const ids = processing().map(log => log.usage_id);
+          expect(ids).toContain(enkryptRecord.id);
+          expect(ids).toContain(exaRecord.id);
+          expect(onShared(usage.core.id)).toHaveLength(1);
+        },
+        { timeout: 15_000 }
+      );
+      // Past the 1 s hedge delay, so a tagged hedge copy would have been sent and consumed.
+      await setTimeout(1_500);
 
-        for (const [id, kind] of [
-          [enkryptRecord.id, 'enkrypt_usage'],
-          [exaRecord.id, 'exa_usage'],
-        ] as const) {
-          const lines = processing().filter(log => log.usage_id === id);
-          expect(lines).toHaveLength(1);
-          expect(lines[0]).toMatchObject({
-            queue: queues[environment].tagged,
-            usage_kind: kind,
-            outcome: 'recorded',
-            queue_action: 'ack',
-          });
-        }
-        expect(onShared(usage.core.id)[0]).toMatchObject({ queue_action: 'ack' });
-        // Any further LLM line can only be the LLM hedge copy on the global queue.
-        for (const log of processing().filter(log => log.usage_id === usage.core.id))
-          expect([queues[environment].shared, queues[environment].hedge]).toContain(log.queue);
-        expect(bodiesAt(calls, ENKRYPT_PATH)).toEqual([enkryptRecord]);
-        expect(bodiesAt(calls, EXA_PATH)).toEqual([exaRecord]);
+      for (const [id, kind] of [
+        [enkryptRecord.id, 'enkrypt_usage'],
+        [exaRecord.id, 'exa_usage'],
+      ] as const) {
+        const lines = processing().filter(log => log.usage_id === id);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatchObject({
+          queue: queues[environment].tagged,
+          usage_kind: kind,
+          outcome: 'recorded',
+          queue_action: 'ack',
+        });
       }
-    );
+      expect(onShared(usage.core.id)[0]).toMatchObject({ queue_action: 'ack' });
+      // Any further LLM line can only be the LLM hedge copy on the global queue.
+      for (const log of processing().filter(log => log.usage_id === usage.core.id))
+        expect([queues[environment].shared, queues[environment].hedge]).toContain(log.queue);
+      expect(bodiesAt(calls, ENKRYPT_PATH)).toEqual([enkryptRecord]);
+      expect(bodiesAt(calls, EXA_PATH)).toEqual([exaRecord]);
+    });
   }, 45_000);
 });
 
@@ -244,7 +230,7 @@ it('keeps tagged writer overload out of the invocation that records LLM usage', 
     '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c02',
     '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c03',
   ];
-  await withRuntime('production', 'true', recordingWriter(calls, unavailable), async runtime => {
+  await withRuntime('production', recordingWriter(calls, unavailable), async runtime => {
     const { publish, processing } = runtime;
     const responses = await Promise.all([
       publish('/enkrypt-usage', { ...enkryptRecord, id: ids[0] }),
@@ -290,116 +276,57 @@ it('keeps tagged writer overload out of the invocation that records LLM usage', 
 
 it('settles each tagged identity once across a legacy shared copy and tagged-queue copies', async () => {
   const calls: WriterCall[] = [];
-  await withRuntime(
-    'production',
-    'true',
-    recordingWriter(calls, dedupingReply()),
-    async runtime => {
-      const { publish, processing, env } = runtime;
-      // Messages the previous Worker version already queued on the shared queue.
-      const shared = (await env()).USAGE_INGEST_QUEUE;
-      await shared.send(enkryptMessage, { contentType: 'json' });
-      await shared.send(exaMessage, { contentType: 'json' });
-      await vi.waitFor(() => expect(processing()).toHaveLength(2), { timeout: 15_000 });
-      for (const [id, kind] of [
-        [enkryptRecord.id, 'enkrypt_usage'],
-        [exaRecord.id, 'exa_usage'],
-      ] as const)
-        expect(processing().find(log => log.usage_id === id)).toMatchObject({
-          queue: queues.production.shared,
-          usage_kind: kind,
-          outcome: 'recorded',
-          queue_action: 'ack',
-        });
+  await withRuntime('production', recordingWriter(calls, dedupingReply()), async runtime => {
+    const { publish, processing, env } = runtime;
+    // Messages the previous Worker version already queued on the shared queue.
+    const shared = (await env()).USAGE_INGEST_QUEUE;
+    await shared.send(enkryptMessage, { contentType: 'json' });
+    await shared.send(exaMessage, { contentType: 'json' });
+    await vi.waitFor(() => expect(processing()).toHaveLength(2), { timeout: 15_000 });
+    for (const [id, kind] of [
+      [enkryptRecord.id, 'enkrypt_usage'],
+      [exaRecord.id, 'exa_usage'],
+    ] as const)
+      expect(processing().find(log => log.usage_id === id)).toMatchObject({
+        queue: queues.production.shared,
+        usage_kind: kind,
+        outcome: 'recorded',
+        queue_action: 'ack',
+      });
 
-      // Producers resend the same usage id after an ambiguous publish; it now lands tagged.
-      for (const [path, record] of [
-        ['/enkrypt-usage', enkryptRecord],
-        ['/exa-usage', exaRecord],
-        ['/enkrypt-usage', enkryptRecord],
-        ['/exa-usage', exaRecord],
-      ] as const)
-        expect((await publish(path, record)).status).toBe(202);
-      await vi.waitFor(() => expect(processing()).toHaveLength(6), { timeout: 15_000 });
-      for (const log of processing().slice(2))
-        expect(log).toMatchObject({
-          queue: queues.production.tagged,
-          outcome: 'duplicate',
-          queue_action: 'ack',
-        });
+    // Producers resend the same usage id after an ambiguous publish; it now lands tagged.
+    for (const [path, record] of [
+      ['/enkrypt-usage', enkryptRecord],
+      ['/exa-usage', exaRecord],
+      ['/enkrypt-usage', enkryptRecord],
+      ['/exa-usage', exaRecord],
+    ] as const)
+      expect((await publish(path, record)).status).toBe(202);
+    await vi.waitFor(() => expect(processing()).toHaveLength(6), { timeout: 15_000 });
+    for (const log of processing().slice(2))
+      expect(log).toMatchObject({
+        queue: queues.production.tagged,
+        outcome: 'duplicate',
+        queue_action: 'ack',
+      });
 
-      // Legacy messages that are not valid tagged envelopes still retry without a write.
-      for (const invalid of [
-        { ...enkryptMessage, record: { ...enkryptRecord, id: 'not-a-uuid' } },
-        { ...exaMessage, record: { ...exaRecord, id: 'not-a-uuid' } },
-      ])
-        await shared.send(invalid as never, { contentType: 'json' });
-      await vi.waitFor(() => expect(processing()).toHaveLength(8), { timeout: 15_000 });
-      for (const log of processing().slice(6))
-        expect(log).toMatchObject({
-          queue: queues.production.shared,
-          outcome: 'unavailable',
-          reason: 'invalid_event',
-          queue_action: 'retry',
-        });
-      await setTimeout(250);
-      expect(bodiesAt(calls, ENKRYPT_PATH)).toEqual([enkryptRecord, enkryptRecord, enkryptRecord]);
-      expect(bodiesAt(calls, EXA_PATH)).toEqual([exaRecord, exaRecord, exaRecord]);
-      expect(bodiesAt(calls, LLM_PATH)).toEqual([]);
-    }
-  );
+    // Legacy messages that are not valid tagged envelopes still retry without a write.
+    for (const invalid of [
+      { ...enkryptMessage, record: { ...enkryptRecord, id: 'not-a-uuid' } },
+      { ...exaMessage, record: { ...exaRecord, id: 'not-a-uuid' } },
+    ])
+      await shared.send(invalid as never, { contentType: 'json' });
+    await vi.waitFor(() => expect(processing()).toHaveLength(8), { timeout: 15_000 });
+    for (const log of processing().slice(6))
+      expect(log).toMatchObject({
+        queue: queues.production.shared,
+        outcome: 'unavailable',
+        reason: 'invalid_event',
+        queue_action: 'retry',
+      });
+    await setTimeout(250);
+    expect(bodiesAt(calls, ENKRYPT_PATH)).toEqual([enkryptRecord, enkryptRecord, enkryptRecord]);
+    expect(bodiesAt(calls, EXA_PATH)).toEqual([exaRecord, exaRecord, exaRecord]);
+    expect(bodiesAt(calls, LLM_PATH)).toEqual([]);
+  });
 }, 45_000);
-
-describe.each([
-  ['production', undefined],
-  ['staging', 'false'],
-  ['production', 'TRUE'],
-] as const)('%s with the switch %s', (environment, dedicatedSwitch) => {
-  it('keeps both tagged routes on the shared queue, never hedged, while the tagged consumer still drains', async () => {
-    const calls: WriterCall[] = [];
-    await withRuntime(
-      environment,
-      dedicatedSwitch,
-      recordingWriter(calls, dedupingReply()),
-      async runtime => {
-        const { publish, processing, env } = runtime;
-        expect((await publish('/enkrypt-usage', enkryptRecord)).status).toBe(202);
-        expect((await publish('/exa-usage', exaRecord)).status).toBe(202);
-        // Accepted earlier while the switch was on: rollback keeps the tagged consumer attached.
-        const drained = { ...enkryptRecord, id: '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c09' };
-        await (
-          await env()
-        ).USAGE_INGEST_ENKRYPT_QUEUE.send(
-          { ...enkryptMessage, record: drained },
-          { contentType: 'json' }
-        );
-        await vi.waitFor(() => expect(processing()).toHaveLength(3), { timeout: 15_000 });
-        // Past the 1 s hedge delay, so a tagged hedge copy would have been sent and consumed.
-        await setTimeout(1_500);
-
-        expect(processing()).toHaveLength(3);
-        for (const [id, kind] of [
-          [enkryptRecord.id, 'enkrypt_usage'],
-          [exaRecord.id, 'exa_usage'],
-        ] as const)
-          expect(processing().find(log => log.usage_id === id)).toMatchObject({
-            queue: queues[environment].shared,
-            usage_kind: kind,
-            outcome: 'recorded',
-            queue_action: 'ack',
-          });
-        expect(processing().find(log => log.usage_id === drained.id)).toMatchObject({
-          queue: queues[environment].tagged,
-          outcome: 'recorded',
-          queue_action: 'ack',
-        });
-        // The two consumers run independently, so their writer calls can arrive in either order.
-        expect(bodiesAt(calls, ENKRYPT_PATH)).toHaveLength(2);
-        expect(bodiesAt(calls, ENKRYPT_PATH)).toEqual(
-          expect.arrayContaining([enkryptRecord, drained])
-        );
-        expect(bodiesAt(calls, EXA_PATH)).toEqual([exaRecord]);
-      }
-    );
-  }, 45_000);
-});

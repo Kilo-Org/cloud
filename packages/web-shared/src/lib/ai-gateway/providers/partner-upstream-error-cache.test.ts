@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   getPartnerSession,
@@ -10,11 +11,16 @@ import {
 } from './partner-upstream-error-cache';
 
 jest.mock('next/server', () => ({ after: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { exists: jest.fn(), set: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { exists: jest.fn(), set: jest.fn() };
+  return { redisClient, getRedisClient: jest.fn(async () => redisClient) };
+});
 
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 const mockedAfter = jest.mocked(after);
+const mockedGetRedisClient = jest.mocked(getRedisClient);
 const mockedExists = jest.mocked(redisClient.exists);
 const mockedSet = jest.mocked(redisClient.set);
 
@@ -144,5 +150,90 @@ describe('partner upstream error cache', () => {
     await expect(hasRecentPartnerUpstreamError(session)).resolves.toBe(false);
     rememberPartnerUpstreamError(session);
     await expect(runAfterTasks()).resolves.toBeUndefined();
+  });
+
+  describe('read deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['resolves', 'rejects'] as const)(
+      'misses at 200 ms when credential acquisition %s late without starting Redis',
+      async outcome => {
+        const acquisition = Promise.withResolvers<RedisClient>();
+        mockedGetRedisClient.mockReturnValueOnce(acquisition.promise);
+        const settled = jest.fn();
+        const read = hasRecentPartnerUpstreamError(session).then(settled);
+
+        await jest.advanceTimersByTimeAsync(199);
+        expect(settled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith(false);
+
+        if (outcome === 'resolves') acquisition.resolve(redisClient);
+        else acquisition.reject(new Error('late credential failure'));
+        await jest.advanceTimersByTimeAsync(0);
+        await read;
+        expect(mockedExists).not.toHaveBeenCalled();
+        expect(mockedAfter).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['resolves', 'rejects'] as const)(
+      'spends only the remaining budget on EXISTS and ignores a command that %s late',
+      async outcome => {
+        const acquisition = Promise.withResolvers<RedisClient>();
+        const command = Promise.withResolvers<number>();
+        mockedGetRedisClient.mockReturnValueOnce(acquisition.promise);
+        mockedExists.mockReturnValueOnce(command.promise);
+        const settled = jest.fn();
+        const read = hasRecentPartnerUpstreamError(session).then(settled);
+
+        await jest.advanceTimersByTimeAsync(150);
+        acquisition.resolve(redisClient);
+        await jest.advanceTimersByTimeAsync(49);
+        expect(mockedExists).toHaveBeenCalledTimes(1);
+        expect(settled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith(false);
+
+        if (outcome === 'resolves') command.resolve(1);
+        else command.reject(new Error('late Redis failure'));
+        await jest.advanceTimersByTimeAsync(0);
+        await read;
+        expect(mockedAfter).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['credentials', 'EXISTS'] as const)(
+      'treats late %s as a miss even before the timer callback runs',
+      async boundary => {
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+        try {
+          if (boundary === 'credentials') {
+            mockedGetRedisClient.mockImplementationOnce(async () => {
+              clock.mockReturnValue(200);
+              return redisClient;
+            });
+          } else {
+            mockedExists.mockImplementationOnce(async () => {
+              clock.mockReturnValue(200);
+              return 1;
+            });
+          }
+
+          await expect(hasRecentPartnerUpstreamError(session)).resolves.toBe(false);
+          expect(mockedExists).toHaveBeenCalledTimes(boundary === 'credentials' ? 0 : 1);
+          expect(mockedAfter).not.toHaveBeenCalled();
+          expect(jest.getTimerCount()).toBe(0);
+        } finally {
+          clock.mockRestore();
+        }
+      }
+    );
   });
 });

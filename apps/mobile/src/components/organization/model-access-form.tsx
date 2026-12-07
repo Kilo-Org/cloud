@@ -269,7 +269,15 @@ export function ModelAccessForm({
         ...(savePayload.providerAllowList === undefined
           ? {}
           : { provider_allow_list: [...savePayload.providerAllowList] }),
-        model_deny_list: [...savePayload.modelDenyList],
+        ...(savePayload.modelChanges === undefined
+          ? {}
+          : {
+              model_changes: {
+                enable: [...savePayload.modelChanges.enable],
+                disable: [...savePayload.modelChanges.disable],
+              },
+              model_deny_list: [...savePayload.modelDenyList],
+            }),
       });
       if (!attempt.owns()) {
         return;

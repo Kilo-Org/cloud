@@ -5,20 +5,31 @@ const mockGenerateApiToken = jest.fn();
 const mockGetCustomerInfo = jest.fn();
 const mockSupportCard = jest.fn(() => null);
 const mockCustomRoutersCard = jest.fn(() => null);
+const mockAccountCredentialsCard = jest.fn(() => null);
+const mockGetCredentialCardReference = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuanceOrRedirect: mockGetUserForCredentialIssuance,
 }));
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({ generateApiToken: mockGenerateApiToken }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
+  getCredentialCardReference: mockGetCredentialCardReference,
+}));
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateApiToken: mockGenerateApiToken,
+  TOKEN_EXPIRY: { thirtyDays: 2_592_000 },
+}));
 jest.mock('@kilocode/web-shared/lib/customerInfo', () => ({
   getCustomerInfo: mockGetCustomerInfo,
 }));
 jest.mock('@/components/auth/getExtensionUrl', () => ({
   getExtensionUrl: jest.fn(() => ({ ideName: 'VS Code' })),
 }));
-jest.mock('next/headers', () => ({ cookies: jest.fn() }));
+jest.mock('next/headers', () => ({
+  cookies: jest.fn(),
+  headers: jest.fn(async () => new Headers()),
+}));
 jest.mock('@/components/PageLayout', () => ({
   PageLayout: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -38,6 +49,9 @@ jest.mock('@/components/profile/RedeemPromoCode', () => ({ RedeemPromoCode: () =
 jest.mock('@/components/payment/AutoTopUpToggle', () => ({ AutoTopUpToggle: () => null }));
 jest.mock('@/components/support/SupportCard', () => ({
   SupportCard: mockSupportCard,
+}));
+jest.mock('@/components/auth/AccountCredentialsCard', () => ({
+  AccountCredentialsCard: mockAccountCredentialsCard,
 }));
 jest.mock('@/components/profile/ProfileOrganizationsSection', () => ({
   ProfileOrganizationsSection: () => null,
@@ -86,11 +100,12 @@ describe('ProfilePage', () => {
   });
 
   it.each([undefined, 'vscode'])(
-    'passes only the issued credential with source %s',
+    'renders support and the UTS credential card with source %s',
     async source => {
       const user = { id: 'profile-user' };
       mockGetUserForCredentialIssuance.mockResolvedValue(user);
-      mockGenerateApiToken.mockReturnValue('profile-test-token');
+      mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       const { default: ProfilePage } = await import('./page');
 
@@ -99,25 +114,82 @@ describe('ProfilePage', () => {
         searchParams: Promise.resolve({ source }),
       });
       const cards: unknown[] = [];
+      const credentialCards: unknown[] = [];
       let customRoutersCards = 0;
       function collectCards(node: React.ReactNode) {
         if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
         if (node.type === mockSupportCard) cards.push(node.props);
+        if (node.type === mockAccountCredentialsCard) credentialCards.push(node.props);
         if (node.type === mockCustomRoutersCard) customRoutersCards += 1;
         React.Children.forEach(node.props.children, collectCards);
       }
       collectCards(page);
 
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user);
+      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
+        expiresIn: 2_592_000,
+      });
       expect(cards).toEqual([
         {
-          kiloToken: 'profile-test-token',
+          kiloToken: 'legacy-profile-token',
           ideName: 'VS Code',
           logoSrc: undefined,
           isProminent: !!source,
+          legacyApiKey: true,
+        },
+      ]);
+      expect(credentialCards).toEqual([
+        {
+          canSignIn: true,
+          utsSetupAllowed: true,
+          freshSetupPath: '/api/auth/uts/start',
+          sessionRef: null,
         },
       ]);
       expect(customRoutersCards).toBe(1);
     }
   );
+
+  it('always renders UTS credential management beside the legacy key, with no reveal link', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+    });
+    try {
+      const user = { id: 'profile-user' };
+      mockGetUserForCredentialIssuance.mockResolvedValue(user);
+      mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
+      // Load the server page after its eager module mocks are installed.
+      const { default: ProfilePage } = await import('./page');
+      const page = await ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      const cards: unknown[] = [];
+      const legacyLinks: unknown[] = [];
+      function collect(node: React.ReactNode) {
+        if (!React.isValidElement<{ children?: React.ReactNode; href?: string }>(node)) return;
+        if (node.props.href === '/profile?legacyApiKey=1') legacyLinks.push(node.props);
+        if (node.type === mockAccountCredentialsCard) cards.push(node.props);
+        React.Children.forEach(node.props.children, collect);
+      }
+      collect(page);
+      expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id);
+      expect(cards).toEqual([
+        {
+          canSignIn: true,
+          utsSetupAllowed: true,
+          freshSetupPath: '/api/auth/uts/start',
+          sessionRef: 'render-session-reference',
+        },
+      ]);
+      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
+        expiresIn: 2_592_000,
+      });
+      expect(legacyLinks).toEqual([]);
+    } finally {
+      environment.restore();
+    }
+  });
 });

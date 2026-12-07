@@ -15,6 +15,14 @@
       "persist": true,
       "invocation_logs": false,
     },
+    // Traces stay off: a trace records outbound URLs and Durable Object SQL
+    // bindings, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts). `env.dev` inherits this
+    // block. Cloudflare records no traces without `traces.enabled: true`, so
+    // this pins the current setting.
+    "traces": {
+      "enabled": false,
+    },
   },
   "logpush": true,
   "routes": [
@@ -33,7 +41,11 @@
     "ENVIRONMENT": "production",
     "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
     "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
+    // Production pins the dispatch credential to STS; WEB_INTERNAL_AUTH governs the development
+    // environment below only.
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
   },
@@ -81,27 +93,40 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
-  ],
-  "secrets_store_secrets": [
+    // The production runtime mints scoped Web service tokens over this binding (and bundles no
+    // secret: the shared internal secret is granted to no policy).
     {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloudflare-security-sync" },
     },
   ],
   "env": {
     "dev": {
       "name": "cloudflare-security-sync-dev",
+      "logpush": true,
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
       "vars": {
         "ENVIRONMENT": "development",
         "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
         "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
         "BACKEND_API_URL": "http://localhost:3000",
+        // The local app accepts only the secret.
+        "WEB_INTERNAL_AUTH": "legacy",
         "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
         "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
       },
+      // No schedule outside production: a config that binds STS runs none
+      // (services/sts/test/repo/worker-configs.ts).
+      // `wrangler dev` never runs crons by itself and uses the local
+      // connection string; trigger a handler by hand, for example
+      // `curl "http://127.0.0.1:8812/cdn-cgi/local/scheduled?cron=15+*+*+*+*"`
+      // for the notification sweep or `cron=0+*%2F6+*+*+*` for the dispatch.
       "triggers": {
-        "crons": ["0 */6 * * *", "15 * * * *"],
+        "crons": [],
       },
       "queues": {
         "producers": [
@@ -134,7 +159,7 @@
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],

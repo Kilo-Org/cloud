@@ -1,18 +1,28 @@
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import {
-  createPublicSnowflakeReport,
-  publicSnowflakeReportOptions,
-} from '@/lib/public-snowflake-report';
-import { LEADERBOARD_MODEL_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+  LEADERBOARD_MODEL_SQL,
+  LEADERBOARD_PUBLIC_MODEL_SQL,
+  LEADERBOARD_SERVED_MODEL_SQL,
+  resolveLeaderboardModel,
+} from '@/lib/leaderboard-model';
+import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-window-usage';
+import { createPublicReport, publicReportOptions } from '@/lib/public-report';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
-const LEADERBOARD_MODEL_USAGE_QUERY = `
+type ModelUsageRow = {
+  usage_date: string;
+  model: string | null;
+  mode: string | null;
+  tokens: number;
+  served_model: string | null;
+};
+
+const LEADERBOARD_MODEL_USAGE_QUERY = sql`
 select
     to_char(mu.usage_date, 'YYYY-MM-DD') as usage_date
-    , case
-        when mu.requested_model like '~%' then coalesce(mu.model, mu.requested_model)
-        else coalesce(mu.requested_model, mu.model)
-      end as "model"
+    , ${sql.raw(LEADERBOARD_MODEL_SQL)} as "model"
     , case
         when mu.mode ilike '%code%' then 'code'
         when mu.mode ilike '%review%' then 'review'
@@ -21,19 +31,13 @@ select
         when mu.mode ilike '%debug%' then 'debug'
         else null
       end as mode
-    , sum(coalesce(mu.total_input_tokens, 0)) + sum(coalesce(mu.total_output_tokens, 0)) as "tokens"
-from microdollar_usage_daily as mu
+    , (sum(mu.input_tokens) + sum(mu.output_tokens))::float8 as "tokens"
+    , ${sql.raw(LEADERBOARD_SERVED_MODEL_SQL)} as "served_model"
+from ${LEADERBOARD_WINDOW_USAGE_SQL} as mu
 where
-    mu.usage_date >= dateadd(week, -1, current_date())
-    and mu.usage_date < current_date()
-    and mu.total_input_tokens > 0
-    and (
-        mu.provider != 'custom'
-        or coalesce(mu.requested_model, mu.model) = 'reflection/beam-free'
-        or coalesce(mu.requested_model, mu.model) = 'stealth/glyph-cluster'
-    )
-group by 1, 2, 3
-order by 1 desc, 4 desc;
+    mu.input_tokens > 0
+    and ${sql.raw(LEADERBOARD_PUBLIC_MODEL_SQL)}
+group by 1, 2, 3, 5
 `;
 
 const modelUsageSchema = z.array(
@@ -47,32 +51,49 @@ const modelUsageSchema = z.array(
 
 type ModelUsage = z.infer<typeof modelUsageSchema>[number];
 
-function parseModelUsage(rows: string[][]): ModelUsage[] {
-  return rows.map(row => {
-    const [usageDate, model, modeValue, tokenValue] = row;
-    const tokens = Number(tokenValue);
-    const mode = modeValue || null;
+async function aggregateModelUsage(rows: ModelUsageRow[]): Promise<ModelUsage[]> {
+  const usageByKey = new Map<string, ModelUsage>();
 
-    if (!usageDate || !model || !Number.isFinite(tokens)) {
-      throw new Error('Snowflake returned an invalid model usage row');
+  for (const row of rows) {
+    const model = await resolveLeaderboardModel(row.model ?? '', row.served_model ?? undefined);
+    const { usage_date: usageDate, mode, tokens } = row;
+
+    if (!model) {
+      throw new Error('Leaderboard model usage row has no model');
     }
 
-    return modelUsageSchema.element.parse({
-      usageDate,
-      model,
-      mode,
-      tokens,
-    });
-  });
+    const key = `${usageDate}\0${model}\0${mode ?? ''}`;
+    const existing = usageByKey.get(key);
+
+    if (existing) {
+      existing.tokens += tokens;
+    } else {
+      usageByKey.set(key, modelUsageSchema.element.parse({ usageDate, model, mode, tokens }));
+    }
+  }
+
+  return [...usageByKey.values()].sort(
+    (left, right) =>
+      right.usageDate.localeCompare(left.usageDate) ||
+      right.tokens - left.tokens ||
+      left.model.localeCompare(right.model) ||
+      (left.mode ?? '').localeCompare(right.mode ?? '')
+  );
 }
 
-export const GET = createPublicSnowflakeReport({
-  cacheKey: LEADERBOARD_MODEL_USAGE_REDIS_KEY,
+export const GET = createPublicReport({
   errorMessage: 'Failed to fetch leaderboard model usage',
-  parseRows: parseModelUsage,
-  query: LEADERBOARD_MODEL_USAGE_QUERY,
+  load: async () => {
+    const { rows } = await readDb.execute<ModelUsageRow>(LEADERBOARD_MODEL_USAGE_QUERY);
+    // An empty window means no day in it is complete yet; failing keeps the
+    // last good report in the in-process cache instead of caching nothing.
+    if (rows.length === 0) {
+      throw new Error('usage_daily has no built days in the leaderboard window');
+    }
+    return await aggregateModelUsage(rows);
+  },
   schema: modelUsageSchema,
   source: 'public-leaderboard-model-usage-api',
 });
 
-export const OPTIONS = publicSnowflakeReportOptions;
+export const OPTIONS = publicReportOptions;

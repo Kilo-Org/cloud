@@ -1,4 +1,5 @@
 import { stripReviewSummaryFooter } from './usage-footer';
+import { stripGitLabPublicationMarker } from './gitlab-publication-marker';
 
 export const REVIEW_SUMMARY_HISTORY_START = '<!-- kilo-review-history -->';
 export const REVIEW_SUMMARY_HISTORY_END = '<!-- /kilo-review-history -->';
@@ -28,8 +29,8 @@ export function stripReviewSummaryHistory(body: string): string {
 }
 
 export function getCurrentReviewSummaryForContext(body: string): string {
-  return stripLeadingKiloReviewMarker(
-    stripReviewSummaryFooter(stripReviewSummaryHistory(body))
+  return stripGitLabPublicationMarker(
+    stripLeadingKiloReviewMarker(stripReviewSummaryFooter(stripReviewSummaryHistory(body)))
   ).trim();
 }
 

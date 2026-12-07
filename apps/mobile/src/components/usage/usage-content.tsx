@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text';
 import { LineChart } from '@/components/ui/icons';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
-import { formatNumber } from '@/lib/format';
+import { formatCalendarDate, formatNumber } from '@/lib/format';
 import {
   type UsageMetric,
   type UsageScope,
@@ -135,12 +135,10 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
   const breakdownErrorView =
     usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
+  const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
   };
-  // No range a reader picks can change a workspace that reports no usage, so
-  // the control is fixed with the state instead of inviting a dead change.
-  const unavailable = summaryErrorView?.name === 'unavailable';
 
   return (
     <View className="gap-6">
@@ -150,20 +148,24 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
           value={range}
           onChange={setRange}
           accessibilityLabel={t('usage.rangePicker')}
-          disabled={unavailable}
         />
         {scope.kind === 'organization' && !scope.orgWide && (
           <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
+        )}
+        {showHistoryNotice && (
+          <Text variant="caption">
+            {usage.coverageStart === null
+              ? t('usage.historyNotBuiltNotice')
+              : t('usage.historyPartialNotice', {
+                  date: formatCalendarDate(usage.coverageStart.slice(0, 10), i18n.language),
+                })}
+          </Text>
         )}
       </View>
 
       {summaryErrorView !== null && (
         <QueryError
           variant={summaryErrorView.variant}
-          title={summaryErrorView.name === 'unavailable' ? t('usage.unavailableTitle') : undefined}
-          message={
-            summaryErrorView.name === 'unavailable' ? t('usage.unavailableDescription') : undefined
-          }
           onRetry={summaryErrorView.showRetry ? retryAll : undefined}
           isRetrying={usage.isFetching}
           placement="top"
@@ -260,14 +262,6 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
             {seriesErrorView !== null ? (
               <QueryError
                 variant={seriesErrorView.variant}
-                title={
-                  seriesErrorView.name === 'unavailable' ? t('usage.unavailableTitle') : undefined
-                }
-                message={
-                  seriesErrorView.name === 'unavailable'
-                    ? t('usage.unavailableDescription')
-                    : undefined
-                }
                 onRetry={seriesErrorView.showRetry ? retryAll : undefined}
                 isRetrying={usage.isFetching}
               />
@@ -282,14 +276,6 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
           {breakdownErrorView !== null ? (
             <QueryError
               variant={breakdownErrorView.variant}
-              title={
-                breakdownErrorView.name === 'unavailable' ? t('usage.unavailableTitle') : undefined
-              }
-              message={
-                breakdownErrorView.name === 'unavailable'
-                  ? t('usage.unavailableDescription')
-                  : undefined
-              }
               onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
               isRetrying={usage.isFetching}
             />

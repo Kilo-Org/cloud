@@ -1,0 +1,150 @@
+import type {
+  BrowserInheritedMembership,
+  UtsEnvironment,
+  UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
+import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import type { Minted } from '../grants/store';
+import type { FeedEntry } from '../revocation/entries';
+import { mintBrowserToken } from '../token/browser-store';
+import type { JtiUse } from './client-auth';
+import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
+import { currentHandleSession, exchangeWebCode } from './session-exchange';
+import { acceptClientAssertion, liveWebSession } from './session-queries';
+import { issueWebSessionTicket } from './session-tickets';
+
+/** Browser-session operations record the proof JTI and related writes atomically. */
+
+/** A browser session as the BFF sees it; `authTime` and `amr` are the current handle's sign-in. */
+export type WebSession = {
+  sessionId: string;
+  subject: string;
+  authTime: Date;
+  amr: string[];
+  sso: { connection: string; organization: string | null } | null;
+  issuedAt: Date;
+  idleExpiresAt: Date;
+  expiresAt: Date;
+};
+
+type TimedMint = Minted & { mintTime: Date };
+type SessionTokens = TimedMint & { session: WebSession };
+
+export type WebCodeInput = {
+  environment: UtsEnvironment;
+  codeHash: Uint8Array;
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  assertion: JtiUse;
+  handleHash: Uint8Array;
+  scopes: readonly string[] | null;
+  resources: readonly string[] | null;
+  recovery?: { subject: string; freshAfter: Date };
+  inspect?: true;
+};
+
+export type WebCodeResult =
+  | ({ outcome: 'issued' } & SessionTokens)
+  | { outcome: 'inspected'; subject: string }
+  | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
+
+export type HandleInput = {
+  environment: UtsEnvironment;
+  handleHash: Uint8Array;
+  assertion: JtiUse;
+};
+
+export type ReadResult =
+  | { outcome: 'active'; session: WebSession }
+  | { outcome: 'invalid_session' | 'assertion_replay' };
+
+/** A ticket minted from the live session, for the purpose and audience its scope fixes (C3). */
+export type IssueTicketInput = HandleInput & {
+  ticketHash: Uint8Array;
+  purpose: UtsTicketPurpose;
+  audience: string;
+  resource: string | null;
+  scope: string;
+  orgId: string | null;
+};
+export type IssueTicketResult =
+  | { outcome: 'issued'; expiresAt: Date }
+  | { outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' };
+
+/** `orgId`: the organization the token binds to, or null for none. */
+export type MintInput = HandleInput & {
+  scope: string;
+  stepUp: boolean;
+  orgId: string | null;
+  inheritedMembership?: BrowserInheritedMembership;
+};
+/** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
+export type MintResult =
+  | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
+  | { outcome: 'invalid_session' | 'org_denied' | 'step_up_required' | 'assertion_replay' };
+
+/** A revoking call's outcome and the feed entries to publish (also on a repeat). */
+export type EndResult =
+  | { outcome: 'ended'; sessionId: string; feedEntries: FeedEntry[] }
+  | { outcome: 'already_ended'; feedEntries: FeedEntry[] }
+  /** `invalid_session`: the handle names no stored session (never issued, or replaced). */
+  | { outcome: 'invalid_session' | 'assertion_replay' };
+export type EndAllResult =
+  | { outcome: 'ended'; ended: number; feedEntries: FeedEntry[] }
+  | { outcome: 'assertion_replay' };
+export type DeviceRevokeResult =
+  | { outcome: 'ended'; feedEntries: FeedEntry[] }
+  | { outcome: 'invalid_session' | 'assertion_replay' };
+
+export type WebSessionStore = {
+  exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
+  read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
+  issueTicket(input: IssueTicketInput): Promise<IssueTicketResult>;
+  mint(input: MintInput): Promise<MintResult>;
+  end(input: HandleInput): Promise<EndResult>;
+  endAll(input: HandleInput): Promise<EndAllResult>;
+  revokeDevice(input: HandleInput & { sid: string }): Promise<DeviceRevokeResult>;
+};
+
+/** Runs `work` with the statements of one request's identity-store connection. */
+export type WebSessionAccess = <Result>(
+  work: (store: WebSessionStore) => Promise<Result>
+) => Promise<Result>;
+
+export function webSessionAccess(connectionString: string, context: WaitUntil): WebSessionAccess {
+  return work =>
+    withIdentityStore(connectionString, context, store => work(identityStoreWebSessions(store)));
+}
+
+/** Every browser-session statement over one identity-store connection. */
+export function identityStoreWebSessions(store: IdentityStore): WebSessionStore {
+  return {
+    exchangeCode: input => store.transaction(tx => exchangeWebCode(tx, input)),
+
+    async read(input) {
+      return store.transaction(async tx => {
+        const { jkt, jti, expiresAt } = input.assertion;
+        if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
+          return { outcome: 'assertion_replay' };
+        }
+        const live = await liveWebSession(tx, input.handleHash);
+        if (!live) return { outcome: 'invalid_session' };
+        return { outcome: 'active', session: currentHandleSession(live) };
+      });
+    },
+
+    async issueTicket(input) {
+      return store.transaction(tx => issueWebSessionTicket(tx, input));
+    },
+
+    async mint(input) {
+      return store.transaction(tx => mintBrowserToken(tx, input));
+    },
+
+    end: input => store.transaction(tx => endWebSession(tx, input)),
+    endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
+
+    revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
+  };
+}

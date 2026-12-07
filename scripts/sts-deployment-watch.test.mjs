@@ -1,0 +1,1551 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+import { load } from 'js-yaml';
+
+import {
+  COVERAGE_PREFIX,
+  DEFAULT_WINDOW_MS,
+  DEPLOY_OWNER,
+  HEALTH_FALLBACK_STEP,
+  HEALTH_JOB,
+  HEALTH_MARKER_STEP,
+  HEALTH_NOTIFY_STEP,
+  HEALTH_RECEIPT_PREFIX,
+  LEDGER_PREFIX,
+  MAX_WINDOW_MS,
+  STALE_AFTER_MS,
+  STS_SCRIPTS,
+  UNEXPECTED_DEPLOY_RUNBOOK,
+  WATCH_JOB,
+  WATCH_STALE_RUNBOOK,
+  WINDOW_OVERLAP_MS,
+  deployJobSpans,
+  escapeMrkdwn,
+  health,
+  healthFailure,
+  healthPayload,
+  healthReceipt,
+  healthReceiptLine,
+  isStale,
+  ledgerEntries,
+  runsToCheck,
+  scheduledWatermark,
+  slackPayload,
+  unexpectedDeployments,
+  watch,
+  windowStart,
+} from './sts-deployment-watch.mjs';
+
+const readWorkflow = name =>
+  load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+const watchWorkflow = readWorkflow('sts-deployment-watch');
+const healthWorkflow = readWorkflow('sts-deployment-watch-health');
+const stsConfig = readFileSync(new URL('../services/sts/wrangler.jsonc', import.meta.url), 'utf8');
+const stsReadme = readFileSync(new URL('../services/sts/README.md', import.meta.url), 'utf8');
+
+const NOW = Date.parse('2026-11-27T12:00:00Z');
+const SINCE = Date.parse('2026-11-27T11:00:00Z');
+const GUARD = "github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'";
+const LOG_URL = 'https://productionresultssa12.blob.core.windows.net/actions-results/watch-log.txt';
+const HEALTH_LOG_URL =
+  'https://productionresultssa12.blob.core.windows.net/actions-results/health-log.txt';
+
+const scheduleRow = (over = {}) => ({
+  id: 41,
+  run_attempt: 1,
+  event: 'schedule',
+  head_branch: 'main',
+  status: 'completed',
+  conclusion: 'success',
+  run_started_at: '2026-11-27T11:45:00Z',
+  ...over,
+});
+const healthRow = (over = {}) => ({
+  id: 51,
+  run_attempt: 1,
+  event: 'schedule',
+  head_branch: 'main',
+  status: 'completed',
+  conclusion: 'success',
+  run_started_at: '2026-11-27T11:40:00Z',
+  ...over,
+});
+
+function run(path, jobs) {
+  return { run: { id: 1, path }, jobs };
+}
+
+function job(
+  name,
+  started,
+  completed,
+  conclusion = completed ? 'success' : null,
+  status = completed ? 'completed' : 'in_progress'
+) {
+  return {
+    name,
+    started_at: started,
+    completed_at: completed,
+    conclusion,
+    status,
+    html_url: `https://x/${name}`,
+  };
+}
+
+function deployment(environment, created, id = created, extra = {}) {
+  return {
+    environment,
+    script: STS_SCRIPTS[environment],
+    deployment: {
+      id,
+      created_on: created,
+      source: 'wrangler',
+      annotations: { 'workers/triggered_by': 'deployment' },
+      ...extra,
+    },
+  };
+}
+
+const productionSpans = deployJobSpans(
+  [
+    run('.github/workflows/deploy-production.yml', [
+      job('deploy-workers / Deploy services/sts', '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z'),
+    ]),
+  ],
+  NOW
+);
+
+test('both workflows run on main of the canonical repository with read-only permissions', () => {
+  for (const workflow of [watchWorkflow, healthWorkflow]) {
+    assert.deepEqual(Object.keys(workflow.on).sort(), ['schedule', 'workflow_dispatch']);
+    assert.deepEqual(workflow.permissions, { actions: 'read', contents: 'read' });
+  }
+  assert.equal(watchWorkflow.jobs.watch.if, GUARD);
+  assert.equal(healthWorkflow.jobs.health.if, GUARD);
+  assert.deepEqual(healthWorkflow.concurrency, {
+    group: 'sts-deployment-watch-health',
+    'cancel-in-progress': false,
+  });
+
+  const steps = watchWorkflow.jobs.watch.steps;
+  const check = steps.find(item => item.id === 'watch');
+  assert.equal(check.run, 'node scripts/sts-deployment-watch.mjs watch');
+  assert.equal(check.name, 'Compare STS deployments with deploy jobs');
+  assert.equal(check.env.CLOUDFLARE_TOKEN, '${{ secrets.STS_WATCH_CLOUDFLARE_TOKEN }}');
+  assert.deepEqual(steps.map(step => step.if).filter(Boolean), [
+    "steps.watch.outputs.payload != ''",
+  ]);
+
+  const healthSteps = healthWorkflow.jobs.health.steps;
+  const healthCheck = healthSteps.find(item => item.id === 'health');
+  assert.equal(healthCheck.run, 'node scripts/sts-deployment-watch.mjs health');
+  assert.equal(healthCheck.env.CLOUDFLARE_TOKEN, undefined);
+  const primary = healthSteps.find(step => step.name === HEALTH_NOTIFY_STEP);
+  assert.equal(primary.if, "(success() || failure()) && steps.health.outputs.notify == 'true'");
+  assert.equal(primary.with.payload, '${{ steps.health.outputs.payload }}');
+  // The script writes its own receipt on failure too, so no inline fallback may read or write one.
+  assert.deepEqual(
+    healthSteps.map(step => step.name),
+    [
+      'Checkout code',
+      'Check the last successful watch run',
+      HEALTH_NOTIFY_STEP,
+      'Notify Slack of a check that could not start',
+    ]
+  );
+});
+
+test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
+  assert.match(stsConfig, /^ {2}"name": "sts",$/m);
+  assert.match(stsConfig, /"name": "sts-staging",/);
+  assert.deepEqual(STS_SCRIPTS, { production: 'sts', staging: 'sts-staging' });
+});
+
+test('the runbook links name headings that services/sts/README.md has', () => {
+  const anchor = heading =>
+    heading
+      .toLowerCase()
+      .replace(/[^\w\s-]/g, '')
+      .trim()
+      .replace(/\s+/g, '-');
+  for (const [heading, url] of [
+    ['Unexpected STS deployment (runbook)', UNEXPECTED_DEPLOY_RUNBOOK],
+    ['STS deployment watch stale (runbook)', WATCH_STALE_RUNBOOK],
+  ]) {
+    assert.ok(stsReadme.includes(`### ${heading}`), `README heading "${heading}"`);
+    assert.equal(new URL(url).hash, `#${anchor(heading)}`, `anchor for "${heading}"`);
+    assert.ok(url.startsWith('https://github.com/Kilo-Org/cloud/blob/main/'), url);
+  }
+  assert.match(
+    DEPLOY_OWNER,
+    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a production `deploy-workers\.yml` dispatch/
+  );
+  assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
+});
+
+test('opens the window at the previous automatic success, and names a clamp', () => {
+  assert.deepEqual(windowStart(NOW, null), {
+    since: NOW - DEFAULT_WINDOW_MS,
+    clamped: false,
+    clampReason: null,
+    floor: NOW - MAX_WINDOW_MS,
+  });
+  assert.deepEqual(windowStart(NOW, NOW - 900_000), {
+    since: NOW - 900_000 - WINDOW_OVERLAP_MS,
+    clamped: false,
+    clampReason: null,
+    floor: NOW - MAX_WINDOW_MS,
+  });
+  const stale = NOW - 30 * 24 * 3600_000;
+  assert.equal(windowStart(NOW, stale).clampReason, 'old-success');
+  assert.equal(
+    windowStart(NOW, stale, { lastCheckStartedAt: NOW - 6 * 24 * 3600_000 }).clamped,
+    false
+  );
+  assert.equal(windowStart(NOW, null, { exhausted: true }).clampReason, 'exhausted');
+  assert.equal(windowStart(NOW, null, { exhausted: true }).since, NOW - MAX_WINDOW_MS);
+  assert.equal(
+    windowStart(NOW, null, {
+      exhausted: true,
+      workflowCreatedAt: NOW - 2 * 24 * 3600_000,
+    }).clampReason,
+    'exhausted'
+  );
+  assert.equal(
+    windowStart(NOW, null, {
+      exhausted: true,
+      workflowCreatedAt: NOW - 3_600_000,
+    }).clamped,
+    false
+  );
+  assert.equal(
+    windowStart(NOW, null, { workflowCreatedAt: NOW - 2 * 24 * 3600_000 }).clampReason,
+    'no-baseline'
+  );
+  assert.equal(windowStart(NOW, null, { workflowCreatedAt: NOW - 3_600_000 }).clamped, false);
+});
+
+test('checks only runs of this repository on main, from a deploy event, updated in the window', () => {
+  const base = {
+    head_branch: 'main',
+    head_repository: { full_name: 'Kilo-Org/cloud' },
+    event: 'push',
+  };
+  const runs = [
+    { ...base, id: 1, updated_at: '2026-11-27T10:00:00Z' },
+    { ...base, id: 2, updated_at: '2026-11-27T10:59:00Z' },
+    { ...base, id: 3, updated_at: '2026-11-27T11:30:00Z' },
+    { ...base, id: 4, updated_at: '2026-11-27T11:30:00Z', head_branch: 'feature' },
+    {
+      ...base,
+      id: 5,
+      updated_at: '2026-11-27T11:30:00Z',
+      head_repository: { full_name: 'fork/cloud' },
+    },
+    { ...base, id: 6, updated_at: '2026-11-27T11:30:00Z', event: 'pull_request' },
+    { ...base, id: 7, updated_at: '2026-11-27T11:30:00Z', event: 'workflow_dispatch' },
+  ];
+  assert.deepEqual(
+    runsToCheck(runs, SINCE, 'Kilo-Org/cloud').map(item => item.id),
+    [2, 3, 7]
+  );
+});
+
+test('a wrangler deployment inside an STS deploy job of its environment is expected', () => {
+  const spans = deployJobSpans(
+    [
+      run('.github/workflows/deploy-production.yml', [
+        job('deploy-workers / Deploy services/sts', '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z'),
+      ]),
+    ],
+    NOW
+  );
+  assert.deepEqual(
+    unexpectedDeployments([deployment('production', '2026-11-27T11:51:00Z')], spans, SINCE),
+    []
+  );
+});
+
+const pinWorkflow = '.github/workflows/worker-version-deploy.yml';
+const pinRun = {
+  id: 731,
+  path: pinWorkflow,
+  run_attempt: 7,
+  status: 'completed',
+  created_at: '2026-11-25T09:00:00Z',
+  run_started_at: '2026-11-27T11:50:00Z',
+  event: 'workflow_dispatch',
+  head_branch: 'main',
+  head_repository: { full_name: 'Kilo-Org/cloud' },
+  updated_at: '2026-11-27T11:52:00Z',
+  html_url: 'https://github.com/Kilo-Org/cloud/actions/runs/731',
+};
+const pinAttempt = `${pinRun.id}:${pinRun.run_attempt}`;
+const pinAttemptUrl = `${pinRun.html_url}/attempts/${pinRun.run_attempt}`;
+const pinDeploymentId = '01234567-89ab-4def-89ab-0123456789ab';
+const pinnedJob = readWorkflow('deploy-workers').jobs['deploy-pinned-version'];
+const pinDeployStep = pinnedJob.steps.find(step => step.id === 'pin');
+const pinStep = pinnedJob.steps.find(step => step.name.startsWith('Record STS deployment '));
+const pinJob = {
+  ...job(
+    `deploy / ${pinnedJob.name.replace('${{ inputs.pinned_worker }}', 'sts')}`,
+    '2026-11-27T11:50:00Z',
+    '2026-11-27T11:52:00Z',
+    'failure'
+  ),
+  run_id: pinRun.id,
+  run_attempt: pinRun.run_attempt,
+  steps: [
+    {
+      name: pinStep.name.replace('${{ steps.pin.outputs.deployment_id }}', pinDeploymentId),
+      conclusion: 'success',
+    },
+  ],
+};
+const pinDeployment = (
+  environment = 'production',
+  id = pinDeploymentId,
+  at = '2026-11-27T11:51:00Z'
+) =>
+  deployment(environment, at, id, {
+    annotations: { 'workers/message': `${pinAttemptUrl}: Restore the previous version` },
+  });
+
+test('a pin accounts only for the recorded production deployment of its exact workflow job and run', () => {
+  assert.equal(pinStep.if, "always() && steps.pin.outputs.deployment_id != ''");
+  const spansOf = (run, job) => deployJobSpans([{ run, jobs: [job] }], NOW);
+  const spans = spansOf(pinRun, pinJob);
+  assert.deepEqual(unexpectedDeployments([pinDeployment()], spans, SINCE), []);
+  for (const item of [pinDeployment('staging'), pinDeployment('production', 'unknown-id')]) {
+    assert.deepEqual(unexpectedDeployments([item], spans, SINCE), [item]);
+  }
+  const otherRun = pinDeployment();
+  otherRun.deployment.annotations['workers/message'] = `${pinAttemptUrl}0: Different attempt`;
+  assert.deepEqual(unexpectedDeployments([otherRun], spans, SINCE), [otherRun]);
+  for (const [run, job] of [
+    [{ ...pinRun, path: '.github/workflows/deploy-workers.yml' }, pinJob],
+    [{ ...pinRun, event: 'schedule' }, pinJob],
+    [pinRun, { ...pinJob, name: 'unrelated / Deploy pinned sts' }],
+    [pinRun, { ...pinJob, run_id: 732 }],
+    [pinRun, { ...pinJob, run_attempt: 8 }],
+    [pinRun, { ...pinJob, steps: [] }],
+    [pinRun, { ...pinJob, steps: [{ ...pinJob.steps[0], conclusion: 'skipped' }] }],
+  ]) {
+    assert.deepEqual(unexpectedDeployments([pinDeployment()], spansOf(run, job), SINCE), [
+      pinDeployment(),
+    ]);
+  }
+});
+
+test('a deployment no STS deploy job covers, or not made by wrangler deploy, is reported', () => {
+  const spans = deployJobSpans(
+    [
+      run('.github/workflows/deploy-production.yml', [
+        job('deploy-workers / Deploy services/sts', '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z'),
+        job(
+          'deploy-workers / Deploy services/usage-ingest',
+          '2026-11-27T11:30:00Z',
+          '2026-11-27T11:32:00Z'
+        ),
+        job(
+          'deploy-workers / Deploy services/sts',
+          '2026-11-27T11:20:00Z',
+          '2026-11-27T11:22:00Z',
+          'skipped'
+        ),
+      ]),
+      run('.github/workflows/ci.yml', [
+        job('Deploy services/sts', '2026-11-27T11:10:00Z', '2026-11-27T11:12:00Z'),
+      ]),
+    ],
+    NOW
+  );
+  const found = unexpectedDeployments(
+    [
+      deployment('production', '2026-11-27T11:31:00Z', 'during-another-worker'),
+      deployment('production', '2026-11-27T11:21:00Z', 'during-skipped-job'),
+      deployment('production', '2026-11-27T11:11:00Z', 'from-another-workflow'),
+      deployment('production', '2026-11-27T11:55:00Z', 'after-the-margin'),
+      deployment('staging', '2026-11-27T11:51:00Z', 'other-environment'),
+      deployment('production', '2026-11-27T11:51:00Z', 'rollback-in-span', {
+        source: 'dash',
+        annotations: { 'workers/triggered_by': 'rollback' },
+      }),
+      deployment('production', '2026-11-27T11:51:30Z', 'secret-in-span', {
+        annotations: { 'workers/triggered_by': 'secret' },
+      }),
+      deployment('production', '2026-11-27T10:59:00Z', 'before-the-window'),
+    ],
+    spans,
+    SINCE
+  );
+  assert.deepEqual(
+    found.map(item => item.deployment.id),
+    [
+      'during-another-worker',
+      'during-skipped-job',
+      'from-another-workflow',
+      'after-the-margin',
+      'other-environment',
+      'rollback-in-span',
+      'secret-in-span',
+    ]
+  );
+});
+
+test('a manual Worker deploy of STS covers production only', () => {
+  const spans = deployJobSpans(
+    [
+      run('.github/workflows/deploy-workers.yml', [
+        job('Deploy services/sts', '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z'),
+      ]),
+    ],
+    NOW
+  );
+  assert.deepEqual(
+    unexpectedDeployments([deployment('production', '2026-11-27T11:51:00Z')], spans, SINCE),
+    []
+  );
+  assert.deepEqual(
+    unexpectedDeployments(
+      [deployment('staging', '2026-11-27T11:51:00Z', 'staging-in-manual-span')],
+      spans,
+      SINCE
+    ).map(item => item.deployment.id),
+    ['staging-in-manual-span']
+  );
+});
+
+test('a deployment listed twice is reported once; an id-less one is never collapsed', () => {
+  const twice = deployment('production', '2026-11-27T11:55:00Z', 'same-deployment');
+  assert.deepEqual(
+    unexpectedDeployments([twice, { ...twice }], productionSpans, SINCE).map(
+      item => item.deployment.id
+    ),
+    ['same-deployment']
+  );
+  const base = deployment('production', '2026-11-27T11:55:00Z', 'no-id');
+  const noId = { ...base, deployment: { ...base.deployment, id: undefined } };
+  assert.equal(unexpectedDeployments([noId, { ...noId }], productionSpans, SINCE).length, 2);
+});
+
+test('a queued or waiting job, or a finished one that did not run, gives no span', () => {
+  const sts = 'deploy-workers / Deploy services/sts';
+  const spansOf = jobs =>
+    deployJobSpans([run('.github/workflows/deploy-production.yml', jobs)], NOW);
+  assert.deepEqual(spansOf([job(sts, '2026-11-27T11:50:00Z', null, null, 'queued')]), []);
+  assert.deepEqual(spansOf([job(sts, '2026-11-27T11:50:00Z', null, null, 'waiting')]), []);
+  for (const conclusion of ['cancelled', 'skipped', 'timed_out', 'neutral']) {
+    assert.deepEqual(
+      spansOf([job(sts, '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z', conclusion)]),
+      []
+    );
+  }
+  assert.equal(spansOf([job(sts, '2026-11-27T11:50:00Z', null)]).length, 1);
+  assert.equal(
+    spansOf([job(sts, '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z', 'success')]).length,
+    1
+  );
+  assert.equal(
+    spansOf([job(sts, '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z', 'failure')]).length,
+    1
+  );
+});
+
+test('Cloudflare text in the alert carries no Slack markup', () => {
+  assert.equal(escapeMrkdwn('<!channel> `x` *b* & _i_'), '&lt;!channel&gt; x b &amp; i');
+  const found = unexpectedDeployments(
+    [deployment('production', '2026-11-27T11:30:00Z', '<https://evil|click>')],
+    productionSpans,
+    SINCE
+  );
+  const text = slackPayload({ found, clamped: false, since: SINCE }, 'https://run').blocks[1].text
+    .text;
+  assert.doesNotMatch(text, /<https:\/\/evil/);
+});
+
+test('the alert names the first action, the deploy owner and its runbook', () => {
+  const found = unexpectedDeployments(
+    [deployment('production', '2026-11-27T11:30:00Z')],
+    productionSpans,
+    SINCE
+  );
+  const payload = JSON.stringify(
+    slackPayload({ found, clamped: false, clampReason: null, since: SINCE }, 'https://run')
+  );
+  assert.match(JSON.parse(payload).text, /^bot: /);
+  assert.match(payload, /First action: compare the deployed Worker version and timestamp/);
+  assert.match(payload, /contact the STS incident owner immediately if they do not match/);
+  assert.match(payload, /Containment is the incident owner's decision/);
+  assert.doesNotMatch(payload, /roll the environment's Cloudflare minting token/);
+  assert.doesNotMatch(payload, /delete every/);
+  assert.ok(payload.includes(UNEXPECTED_DEPLOY_RUNBOOK));
+  assert.doesNotMatch(payload, /deploy-bouncer/);
+});
+
+test('each clamped reason is stated, with the coverage runbook', () => {
+  for (const [reason, pattern] of [
+    ['exhausted', /No automatic scheduled success was found in the inspected history/],
+    ['no-baseline', /No earlier successful scheduled run exists/],
+    ['old-success', /older than 7 days/],
+  ]) {
+    const payload = JSON.stringify(
+      slackPayload({ found: [], clamped: true, clampReason: reason, since: SINCE }, 'https://run')
+    );
+    assert.match(JSON.parse(payload).text, /^bot: /);
+    assert.match(payload, pattern);
+    assert.match(payload, /were not checked/);
+    assert.ok(payload.includes(WATCH_STALE_RUNBOOK));
+  }
+});
+
+test('health is stale after 45 minutes without a successful run, counting from creation at first', () => {
+  assert.equal(isStale(NOW, NOW - STALE_AFTER_MS + 1, 0), false);
+  assert.equal(isStale(NOW, NOW - STALE_AFTER_MS - 1, 0), true);
+  assert.equal(isStale(NOW, null, NOW - 10 * 60_000), false);
+  assert.equal(isStale(NOW, null, NOW - STALE_AFTER_MS - 1), true);
+});
+
+test('the health page says what to do and links its runbook', () => {
+  const stale = healthPayload(
+    { reason: 'stale', workflowUrl: 'https://gh/workflows/sts-deployment-watch.yml' },
+    'https://gh/run'
+  );
+  assert.match(stale.text, /^bot: /);
+  assert.match(stale.text, /First action: open the newest failed watch run/);
+  assert.match(stale.text, /next automatic scheduled run succeeds/);
+  assert.ok(stale.text.includes(WATCH_STALE_RUNBOOK));
+  const failed = healthPayload({ reason: 'failed' }, 'https://gh/run');
+  assert.match(failed.text, /^bot: /);
+  assert.match(failed.text, /First action: open this run/);
+  assert.ok(failed.text.includes(WATCH_STALE_RUNBOOK));
+});
+
+test('a health receipt round-trips and rejects anything but the exact shape', () => {
+  const line = `2026-11-27T11:45:00.0000000Z ${healthReceiptLine({ watermark: '41', outcome: 'quiet', verified: true })}`;
+  assert.deepEqual(healthReceipt(line), { watermark: '41', outcome: 'quiet', verified: true });
+  assert.match(line, new RegExp(`^2026-[^ ]+Z ${HEALTH_RECEIPT_PREFIX}`));
+  const prefix = '2026-11-27T11:45:00.0000000Z ';
+  for (const bad of [
+    `${prefix}${HEALTH_RECEIPT_PREFIX}not json`,
+    `${prefix}${HEALTH_RECEIPT_PREFIX}{"watermark":"41","outcome":"quiet"}`,
+    `${prefix}${HEALTH_RECEIPT_PREFIX}{"watermark":"41","outcome":"quiet","verified":"true"}`,
+    `${prefix}${HEALTH_RECEIPT_PREFIX}{"watermark":"41","outcome":"posted","verified":true}`,
+    `${prefix}${HEALTH_RECEIPT_PREFIX}{"watermark":"41","outcome":"quiet","verified":true,"x":1}`,
+    `${HEALTH_RECEIPT_PREFIX}{"watermark":"41","outcome":"quiet","verified":true}`,
+  ])
+    assert.equal(healthReceipt(bad), null, bad);
+  assert.deepEqual(healthReceipt(`x\n${line}\r\n`), {
+    watermark: '41',
+    outcome: 'quiet',
+    verified: true,
+  });
+});
+
+test('the ledger carries acknowledged receipts forward', () => {
+  const a = deployment('production', '2026-11-27T11:41:00Z', 'A');
+  const b = deployment('production', '2026-11-27T11:55:00Z', 'B');
+  const candidates = unexpectedDeployments([a, b], productionSpans, SINCE);
+  assert.deepEqual(ledgerEntries(candidates, [candidates[1]]), [
+    { key: 'production:A', outcome: 'acknowledged' },
+    { key: 'production:B', outcome: 'reported' },
+  ]);
+});
+
+const ENV = {
+  CLOUDFLARE_TOKEN: 'cf',
+  GITHUB_TOKEN: 'gh',
+  GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+  GITHUB_RUN_ID: '9',
+};
+
+const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
+
+const ledgerLine = ({ key, outcome }) =>
+  `2026-11-27T11:45:00.0000000Z ${LEDGER_PREFIX}${JSON.stringify({ key, outcome })}`;
+
+function stubFetch({
+  scheduleRows = [scheduleRow()],
+  schedulePages = null,
+  staleScheduleRows = [],
+  attempt1 = {},
+  attempts = {},
+  lastRun = scheduleRow(),
+  successRows = null,
+  currentAttempt = 1,
+  previousAttempt = null,
+  ledger = [],
+  logLines = [],
+  coverageLines = [],
+  logLocation = LOG_URL,
+  logStatus = 200,
+  logBytes = null,
+  logChunks = null,
+  healthRows = [healthRow()],
+  healthPages = null,
+  staleHealthRows = [],
+  healthNotify = 'skipped',
+  healthFallback = 'skipped',
+  healthMarker = 'skipped',
+  healthReceiptLog = null,
+  healthAttemptLogs = {},
+  healthAttemptSteps = {},
+  healthRunReceipts = {},
+  healthRunSteps = {},
+  cloudflare = () => ({ success: true, result: { deployments: [] } }),
+  cloudflareStatus = 200,
+  deployRuns = [],
+  pinAttempts = {},
+  workflowCreatedAt = '2026-11-20T00:00:00Z',
+} = {}) {
+  const calls = [];
+  const requests = [];
+  const state = { cancelled: false, healthAttempt: 1, healthRun: null };
+  const ledgerText = [...logLines, ...coverageLines, ...ledger.map(ledgerLine)].join('\n');
+  const receiptOf = attempt => {
+    const byRun = state.healthRun !== null ? healthRunReceipts[state.healthRun] : undefined;
+    const receipt =
+      byRun !== undefined
+        ? byRun
+        : attempt in healthAttemptLogs
+          ? healthAttemptLogs[attempt]
+          : attempt === 1
+            ? healthReceiptLog
+            : null;
+    return receipt ? `2026-11-27T11:40:10.0000000Z ${healthReceiptLine(receipt)}` : '';
+  };
+  const headers = entries => ({ get: name => entries[name.toLowerCase()] ?? null });
+  const filteredRuns = url => /[?&](branch|event|status)=/.test(url);
+  const pageOf = url => Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1);
+  const rowsOfPage = (pages, rows, url) => (pages ? (pages[pageOf(url) - 1] ?? []) : rows);
+  const fetchImpl = async (url, init) => {
+    calls.push(url);
+    requests.push({ url, init });
+    const respond = (status, body) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: headers({}),
+      json: async () => body,
+    });
+    const respondText = (status, body, extra = {}) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: headers(extra),
+      text: async () => body,
+    });
+    if (url.includes('api.cloudflare.com')) return respond(cloudflareStatus, cloudflare(url));
+    if (url === logLocation || url === HEALTH_LOG_URL) {
+      const text = url === HEALTH_LOG_URL ? receiptOf(state.healthAttempt) : ledgerText;
+      if (logChunks !== null && url === logLocation) {
+        let index = 0;
+        return {
+          ok: true,
+          status: 200,
+          headers: headers({}),
+          body: {
+            getReader: () => ({
+              read: async () =>
+                index < logChunks.length
+                  ? { done: false, value: logChunks[index++] }
+                  : { done: true, value: undefined },
+              cancel: async () => {
+                state.cancelled = true;
+              },
+            }),
+          },
+        };
+      }
+      return respondText(logStatus, text, logBytes === null ? {} : { 'content-length': logBytes });
+    }
+    if (url.includes('/actions/jobs/')) {
+      const id = Number(url.match(/\/actions\/jobs\/(\d+)\//)?.[1] ?? 0);
+      if (id >= 200) state.healthAttempt = id - 200;
+      return {
+        ok: false,
+        status: 302,
+        headers: headers({ location: id >= 200 ? HEALTH_LOG_URL : logLocation }),
+        text: async () => '',
+      };
+    }
+    if (url.includes('/jobs?')) {
+      const attempt = Number(url.match(/\/attempts\/(\d+)\/jobs\?/)?.[1] ?? 1);
+      const runId = Number(url.match(/\/actions\/runs\/(\d+)\//)?.[1] ?? 0);
+      const pinned = pinAttempts[`${runId}:${attempt}`];
+      if (pinned) return respond(200, { jobs: pinned.jobs });
+      state.healthRun = runId;
+      const override = healthRunSteps[runId] ?? healthAttemptSteps[attempt] ?? {};
+      const healthJob = {
+        id: 200 + attempt,
+        name: HEALTH_JOB,
+        steps: [
+          { name: HEALTH_NOTIFY_STEP, conclusion: override.notify ?? healthNotify },
+          { name: HEALTH_FALLBACK_STEP, conclusion: override.fallback ?? healthFallback },
+          { name: HEALTH_MARKER_STEP, conclusion: override.marker ?? healthMarker },
+        ],
+      };
+      const watchJob = { id: 100, name: WATCH_JOB };
+      return respond(200, { jobs: [watchJob, healthJob] });
+    }
+    const pinRef = /\/actions\/runs\/(\d+)\/attempts\/(\d+)$/.exec(url);
+    if (pinRef) {
+      const key = `${pinRef[1]}:${pinRef[2]}`;
+      if (key in pinAttempts) {
+        const pinned = pinAttempts[key];
+        return pinned ? respond(200, pinned.run) : respond(404, {});
+      }
+    }
+    if (/\/actions\/runs\/9\/attempts\/\d+$/.test(url)) {
+      const number = Number(url.split('/').at(-1));
+      const earlier = attempts[number] ?? previousAttempt;
+      if (!earlier) return respond(404, {});
+      return respond(200, earlier);
+    }
+    if (/\/actions\/runs\/\d+\/attempts\/1$/.test(url)) {
+      const id = Number(url.match(/\/actions\/runs\/(\d+)\/attempts\/1$/)[1]);
+      if (!attempt1[id]) return respond(404, {});
+      return respond(200, attempt1[id]);
+    }
+    if (/\/actions\/runs\/\d+$/.test(url))
+      return respond(200, { id: Number(url.split('/').at(-1)), run_attempt: currentAttempt });
+    if (url.includes('sts-deployment-watch-health.yml/runs'))
+      return respond(200, {
+        workflow_runs: filteredRuns(url)
+          ? staleHealthRows
+          : rowsOfPage(healthPages, healthRows, url),
+      });
+    if (url.includes('sts-deployment-watch.yml/runs')) {
+      if (filteredRuns(url)) {
+        // The watch's own receipt read still uses the filtered listing.
+        if (/[?&]event=schedule/.test(url))
+          return respond(200, { workflow_runs: staleScheduleRows });
+        return respond(200, { workflow_runs: successRows ?? (lastRun ? [lastRun] : []) });
+      }
+      return respond(200, { workflow_runs: rowsOfPage(schedulePages, scheduleRows, url) });
+    }
+    if (url.endsWith('/workflows/sts-deployment-watch.yml'))
+      return respond(200, { created_at: workflowCreatedAt });
+    if (url.includes('/runs?created=')) return respond(200, { workflow_runs: deployRuns });
+    throw new Error(`unexpected ${url}`);
+  };
+  return { fetchImpl, calls, requests, state };
+}
+
+test('the scheduled watermark reads the unfiltered history, not a frozen filtered page', async () => {
+  const stale = scheduleRow({ id: 44, run_started_at: '2026-12-02T16:21:19Z' });
+  const fresh = scheduleRow({ id: 48, run_started_at: '2026-12-02T16:45:36Z' });
+  const stub = stubFetch({
+    staleScheduleRows: [stale],
+    scheduleRows: [
+      scheduleRow({ id: 90, event: 'workflow_dispatch' }),
+      scheduleRow({ id: 91, head_branch: 'release' }),
+      fresh,
+      stale,
+    ],
+  });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-12-02T16:45:36Z',
+    rows: 1,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('sts-deployment-watch.yml/runs?per_page=100')),
+    'the unfiltered listing was not read'
+  );
+  assert.ok(
+    stub.calls.every(url => !url.includes('event=schedule') && !url.includes('branch=main')),
+    'the frozen filtered listing was read'
+  );
+});
+
+test('a full first page of unrelated runs is paged to the scheduled success', async () => {
+  const dispatch = Array.from({ length: 100 }, (_, index) =>
+    scheduleRow({
+      id: 1000 + index,
+      event: 'workflow_dispatch',
+      run_started_at: '2026-11-27T11:50:00Z',
+    })
+  );
+  const success = scheduleRow({ id: 48, run_started_at: '2026-11-27T11:45:00Z' });
+  const stub = stubFetch({
+    schedulePages: [dispatch, [success]],
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:41:00Z', 'after-baseline').deployment,
+      deployment('production', '2026-11-27T11:30:00Z', 'before-baseline').deployment,
+    ]),
+  });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-11-27T11:45:00Z',
+    rows: 1,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('page=2')),
+    'the second page was not read'
+  );
+  // The baseline from page 2 opens the window; the older deployment stays outside it.
+  const result = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(result.found, '1');
+  assert.match(result.payload, /after-baseline/);
+  assert.doesNotMatch(result.payload, /before-baseline/);
+});
+
+test('a queued run that started after a newer-created page still supplies the baseline', async () => {
+  // The listing is ordered by creation: the first page's rows were created later but started
+  // before the old floor, while the success on page 2 was created earlier and started after it.
+  const queued = Array.from({ length: 100 }, (_, index) =>
+    scheduleRow({
+      id: 3000 + index,
+      event: 'workflow_dispatch',
+      created_at: '2026-11-19T00:00:00Z',
+      run_started_at: '2026-11-19T01:00:00Z',
+    })
+  );
+  const success = scheduleRow({
+    id: 48,
+    created_at: '2026-11-18T00:00:00Z',
+    run_started_at: '2026-11-27T11:45:00Z',
+  });
+  const stub = stubFetch({ schedulePages: [queued, [success]] });
+  assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH), {
+    id: '48',
+    startedAt: '2026-11-27T11:45:00Z',
+    rows: 1,
+  });
+  assert.ok(
+    stub.calls.some(url => url.includes('page=2')),
+    'the second page was not read'
+  );
+});
+
+test('the page bound reports unknown while a short history reports none', async () => {
+  const rows = Array.from({ length: 100 }, (_, index) =>
+    scheduleRow({ id: 2000 + index, event: 'workflow_dispatch' })
+  );
+  const truncated = stubFetch({ schedulePages: Array.from({ length: 30 }, () => rows) });
+  assert.deepEqual(await scheduledWatermark(truncated.fetchImpl, GH), {
+    exhausted: true,
+    rows: 0,
+  });
+  const result = await watch({ env: ENV, fetch: truncated.fetchImpl, now: NOW });
+  assert.equal(result.clamped, 'true');
+  // A short page of non-scheduled runs is the whole history, so it is genuinely empty.
+  const absent = stubFetch({ scheduleRows: [scheduleRow({ event: 'workflow_dispatch' })] });
+  assert.deepEqual(await scheduledWatermark(absent.fetchImpl, GH), { none: true });
+});
+
+const deploymentsOf =
+  (production, staging = []) =>
+  url => ({
+    success: true,
+    result: { deployments: url.endsWith('/sts/deployments') ? production : staging },
+  });
+
+test('watch finds a fresh pin attempt on an old run and still reports unrelated deployments', async () => {
+  const expected = pinDeployment().deployment;
+  const other = pinDeployment('production', 'different-id-same-run-url').deployment;
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T11:50:00Z' })],
+    pinAttempts: { [pinAttempt]: { run: pinRun, jobs: [pinJob] } },
+    cloudflare: deploymentsOf([expected, other]),
+  });
+  const result = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(result.found, '1');
+  assert.match(result.payload, /different-id-same-run-url/);
+  assert.doesNotMatch(result.payload, new RegExp(pinDeploymentId));
+  const path = `/actions/runs/${pinRun.id}/attempts/${pinRun.run_attempt}`;
+  assert.equal(stub.calls.filter(url => url.endsWith(path)).length, 1);
+  assert.equal(stub.calls.filter(url => url.includes(`${path}/jobs?`)).length, 1);
+  assert.ok(stub.calls.every(url => !url.includes('worker-version-deploy.yml/runs?created=')));
+});
+
+test('watch only looks up canonical attempt references and a missing attempt still alerts', async () => {
+  const missing = pinDeployment('production', 'missing-pin-attempt').deployment;
+  const spoofed = pinDeployment('production', 'off-repo-pin').deployment;
+  spoofed.annotations['workers/message'] =
+    `${pinAttemptUrl.replace('Kilo-Org/', 'fake-org/')}: untrusted`;
+  const stub = stubFetch({
+    pinAttempts: { [pinAttempt]: null },
+    cloudflare: deploymentsOf([missing, spoofed]),
+  });
+  const result = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(result.found, '2');
+  assert.equal(stub.calls.filter(url => url.includes(`/actions/runs/${pinRun.id}/`)).length, 1);
+  assert.ok(stub.calls.every(url => !url.includes('fake-org')));
+});
+
+test('watch gives a running STS pin one poll for its exact receipt, then checks or alerts', async t => {
+  const at = '2026-11-27T11:59:00Z';
+  const expected = pinDeployment('production', pinDeploymentId, at).deployment;
+  const running = { ...pinRun, status: 'in_progress', updated_at: at };
+  const runningJob = {
+    ...pinJob,
+    status: 'in_progress',
+    conclusion: null,
+    completed_at: null,
+    steps: [{ name: pinDeployStep.name, started_at: at, status: 'in_progress' }],
+  };
+  const log = t.mock.method(console, 'log', () => {});
+  const check = async ({ run = running, job = runningJob, ledger = [], now = NOW } = {}) => {
+    const stub = stubFetch({
+      ledger,
+      pinAttempts: { [pinAttempt]: { run, jobs: [job] } },
+      cloudflare: deploymentsOf([expected]),
+    });
+    return watch({ env: ENV, fetch: stub.fetchImpl, now });
+  };
+  assert.equal((await check()).payload, undefined);
+  const pending = log.mock.calls.find(call => call.arguments[0].startsWith(LEDGER_PREFIX));
+  const entry = JSON.parse(pending.arguments[0].slice(LEDGER_PREFIX.length));
+  assert.deepEqual(entry, { key: `production:${pinDeploymentId}`, outcome: 'pending' });
+  assert.equal((await check({ ledger: [entry], now: NOW + 30_000 })).found, '1');
+  assert.equal((await check({ now: NOW + 15 * 60_000 })).found, '1');
+  assert.equal((await check({ run: pinRun })).found, '1');
+  assert.equal((await check({ job: { ...runningJob, steps: [] } })).found, '1');
+  assert.equal(
+    (await check({ job: { ...runningJob, name: 'deploy / Deploy pinned uts' } })).found,
+    '1'
+  );
+  const completedJob = { ...pinJob, completed_at: '2026-11-27T12:00:30Z' };
+  assert.equal((await check({ run: pinRun, job: completedJob, ledger: [entry] })).found, '0');
+});
+
+test('the watch opens from the automatic attempt, even on a rerun row', async () => {
+  const stub = stubFetch({
+    scheduleRows: [
+      scheduleRow({
+        id: 41,
+        run_attempt: 2,
+        conclusion: 'success',
+        run_started_at: '2026-12-01T00:00:00Z',
+      }),
+    ],
+    attempt1: { 41: { conclusion: 'success', run_started_at: '2026-11-27T11:45:00Z' } },
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:41:00Z', 'in-the-automatic-window').deployment,
+    ]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/41/attempts/1')));
+});
+
+test('a newer dispatch does not shorten the scheduled window', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ id: 41, run_started_at: '2026-11-27T11:45:00Z' })],
+    lastRun: scheduleRow({ id: 58, run_started_at: '2026-11-27T11:58:00Z' }),
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:41:00Z', 'in-the-scheduled-window').deployment,
+    ]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+});
+
+test('a rerun cannot supply the scheduled baseline when attempt 1 failed', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ id: 41, run_attempt: 2, conclusion: 'success' })],
+    attempt1: { 41: { conclusion: 'failure', run_started_at: '2026-11-27T10:00:00Z' } },
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.clamped, 'true');
+  assert.match(JSON.parse(outputs.payload).blocks[1].text.text, /inspected history/);
+});
+
+test('no scheduled baseline reports the blind interval by workflow age', async () => {
+  const old = await watch({
+    env: ENV,
+    fetch: stubFetch({ scheduleRows: [], lastRun: null, workflowCreatedAt: '2026-11-20T00:00:00Z' })
+      .fetchImpl,
+    now: NOW,
+  });
+  assert.equal(old.clamped, 'true');
+  assert.match(JSON.parse(old.payload).blocks[1].text.text, /No earlier successful scheduled run/);
+  const young = await watch({
+    env: ENV,
+    fetch: stubFetch({ scheduleRows: [], lastRun: null, workflowCreatedAt: '2026-11-29T00:00:00Z' })
+      .fetchImpl,
+    now: NOW,
+  });
+  assert.equal(young.clamped, 'false');
+});
+
+test('the newest successful check supplies the receipts, not an older rerun attempt', async () => {
+  // The current run is a re-run whose earlier attempt is older than an intervening delivery.
+  const stub = stubFetch({
+    currentAttempt: 2,
+    previousAttempt: {
+      id: 9,
+      run_attempt: 1,
+      conclusion: 'success',
+      run_started_at: '2026-11-27T11:50:00Z',
+    },
+    lastRun: scheduleRow({ id: 42, run_started_at: '2026-11-27T11:58:00Z' }),
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/42/attempts/1/jobs?')));
+  assert.ok(!stub.calls.some(url => url.includes('/actions/runs/9/attempts/1/jobs?')));
+});
+
+test('a re-run whose earlier attempt is the newest check suppresses from it', async () => {
+  const stub = stubFetch({
+    currentAttempt: 2,
+    previousAttempt: {
+      id: 9,
+      run_attempt: 1,
+      conclusion: 'success',
+      run_started_at: '2026-11-27T11:59:30Z',
+    },
+    lastRun: scheduleRow({ id: 41, run_started_at: '2026-11-27T11:45:00Z' }),
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/9/attempts/1/jobs?')));
+});
+
+test('a re-run after a failed attempt covers that attempt window again', async () => {
+  const stub = stubFetch({
+    currentAttempt: 2,
+    previousAttempt: {
+      id: 9,
+      run_attempt: 1,
+      conclusion: 'failure',
+      run_started_at: '2026-11-27T11:50:00Z',
+    },
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:50:00Z', 'never-delivered').deployment,
+    ]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+});
+
+test('a late rerun of an older run supplies the receipt by its attempt time', async () => {
+  const stub = stubFetch({
+    successRows: [
+      scheduleRow({ id: 50, run_started_at: '2026-11-27T11:50:00Z' }),
+      scheduleRow({ id: 41, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }),
+    ],
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/41/attempts/2/jobs')));
+});
+
+test('a late rerun deep in the row list still supplies the receipt', async () => {
+  const rows = Array.from({ length: 7 }, (_, index) =>
+    scheduleRow({ id: 60 + index, run_started_at: `2026-11-27T11:${20 + index}:00Z` })
+  );
+  rows.push(scheduleRow({ id: 41, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }));
+  const stub = stubFetch({
+    successRows: rows,
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/41/attempts/2/jobs')));
+});
+
+test('the receipt removes only deployments it handled, including acknowledged ones', async () => {
+  const stub = stubFetch({
+    ledger: [
+      { key: 'production:reported-before', outcome: 'reported' },
+      { key: 'production:acknowledged', outcome: 'acknowledged' },
+    ],
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:50:00Z', 'after-the-check').deployment,
+      deployment('production', '2026-11-27T11:41:00Z', 'reported-before').deployment,
+      deployment('production', '2026-11-27T11:41:00Z', 'acknowledged').deployment,
+      deployment('production', '2026-11-27T11:41:00Z', 'late-discovery').deployment,
+    ]),
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.found, '2');
+  const text = JSON.parse(outputs.payload).blocks[1].text.text;
+  assert.match(text, /after-the-check/);
+  assert.match(text, /late-discovery/);
+  assert.doesNotMatch(text, /reported-before/);
+  assert.doesNotMatch(text, /acknowledged/);
+});
+
+test('a quiet run carries the receipt: the run after it still suppresses', async () => {
+  const a = deployment('production', '2026-11-27T11:41:00Z', 'A');
+  const candidates = unexpectedDeployments([a], productionSpans, SINCE);
+  const quiet = ledgerEntries(candidates, []);
+  assert.deepEqual(quiet, [{ key: 'production:A', outcome: 'acknowledged' }]);
+  const lines = quiet.map(entry => ledgerLine(entry));
+  const stub = stubFetch({ logLines: lines, cloudflare: deploymentsOf([a.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+});
+
+test('no candidate and no clamp means no receipt I/O at all', async () => {
+  const stub = stubFetch();
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(!stub.calls.some(url => url.includes('/actions/runs/9')));
+  assert.ok(!stub.calls.some(url => url.includes('/actions/jobs/')));
+});
+
+test('a receipt read failure never fails the watch', async () => {
+  const stub = stubFetch({
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  const broken = async (url, init) => {
+    if (url.endsWith('/actions/runs/9')) throw new Error('github down');
+    return stub.fetchImpl(url, init);
+  };
+  assert.equal((await watch({ env: ENV, fetch: broken, now: NOW })).found, '1');
+});
+
+test('the job-log request is manual and the signed Blob gets no authorization', async () => {
+  const stub = stubFetch({
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  const api = stub.requests.find(request => request.url.includes('/actions/jobs/100/logs'));
+  assert.equal(api.init.redirect, 'manual');
+  assert.match(api.init.headers.authorization, /^Bearer /);
+  const blob = stub.requests.find(request => request.url === LOG_URL);
+  assert.equal(blob.init.headers, undefined);
+  assert.equal(blob.init.redirect, 'error');
+});
+
+test('a forged ledger line cannot suppress, and a BOM-prefixed real one does', async () => {
+  const prefix = `2026-11-27T11:45:00.0000000Z ${LEDGER_PREFIX}`;
+  const forged = stubFetch({
+    logLines: [
+      `${prefix}not json`,
+      `${prefix}{"key":"production:A"}`,
+      `${prefix}{"key":"other:A","outcome":"reported"}`,
+      `${prefix}{"key":"production:A","outcome":"posted"}`,
+      `${prefix}{"key":"production:A","outcome":"reported","extra":1}`,
+      `${prefix}{"key":"production:A","outcome":"reported"} trailing`,
+      `${LEDGER_PREFIX}{"key":"production:A","outcome":"reported"}`,
+      `2026-11-27 11:45 ${LEDGER_PREFIX}{"key":"production:A","outcome":"reported"}`,
+    ],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: forged.fetchImpl, now: NOW })).found, '1');
+  const bom = stubFetch({
+    logLines: [`\uFEFF${prefix}{"key":"production:A","outcome":"reported"}`],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: bom.fetchImpl, now: NOW })).found, '0');
+});
+
+test('an off-host or missing log repeats the overlap instead of skipping', async () => {
+  for (const options of [{ logLocation: 'https://evil.example.com/log.txt' }, { logStatus: 404 }]) {
+    const stub = stubFetch({
+      ...options,
+      ledger: [{ key: 'production:A', outcome: 'reported' }],
+      cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+    });
+    assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+    assert.ok(!stub.calls.some(url => url.includes('evil.example.com')));
+  }
+});
+
+test('an oversized log body is cancelled even without a content-length', async () => {
+  const chunk = Buffer.alloc(3 * 1024 * 1024, 0x20);
+  const stub = stubFetch({
+    logChunks: [chunk, chunk],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+  assert.equal(stub.state.cancelled, true);
+});
+
+test('watch fails, so the next run repeats its window, when it cannot check', async () => {
+  await assert.rejects(
+    watch({
+      env: ENV,
+      fetch: stubFetch({ cloudflare: () => ({ success: false, errors: [] }) }).fetchImpl,
+      now: NOW,
+    }),
+    /could not be read/
+  );
+  await assert.rejects(
+    watch({ env: ENV, fetch: stubFetch({ cloudflareStatus: 403 }).fetchImpl, now: NOW }),
+    /answered 403/
+  );
+  await assert.rejects(
+    watch({ env: { ...ENV, CLOUDFLARE_TOKEN: '' }, fetch: stubFetch().fetchImpl, now: NOW }),
+    /CLOUDFLARE_TOKEN is not set/
+  );
+});
+
+test('the health receipt chain reads the unfiltered listing, not a frozen filtered page', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    staleHealthRows: [],
+    healthRows: [healthRow({ id: 59, run_started_at: '2026-11-27T11:55:00Z' })],
+    healthRunReceipts: { 59: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+  assert.ok(
+    stub.calls.some(url => url.includes('sts-deployment-watch-health.yml/runs?per_page=100')),
+    'the unfiltered listing was not read'
+  );
+  assert.ok(
+    stub.calls.every(
+      url =>
+        !url.includes('sts-deployment-watch-health.yml/runs?status=') &&
+        !url.includes('sts-deployment-watch-health.yml/runs?branch=')
+    ),
+    'the frozen filtered listing was read'
+  );
+});
+
+test('a delivered rerun sixth by creation is read before the receipt cutoff', async () => {
+  const rows = [
+    healthRow({ id: 51, run_started_at: '2026-11-27T11:40:00Z' }),
+    healthRow({ id: 52, run_started_at: '2026-11-27T11:41:00Z' }),
+    healthRow({ id: 53, run_started_at: '2026-11-27T11:42:00Z' }),
+    healthRow({ id: 54, run_started_at: '2026-11-27T11:43:00Z' }),
+    healthRow({ id: 55, run_started_at: '2026-11-27T11:44:00Z' }),
+    healthRow({ id: 56, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }),
+  ];
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ id: 41, run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: rows,
+    healthRunReceipts: { 56: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/56/attempts/2/jobs?')));
+});
+
+test('a manual health run on main supplies its delivered receipt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: [
+      healthRow({
+        id: 60,
+        event: 'workflow_dispatch',
+        run_started_at: '2026-11-27T11:55:00Z',
+      }),
+    ],
+    healthRunReceipts: { 60: { watermark: '41', outcome: 'quiet', verified: true } },
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.equal(outputs.alreadyPaged, 'true');
+});
+
+test('health is quiet only with a proved page or a verified quiet receipt', async () => {
+  const cases = [
+    [
+      {
+        healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+        healthNotify: 'success',
+      },
+      'false',
+    ],
+    [
+      {
+        healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+        healthNotify: 'failure',
+      },
+      'true',
+    ],
+    [{ healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true } }, 'false'],
+    [{ healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: false } }, 'true'],
+    [
+      {
+        healthReceiptLog: { watermark: '40', outcome: 'paged', verified: true },
+        healthNotify: 'success',
+      },
+      'true',
+    ],
+    [{ healthReceiptLog: null }, 'true'],
+  ];
+  for (const [options, notify] of cases) {
+    const stub = stubFetch({
+      scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+      ...options,
+    });
+    const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.notify, notify, JSON.stringify(options));
+    assert.equal(outputs.alreadyPaged, notify === 'false' ? 'true' : 'false');
+  }
+});
+
+test('health is armed when fresh and pages once when the automatic success is old', async () => {
+  const fresh = stubFetch();
+  assert.deepEqual(await health({ env: ENV, fetch: fresh.fetchImpl, now: NOW }), {
+    stale: 'false',
+    notify: 'false',
+    alreadyPaged: 'false',
+  });
+  const stale = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+  });
+  assert.deepEqual(await health({ env: ENV, fetch: stale.fetchImpl, now: NOW }), {
+    stale: 'true',
+    notify: 'true',
+    alreadyPaged: 'false',
+  });
+});
+
+test('three stale runs page once, and a healthy run re-arms the next episode', async () => {
+  const stale = scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' });
+  const sequence = [
+    { healthReceiptLog: null },
+    {
+      healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+      healthNotify: 'success',
+    },
+    { healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true } },
+  ];
+  const pages = [];
+  for (const options of sequence) {
+    const stub = stubFetch({ scheduleRows: [stale], ...options });
+    pages.push((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify);
+  }
+  assert.deepEqual(pages, ['true', 'false', 'false']);
+  const armed = await health({ env: ENV, fetch: stubFetch().fetchImpl, now: NOW });
+  assert.deepEqual(armed, { stale: 'false', notify: 'false', alreadyPaged: 'false' });
+  const next = await health({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [stale],
+      healthReceiptLog: { watermark: '41', outcome: 'armed', verified: false },
+    }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(next.notify, 'true');
+});
+
+test('a health re-run reads its own earlier attempt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    currentAttempt: 2,
+    previousAttempt: {
+      id: 9,
+      run_attempt: 1,
+      conclusion: 'success',
+      run_started_at: '2026-11-27T11:58:00Z',
+    },
+    healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+    healthNotify: 'success',
+  });
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'false');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/9/attempts/1/jobs?')));
+});
+
+test('an in-progress rerun row keeps its completed attempt 1 as the baseline', async () => {
+  const stub = stubFetch({
+    scheduleRows: [
+      scheduleRow({ id: 41, run_attempt: 2, status: 'in_progress', conclusion: null }),
+    ],
+    attempt1: { 41: { conclusion: 'success', run_started_at: '2026-11-27T11:45:00Z' } },
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:41:00Z', 'in-the-window').deployment,
+    ]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+});
+
+test('an in-progress first attempt cannot supply a baseline', async () => {
+  const stub = stubFetch({
+    scheduleRows: [
+      scheduleRow({ id: 41, run_attempt: 1, status: 'in_progress', conclusion: null }),
+    ],
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).clamped, 'true');
+});
+
+test('one coverage page per blind interval, even across manual checks', async () => {
+  const created = '2026-11-20T00:00:00Z';
+  const key = `no-baseline:${Date.parse(created)}`;
+  const first = await watch({
+    env: ENV,
+    fetch: stubFetch({ scheduleRows: [], workflowCreatedAt: created }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(first.clamped, 'true');
+  const second = await watch({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [],
+      workflowCreatedAt: created,
+      coverageLines: [
+        `2026-11-27T11:45:00.0000000Z ${COVERAGE_PREFIX}${JSON.stringify({ key, checkedThrough: NOW })}`,
+      ],
+    }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(second.clamped, 'false');
+  // The same key without continuity (the check ended before this window opened) pages again.
+  const uncovered = await watch({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [],
+      workflowCreatedAt: created,
+      coverageLines: [
+        `2026-11-27T11:45:00.0000000Z ${COVERAGE_PREFIX}${JSON.stringify({ key, checkedThrough: NOW - 2 * 86_400_000 })}`,
+      ],
+    }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(uncovered.clamped, 'true');
+});
+
+test('a delivered receipt survives a failed middle attempt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    currentAttempt: 3,
+    attempts: {
+      1: { conclusion: 'success', run_started_at: '2026-11-27T11:40:00Z' },
+      2: { conclusion: 'failure', run_started_at: '2026-11-27T11:50:00Z' },
+    },
+    healthAttemptLogs: { 1: { watermark: '41', outcome: 'paged', verified: true }, 2: null },
+    healthAttemptSteps: { 1: { notify: 'success' }, 2: { notify: 'failure' } },
+  });
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'false');
+});
+
+test('an armed newer receipt resets the earlier page', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    currentAttempt: 3,
+    attempts: {
+      1: { conclusion: 'success', run_started_at: '2026-11-27T11:40:00Z' },
+      2: { conclusion: 'success', run_started_at: '2026-11-27T11:55:00Z' },
+    },
+    healthAttemptLogs: {
+      1: { watermark: '41', outcome: 'paged', verified: true },
+      2: { watermark: '41', outcome: 'armed', verified: false },
+    },
+    healthAttemptSteps: { 1: { notify: 'success' }, 2: { notify: 'skipped' } },
+  });
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'true');
+});
+
+test('a fallback-delivered page holds the chain; three failures page once', async () => {
+  const stale = scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' });
+  const first = await healthFailure({
+    env: ENV,
+    fetch: stubFetch({ scheduleRows: [stale], healthReceiptLog: null }).fetchImpl,
+  });
+  assert.equal(first.notify, 'true');
+  const second = await healthFailure({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [stale],
+      healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+      healthNotify: 'skipped',
+      healthFallback: 'success',
+    }).fetchImpl,
+  });
+  assert.deepEqual(second, { alreadyPaged: 'true' });
+  const third = await healthFailure({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [stale],
+      healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true },
+    }).fetchImpl,
+  });
+  assert.deepEqual(third, { alreadyPaged: 'true' });
+});
+
+test('a newly observed scheduled success resets a failed health receipt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ id: 42, run_started_at: '2026-11-27T10:30:00Z' })],
+    healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+    healthNotify: 'success',
+  });
+  assert.equal((await healthFailure({ env: ENV, fetch: stub.fetchImpl })).notify, 'true');
+});
+
+test('a check that cannot start pages from a static message, with no inline lookup', () => {
+  const steps = healthWorkflow.jobs.health.steps;
+  assert.ok(!steps.some(step => step.id === 'receipt'), 'the inline receipt step is back');
+  assert.ok(!steps.some(step => step.uses?.startsWith('actions/github-script')));
+  assert.doesNotMatch(JSON.stringify(steps), /steps\.receipt\b/);
+  const startup = steps.find(step => step.name === 'Notify Slack of a check that could not start');
+  assert.equal(
+    startup.if,
+    "failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''"
+  );
+  assert.match(startup.with.payload, /\$\{\{ github\.run_id \}\}/);
+  assert.match(startup.with.payload, /sts-deployment-watch-stale-runbook/);
+  assert.doesNotMatch(startup.with.payload, /github\.rest|listWorkflowRuns|api\.github/);
+});
+
+test('a late armed fourth-by-creation row is chosen before the quiet receipt', async () => {
+  const rows = [
+    healthRow({ id: 51, run_started_at: '2026-11-27T11:40:00Z' }),
+    healthRow({ id: 52, run_started_at: '2026-11-27T11:41:00Z' }),
+    healthRow({ id: 53, run_started_at: '2026-11-27T11:42:00Z' }),
+    healthRow({ id: 54, run_started_at: '2026-11-27T11:59:00Z' }),
+    healthRow({ id: 55, run_started_at: '2026-11-27T11:43:00Z' }),
+  ];
+  const quiet = { watermark: '41', outcome: 'quiet', verified: true };
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: rows,
+    healthRunReceipts: {
+      51: quiet,
+      52: quiet,
+      53: quiet,
+      54: { watermark: '41', outcome: 'armed', verified: false },
+      55: quiet,
+    },
+    healthRunSteps: { 54: { notify: 'skipped' } },
+  });
+  // Sorting by actual attempt time puts the fourth row first; its armed receipt resets.
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'true');
+});
+
+test('health skips a cancelled prior run and uses the next completed one', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: [
+      healthRow({ id: 52, conclusion: 'cancelled', run_started_at: '2026-11-27T11:50:00Z' }),
+      healthRow(),
+    ],
+    healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+    healthNotify: 'success',
+  });
+  const outputs = await health({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.notify, 'false');
+  assert.ok(!stub.calls.some(url => url.includes('/actions/runs/52/attempts/')));
+});
+
+test('an exhausted or unreadable scheduled read uses a verified receipt first', async () => {
+  const exhausted = stubFetch({
+    scheduleRows: [scheduleRow({ id: 41, run_attempt: 2, conclusion: 'success' })],
+    attempt1: { 41: { conclusion: 'failure', run_started_at: '2026-11-27T10:00:00Z' } },
+    healthReceiptLog: { watermark: '40', outcome: 'quiet', verified: true },
+  });
+  // The current watermark is unknown, so the verified quiet receipt still holds the chain.
+  assert.equal((await health({ env: ENV, fetch: exhausted.fetchImpl, now: NOW })).notify, 'false');
+
+  const stub = stubFetch({
+    healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true },
+  });
+  const broken = async (url, init) => {
+    if (url.includes('sts-deployment-watch.yml/runs')) throw new Error('scheduled read down');
+    return stub.fetchImpl(url, init);
+  };
+  const failure = await healthFailure({ env: ENV, fetch: broken });
+  assert.deepEqual(failure, { alreadyPaged: 'true' });
+});
+
+test('health failure pages when no verified receipt holds', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+    healthNotify: 'failure',
+  });
+  const failure = await healthFailure({ env: ENV, fetch: stub.fetchImpl });
+  assert.equal(failure.notify, 'true');
+  assert.match(JSON.parse(failure.payload).text, /^bot: /);
+  assert.match(JSON.parse(failure.payload).text, /actions\/runs\/9/);
+});

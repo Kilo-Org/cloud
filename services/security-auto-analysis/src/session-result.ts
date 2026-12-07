@@ -1,3 +1,9 @@
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+} from '@kilocode/sts-contracts';
+import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 import { generateInternalServiceToken } from './token.js';
 
@@ -40,14 +46,9 @@ export async function fetchLatestAssistantText(params: {
   userId: string;
   sessionIngestWorkerUrl: string;
   nextAuthSecret: string;
-  sharedResourceTokensEnabled?: string | boolean;
 }): Promise<string | null> {
   if (!params.sessionIngestWorkerUrl) return null;
-  const token = await generateInternalServiceToken(
-    params.userId,
-    params.nextAuthSecret,
-    params.sharedResourceTokensEnabled
-  );
+  const token = await generateInternalServiceToken(params.userId, params.nextAuthSecret);
   const response = await fetch(
     `${params.sessionIngestWorkerUrl}/api/session/${encodeURIComponent(params.sessionId)}/export`,
     { headers: { Authorization: `Bearer ${token}` } }
@@ -57,4 +58,91 @@ export async function fetchLatestAssistantText(params: {
     throw new Error(`Session ingest export failed with ${response.status}`);
   }
   return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
+}
+
+type AnalysisResultTarget = {
+  findingId: string;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  claim: string;
+};
+
+type AnalysisResultEnv = {
+  SESSION_INGEST_WORKER_URL: string;
+  STS?: MintBinding;
+};
+
+const scopedResultSchema = z.strictObject({
+  text: z
+    .string()
+    .max(256 * 1024)
+    .nullable(),
+});
+
+export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
+
+type ResultReadSelectorEnv = {
+  ENVIRONMENT?: string;
+  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
+};
+
+/**
+ * The selector a new analysis attempt pins to `resultReadAuth`. `ENVIRONMENT=production` always
+ * reads the STS result, so no deployment value can move a production attempt back to the legacy
+ * session export. Everywhere else the deployment's switch decides, which keeps local development
+ * (no STS binding, no production Session Ingest origin) on the legacy export.
+ */
+export function resultReadSelector(env: ResultReadSelectorEnv): string | undefined {
+  if (env.ENVIRONMENT === 'production') return 'sts';
+  return env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+}
+
+export async function fetchAnalysisResult(
+  env: AnalysisResultEnv,
+  target: AnalysisResultTarget,
+  useScopedResult: boolean,
+  fetchLegacy: () => Promise<string | null>,
+  ctx?: ServiceTokensExecutionContext
+): Promise<AnalysisResultRead> {
+  if (!useScopedResult) return fetchLegacy();
+  if (!z.uuidv4().safeParse(target.claim).success) return { kind: 'refused' };
+  return fetchScopedAnalysisResult(env, target, ctx);
+}
+
+async function fetchScopedAnalysisResult(
+  env: AnalysisResultEnv,
+  target: AnalysisResultTarget,
+  ctx?: ServiceTokensExecutionContext
+): Promise<AnalysisResultRead> {
+  if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
+    return { kind: 'refused' };
+  }
+  const read = await readStsToken(env.STS, STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ, ctx);
+  if (read.kind !== 'token') {
+    if (read.reason === 'token_unavailable') {
+      throw new Error('Security analysis result credential unavailable');
+    }
+    return { kind: 'refused' };
+  }
+  const response = await fetch(
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${read.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+    }
+  );
+  if (response.status === 413) return { kind: 'too_large' };
+  if (
+    response.status >= 400 &&
+    response.status < 500 &&
+    response.status !== 408 &&
+    response.status !== 429
+  ) {
+    return { kind: 'refused' };
+  }
+  if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
+  return scopedResultSchema.parse(await response.json()).text;
 }

@@ -1,7 +1,11 @@
 import { eq, inArray } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, pending_auth_links, user_auth_provider } from '@kilocode/db/schema';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  deleteTransactionalEmailLogForUsers,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { sendNewSignInMethodEmail } from '@kilocode/web-shared/lib/email';
 import {
   accountHasVerifiedPrimaryAddress,
@@ -22,6 +26,7 @@ import {
   resolveStoredPendingLinkForUser,
 } from './pending-link';
 import type * as UserModule from '@/lib/user';
+import { scheduleUtsAuthObservation } from './uts-account-import';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
@@ -83,6 +88,8 @@ afterEach(async () => {
   await db
     .delete(user_auth_provider)
     .where(inArray(user_auth_provider.kilo_user_id, createdUserIds));
+  // A completed link sends a security notice, which claims its key under the user.
+  await deleteTransactionalEmailLogForUsers(createdUserIds);
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
   createdUserIds.length = 0;
 });
@@ -93,6 +100,18 @@ describe('pending auth link attach rule', () => {
       status: 'failed',
       reason: 'EXPIRED',
     });
+  });
+
+  it('keeps pending link insert failures free of bound identity data', async () => {
+    await expect(
+      createPendingLink({
+        kiloUserId: randomUUID(),
+        kind: 'explicit_link',
+        identity: githubIdentity('rejected-insert@example.test'),
+        emailCodeAllowed: false,
+        utsImportHandoffId: randomUUID(),
+      })
+    ).rejects.toThrow(/^Failed to create pending auth link$/);
   });
 
   it('reports EXPIRED after the expiry time', async () => {
@@ -140,6 +159,52 @@ describe('pending auth link attach rule', () => {
     });
   });
 
+  it('persists an authenticated staged proof only after the right account finishes linking', async () => {
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'on',
+      UTS_ACCOUNT_IMPORT_LAZY: 'off',
+    });
+    try {
+      const owner = await makeUser('pending-proof-owner@example.com');
+      const other = await makeUser('pending-proof-other@example.com');
+      const identity = githubIdentity(owner.google_user_email, '42');
+      const proof = {
+        provider: 'github',
+        providerAccountId: identity.provider_account_id,
+        subject: identity.provider_account_id,
+        issuer: 'https://github.com/login/oauth',
+        clientId: 'local-github-registration',
+        verifiedEmail: identity.google_user_email,
+        observedAt: new Date(Date.now() - 30_000).toISOString(),
+      } as const;
+      const handoffId = randomUUID();
+      const { secret } = await createPendingLink({
+        kiloUserId: owner.id,
+        kind: 'explicit_link',
+        identity,
+        emailCodeAllowed: false,
+        utsImportHandoffId: handoffId,
+      });
+      await scheduleUtsAuthObservation(handoffId, owner.id, async () => proof);
+      await expect(completePendingLink(secret, other.id)).resolves.toEqual({
+        status: 'failed',
+        reason: 'WRONG_ACCOUNT',
+      });
+      const where = eq(user_auth_provider.kilo_user_id, owner.id);
+      expect(await db.query.user_auth_provider.findFirst({ where })).toBeUndefined();
+      await expect(completePendingLink(secret, owner.id)).resolves.toEqual({
+        status: 'linked',
+        provider: 'github',
+      });
+      expect(await db.query.user_auth_provider.findFirst({ where })).toMatchObject({
+        uts_import_proof: proof,
+      });
+    } finally {
+      flags.restore();
+    }
+  });
+
   it('maps PROVIDER-ALREADY-LINKED when the account has another account of that provider', async () => {
     const user = await makeUser('pending-provider@example.com');
     await addProvider(user.id, 'github', 'github-existing', user.google_user_email);
@@ -174,10 +239,13 @@ describe('pending auth link attach rule', () => {
       reason: 'EXPIRED',
     });
     expect(mockSendNotice).toHaveBeenCalledTimes(1);
-    expect(mockSendNotice).toHaveBeenCalledWith(user.google_user_email, 'GitHub', {
-      email: user.google_user_email,
-      displayName: 'octo-pending',
-    });
+    expect(mockSendNotice).toHaveBeenCalledWith(
+      user.google_user_email,
+      'GitHub',
+      { email: user.google_user_email, displayName: 'octo-pending' },
+      { kind: 'added' },
+      expect.objectContaining({ actor: 'owner', occurredAt: expect.any(Date) })
+    );
   });
 
   it('restores the claim when the link call throws, then links on retry', async () => {

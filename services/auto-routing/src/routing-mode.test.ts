@@ -1,10 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTO_ROUTING_MODE, type AutoRoutingMode } from '@kilocode/auto-routing-contracts';
 import {
+  AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES,
+  AUTO_ROUTING_MODE_CACHE_TTL_MS,
   AutoRoutingModeConfigDO,
+  ageAutoRoutingModeCacheForTest,
+  clearAutoRoutingModeCacheForTest,
   getAutoRoutingMode,
+  readConfiguredAutoRoutingMode,
+  resolveAutoRoutingMode,
   getConfiguredAutoRoutingMode,
   setAutoRoutingMode,
+  type AutoRoutingModeEnv,
 } from './routing-mode';
 
 function createModeDO(initial: Record<string, unknown>) {
@@ -22,6 +29,13 @@ function createModeDO(initial: Record<string, unknown>) {
     delete: vi.fn(async (keyOrKeys: string | string[]) => {
       for (const key of typeof keyOrKeys === 'string' ? [keyOrKeys] : keyOrKeys)
         entries.delete(key);
+    }),
+    list: vi.fn(
+      async (options?: { limit?: number }) =>
+        new Map([...entries.entries()].slice(0, options?.limit ?? entries.size))
+    ),
+    deleteAll: vi.fn(async () => {
+      entries.clear();
     }),
   };
   const modeDO = new AutoRoutingModeConfigDO(
@@ -50,7 +64,7 @@ describe('AutoRoutingModeConfigDO', () => {
       const pool = [{ model: 'a/chat' }];
       const snapshot = { mode: 'best_accuracy', pool };
       const markerValue = marker === 'conversionPending' ? snapshot : '2026-10-18T00:00:00.000Z';
-      const { modeDO, entries } = createModeDO({
+      const { modeDO, storage, entries } = createModeDO({
         mode: 'best_accuracy',
         pool,
         [marker]: markerValue,
@@ -65,8 +79,34 @@ describe('AutoRoutingModeConfigDO', () => {
       await expect(modeDO.getMode()).resolves.toBeNull();
       expect(entries.has('mode')).toBe(false);
       expect(entries.get(marker)).toEqual(markerValue);
+      expect(storage.deleteAll).not.toHaveBeenCalled();
     }
   );
+
+  it('returns the same unconfigured mode for repeated reads without writing', async () => {
+    const { modeDO, storage } = createModeDO({});
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('returns the same configured mode for repeated reads without writing', async () => {
+    const { modeDO, storage } = createModeDO({ mode: 'cost_per_accuracy' });
+    await expect(modeDO.getMode()).resolves.toBe('cost_per_accuracy');
+    await expect(modeDO.getMode()).resolves.toBe('cost_per_accuracy');
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('drops every stored row when a cleared object holds nothing else', async () => {
+    const { modeDO, storage, entries } = createModeDO({ mode: 'best_accuracy' });
+
+    await modeDO.setMode(null);
+
+    expect(storage.deleteAll).toHaveBeenCalledOnce();
+    expect(entries.size).toBe(0);
+  });
 
   it('treats invalid saved modes as unconfigured', async () => {
     const { modeDO } = createModeDO({ mode: 'fastest' });
@@ -145,9 +185,114 @@ describe('platform routing mode precedence', () => {
       await expect(
         getAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
       ).resolves.toBe('best_accuracy');
-      expect(warn).toHaveBeenCalledOnce();
+      await expect(
+        resolveAutoRoutingMode(env, { userId: 'user-1', organizationId: 'org-1' })
+      ).resolves.toEqual({ mode: 'best_accuracy', source: 'user' });
+      expect(warn).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('platform routing mode cache', () => {
+  beforeEach(() => clearAutoRoutingModeCacheForTest());
+
+  const owner = { ownerType: 'user' as const, ownerId: 'user-1' };
+  const ownerKey = 'user:user-1';
+
+  function cacheEnv(modes: Record<string, AutoRoutingMode | null>) {
+    const getMode = vi.fn(async (key: string) => modes[key] ?? null);
+    const setMode = vi.fn(async (key: string, mode: AutoRoutingMode | null) => {
+      modes[key] = mode;
+    });
+    const env = {
+      AUTO_ROUTING_MODE_CONFIG: {
+        idFromName: (name: string) => name,
+        get: (key: string) => ({
+          getMode: () => getMode(key),
+          setMode: (mode: AutoRoutingMode | null) => setMode(key, mode),
+        }),
+      },
+    } as unknown as AutoRoutingModeEnv;
+    return { env, modes, getMode, setMode };
+  }
+
+  it('settings reads the object directly on every call', async () => {
+    const { env, getMode } = cacheEnv({ [ownerKey]: 'best_accuracy' });
+
+    await expect(readConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+    await expect(readConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+
+    expect(getMode).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches a /decide read for the short TTL and re-reads after it', async () => {
+    const { env, getMode } = cacheEnv({ [ownerKey]: 'best_accuracy' });
+
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+    expect(getMode).toHaveBeenCalledTimes(1);
+
+    ageAutoRoutingModeCacheForTest(AUTO_ROUTING_MODE_CACHE_TTL_MS);
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+    expect(getMode).toHaveBeenCalledTimes(2);
+  });
+
+  it('a save makes the next /decide read the object again', async () => {
+    const { env, getMode } = cacheEnv({});
+
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBeNull();
+    expect(getMode).toHaveBeenCalledTimes(1);
+
+    await setAutoRoutingMode(env, owner, 'best_accuracy');
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+    expect(getMode).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not store a read that started before a save', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const { env, modes, getMode } = cacheEnv({});
+    let calls = 0;
+    getMode.mockImplementation(async (key: string) => {
+      calls += 1;
+      if (calls === 1) {
+        started.resolve();
+        await gate.promise;
+        return 'best_accuracy';
+      }
+      return modes[key] ?? null;
+    });
+
+    const pending = getConfiguredAutoRoutingMode(env, owner);
+    await started.promise;
+    await setAutoRoutingMode(env, owner, 'cost_per_accuracy');
+    gate.resolve();
+
+    // The in-flight request keeps the value it read, but the save's value must win next time.
+    await expect(pending).resolves.toBe('best_accuracy');
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('cost_per_accuracy');
+    expect(calls).toBe(2);
+  });
+
+  it('caps the isolate cache and evicts the oldest owner', async () => {
+    const { env, getMode } = cacheEnv({});
+    for (let index = 0; index <= AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES; index += 1) {
+      await getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: `user-${index}` });
+    }
+    const inserted = getMode.mock.calls.length;
+    expect(inserted).toBe(AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES + 1);
+
+    // The first owner was evicted, so it reads the object again.
+    await getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: 'user-0' });
+    expect(getMode).toHaveBeenCalledTimes(inserted + 1);
+
+    // The newest owner is still cached.
+    await getConfiguredAutoRoutingMode(env, {
+      ownerType: 'user',
+      ownerId: `user-${AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES}`,
+    });
+    expect(getMode).toHaveBeenCalledTimes(inserted + 1);
   });
 });

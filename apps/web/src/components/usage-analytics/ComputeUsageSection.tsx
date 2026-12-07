@@ -36,13 +36,16 @@ export function ComputeUsageSection({
   const [groupBy, setGroupBy] = useState<'day' | 'session'>('day');
   const [page, setPage] = useState(0);
   const charges = useQuery(
-    trpc.computeBilling.charges.queryOptions({
-      ...(organizationId ? { organizationId } : {}),
-      view,
-      ...dateRange,
-      groupBy,
-      page,
-    })
+    trpc.computeBilling.charges.queryOptions(
+      {
+        ...(organizationId ? { organizationId } : {}),
+        view,
+        ...dateRange,
+        groupBy,
+        page,
+      },
+      { trpc: { context: { skipBatch: true } } }
+    )
   );
   const payerLabel = organizationId ? 'Organization' : 'Personal account';
   return (
@@ -53,7 +56,7 @@ export function ComputeUsageSection({
             {organizationId ? 'Organization compute charges' : 'Personal compute charges'}
           </CardTitle>
           <CardDescription>
-            Paid by: {payerLabel}. Model charges appear separately below. Dates use UTC.
+            Paid by: {payerLabel}. Model charges are listed separately. Dates use UTC.
           </CardDescription>
         </div>
         <Select

@@ -1,0 +1,246 @@
+import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
+import type { IdentityStore } from '../db/client';
+import type { CLIENT_KINDS } from '../db/enums';
+import type { FeedEntry } from '../revocation/entries';
+import { exchangeDelegated } from '../token/delegated-store';
+import { exchangeCode, issueCode } from './codes';
+import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
+import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
+import { exchangeWidget } from './widget';
+
+/** Where a device sign-in came from, for the user's device list (design 8.2, network fields). */
+export type DeviceContext = {
+  label: string;
+  platform: string;
+  clientIp: string | null;
+  asn: number | null;
+  country: string | null;
+  city: string | null;
+};
+
+export type IssueCodeInput = {
+  environment: UtsEnvironment;
+  codeHash: Uint8Array;
+  client:
+    | { kind: 'first_party'; clientId: string; dpopJkt: Uint8Array }
+    /** The web BFF: no DPoP key; `browserSessionId` names the session it will hold a handle to. */
+    | { kind: 'confidential_web'; clientId: string }
+    | { kind: 'third_party'; clientId: string; consentId: string };
+  accountId: string;
+  browserSessionId: string | null;
+  redirectUri: string;
+  audiences: readonly string[];
+  /** A canonical scope set: unique and in ascending byte order. */
+  scopes: readonly string[];
+  orgId: string | null;
+  codeChallenge: string;
+  authTime: Date;
+  amr: readonly string[];
+};
+
+/**
+ * `orgRole`: the caller's role in `orgId` (`uts.org_role`), null without an organization.
+ * `invalid_scope`: a requested scope is limited to membership roles the caller does not hold
+ * (`uts.scope_org_roles`); nothing was stored.
+ */
+export type IssueCodeResult =
+  | { outcome: 'issued'; orgRole: UtsOrgRole | null }
+  | { outcome: 'access_denied' | 'consent_required' | 'invalid_scope' };
+
+/** `scopes` and `resources` null mean "not named in the request". */
+type TokenSelection = { scopes: readonly string[] | null; resources: readonly string[] | null };
+
+/**
+ * A verified DPoP proof: the RFC 7638 thumbprint of its key, as the raw 32 bytes a grant stores,
+ * and its `jti`, which the statement records under that key so the proof is accepted once.
+ */
+export type ProofBinding = { jkt: Uint8Array; jti: string };
+
+export type ExchangeCodeInput = TokenSelection & {
+  environment: UtsEnvironment;
+  codeHash: Uint8Array;
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  binding:
+    | {
+        kind: 'first_party';
+        proof: ProofBinding;
+        clientClass: 'desktop' | 'mobile';
+        device: DeviceContext;
+      }
+    | { kind: 'third_party' };
+  /** Derived from the code (`grantIdOfCode`), so every attempt with one code names one grant. */
+  grantId: string;
+  refreshTokenHash: Uint8Array;
+};
+
+export type FirstPartyRefreshInput = TokenSelection & {
+  environment: UtsEnvironment;
+  tokenHash: Uint8Array;
+  grantId: string;
+  clientId: string;
+  proof: ProofBinding;
+};
+
+export type ThirdPartyRefreshInput = TokenSelection & {
+  environment: UtsEnvironment;
+  tokenHash: Uint8Array;
+  clientId: string;
+  newTokenHash: Uint8Array;
+  selectedMcpEnabled?: boolean;
+};
+
+/** What a mint statement returns for the claims of its tokens. */
+export type Minted = {
+  subjectId: string;
+  orgId: string | null;
+  /**
+   * The subject's membership role in `orgId`, read by the mint statement (migration 0005); null
+   * without an organization and for a third-party refresh, which reads no role.
+   */
+  orgRole: UtsOrgRole | null;
+  authTime: Date;
+  amr: string[];
+  /** One `jti` per token, in the order of `scopes`. */
+  tokenIds: string[];
+  scopes: string[];
+  /** The widget grant's issuer revision and deadline, for a statement that returns them. */
+  grantRevision?: number;
+  grantExpiresAt?: Date;
+};
+
+type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
+
+/**
+ * `dpop_replay`: the proof's `jti` was recorded under its key before. A failed exchange carries
+ * the feed entries its statement wrote: a second use of a code revokes the grant the code created.
+ */
+export type ExchangeResult =
+  | ({ outcome: 'issued'; refreshExpiresAt: Date } & Minted)
+  | {
+      outcome: SelectionFailure | 'dpop_replay';
+      feedEntries: FeedEntry[];
+      /** The statement already wrote a denied audit row for this refusal (a reused code). */
+      deniedAudited?: true;
+    };
+export type FirstPartyRefreshResult =
+  | ({ outcome: 'issued' } & Minted)
+  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' };
+/** A failed third-party refresh carries the feed entries of a family that reuse revoked. */
+export type ThirdPartyRefreshResult =
+  | ({ outcome: 'issued'; familyId: string; refreshExpiresAt: Date } & Minted)
+  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] };
+
+export type RevokeInput = { environment: UtsEnvironment; tokenHash: Uint8Array; clientId: string };
+/** The outcome and the feed entries the statement wrote, which the caller publishes. */
+export type RevokeResult = {
+  outcome: 'revoked' | 'already_revoked' | 'unknown' | 'client_mismatch';
+  feedEntries: FeedEntry[];
+};
+
+export type IntrospectInput = {
+  tokenHash: Uint8Array;
+  clientId: string;
+  /** The verified DPoP proof of a first-party request; null for a third-party client. */
+  proof: ProofBinding | null;
+};
+export type ActiveRefreshToken = {
+  kind: (typeof CLIENT_KINDS)[number];
+  grantId: string;
+  subjectId: string;
+  scopes: string[];
+  issuedAt: Date;
+  expiresAt: Date;
+};
+export type IntrospectResult =
+  | ({ outcome: 'active' } & ActiveRefreshToken)
+  | { outcome: 'inactive' | 'dpop_replay' };
+
+/**
+ * The store step of the RFC 8693 broker exchange (migration 0012), after the Worker verified the
+ * caller and the subject token. `grantId` is the subject token's `sid`: a consent family for a
+ * third-party client, a refresh grant for a first-party one.
+ */
+export type DelegatedExchangeInput = {
+  environment: UtsEnvironment;
+  clientKind: (typeof CLIENT_KINDS)[number];
+  accountId: string;
+  clientId: string;
+  grantId: string;
+  orgId: string | null;
+  subjectScope: string;
+  subjectIssuedAt: Date;
+  subjectTokenId: string;
+  subjectKid: string;
+  scope: string;
+  /** The calling workload: `act.sub` and `req` of the new token. */
+  actor: string;
+  lifetimeSeconds: number;
+};
+
+/** `issued` names the one token the caller signs; nothing else was written but the audit row. */
+export type DelegatedExchangeResult =
+  | { outcome: 'issued'; tokenId: string }
+  | { outcome: 'invalid_grant' | 'invalid_scope' };
+
+/**
+ * The store step of the home-widget exchange (migration 0024), after the Worker verified the DPoP
+ * proof and the form. `parentTokenHash` and `parentGrantId` name the mobile app's grant;
+ * `widgetGrantId` and `widgetTokenHash` the new widget grant; `orgId` the organization the
+ * request names, null when it names none.
+ */
+export type HomeWidgetExchangeInput = {
+  environment: UtsEnvironment;
+  parentTokenHash: Uint8Array;
+  parentGrantId: string;
+  clientId: string;
+  proof: ProofBinding;
+  widgetGrantId: string;
+  widgetTokenHash: Uint8Array;
+  scope: string;
+  orgId: string | null;
+};
+
+/**
+ * `issued` carries the feed entry of the widget grant it replaced (empty when there was none),
+ * which the caller publishes. No other outcome wrote anything but at most one denied audit row.
+ */
+export type HomeWidgetExchangeResult =
+  | ({ outcome: 'issued'; refreshExpiresAt: Date; feedEntries: FeedEntry[] } & Minted)
+  | { outcome: 'invalid_grant' | 'invalid_scope' | 'dpop_mismatch' | 'dpop_replay' | 'org_denied' }
+  | { outcome: 'rate_limited'; retryAfterSeconds: number };
+
+export type GrantStore = {
+  issueCode(input: IssueCodeInput): Promise<IssueCodeResult>;
+  exchangeCode(input: ExchangeCodeInput): Promise<ExchangeResult>;
+  refreshFirstParty(input: FirstPartyRefreshInput): Promise<FirstPartyRefreshResult>;
+  refreshThirdParty(input: ThirdPartyRefreshInput): Promise<ThirdPartyRefreshResult>;
+  revoke(input: RevokeInput): Promise<RevokeResult>;
+  introspect(input: IntrospectInput): Promise<IntrospectResult>;
+  exchangeDelegated(input: DelegatedExchangeInput): Promise<DelegatedExchangeResult>;
+  exchangeHomeWidget(input: HomeWidgetExchangeInput): Promise<HomeWidgetExchangeResult>;
+};
+
+/** Runs `work` with the grant store of one request's identity-store connection. */
+export type GrantsAccess = <Result>(
+  work: (grants: GrantStore) => Promise<Result>
+) => Promise<Result>;
+
+/** Every grant statement over one identity-store connection. */
+export function identityStoreGrants(store: IdentityStore): GrantStore {
+  return {
+    issueCode: input => store.transaction(tx => issueCode(tx, input)),
+    exchangeCode: input => store.transaction(tx => exchangeCode(tx, input)),
+    refreshFirstParty: input => store.transaction(tx => refreshFirstParty(tx, input)),
+    refreshThirdParty: input => store.transaction(tx => refreshThirdParty(tx, input)),
+    revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
+    introspect: input => store.transaction(tx => introspectRefresh(tx, input)),
+
+    async exchangeDelegated(input) {
+      return store.transaction(tx => exchangeDelegated(tx, input));
+    },
+
+    exchangeHomeWidget: input => store.transaction(tx => exchangeWidget(tx, input)),
+  };
+}

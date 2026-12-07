@@ -6,16 +6,36 @@ import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import { sha256Hex } from './sha256.js';
-import type { RuntimeAuthorization, RuntimeEnvironment } from './runtime-authorization-contract.js';
+import type {
+  RuntimeAuthorization,
+  RuntimeEnvironment,
+  RuntimeTokenAudienceMode,
+  RuntimeTokenDestination,
+  RuntimeTokens,
+} from './runtime-authorization-contract.js';
 import {
+  RUNTIME_TOKEN_DESTINATIONS,
   RuntimeAuthorizationSchema,
   runtimeAuthorizationMaximumLifetimeMs,
   RuntimeEnvironmentSchema,
   RuntimeResourceKindSchema,
+  RuntimeTokenAudienceModeSchema,
+  RuntimeTokenDestinationSchema,
+  type RuntimeAdmissionSource,
 } from './runtime-authorization-contract.js';
 export { RuntimeAuthorizationSchema };
 export type { RuntimeAuthorization };
 
+/*
+ * The role set for runtime delegation: a direct membership whose role is
+ * owner, admin or member, matching the direct-membership-only lookup in
+ * `getMembership` below. Organization-scoped session creation uses its own
+ * gate: the Cloud Agent Next `assertOrganizationMembership` requires a direct
+ * membership whatever its role, and the Discord bot session surface also
+ * accepts an inherited parent `owner` or `admin`. The read predicate
+ * `activeOrganizationAccessSql` in `./organization-membership.js` accepts
+ * every direct role, and also honours an inherited parent-organization role.
+ */
 const membershipRole = z.enum(['owner', 'admin', 'member']);
 const principalSchema = z.object({
   id: z.string().min(1),
@@ -78,7 +98,12 @@ type CommonInput = {
   secret: string;
   connectionString: string;
   adapters?: RuntimeAuthorizationAdapters;
+  /** Defaults to `combined`, the rollout fallback; per-destination tokens are opt-in. */
+  audienceMode?: RuntimeTokenAudienceMode;
 };
+
+type RuntimeTokenSet = { tokens: RuntimeTokens; expiresAt: string };
+type RuntimeToken = { token: string; expiresAt: string };
 
 export class RuntimeAuthorizationRevokedError extends Error {
   constructor() {
@@ -109,8 +134,10 @@ function isBlocked(principal: RuntimeAuthorizationPrincipal): boolean {
   return principal.blockedAt !== null || principal.blockedReason !== null;
 }
 
+type PrincipalLookup = Pick<CommonInput, 'connectionString' | 'adapters'>;
+
 async function getPrincipal(
-  input: CommonInput,
+  input: PrincipalLookup,
   userId: string
 ): Promise<RuntimeAuthorizationPrincipal | null> {
   if (input.adapters?.getPrincipal) {
@@ -148,6 +175,9 @@ async function getMembership(
     return membership === null ? null : membershipSchema.parse(membership);
   }
   const db = getWorkerDb(input.connectionString);
+  // The lookup is deliberately the direct membership row only: an inherited
+  // parent-organization role authorizes reads and organization-scoped session
+  // creation on the Discord bot surface, not runtime delegation.
   const [row] = await db
     .select({
       id: organization_memberships.id,
@@ -214,7 +244,10 @@ async function requireBindings(
   authorizationUser: RuntimeAuthorizationPrincipal;
 }> {
   const user = await getPrincipal(input, record.userId);
-  const authorizationUser = await getPrincipal(input, record.authorizationUserId);
+  const authorizationUser =
+    record.userId === record.authorizationUserId
+      ? user
+      : await getPrincipal(input, record.authorizationUserId);
   if (user === null || authorizationUser === null) return rejectBinding(input, 'principal_missing');
   if (isBlocked(user) || isBlocked(authorizationUser))
     return rejectBinding(input, 'principal_blocked');
@@ -225,11 +258,10 @@ async function requireBindings(
     return rejectBinding(input, 'pepper_changed');
   if (record.organizationId) {
     const userMembership = await getMembership(input, user.id, record.organizationId);
-    const authorizationMembership = await getMembership(
-      input,
-      authorizationUser.id,
-      record.organizationId
-    );
+    const authorizationMembership =
+      user.id === authorizationUser.id
+        ? userMembership
+        : await getMembership(input, authorizationUser.id, record.organizationId);
     if (userMembership === null || authorizationMembership === null)
       return rejectBinding(input, 'membership_missing');
     if (
@@ -275,7 +307,7 @@ export async function createRuntimeAuthorization(
       lifetimeMs?: number;
       now?: Date;
     }
-): Promise<{ authorization: RuntimeAuthorization; token: string; expiresAt: string }> {
+): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
   const resourceKind = RuntimeResourceKindSchema.parse(input.resourceKind);
   const resourceId = z.string().min(1).parse(input.resourceId);
   const environment = RuntimeEnvironmentSchema.parse(input.environment);
@@ -325,7 +357,10 @@ export async function createRuntimeAuthorization(
     throw new Error('Invalid runtime admission');
   }
   const user = await getPrincipal(input, claims.kiloUserId);
-  const authorizationUser = await getPrincipal(input, admission.authorizationUserId);
+  const authorizationUser =
+    claims.kiloUserId === admission.authorizationUserId
+      ? user
+      : await getPrincipal(input, admission.authorizationUserId);
   if (
     user === null ||
     authorizationUser === null ||
@@ -346,15 +381,137 @@ export async function createRuntimeAuthorization(
     const active = await readDeviceSessionActive(input, claims.deviceSessionId, user.id);
     if (!active) rejectBinding(input, 'device_session_inactive');
   }
+  return await assembleRuntimeAuthorization({
+    ...input,
+    user,
+    authorizationUser,
+    admissionSource: admission.source,
+    deviceSessionId: claims.deviceSessionId,
+    tokenSource: claims.tokenSource,
+    botId: claims.botId,
+    createdOnPlatform: claims.createdOnPlatform,
+    resourceKind,
+    resourceId,
+    environment,
+    lifetimeMs,
+    now: currentDate(input.now),
+  });
+}
+
+/** The caller-verified browser session a runtime authorization is sealed from: no bearer. */
+export type VerifiedRuntimeAdmission = {
+  userId: string;
+  /** The account's current API-token pepper, read by the caller that verified the session. */
+  pepper: string | null;
+  organizationId?: string;
+  tokenSource?: string;
+  createdOnPlatform?: string;
+};
+
+async function requireAdmittedPrincipal(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<RuntimeAuthorizationPrincipal> {
+  const user = await getPrincipal(input, input.admission.userId);
+  if (
+    user === null ||
+    isBlocked(user) ||
+    input.admission.pepper === null ||
+    user.apiTokenPepper !== input.admission.pepper
+  ) {
+    throw new Error('Invalid runtime admission');
+  }
+  return user;
+}
+
+/**
+ * Re-read the account behind a verified admission before the first side effect of a create.
+ * A block or pepper rotation between admission and the write refuses the call there instead of
+ * after a session or ownership row already exists.
+ */
+export async function assertRuntimeAdmissionActive(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<void> {
+  await requireAdmittedPrincipal(input);
+}
+
+/**
+ * Seal a destination runtime authorization from a caller-verified admission instead of a bearer.
+ * The principal is re-read so a block or pepper change between verification and sealing refuses,
+ * and the named organization must be the one the admission proved. Nothing here is a credential:
+ * a captured admission string cannot be replayed against any other procedure.
+ */
+export async function createRuntimeAuthorizationForAdmission(
+  input: CommonInput &
+    BindingDiagnostics & {
+      admission: VerifiedRuntimeAdmission;
+      resourceKind: RuntimeAuthorization['resourceKind'];
+      resourceId: string;
+      environment: RuntimeEnvironment;
+      organizationId?: string;
+      /** A shorter delegation than the resource maximum; local expiry tests only. */
+      lifetimeMs?: number;
+      now?: Date;
+    }
+): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
+  const resourceKind = RuntimeResourceKindSchema.parse(input.resourceKind);
+  const resourceId = z.string().min(1).parse(input.resourceId);
+  const environment = RuntimeEnvironmentSchema.parse(input.environment);
+  const lifetimeMs = z
+    .number()
+    .int()
+    .positive()
+    .max(runtimeAuthorizationMaximumLifetimeMs(resourceKind))
+    .default(runtimeAuthorizationMaximumLifetimeMs(resourceKind))
+    .parse(input.lifetimeMs);
+  if ((input.organizationId ?? undefined) !== (input.admission.organizationId ?? undefined)) {
+    throw new Error('Invalid runtime admission');
+  }
+  const user = await requireAdmittedPrincipal(input);
+  return await assembleRuntimeAuthorization({
+    ...input,
+    user,
+    authorizationUser: user,
+    admissionSource: 'user',
+    tokenSource: input.admission.tokenSource,
+    createdOnPlatform: input.admission.createdOnPlatform,
+    resourceKind,
+    resourceId,
+    environment,
+    lifetimeMs,
+    now: currentDate(input.now),
+  });
+}
+
+type AssembleRuntimeAuthorizationInput = CommonInput &
+  BindingDiagnostics & {
+    user: RuntimeAuthorizationPrincipal;
+    authorizationUser: RuntimeAuthorizationPrincipal;
+    admissionSource: RuntimeAdmissionSource;
+    organizationId?: string;
+    deviceSessionId?: string;
+    tokenSource?: string;
+    botId?: string;
+    createdOnPlatform?: string;
+    resourceKind: RuntimeAuthorization['resourceKind'];
+    resourceId: string;
+    environment: RuntimeEnvironment;
+    lifetimeMs: number;
+    now: Date;
+  };
+
+/** The builder both admissions share: membership rows, the sealed digests, the destination tokens. */
+async function assembleRuntimeAuthorization(
+  input: AssembleRuntimeAuthorizationInput
+): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
+  const { user, authorizationUser } = input;
   let userMembershipId: string | undefined;
   let authorizationUserMembershipId: string | undefined;
   if (input.organizationId) {
     const userMembership = await getMembership(input, user.id, input.organizationId);
-    const authorizationMembership = await getMembership(
-      input,
-      authorizationUser.id,
-      input.organizationId
-    );
+    const authorizationMembership =
+      user.id === authorizationUser.id
+        ? userMembership
+        : await getMembership(input, authorizationUser.id, input.organizationId);
     if (
       userMembership === null ||
       authorizationMembership === null ||
@@ -367,58 +524,60 @@ export async function createRuntimeAuthorization(
     userMembershipId = userMembership.id;
     authorizationUserMembershipId = authorizationMembership.id;
   }
-  const now = currentDate(input.now);
   const authorization = RuntimeAuthorizationSchema.parse({
     version: 1,
     id: crypto.randomUUID(),
-    resourceKind,
-    resourceId,
+    resourceKind: input.resourceKind,
+    resourceId: input.resourceId,
     userId: user.id,
     authorizationUserId: authorizationUser.id,
     organizationId: input.organizationId,
-    issuedAt: now.toISOString(),
-    delegationExpiresAt: new Date(now.getTime() + lifetimeMs).toISOString(),
+    issuedAt: input.now.toISOString(),
+    delegationExpiresAt: new Date(input.now.getTime() + input.lifetimeMs).toISOString(),
     state: 'active',
     bindings: {
       userPepperDigest: await digest(user.apiTokenPepper),
       authorizationPepperDigest: await digest(authorizationUser.apiTokenPepper),
       userMembershipId,
       authorizationUserMembershipId,
-      ...(claims.deviceSessionId === undefined ? {} : { deviceSessionId: claims.deviceSessionId }),
+      ...(input.deviceSessionId === undefined ? {} : { deviceSessionId: input.deviceSessionId }),
     },
     source: {
-      tokenSource: claims.tokenSource,
-      botId: claims.botId,
-      createdOnPlatform: claims.createdOnPlatform,
-      admissionSource: admission.source,
+      tokenSource: input.tokenSource,
+      botId: input.botId,
+      createdOnPlatform: input.createdOnPlatform,
+      admissionSource: input.admissionSource,
     },
-    env: environment,
+    env: input.environment,
   });
-  const signed = await issueRuntimeToken(authorization, user.apiTokenPepper, input.secret, now);
+  const signed = await issueRuntimeTokens(
+    authorization,
+    user.apiTokenPepper,
+    input.secret,
+    input.now,
+    input.audienceMode
+  );
   return { authorization, ...signed };
 }
 
-async function issueRuntimeToken(
+function signRuntimeToken(
   authorization: RuntimeAuthorization,
   pepper: string | null,
   secret: string,
-  now: Date
-): Promise<{ token: string; expiresAt: string }> {
+  now: Date,
+  audience: string | string[]
+): Promise<RuntimeToken> {
   const maximumExpiration = Math.floor(Date.parse(authorization.delegationExpiresAt) / 1000);
   const issuedAt = Math.floor(now.getTime() / 1000);
   const expiresInSeconds = Math.min(60 * 60, maximumExpiration - issuedAt);
   if (expiresInSeconds <= 0) throw new RuntimeAuthorizationExpiredError();
-  const audiences =
-    authorization.resourceKind === 'cloud-agent-next'
-      ? ['kilo-api', 'kilo-gateway', 'session-ingest']
-      : ['kilo-api', 'kilo-gateway'];
   return signModernKiloToken({
     userId: authorization.userId,
     pepper,
     secret,
     expiresInSeconds,
     now,
-    audience: audiences,
+    audience,
     tokenPurpose: 'delegated-workload',
     credentialExchange: false,
     env: authorization.env,
@@ -436,9 +595,42 @@ async function issueRuntimeToken(
   });
 }
 
-export async function renewRuntimeAuthorization(
-  input: CommonInput & BindingDiagnostics & { authorization: RuntimeAuthorization; now?: Date }
-): Promise<{ token: string; expiresAt: string }> {
+async function issueRuntimeTokens(
+  authorization: RuntimeAuthorization,
+  pepper: string | null,
+  secret: string,
+  now: Date,
+  audienceMode: RuntimeTokenAudienceMode | undefined
+): Promise<RuntimeTokenSet> {
+  const sign = (audience: string | string[]) =>
+    signRuntimeToken(authorization, pepper, secret, now, audience);
+  if (RuntimeTokenAudienceModeSchema.default('combined').parse(audienceMode) === 'combined') {
+    const { token, expiresAt } = await sign([...RUNTIME_TOKEN_DESTINATIONS]);
+    return {
+      tokens: { 'kilo-api': token, 'kilo-gateway': token, 'session-ingest': token },
+      expiresAt,
+    };
+  }
+  const [api, gateway, ingest] = await Promise.all([
+    sign('kilo-api'),
+    sign('kilo-gateway'),
+    sign('session-ingest'),
+  ]);
+  return {
+    tokens: {
+      'kilo-api': api.token,
+      'kilo-gateway': gateway.token,
+      'session-ingest': ingest.token,
+    },
+    expiresAt: api.expiresAt,
+  };
+}
+
+type RenewalInput = CommonInput &
+  BindingDiagnostics & { authorization: RuntimeAuthorization; now?: Date };
+
+/** The live checks every renewal runs before it signs: state, deadline and bindings. */
+async function checkLiveAuthorization(input: RenewalInput) {
   const authorization = RuntimeAuthorizationSchema.parse(input.authorization);
   if (authorization.state !== 'active') throw new RuntimeAuthorizationRevokedError();
   const now = currentDate(input.now);
@@ -446,7 +638,38 @@ export async function renewRuntimeAuthorization(
     throw new RuntimeAuthorizationExpiredError();
   }
   const { user } = await requireBindings(input, authorization);
-  return issueRuntimeToken(authorization, user.apiTokenPepper, input.secret, now);
+  return { authorization, pepper: user.apiTokenPepper, now };
+}
+
+/** Runs the renewal checks of a stored authorization without issuing any token. */
+export async function checkRuntimeAuthorization(input: RenewalInput): Promise<void> {
+  await checkLiveAuthorization(input);
+}
+
+/** Renews the tokens of every destination after one set of live checks. */
+export async function renewRuntimeAuthorization(input: RenewalInput): Promise<RuntimeTokenSet> {
+  const live = await checkLiveAuthorization(input);
+  return issueRuntimeTokens(
+    live.authorization,
+    live.pepper,
+    input.secret,
+    live.now,
+    input.audienceMode
+  );
+}
+
+/**
+ * Renews the token of one destination: its own audience in `per-destination`
+ * mode, the combined token in `combined` mode.
+ */
+export async function renewRuntimeToken(
+  input: RenewalInput & { destination: RuntimeTokenDestination }
+): Promise<RuntimeToken> {
+  const destination = RuntimeTokenDestinationSchema.parse(input.destination);
+  const live = await checkLiveAuthorization(input);
+  const mode = RuntimeTokenAudienceModeSchema.default('combined').parse(input.audienceMode);
+  const audience = mode === 'combined' ? [...RUNTIME_TOKEN_DESTINATIONS] : destination;
+  return signRuntimeToken(live.authorization, live.pepper, input.secret, live.now, audience);
 }
 
 const sealedRecord = z.object({

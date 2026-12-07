@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/kiloclaw-billing/src",
@@ -13,10 +13,10 @@
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/organization-entitlement": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "date-fns": "4.1.0",
     "drizzle-orm": "catalog:",
-    "jose": "catalog:",
     "workers-tagged-logger": "catalog:",
     "zod": "catalog:"
   },

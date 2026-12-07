@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import type * as ApiMetricsSender from './api-metrics-sender';
 import { after } from 'next/server';
 import type {
   GatewayMessagesRequest,
@@ -16,8 +17,27 @@ jest.mock('next/server', () => ({
   after: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  O11Y_SERVICE_URL: 'https://o11y.test',
-  O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-secret',
+  O11Y_SERVICE_URL: 'https://o11y.kiloapps.io',
+  O11Y_API_METRICS_SENDER_AUTH: 'sts',
+  STS_URL: '',
+}));
+jest.mock('./api-metrics-sender', () => {
+  const actual = jest.requireActual<typeof ApiMetricsSender>('./api-metrics-sender');
+  return {
+    ...actual,
+    resolveApiMetricsSender: (config: Parameters<typeof actual.resolveApiMetricsSender>[0]) =>
+      actual.resolveApiMetricsSender({
+        ...config,
+        runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      }),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+  stsIssuerOfDeployment: () => 'https://sts.kiloapps.io',
+}));
+// The sender reads only a held STS token; these tests exercise the metric body, not the mint.
+jest.mock('./api-metrics-sts', () => ({
+  apiMetricsToken: jest.fn(async () => ({ kind: 'token', token: 'test-token' })),
 }));
 
 function chatRequest(overrides: Partial<OpenRouterChatCompletionRequest> = {}): GatewayRequest {
@@ -237,14 +257,14 @@ describe('emitApiMetricsForResponse', () => {
     now.mockReturnValue(1000);
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const [, init] = mockedFetch.mock.calls[0];
-    expect(new Headers(init?.headers).get('X-O11Y-ADMIN-TOKEN')).toBe('test-secret');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
     const body = init?.body as string;
     expect(JSON.parse(body)).toMatchObject({
       inferenceProvider: 'Fireworks',
       completeRequestMs: 225,
     });
     expect(JSON.parse(body)).not.toHaveProperty('clientSecret');
-    expect(body).not.toContain('test-secret');
+    expect(body).not.toContain('test-token');
   });
 
   test.each([
@@ -322,14 +342,14 @@ describe('emitApiMetricsForResponse', () => {
       expect(clone).not.toHaveBeenCalled();
       expect(mockedFetch).toHaveBeenCalledTimes(1);
       const [, init] = mockedFetch.mock.calls[0];
-      expect(new Headers(init?.headers).get('X-O11Y-ADMIN-TOKEN')).toBe('test-secret');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
       const body = init?.body as string;
       expect(JSON.parse(body)).toMatchObject({
         inferenceProvider,
         completeRequestMs: 250,
       });
       expect(JSON.parse(body)).not.toHaveProperty('clientSecret');
-      expect(body).not.toContain('test-secret');
+      expect(body).not.toContain('test-token');
     }
   );
 
@@ -358,37 +378,12 @@ describe('emitApiMetricsForResponse', () => {
     expect(body).not.toHaveProperty('inferenceProvider');
   });
 
-  test('sends nothing when the ingest credential is unset', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      O11Y_SERVICE_URL: 'https://o11y.test',
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: undefined,
-    }));
-    // The credential is read when the module loads, so the guard needs a second module instance.
-    const moduleWithoutSecret = await import('./api-metrics.server');
-    jest.dontMock('@kilocode/web-shared/lib/config.server');
-
-    moduleWithoutSecret.emitApiMetricsForResponse(params, Promise.resolve(null), 100);
-    moduleWithoutSecret.emitGatewayApiMetrics({ ...params, completeRequestMs: 20 });
-    await new Promise(resolve => setImmediate(resolve));
-
-    // Run whatever the emitters deferred, so a missing guard would reach the fetch mock.
-    const { after: afterForLoadedModule } = jest.requireMock('next/server') as { after: jest.Mock };
-    const deferred = afterForLoadedModule.mock.calls.map(([task]) =>
-      Promise.resolve(typeof task === 'function' ? (task as () => unknown)() : task)
-    );
-    await Promise.all(deferred);
-    await new Promise(resolve => setImmediate(resolve));
-
-    expect(deferred).toHaveLength(0);
-    expect(mockedFetch).not.toHaveBeenCalled();
-  });
-
   test('sends nothing for an endpoint that is not https or loopback', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       O11Y_SERVICE_URL: 'http://o11y.example.test',
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-secret',
+      O11Y_API_METRICS_SENDER_AUTH: 'sts',
+      STS_URL: '',
     }));
     // The endpoint is read when the module loads, so the check needs a second module instance.
     const moduleWithRejectedEndpoint = await import('./api-metrics.server');

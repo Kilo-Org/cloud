@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
+import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import {
   rewriteModelResponse,
   logUnrewrittenResponse,
-  redactApiRequestLogRequest,
   type RequestLoggingParams,
 } from './rewriteModelResponse';
 import { rewriteModelResponse_ChatCompletions } from './rewriteModelResponse.chatCompletions';
@@ -34,8 +34,6 @@ import {
   startFirstByteKeepAlive,
   type RewriteResponseParams,
 } from './rewriteModelResponse.shared';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
   jest
@@ -59,10 +57,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
-  getCustomPricingConfig: jest.fn(async () => ({ models: [] })),
-}));
-
 const mockedOptIn = jest.mocked(getDynamicRequestLoggingMode);
 const mockedLog = jest.mocked(logExceptInTest);
 const mockedAfter = jest.mocked(after);
@@ -72,7 +66,6 @@ const freeUsageContext = {
   is_free: true,
   custom_llm_pricing: null,
   user_byok: false,
-  custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
   api_kind: 'chat_completions',
 } satisfies RewriteResponseParams['usageContext'];
 
@@ -2236,6 +2229,18 @@ describe('Vercel provider metadata rewriting', () => {
   });
 });
 
+const CUSTOM_LLM_TIERS: CustomPricingTiers = [
+  {
+    start_context_length: 0,
+    pricing: {
+      prompt_per_million: 0.75,
+      completion_per_million: 3.75,
+      input_cache_read_per_million: 0.075,
+      input_cache_write_per_million: 0.0416666666667,
+    },
+  },
+];
+
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
     describe.each(['openrouter', 'vercel'] as const)('%s', provider => {
@@ -2245,20 +2250,22 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           { name: 'free', model: 'openai/gpt-5', isFree: true, userByok: false, cost: 0 },
           { name: 'user BYOK', model: 'openai/gpt-5', isFree: false, userByok: true, cost: 0 },
           {
-            name: 'custom pricing',
-            model: 'google/gemini-3.8-flash',
+            name: 'custom LLM pricing',
+            model: 'acme/custom-model',
             isFree: false,
             userByok: false,
+            customLlmPricing: CUSTOM_LLM_TIERS,
             cost: 2.419167,
           },
           {
-            name: 'custom pricing with user BYOK',
-            model: 'google/gemini-3.8-flash',
+            name: 'custom LLM pricing with user BYOK',
+            model: 'acme/custom-model',
             isFree: false,
             userByok: true,
+            customLlmPricing: CUSTOM_LLM_TIERS,
             cost: 0,
           },
-        ])('$name', async ({ model, isFree, userByok, cost }) => {
+        ])('$name', async ({ model, isFree, userByok, customLlmPricing, cost }) => {
           const usesMetadataCost = provider === 'vercel' && shape.kind !== 'chat_completions';
           // On BYOK, OpenRouter charges its 5% fee and Vercel charges nothing.
           const gatewayCost = upstreamByok ? (provider === 'openrouter' ? 0.06 : 0) : 1.2;
@@ -2297,9 +2304,8 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
               requested_model: model,
               provider,
               is_free: isFree,
-              custom_llm_pricing: null,
+              custom_llm_pricing: customLlmPricing ?? null,
               user_byok: userByok,
-              custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
               api_kind: shape.kind,
             },
             usage,
@@ -2359,7 +2365,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             custom_llm_pricing: null,
             user_byok: false,
             api_kind: shape.kind,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
           },
           usage,
           provider === 'vercel' ? { provider_metadata: providerMetadata, providerMetadata } : {}
@@ -2385,7 +2390,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             custom_llm_pricing: null,
             user_byok: false,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           {
@@ -2417,7 +2421,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             custom_llm_pricing: null,
             user_byok: false,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           {
@@ -2454,7 +2457,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             custom_llm_pricing: null,
             user_byok: userByok,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           {
@@ -2524,12 +2526,11 @@ test.each(['openrouter', 'vercel'] as const)(
           'event: message_stop\ndata: {"type":"message_stop"}\n\n'
       ),
       usageContext: {
-        requested_model: 'google/gemini-3.8-flash',
+        requested_model: 'acme/custom-model',
         provider,
         is_free: false,
-        custom_llm_pricing: null,
+        custom_llm_pricing: CUSTOM_LLM_TIERS,
         user_byok: false,
-        custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
         api_kind: 'messages',
       },
       capture: null,
@@ -2570,7 +2571,6 @@ test.each(['provider_metadata', 'providerMetadata'])(
         is_free: false,
         custom_llm_pricing: null,
         user_byok: false,
-        custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
         api_kind: 'messages',
       },
       capture: null,
@@ -2646,7 +2646,6 @@ describe.each(usageShapes.filter(shape => shape.kind !== 'chat_completions'))(
             is_free: false,
             custom_llm_pricing: null,
             user_byok: false,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           capture: null,
@@ -2751,61 +2750,6 @@ function makeLogging(overrides?: Partial<RequestLoggingParams>): RequestLoggingP
     ...overrides,
   };
 }
-
-describe('redactApiRequestLogRequest', () => {
-  test('replaces gateway BYOK credentials without mutating the upstream request', () => {
-    const request = {
-      kind: 'chat_completions',
-      body: {
-        model: 'zai/glm-5.2',
-        messages: [{ role: 'user', content: 'hello' }],
-        providerOptions: {
-          gateway: {
-            order: ['friendli', 'novita'],
-            byok: {
-              friendli: [{ apiKey: 'friendli-managed-key', baseURL: 'https://api.friendli.ai' }],
-              bedrock: [
-                {
-                  accessKeyId: 'AKIAEXAMPLE',
-                  secretAccessKey: 'bedrock-secret',
-                  region: 'us-east-1',
-                },
-                { apiKey: 'bedrock-api-key', region: 'us-west-2' },
-              ],
-            },
-          },
-          anthropic: { effort: 'high' },
-        },
-      },
-    } satisfies RequestLoggingParams['request'];
-
-    expect(redactApiRequestLogRequest(request)).toEqual({
-      model: 'zai/glm-5.2',
-      messages: [{ role: 'user', content: 'hello' }],
-      providerOptions: {
-        gateway: {
-          order: ['friendli', 'novita'],
-          byok: {
-            friendli: [{ apiKey: '[redacted]' }],
-            bedrock: [{ apiKey: '[redacted]' }, { apiKey: '[redacted]' }],
-          },
-        },
-        anthropic: { effort: 'high' },
-      },
-    });
-    expect(request.body.providerOptions.gateway.byok.friendli[0].apiKey).toBe(
-      'friendli-managed-key'
-    );
-    expect(request.body.providerOptions.gateway.byok.bedrock[0]).toMatchObject({
-      accessKeyId: 'AKIAEXAMPLE',
-      secretAccessKey: 'bedrock-secret',
-    });
-    expect(request.body.providerOptions.gateway.byok.bedrock[1]).toEqual({
-      apiKey: 'bedrock-api-key',
-      region: 'us-west-2',
-    });
-  });
-});
 
 describe('rewriteModelResponse', () => {
   describe.each(usageShapes)('$kind authoritative request context', shape => {
@@ -2943,24 +2887,23 @@ describe('rewriteModelResponse', () => {
   });
 
   test('returns zero custom-priced cost when no tokens were consumed', async () => {
-    jest.mocked(getCustomPricingConfig).mockResolvedValueOnce(TEST_CUSTOM_PRICING_CONFIG);
     const result = await rewriteModelResponse({
       response: jsonResponse({
-        model: 'google/gemini-3.8-flash',
+        model: 'upstream',
         usage: { cost: 0.5, cost_details: { upstream_inference_cost: 0.4 }, is_byok: false },
       }),
-      model: 'google/gemini-3.8-flash',
-      providerId: 'openrouter',
+      model: 'kilo-internal/custom-model',
+      providerId: 'custom',
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      customLlmPricing: CUSTOM_LLM_TIERS,
       logging: makeLogging(),
       responseTransforms: null,
     });
 
     expect(await result.json()).toEqual({
-      model: 'google/gemini-3.8-flash',
+      model: 'kilo-internal/custom-model',
       usage: { cost: 0, cost_details: { upstream_inference_cost: 0.4 }, is_byok: false },
     });
   });

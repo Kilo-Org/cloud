@@ -13,7 +13,7 @@ export interface ObservedAuthState {
   readonly status: string | undefined;
 }
 
-export type SignInSource = 'device_auth' | 'stored_session';
+export type SignInSource = 'device_auth' | 'stored_session' | 'uts';
 
 /**
  * Returns `'identify'` when `next` is a newly observed signed-in session with a

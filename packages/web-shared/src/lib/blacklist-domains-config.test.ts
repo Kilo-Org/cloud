@@ -1,6 +1,7 @@
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(), set: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(), set: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
 // The Sentry client is the reporting boundary: the mock counts reports without sending them.
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -17,7 +18,7 @@ import { blacklisted_domains, blacklisted_domains_settings } from '@kilocode/db/
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { eq } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   BlacklistDomainsInputSchema,
   clearEmailBlacklistCache,
@@ -29,6 +30,9 @@ import {
   resetSignupTldStateForTest,
 } from '@kilocode/web-shared/lib/blacklist-domains-config';
 
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 const mockedRedisGet = jest.mocked(redisClient.get);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedCaptureException = jest.mocked(captureException);

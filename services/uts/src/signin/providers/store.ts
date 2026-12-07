@@ -1,0 +1,361 @@
+import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
+import { and, eq } from 'drizzle-orm';
+import { signInMethods } from '../../db/schema';
+import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import type { CliOrgSsoBinding } from '../cli-org-continuation';
+import {
+  completeEmailLink,
+  finishEmailSignIn,
+  readEmailLink,
+  startEmail,
+  verifyEmailCode,
+} from '../email/store';
+import type { NetworkContext } from '../store';
+import { beginSignUp, completeSignUp, readSignUp } from '../signup/store';
+import {
+  type SsoConnectionCard,
+  completeFlow,
+  readFlow,
+  ssoConnectionCard,
+  ssoDispatchOf,
+  startFlow,
+} from './flow-store';
+
+/** Persistence for provider callbacks and email sign-in. */
+
+/** A provider in the identity store's terms: an OAuth or OpenID Connect provider, or WorkOS. */
+export type FlowProvider = UtsOAuthProvider | 'workos';
+
+export type FlowIntent =
+  | { kind: 'sign_in'; cliOrgSso?: CliOrgSsoSource }
+  /** Adds the method to the session's account; consumes the session's tier A pass. */
+  | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string };
+
+type CliOrgSsoSource = CliOrgSsoBinding & { sessionTokenHash: Uint8Array };
+
+export type StartFlowInput = {
+  environment: UtsEnvironment;
+  stateHash: Uint8Array;
+  binderHash: Uint8Array;
+  provider: FlowProvider;
+  intent: FlowIntent;
+  /** The domain of the address an SSO sign-in starts with; null for other providers. */
+  ssoDomain: string | null;
+  /**
+   * The WorkOS connection an IdP-initiated SSO start names (`connection_id` from the app's sign-in
+   * endpoint); null for every other start, which selects the address's domain instead.
+   */
+  ssoConnectionId: string | null;
+  /**
+   * What that connection's confirmation card showed: the organization and verified domains the
+   * employee confirmed. Re-checked inside the start's own statement; null for every start that
+   * shows no card.
+   */
+  ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
+  returnTo: string;
+};
+
+export type StartFlowResult =
+  | { outcome: 'started'; workosConnectionId: string | null }
+  | { outcome: 'no_session' | 'gate_required' | 'no_sso_connection' | 'sso_changed' };
+
+/**
+ * What the provider showed about the person beyond the identity: the OAuth client the provider
+ * authenticated this sign-in under, and the display facts a new Web account starts with. Only a
+ * provider answer fills it; no request value reaches it.
+ */
+export type ProviderProfile = {
+  /** The OAuth client the provider authenticated this sign-in under (`credentials.clientId`). */
+  clientId: string;
+  name?: string;
+  imageUrl?: string;
+  /** Google's verified `hd` claim only (never another provider's). */
+  hostedDomain?: string;
+};
+
+/** What the provider said about the user, after UTS checked it. */
+export type ProviderIdentity = {
+  /** The provider's stable user id (`sub`, GitHub's or Discord's numeric id, WorkOS's profile id). */
+  subject: string;
+  /** Only OIDC provides a token issuer. It has been verified against the registration. */
+  issuer?: string;
+  /** Lower case; null when the provider gave none. */
+  email: string | null;
+  /** The provider proved control of `email` (src/signin/providers/specs.ts). */
+  emailProven: boolean;
+  /** The WorkOS connection an SSO profile names; null for other providers. */
+  workosConnectionId: string | null;
+  /**
+   * The WorkOS organization an SSO profile names; null for other providers and for a connection
+   * without one. The sign-in records it on the session for the web BFF (migration 0013).
+   */
+  workosOrganizationId: string | null;
+  /** The profile facts the provider gave; absent where the provider gave none (WorkOS). */
+  profile?: ProviderProfile;
+};
+
+export type CompleteFlowInput = {
+  environment: UtsEnvironment;
+  stateHash: Uint8Array;
+  binderHash: Uint8Array;
+  provider: FlowProvider;
+  identity: ProviderIdentity;
+  sessionTokenHash: Uint8Array;
+  network: NetworkContext;
+  expectedAccount?: string;
+  cliOrgSso?: CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null };
+};
+
+/** A sign-in that ended in a new browser session. */
+export type SignedIn = {
+  sessionId: string;
+  accountId: string;
+  accountCreated: boolean;
+  methodLinked: boolean;
+};
+
+/** Refusals of sign-in by an exact stored method. */
+export type AccountRefusal =
+  | 'link_required'
+  | 'email_required'
+  | 'email_unverified'
+  | 'account_missing'
+  | 'sso_required'
+  | 'account_blocked';
+
+export type CompleteFlowResult =
+  | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
+  | { outcome: 'linked'; returnTo: string }
+  | { outcome: 'invalid_state' }
+  | {
+      outcome:
+        | AccountRefusal
+        | 'sso_refused'
+        | 'no_session'
+        | 'gate_required'
+        | 'method_in_use'
+        | 'account_managed_by_web';
+      returnTo: string;
+    };
+
+export type StartEmailInput = {
+  environment: UtsEnvironment;
+  email: string;
+  emailHash: Uint8Array;
+  linkHash: Uint8Array;
+  codeHash: Uint8Array;
+  /** The SHA-256 of the starting browser's binder cookie, which the link checks. */
+  binderHash: Uint8Array;
+  returnTo: string;
+};
+
+/**
+ * `send_limited`: codes are stopped for the address and its 5 link-only emails of the hour are
+ * spent (migration 0020); nothing was stored, so nothing may be mailed.
+ */
+export type StartEmailResult =
+  | { outcome: 'stored'; withCode: boolean; expiresAt: Date }
+  | { outcome: 'sso_required' | 'send_limited' };
+
+export type RedeemedEmail = {
+  outcome: 'redeemed_email';
+  returnTo: string;
+  email: string;
+};
+
+export type ResolvedEmailSignIn = Pick<
+  VerifyCodeInput,
+  'environment' | 'sessionTokenHash' | 'network'
+> & {
+  proof: RedeemedEmail;
+  method: 'email_code' | 'email_link';
+  expectedAccount: string;
+};
+
+export type VerifyCodeInput = {
+  environment: UtsEnvironment;
+  emailHash: Uint8Array;
+  codeHash: Uint8Array;
+  sessionTokenHash: Uint8Array;
+  network: NetworkContext;
+  redeemOnly?: boolean;
+};
+
+export type VerifyCodeResult =
+  | RedeemedEmail
+  | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
+  | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null }
+  | { outcome: 'codes_stopped' }
+  /** The client network entered 30 wrong codes this hour (design 5.3); nothing was counted. */
+  | { outcome: 'network_limited' }
+  | { outcome: 'code_locked'; returnTo: string }
+  | { outcome: AccountRefusal; returnTo: string };
+
+export type EmailLinkInput = {
+  environment: UtsEnvironment;
+  linkHash: Uint8Array;
+  /** The SHA-256 of the request's binder cookie for this email, or null without one. */
+  binderHash: Uint8Array | null;
+  /** The user confirmed a link opened in another browser than the one that asked for it. */
+  otherBrowser: boolean;
+  sessionTokenHash: Uint8Array;
+  network: NetworkContext;
+  redeemOnly?: boolean;
+};
+
+export type EmailLinkResult =
+  | RedeemedEmail
+  | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
+  | { outcome: 'invalid_link' }
+  | { outcome: 'confirm_other_browser'; returnTo: string }
+  | { outcome: AccountRefusal; returnTo: string };
+
+/**
+ * What the link's confirmation page shows: the address, and whether this browser asked. Its
+ * `returnTo` is where the link's sign-in returns, which sets the page's `form-action`.
+ */
+export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: string } | null;
+
+/** The session method a new account's first sign-in records. */
+export type SignUpMethod = 'oauth' | 'email_code' | 'email_link';
+
+/** The provider a pending sign-up came from: a provider, WorkOS, or the proven mailbox. */
+export type SignUpProvider = FlowProvider | 'email';
+
+/** A proven identity waiting for one click on the create card (src/signin/signup/store.ts). */
+export type BeginSignUpInput = {
+  environment: UtsEnvironment;
+  provider: SignUpProvider;
+  subject: string;
+  email: string;
+  emailProven: boolean;
+  method: SignUpMethod;
+  /** Whether the start that proved this identity already passed Turnstile. */
+  turnstilePassed: boolean;
+  returnTo: string;
+  clientId: string | null;
+  hostedDomain: string | null;
+  name: string | null;
+  imageUrl: string | null;
+};
+
+/** The pending sign-up a card reads: the identity, the one admission id and the return path. */
+export type PendingSignUp = {
+  id: string;
+  admissionId: string;
+  provider: SignUpProvider;
+  subject: string;
+  email: string;
+  emailProven: boolean;
+  method: SignUpMethod;
+  turnstilePassed: boolean;
+  clientId: string | null;
+  hostedDomain: string | null;
+  name: string | null;
+  imageUrl: string | null;
+  returnTo: string;
+};
+
+export type CompleteSignUpInput = {
+  environment: UtsEnvironment;
+  id: string;
+  cookieHash: Uint8Array;
+  /** The Web account the create made; a different account is refused. */
+  expectedAccount: string;
+  sessionTokenHash: Uint8Array;
+  network: NetworkContext;
+};
+
+export type CompleteSignUpResult =
+  | {
+      outcome: 'signed_in';
+      signedIn: SignedIn;
+      returnTo: string;
+      provider: SignUpProvider;
+      method: SignUpMethod;
+    }
+  | { outcome: AccountRefusal | 'expired' };
+
+/**
+ * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
+ * single active connection or no policy that starts SSO (the email sign-in runs), `optional` has
+ * one whose org enforces SSO only optionally (the form offers the choice, src/signin/pages.ts),
+ * and `sso` has one whose org requires SSO (the form starts SSO at once).
+ */
+export type SsoDispatch = 'none' | 'optional' | 'sso';
+
+export type ProviderSignInStore = {
+  startFlow(input: StartFlowInput): Promise<StartFlowResult>;
+  /** How `domain` takes SSO on the sign-in page's one address form. Reads only. */
+  ssoDispatchOf(domain: string): Promise<SsoDispatch>;
+  /** The confirmation card of an IdP-initiated sign-in's connection, when this issuer serves it. */
+  ssoConnectionCard(connectionId: string): Promise<SsoConnectionCard | undefined>;
+  readFlow(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<{
+    intent: 'sign_in' | 'link';
+    returnTo: string;
+    connection: string | null;
+    organization: string | null;
+    appOrganizationId: string | null;
+  } | null>;
+  completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
+  localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
+  startEmail(input: StartEmailInput): Promise<StartEmailResult>;
+  verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
+  completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
+  finishResolvedEmail(
+    input: ResolvedEmailSignIn
+  ): Promise<Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>>;
+  readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
+  beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string }>;
+  readSignUp(id: string, cookieHash: Uint8Array): Promise<PendingSignUp | null>;
+  completeSignUp(input: CompleteSignUpInput): Promise<CompleteSignUpResult>;
+};
+
+/** Runs `work` with the statements of one request's identity-store connection. */
+export type ProviderSignInAccess = <Result>(
+  work: (store: ProviderSignInStore) => Promise<Result>
+) => Promise<Result>;
+
+export function providerSignInAccess(
+  connectionString: string,
+  context: WaitUntil
+): ProviderSignInAccess {
+  return work =>
+    withIdentityStore(connectionString, context, store => work(identityStoreProviderSignIn(store)));
+}
+
+export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
+  return {
+    startFlow: input => store.transaction(tx => startFlow(tx, input)),
+    ssoDispatchOf: domain => store.drizzle(db => ssoDispatchOf(db, domain)),
+    ssoConnectionCard: connectionId => store.drizzle(db => ssoConnectionCard(db, connectionId)),
+    readFlow: (state, binder, provider) =>
+      store.drizzle(db => readFlow(db, state, binder, provider)),
+    completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
+    localSignInOwner: (provider, subject) =>
+      store.drizzle(async db => {
+        const m = signInMethods;
+        const [owner] = await db
+          .select({ id: m.accountId })
+          .from(m)
+          .where(and(eq(m.provider, provider), eq(m.providerSubject, subject)));
+        return owner?.id;
+      }),
+
+    startEmail: input => store.transaction(tx => startEmail(tx, input)),
+    verifyEmailCode: input => store.transaction(tx => verifyEmailCode(tx, input)),
+    completeEmailLink: input => store.transaction(tx => completeEmailLink(tx, input)),
+    finishResolvedEmail: input =>
+      store.transaction(tx =>
+        finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount)
+      ),
+    readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
+    beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
+    readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
+    completeSignUp: input => store.transaction(tx => completeSignUp(tx, input)),
+  };
+}

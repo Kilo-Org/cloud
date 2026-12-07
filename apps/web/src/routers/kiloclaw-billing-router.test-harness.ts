@@ -64,7 +64,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     prices: { retrieve: jest.fn() },
     errors,
   };
-  return { client: stripeMock, __stripeMock: stripeMock };
+  return { getStripeClient: async () => stripeMock, __stripeMock: stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({

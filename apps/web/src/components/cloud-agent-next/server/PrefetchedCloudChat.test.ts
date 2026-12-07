@@ -1,5 +1,7 @@
 import React from 'react';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
+import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
 import type { PrefetchedCloudChat as PrefetchedCloudChatComponent } from './PrefetchedCloudChat';
 
 Object.assign(globalThis, { React });
@@ -12,8 +14,9 @@ const mockGetSession = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockIngestPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockCaptureException = jest.fn();
 
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: async () => ({ user: { id: 'oauth/test' } }),
 }));
@@ -99,6 +102,7 @@ async function seededPage(organization: string | null) {
 
 describe('chat server prefetch', () => {
   beforeEach(() => {
+    mockCaptureException.mockClear();
     mockGetSession.mockReset();
     mockIngestPage.mockReset();
     mockCloudPage.mockReset();
@@ -165,5 +169,24 @@ describe('chat server prefetch', () => {
 
     expect(await seededPage(null)).toBeUndefined();
     expect(mockCloudPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not capture a typed transcript timeout if it rejects before the prefetch cutoff', async () => {
+    mockGetSession.mockResolvedValue(session({ cloud_agent_session_id: null }));
+    mockIngestPage.mockRejectedValue(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', cause: new ServiceFetchTimeoutError(8_000) })
+    );
+
+    expect(await seededPage(null)).toBeUndefined();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('still captures unexpected transcript unavailability', async () => {
+    mockGetSession.mockResolvedValue(session({ cloud_agent_session_id: null }));
+    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+    mockIngestPage.mockRejectedValue(error);
+
+    expect(await seededPage(null)).toBeUndefined();
+    expect(mockCaptureException).toHaveBeenCalledWith(error);
   });
 });

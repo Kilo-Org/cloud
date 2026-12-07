@@ -4,113 +4,267 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
+const mockGetBrowserSessionState = jest.fn();
+const mockReadBrowserAuthority = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
+  getBrowserSessionState: () => mockGetBrowserSessionState(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
+}));
+
 import { NextRequest } from 'next/server';
 import { GET, POST } from './route';
 
+const SERVING_ENV = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
+
+function servingDeployment() {
+  delete process.env.VERCEL;
+  Object.assign(process.env, SERVING_ENV);
+}
+
+const context = (nextauth: string[]) => ({ params: Promise.resolve({ nextauth }) });
+
 beforeEach(() => {
   jest.clearAllMocks();
+  servingDeployment();
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
+  mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out' });
+  mockReadBrowserAuthority.mockReset().mockResolvedValue({ kind: 'initial' });
+});
+
+afterEach(() => {
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
 });
 
 describe('GET /api/auth/[...nextauth]', () => {
-  test.each<[string, string[]]>([
+  test.each([
+    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
+    ['on a preview deployment', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+  ])('every NextAuth action is served by NextAuth as before when %s', async (_case, env) => {
+    const replaced = jest.replaceProperty(process, 'env', { ...process.env, ...env });
+    try {
+      for (const path of ['signin/google', 'callback/google?code=x&state=y', 'session', 'csrf']) {
+        const response = await GET(
+          new NextRequest(`https://app.kilo.ai/api/auth/${path}`),
+          context(path.split('?')[0].split('/'))
+        );
+        expect(response.status).toBe(200);
+      }
+      const signIn = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/signin/google', {
+          method: 'POST',
+          headers: { origin: 'https://app.kilo.ai' },
+          body: new URLSearchParams({ callbackUrl: '/profile' }),
+        }),
+        context(['signin', 'google'])
+      );
+      expect(signIn.status).toBe(200);
+      expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(5);
+      expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
+    } finally {
+      replaced.restore();
+    }
+  });
+
+  test.each([
     ['callback/email', ['callback', 'email']],
     ['callback/passkey', ['callback', 'passkey']],
-    ['callback/email/', ['callback', 'email']],
-    ['callback/passkey/', ['callback', 'passkey']],
     ['%63allback/%65mail', ['callback', 'email']],
-    ['%63allback/%70asskey', ['callback', 'passkey']],
-    ['callback/email/extra', ['callback', 'email', 'extra']],
-    ['callback/passkey/extra', ['callback', 'passkey', 'extra']],
   ])('rejects unsupported credentials callback %s', async (path, nextauth) => {
-    mockNextAuthHttpHandler.mockResolvedValue(
-      new Response('Callback for provider type credentials not supported', { status: 500 })
+    const response = await GET(
+      new NextRequest(`https://app.kilo.ai/api/auth/${path}?code=x&state=y`),
+      context(nextauth)
     );
-    const request = new NextRequest(
-      `https://app.kilo.ai/api/auth/${path}?code=invalid-code&state=invalid-state`
-    );
-    const context = { params: Promise.resolve({ nextauth }) };
-
-    const response = await GET(request, context);
-
     expect(response.status).toBe(405);
     expect(response.headers.get('Allow')).toBe('POST');
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
-  test.each<[string, string[]]>([
-    ['callback/google', ['callback', 'google']],
-    ['callback/github', ['callback', 'github']],
-    ['callback/unknown', ['callback', 'unknown']],
-    ['callback/email-other', ['callback', 'email-other']],
-    ['callback/passkey-other', ['callback', 'passkey-other']],
+  test.each([
+    ['callback/email', ['callback', 'email']],
     ['signin/email', ['signin', 'email']],
-    ['signin/passkey', ['signin', 'passkey']],
-    ['session', ['session']],
-  ])('delegates allowed GET route %s to NextAuth', async (path, nextauth) => {
-    const request = new NextRequest(`https://app.kilo.ai/api/auth/${path}`);
-    const context = { params: Promise.resolve({ nextauth }) };
-    const nextAuthResponse = new Response(null, { status: 302 });
-    mockNextAuthHttpHandler.mockResolvedValue(nextAuthResponse);
-
-    const response = await GET(request, context);
-
-    expect(response).toBe(nextAuthResponse);
-    expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
-    expect(mockNextAuthHttpHandler).toHaveBeenCalledWith(request, context);
-  });
-
-  test('preserves genuine OAuth callback errors', async () => {
-    const request = new NextRequest('https://app.kilo.ai/api/auth/callback/google');
-    const context = { params: Promise.resolve({ nextauth: ['callback', 'google'] }) };
-    const nextAuthResponse = new Response('OAuth callback failed', { status: 500 });
-    mockNextAuthHttpHandler.mockResolvedValue(nextAuthResponse);
-
-    const response = await GET(request, context);
-
-    expect(response).toBe(nextAuthResponse);
-    expect(response.status).toBe(500);
-    expect(response.headers.has('Allow')).toBe(false);
-  });
-
-  test('preserves GitHub issuer normalization and OAuth state', async () => {
-    const request = new NextRequest(
-      'https://app.kilo.ai/api/auth/callback/github?code=oauth-code&state=oauth-state&iss=https://github.com/login/oauth'
+  ])('a retired sign-up magic link at %s returns a JSON restart', async (path, nextauth) => {
+    const response = await POST(
+      new NextRequest(`https://app.kilo.ai/api/auth/${path}`, {
+        method: 'POST',
+        headers: { origin: 'https://app.kilo.ai' },
+        body: new URLSearchParams({
+          token: 'fixture-token',
+          callbackUrl: '/users/after-sign-in?signup=true',
+        }),
+      }),
+      context(nextauth)
     );
-    const context = { params: Promise.resolve({ nextauth: ['callback', 'github'] }) };
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ url: '/users/sign_up' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
 
-    await GET(request, context);
+  test('a retired sign-up magic link navigation redirects to the create entry', async () => {
+    const callbackUrl = encodeURIComponent('/users/after-sign-in?signup=true');
+    const response = await GET(
+      new NextRequest(
+        `https://app.kilo.ai/api/auth/callback/email?token=fixture-token&callbackUrl=${callbackUrl}`
+      ),
+      context(['callback', 'email'])
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe('/users/sign_up');
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
 
-    expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
-    const [forwardedRequest, forwardedContext] = mockNextAuthHttpHandler.mock.calls[0];
-    expect(forwardedRequest.nextUrl.pathname).toBe('/api/auth/callback/github');
-    expect(forwardedRequest.nextUrl.searchParams.has('iss')).toBe(false);
-    expect(forwardedRequest.nextUrl.searchParams.get('code')).toBe('oauth-code');
-    expect(forwardedRequest.nextUrl.searchParams.get('state')).toBe('oauth-state');
-    expect(forwardedContext).toBe(context);
-    expect(request.nextUrl.searchParams.has('iss')).toBe(true);
+  test.each([
+    [
+      'an ended authority',
+      'ended',
+      'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
+    ],
+    ['an unbound orphan authority', 'unbound', 'kilo-web-authority-fixture=value'],
+  ])('a retired sign-up magic link restarts from %s', async (_case, kind, cookie) => {
+    mockReadBrowserAuthority.mockResolvedValue({ kind });
+    const callbackUrl = '/users/after-sign-in?signup=true';
+    for (const method of ['GET', 'POST'] as const) {
+      const request =
+        method === 'GET'
+          ? new NextRequest(
+              `https://app.kilo.ai/api/auth/callback/email?token=fixture-token&callbackUrl=${encodeURIComponent(callbackUrl)}`,
+              { headers: { cookie } }
+            )
+          : new NextRequest('https://app.kilo.ai/api/auth/callback/email', {
+              method: 'POST',
+              headers: { origin: 'https://app.kilo.ai', cookie },
+              body: new URLSearchParams({ token: 'fixture-token', callbackUrl }),
+            });
+      const response =
+        method === 'GET'
+          ? await GET(request, context(['callback', 'email']))
+          : await POST(request, context(['callback', 'email']));
+      if (method === 'GET') {
+        expect(response.status).toBe(303);
+        expect(response.headers.get('location')).toBe('/users/sign_up');
+      } else {
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ url: '/users/sign_up' });
+      }
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  });
+
+  test('an unscoped sign-in is sent to the UTS entry with its callback path', async () => {
+    const response = await GET(
+      new NextRequest(
+        'https://app.kilo.ai/api/auth/signin/google?callbackUrl=https%3A%2F%2Fapp.kilo.ai%2Fprofile'
+      ),
+      context(['signin', 'google'])
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(
+      'https://app.kilo.ai/api/auth/uts/start?callbackPath=%2Fprofile'
+    );
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('an unscoped callback cannot complete a NextAuth sign-in', async () => {
+    const response = await GET(
+      new NextRequest('https://app.kilo.ai/api/auth/callback/google?code=x&state=y'),
+      context(['callback', 'google'])
+    );
+    expect(response.status).toBe(400);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test.each(['google', 'email'])(
+    'an unbound %s POST cannot start a legacy sign-in',
+    async provider => {
+      const response = await POST(
+        new NextRequest(`https://app.kilo.ai/api/auth/signin/${provider}`, {
+          method: 'POST',
+          headers: { origin: 'https://app.kilo.ai' },
+          body: new URLSearchParams({ callbackUrl: '/profile' }),
+        }),
+        context(['signin', provider])
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(['providers', 'csrf'])('a scoped browser can read %s before linking', async action => {
+    mockNextAuthHttpHandler.mockResolvedValueOnce(Response.json({ [action]: 'fixture' }));
+    const request = new NextRequest(`https://app.kilo.ai/api/auth/${action}`, {
+      headers: { cookie: 'kilo-web-authority-fixture=value' },
+    });
+    const response = await GET(request, context([action]));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ [action]: 'fixture' });
+  });
+
+  test('a scoped sign-out is refused; UTS owns the sign-out', async () => {
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: { cookie: 'kilo-web-authority-fixture=value' },
+      }),
+      context(['signout'])
+    );
+    expect(response.status).toBe(409);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 });
 
-describe('POST /api/auth/[...nextauth]', () => {
-  test.each(['email', 'passkey'])('delegates credentials callback %s unchanged', async provider => {
-    const request = new NextRequest(`https://app.kilo.ai/api/auth/callback/${provider}`, {
-      method: 'POST',
-      body: new URLSearchParams({
-        csrfToken: 'test-csrf',
-        token: 'test-token',
-        ticket: 'test-ticket',
-      }),
-    });
-    const context = { params: Promise.resolve({ nextauth: ['callback', provider] }) };
-    const nextAuthResponse = new Response(null, { status: 302 });
-    mockNextAuthHttpHandler.mockResolvedValue(nextAuthResponse);
+describe('session reads where UTS browser sessions are on', () => {
+  const sessionContext = context(['session']);
 
-    const response = await POST(request, context);
+  test.each([GET, POST])(
+    'answer the server-decided session without NextAuth or a cookie',
+    async method => {
+      const status = {
+        status: 'signed_in',
+        family: 'uts',
+        expires: '2026-12-27T00:00:00.000Z',
+        isNewUser: false,
+      };
+      mockGetBrowserSessionState.mockResolvedValue(status);
+      const response = await method(
+        new NextRequest('https://app.kilo.ai/api/auth/session'),
+        sessionContext
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        status: 'signed_in',
+        family: 'uts',
+        expires: status.expires,
+      });
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
 
-    expect(response).toBe(nextAuthResponse);
-    expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(1);
-    expect(mockNextAuthHttpHandler).toHaveBeenCalledWith(request, context);
-    expect(await request.text()).toBe('csrfToken=test-csrf&token=test-token&ticket=test-ticket');
+  test('a signed-out browser gets an empty session, and an unchecked one a 503', async () => {
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    const ended = await GET(
+      new NextRequest('https://app.kilo.ai/api/auth/session'),
+      sessionContext
+    );
+    expect(await ended.json()).toEqual({});
+
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 7 });
+    const unchecked = await GET(
+      new NextRequest('https://app.kilo.ai/api/auth/session'),
+      sessionContext
+    );
+    expect(unchecked.status).toBe(503);
+    expect(unchecked.headers.get('Retry-After')).toBe('7');
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 });

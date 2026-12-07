@@ -2,10 +2,10 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import {
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS,
-  GITHUB_ADMIN_STATS_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { CONTRIBUTOR_CHAMPION_TEAM_EMAILS } from '@kilocode/web-shared/lib/config.server';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
+import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -304,6 +304,8 @@ type EnrollResult = {
   enrolledTier: ContributorTier;
   creditAmountUsd: number;
   creditGranted: boolean;
+  /** The Kilo account the membership credits, null when none is linked. */
+  creditedKiloUserId: string | null;
 };
 
 function getContributorTierSuggestion(input: {
@@ -322,31 +324,24 @@ function parseContributorTier(value: string | null): ContributorTier | null {
   return result.success ? result.data : null;
 }
 
-function getGithubTokenOrThrow(): string {
-  if (!GITHUB_ADMIN_STATS_TOKEN) {
-    throw new Error(
-      'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for contributor champions sync.'
-    );
-  }
-  return GITHUB_ADMIN_STATS_TOKEN;
-}
-
 async function githubRequest(url: string): Promise<Response> {
-  const token = getGithubTokenOrThrow();
-  return fetchWithBackoff(
-    url,
-    {
-      method: 'GET',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28',
+  return await withGitHubAdminStatsToken(token =>
+    fetchWithBackoff(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: providerApiKeyHeaderValue(token, 'bearer'),
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
       },
-    },
-    {
-      retryResponse: response => response.status === 429 || response.status >= 500,
-      maxDelayMs: 10_000,
-    }
+      {
+        retryResponse: response => response.status === 429 || response.status >= 500,
+        maxDelayMs: 10_000,
+        requestErrorMessage: 'GitHub contributor champions request failed',
+      }
+    )
   );
 }
 
@@ -408,15 +403,11 @@ async function listMergedPullRequestsSince(options: {
     url.searchParams.set('per_page', String(perPage));
     url.searchParams.set('page', String(page));
 
-    const response = await githubRequest(url.toString());
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new Error(
-        `GitHub search PRs failed: ${response.status} ${response.statusText}${body ? ` - ${body}` : ''}`
-      );
-    }
-
-    const searchResult = SEARCH_PULL_REQUEST_LIST_SCHEMA.parse(await response.json());
+    const searchResult = await readGitHubAdminJson(
+      await githubRequest(url.toString()),
+      SEARCH_PULL_REQUEST_LIST_SCHEMA,
+      'search PRs'
+    );
 
     for (const pullRequest of searchResult.items) {
       const mergedAt = pullRequest.pull_request?.merged_at ?? null;
@@ -461,7 +452,11 @@ async function getPullRequestAuthorEmail(options: {
     return null;
   }
 
-  const commits = PULL_REQUEST_COMMITS_SCHEMA.parse(await response.json());
+  const commits = await readGitHubAdminJson(
+    response,
+    PULL_REQUEST_COMMITS_SCHEMA,
+    'list PR commits'
+  );
   const authorLoginLower = options.authorLogin.toLowerCase();
 
   // Only an email from a commit GitHub attributes to the PR author identifies the contributor.
@@ -881,6 +876,7 @@ export async function enrollContributorChampion(input: {
     enrolledTier: resolvedTier,
     creditAmountUsd,
     creditGranted,
+    creditedKiloUserId: linkedKiloUserId,
   };
 }
 
@@ -889,6 +885,8 @@ type UpgradeResult = {
   creditGrantedUsd: number;
   /** Amount still due inside the current window, with no Kilo account linked. */
   creditPendingUsd: number;
+  /** The Kilo account the membership credits, null when none is linked. */
+  creditedKiloUserId: string | null;
 };
 
 export async function upgradeContributorChampionTier(input: {
@@ -977,6 +975,7 @@ export async function upgradeContributorChampionTier(input: {
     upgradedTier: input.newTier,
     creditGrantedUsd: result.creditGrantedUsd,
     creditPendingUsd: result.creditPendingUsd,
+    creditedKiloUserId: linkedKiloUserId,
   };
 }
 
@@ -1334,7 +1333,12 @@ export async function manualEnrollContributor(input: {
     return grant.grantedMicrodollars > 0;
   });
 
-  return { enrolledTier: resolvedTier, creditAmountUsd, creditGranted };
+  return {
+    enrolledTier: resolvedTier,
+    creditAmountUsd,
+    creditGranted,
+    creditedKiloUserId: linkedKiloUserId,
+  };
 }
 
 export type {

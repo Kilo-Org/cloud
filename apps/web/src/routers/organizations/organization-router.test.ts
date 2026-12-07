@@ -1,4 +1,4 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
@@ -194,7 +194,7 @@ describe('organizations trpc router', () => {
     });
 
     it('should return organization for admin user even if not a member', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const result = await caller.organizations.withMembers({
         organizationId: testOrganization.id,
       });
@@ -521,7 +521,7 @@ describe('organizations trpc router', () => {
             'require_seats',
             'created_by_kilo_user_id',
             'deleted_at',
-            'sso_domain',
+            'sso_domains',
             'parent_organization_id',
             'plan',
             'free_trial_end_at',
@@ -593,7 +593,7 @@ describe('organizations trpc router', () => {
             'require_seats',
             'created_by_kilo_user_id',
             'deleted_at',
-            'sso_domain',
+            'sso_domains',
             'parent_organization_id',
             'plan',
             'free_trial_end_at',
@@ -610,6 +610,7 @@ describe('organizations trpc router', () => {
         );
         expect(ownerResult).toHaveProperty('stripe_customer_id', 'cus_dto_org');
         expect(ownerResult).not.toHaveProperty('anthropic_user_profile_id');
+        expect(ownerResult).not.toHaveProperty('organization_numeric_id');
 
         const ownerActive = ownerResult.members.find(
           m => m.status === 'active' && m.id === member.id
@@ -802,6 +803,8 @@ describe('organizations trpc router', () => {
           free_trial_end_at: null,
           settings: expect.objectContaining({ suppress_trial_messaging: true }),
         });
+        expect(result.organization).not.toHaveProperty('organization_numeric_id');
+        expect(result.organization).not.toHaveProperty('anthropic_user_profile_id');
 
         const memberships = await db
           .select({ id: organization_memberships.id })
@@ -929,7 +932,7 @@ describe('organizations trpc router', () => {
     });
 
     it('should update organization name for admin user even if not owner', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const newName = 'Admin Updated Organization';
 
       const result = await caller.organizations.update({

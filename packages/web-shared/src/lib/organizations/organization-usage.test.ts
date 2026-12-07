@@ -7,6 +7,7 @@ import {
   credit_transactions,
   organizations,
   organization_memberships,
+  organization_user_limits,
   organization_user_usage,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -28,6 +29,7 @@ import {
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
   updateOrganizationUserLimit,
+  insertOrganizationUserLimitIfAbsent,
 } from './organization-usage';
 import { createOrganizationUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 
@@ -1615,6 +1617,41 @@ describe('microdollars_used tracking', () => {
         totalMicrodollarsAcquired: 15_000,
       });
       expect(result.balance).toBe(0.009);
+    });
+  });
+
+  describe('insertOrganizationUserLimitIfAbsent', () => {
+    test('inserts once and preserves the established cap, even under concurrent calls', async () => {
+      const owner = await insertTestUser();
+      const organization = await createTestOrganization('Atomic cap Org', owner.id, 0);
+      const user = await insertTestUser();
+      const limitOf = async () =>
+        db
+          .select({ microdollar_limit: organization_user_limits.microdollar_limit })
+          .from(organization_user_limits)
+          .where(
+            and(
+              eq(organization_user_limits.organization_id, organization.id),
+              eq(organization_user_limits.kilo_user_id, user.id),
+              eq(organization_user_limits.limit_type, 'daily')
+            )
+          );
+
+      const raced = await Promise.all([
+        insertOrganizationUserLimitIfAbsent(organization.id, user.id, 25),
+        insertOrganizationUserLimitIfAbsent(organization.id, user.id, 99),
+      ]);
+      expect(raced.filter(Boolean)).toHaveLength(1);
+      const [winner] = await limitOf();
+      expect([25_000_000, 99_000_000]).toContain(winner?.microdollar_limit);
+
+      await expect(insertOrganizationUserLimitIfAbsent(organization.id, user.id, 7)).resolves.toBe(
+        false
+      );
+      expect(await limitOf()).toEqual([winner]);
+      await expect(
+        insertOrganizationUserLimitIfAbsent(organization.id, user.id, 2001)
+      ).rejects.toThrow('Daily usage limit must be between $0 and $2000');
     });
   });
 });

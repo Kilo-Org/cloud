@@ -23,6 +23,7 @@ import type { SessionId } from '../../types/ids.js';
 import {
   preflightAndQueuePromptMessage,
   preflightRuntimeAuthorizationRecovery,
+  type QueueMessageContext,
 } from '../../session/queue-message.js';
 import {
   admitPreparedInitialMessage,
@@ -35,7 +36,52 @@ import type {
 } from '../../execution/types.js';
 import type { QueueAckResponse } from '../schemas.js';
 import { preflightPreparedInitialPromptModel } from '../../session/model-preflight.js';
+import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import {
+  authorizeBotSession,
+  botDependencyUnavailable,
+  botGrantDenied,
+} from '../../bot-work-grant.js';
+import { fetchSessionMetadata } from '../../session/metadata.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { dispatchedKilocodeModelId } from '../../persistence/model-utils.js';
+import type { TRPCContext } from '../../types.js';
+
+export async function authorizeBotExecution(
+  ctx: TRPCContext,
+  sessionId: string,
+  phase: 'initiate' | 'continue' | 'health',
+  agent?: AgentSelectionOverride,
+  command?: boolean
+) {
+  const grant = ctx.botWorkGrant;
+  if (!grant) return;
+  const live = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId)
+    .hasLiveBotRuntime(grant.binding)
+    .catch(() => {
+      throw botDependencyUnavailable();
+    });
+  if (!live && !('requestId' in grant.binding && grant.launch?.sessionId !== sessionId))
+    throw botGrantDenied();
+  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
+  if (!metadata || (metadata.identity.orgId ?? null) !== grant.binding.organizationId)
+    throw botGrantDenied();
+  const modelId =
+    command || phase === 'health'
+      ? undefined
+      : dispatchedKilocodeModelId(agent?.model ?? metadata.agent?.model);
+  if (!command && phase !== 'health' && !modelId) throw botGrantDenied();
+  await authorizeBotSession({
+    env: ctx.env,
+    ctx: ctx.executionCtx,
+    binding: grant.binding,
+    sessionId,
+    phase,
+    modelId,
+  });
+  return metadata;
+}
 
 function withLegacyExecutionId(ack: QueueAckResponse): LegacyExecutionResponse {
   return {
@@ -49,48 +95,76 @@ export function createSessionExecutionV2Handlers() {
     initiateFromKilocodeSessionV2: protectedProcedure
       .input(InitiateFromPreparedSessionInput)
       .output(LegacyExecutionResponse)
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'initiateFromKilocodeSessionV2' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
+          if (ctx.botWorkGrant && ctx.botWorkGrant.launch?.sessionId !== sessionId) {
+            throw botGrantDenied();
+          }
+          const grant = ctx.botWorkGrant;
+          if (input.discordRunStream && grant?.platform !== 'discord') {
+            throw botGrantDenied();
+          }
           logger.setTags({ userId: ctx.userId, sessionId, preparedSession: true });
           logger.info('Initiating V2 session from prepared session');
           await requireCurrentSessionAccess({
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.botWorkGrant
+              ? ctx.botWorkGrant.binding.organizationId
+              : ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
+          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
           const admissionContext = {
             env: ctx.env,
+            executionCtx: ctx.executionCtx,
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
-          };
+            replayBudget: createDOReplayBudget(signal),
+            ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
+          } satisfies QueueMessageContext;
+          let discordRunStreamReference: string | undefined;
+          if (input.discordRunStream && grant) {
+            const initialMessageId = botMetadata?.initialMessage?.id;
+            if (!initialMessageId) throw botGrantDenied();
+            discordRunStreamReference = await getSandboxSessionStub(
+              ctx.env,
+              ctx.userId,
+              sessionId
+            ).admitDiscordRunStream(initialMessageId, grant.binding);
+          }
           const replay = await replayPreparedInitialMessageIfAlreadyAdmitted(
             admissionInput,
             admissionContext
           );
-          if (replay) return withLegacyExecutionId(replay);
+          if (replay) return { ...withLegacyExecutionId(replay), discordRunStreamReference };
 
           await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, admissionContext);
 
-          await preflightPreparedInitialPromptModel({
-            env: ctx.env,
-            userId: ctx.userId,
-            cloudAgentSessionId: input.cloudAgentSessionId,
-            procedure: 'initiateFromKilocodeSessionV2',
-          });
+          if (!ctx.botWorkGrant) {
+            await preflightPreparedInitialPromptModel({
+              env: ctx.env,
+              ctx: ctx.executionCtx,
+              userId: ctx.userId,
+              cloudAgentSessionId: input.cloudAgentSessionId,
+              procedure: 'initiateFromKilocodeSessionV2',
+              replayBudget: admissionContext.replayBudget,
+            });
+          }
 
           const ack = await admitPreparedInitialMessage(admissionInput, admissionContext);
-          return withLegacyExecutionId(ack);
+          return { ...withLegacyExecutionId(ack), discordRunStreamReference };
         });
       }),
 
     sendMessageV2: cloudAgentManagedProcedure
       .input(SendMessageV2Input)
       .output(LegacyExecutionResponse)
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'sendMessageV2' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           logger.setTags({ userId: ctx.userId, sessionId });
@@ -99,6 +173,9 @@ export function createSessionExecutionV2Handlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.botWorkGrant
+              ? ctx.botWorkGrant.binding.organizationId
+              : ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -127,7 +204,7 @@ export function createSessionExecutionV2Handlers() {
             };
             agent = {
               mode: commandPayload.mode,
-              model: commandPayload.model,
+              model: ctx.utsAdmittedModelId ?? commandPayload.model,
               variant: commandPayload.variant,
             };
           } else if (promptPayload) {
@@ -139,12 +216,13 @@ export function createSessionExecutionV2Handlers() {
             };
             agent = {
               mode: promptPayload.mode,
-              model: promptPayload.model,
+              model: ctx.utsAdmittedModelId ?? promptPayload.model,
               variant: promptPayload.variant,
             };
           } else {
             throw new Error('sendMessageV2 payload is missing a prompt or command turn');
           }
+          await authorizeBotExecution(ctx, sessionId, 'continue', agent, turn.type === 'command');
 
           const queuedMessage = {
             cloudAgentSessionId: input.cloudAgentSessionId,
@@ -155,11 +233,15 @@ export function createSessionExecutionV2Handlers() {
               condenseOnComplete: input.condenseOnComplete,
             } satisfies TurnFinalization,
           };
-          const admissionContext = {
+          const admissionContext: QueueMessageContext = {
             env: ctx.env,
+            executionCtx: ctx.executionCtx,
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
+            botModelAuthorized: ctx.botWorkGrant !== undefined,
+            replayBudget: createDOReplayBudget(signal),
+            ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           const ack = await preflightAndQueuePromptMessage(
             queuedMessage,

@@ -20,6 +20,9 @@
       "persist": true,
       "invocation_logs": false,
     },
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "version_metadata": {
@@ -34,14 +37,27 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://security-auto-analysis.kilosessions.ai",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
+    // Production pins the lifecycle push to STS; WEB_INTERNAL_AUTH governs the development
+    // environment below only.
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
+    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "binding-only",
+    // New analysis and remediation targets travel over the SECURITY_AUTO_ANALYSIS service binding
+    // instead of the shared HMAC, and production pins this switch to `binding-only` in code:
+    // a stale value can never re-admit the legacy HTTP HMAC. Every restart claim is upgraded to a
+    // random attempt proof before it is launched. src/callback-credential.ts, src/db/queries.ts.
+    "SECURITY_CALLBACK_TARGET_AUTH": "binding",
     "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED": "true",
     "MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED": "true",
     "SHARED_RESOURCE_TOKENS_ENABLED": "true",
+    // A new analysis attempt pins the STS Session Ingest result read in production
+    // (src/session-result.ts, `resultReadSelector`); an attempt keeps the mode it was pinned with,
+    // and local development keeps the legacy session export.
     "SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS": "300000",
     "SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS": "1800000",
     "SECURITY_AGENT_COMMAND_RETENTION_DAYS": "30",
@@ -139,32 +155,31 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
-  ],
-  "secrets_store_secrets": [
+    // The production broker serves the runtime secret bundle and the scoped Cloud Agent
+    // preparation token. The local stack injects its own loopback broker for `env.dev`.
     {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "CALLBACK_TOKEN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "CALLBACK_TOKEN_SECRET_PROD",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "security-auto-analysis" },
     },
   ],
   "env": {
     "dev": {
       "name": "security-auto-analysis-dev",
+      "logpush": true,
+      "routes": [],
       "workers_dev": false,
+      "preview_urls": false,
+      "triggers": {
+        "crons": [],
+      },
       "vars": {
         "ENVIRONMENT": "development",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
-        "SESSION_INGEST_WORKER_URL": "http://localhost:8800",
+        // The local app accepts only the secret.
+        "WEB_INTERNAL_AUTH": "legacy",
+        "SESSION_INGEST_WORKER_URL": "http://localhost:8821",
         "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
         "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "http://localhost:3000",
         "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "http://localhost:8797",
@@ -178,7 +193,7 @@
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],

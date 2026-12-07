@@ -3,10 +3,15 @@
   "name": "session-ingest",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-01-27",
+  "compatibility_date": "2026-06-03",
+  // The invalidation route verifies STS tokens with jose (@kilocode/verify). From 2026-03-03 on,
+  // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
+  // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
+  // without the flag. The staging block inherits both.
   "compatibility_flags": ["nodejs_compat"],
+  "triggers": { "crons": ["* * * * *"] },
   "dev": {
-    "port": 8800,
+    "port": 8821,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
@@ -22,12 +27,28 @@
   },
   "vars": {
     "DIRECT_INGEST_PERCENT": "100",
-    "DIRECT_INGEST_USER_IDS": "f1a848ca-bade-48d8-a5ad-1042d08651e6",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
+    "WORKER_ENV": "production",
+    // Keep dual acceptance until organization, managed-session fallback, and
+    // non-interactive DELETE callers have a dedicated authorized path.
+    // The account-erasure credential is not that path.
+    "STS_ENVIRONMENT": "production",
+    "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
+    // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
+    // binding whose `props.caller` names it and refuse the shared key. Restore
+    // `legacy-and-binding` only to roll back a sender that still sends the secret.
+    "SESSION_INGEST_CALLER_ACCEPT": "binding-only",
+    // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
+    // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
+    "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
+    "SESSION_INGEST_LIVE_ROSTER": "on",
   },
   "observability": {
     "enabled": true,
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "routes": [
@@ -68,6 +89,10 @@
         "name": "CONNECTION_TICKET_DO",
         "class_name": "ConnectionTicketDO",
       },
+      {
+        "name": "TENANT_CONNECTION_DO",
+        "class_name": "TenantConnectionDO",
+      },
     ],
   },
   "migrations": [
@@ -82,6 +107,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["ConnectionTicketDO"],
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["TenantConnectionDO"],
     },
   ],
   "r2_buckets": [
@@ -115,37 +144,88 @@
       "service": "notifications",
       "entrypoint": "NotificationsService",
     },
-  ],
-  "secrets_store_secrets": [
+    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // session-ingest.yaml grants NEXTAUTH_SECRET and SESSION_SHARE_JWT_SECRET. INTERNAL_API_SECRET
+    // has no production read: a shared-key rollback must restore the grant first.
     {
-      "binding": "NEXTAUTH_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-      // To set: wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name NEXTAUTH_SECRET_PROD --scopes workers
-      // docs https://developers.cloudflare.com/workers/wrangler/commands/#secrets-store-secret
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "session-ingest" },
     },
     {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      // Credential for the temporary internal raw session row export route
-      // only. Deliberately separate from INTERNAL_API_SECRET_PROD: a token
-      // minted for that export must not authenticate any other internal route,
-      // and the shared internal secret must not authenticate this one.
-      // @dev-generate base64 32
-      "binding": "SESSION_ROWS_EXPORT_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "SESSION_ROWS_EXPORT_TOKEN",
-    },
-    {
-      "binding": "SESSION_SHARE_JWT_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      // This Worker both signs and verifies share tokens, so `pnpm dev:env`
-      // generates a random local value; no other service reads it.
-      // @dev-generate base64 32
-      "secret_name": "SESSION_SHARE_JWT_SECRET_PROD",
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "session-ingest" },
     },
   ],
+  // The one named environment. Wrangler refuses any other `--env` instead of
+  // resolving it to this production config and its bindings.
+  //
+  // `staging` is closed until its own database, bucket, queue, signer and
+  // internal secret exist. It binds only the three Durable Object classes the
+  // live staging script already has: no Hyperdrive, KV, R2, queue producer or
+  // consumer, service, O11Y sink or Secrets Store entry. Bindings are not
+  // inherited, so only the ones listed here exist; the empty lists record that
+  // on purpose. Those Durable Objects and their alarms can still run against
+  // their own storage, but no request, RPC or alarm can reach a database,
+  // bucket, queue, service or secret: there is no binding for one.
+  // It has no route, no workers.dev or preview URL, no schedule and no Workers
+  // Logs. Logpush is on, as in every block (services/sts/test/repo/worker-configs.test.ts),
+  // so alarms that still run in former staging objects reach Axiom while it is
+  // closed; their exported diagnostic fields are redacted, not old user or session IDs.
+  // The migrations are the live staging lineage, v1-v2, so a deploy applies no
+  // Durable Object class change. `ConnectionTicketDO` (v3) is left out: its
+  // class is exported but has no namespace or binding here, and the ticket
+  // routes refuse without it. src/wrangler-config.test.ts asserts both blocks.
+  "env": {
+    "staging": {
+      "name": "session-ingest-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [],
+      "triggers": { "crons": [] },
+      "logpush": true,
+      "observability": { "enabled": false, "traces": { "enabled": false } },
+      "vars": {
+        "DIRECT_INGEST_PERCENT": "100",
+        "DIRECT_INGEST_MAX_BYTES": "4194304",
+        "SESSION_SHARE_TOKEN_MIN_IAT": "0",
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "SESSION_INGEST_DO",
+            "class_name": "SessionIngestDO",
+          },
+          {
+            "name": "SESSION_ACCESS_CACHE_DO",
+            "class_name": "SessionAccessCacheDO",
+          },
+          {
+            "name": "USER_CONNECTION_DO",
+            "class_name": "UserConnectionDO",
+          },
+        ],
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["SessionIngestDO", "SessionAccessCacheDO"],
+        },
+        {
+          "tag": "v2",
+          "new_sqlite_classes": ["UserConnectionDO"],
+        },
+      ],
+      "kv_namespaces": [],
+      "hyperdrive": [],
+      "r2_buckets": [],
+      "queues": { "producers": [], "consumers": [] },
+      "services": [],
+      "secrets_store_secrets": [],
+    },
+  },
 }

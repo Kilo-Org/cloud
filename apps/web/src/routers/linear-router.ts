@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import * as linearService from '@/lib/integrations/linear-service';
@@ -17,7 +18,8 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 // Dynamic import to avoid a circular dependency with @/lib/bot (which imports
 // the bot-platform registry, which imports this router's service layer).
 async function getInitializedBot() {
-  const { bot } = await import('@/lib/bot');
+  const { getBot } = await import('@/lib/bot');
+  const bot = await getBot(PLATFORM.LINEAR);
   await bot.initialize();
   return bot;
 }
@@ -68,31 +70,34 @@ export const linearRouter = createTRPCRouter({
     };
   }),
 
-  uninstallApp: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-    }
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const result = await linearService.uninstallApp(owner, {
-      getChatSdkAccessToken: getChatSdkLinearAccessToken,
-      deleteChatSdkInstallation: deleteChatSdkLinearInstallation,
-      deleteChatSdkIdentityCache: deleteChatSdkLinearIdentityCache,
-    });
-
-    if (input?.organizationId) {
-      await createAuditLog({
-        organization_id: input.organizationId,
-        action: 'organization.settings.change',
-        actor_id: ctx.user.id,
-        actor_email: ctx.user.google_user_email,
-        actor_name: ctx.user.google_user_name,
-        details: { id: 'integration.disconnected', integration: 'linear' },
-        message: 'Disconnected Linear integration',
+  uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const result = await linearService.uninstallApp(owner, {
+        getChatSdkAccessToken: getChatSdkLinearAccessToken,
+        deleteChatSdkInstallation: deleteChatSdkLinearInstallation,
+        deleteChatSdkIdentityCache: deleteChatSdkLinearIdentityCache,
       });
-    }
 
-    return result;
-  }),
+      if (input?.organizationId) {
+        await createAuditLog({
+          organization_id: input.organizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.disconnected', integration: 'linear' },
+          message: 'Disconnected Linear integration',
+        });
+      }
+
+      return result;
+    }),
 
   updateModel: baseProcedure
     .input(

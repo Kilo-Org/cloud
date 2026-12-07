@@ -22,9 +22,6 @@ jest.mock('./usage-publisher', () => ({
   enqueueUsage: jest.fn(async () => ({ kind: 'accepted' })),
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing-config', () => ({
-  getCustomPricingConfig: async () => ({ models: [] }),
-}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
@@ -101,9 +98,8 @@ function createRequest(
     requested_model: MODEL,
     is_free: false,
     custom_llm_pricing: null,
-    promptInfo: { system_prompt_prefix: '', system_prompt_length: 0, user_prompt_prefix: '' },
+    promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     max_tokens: null,
-    has_middle_out_transform: null,
     isStreaming,
     prior_microdollar_usage: 0,
     project_id: null,

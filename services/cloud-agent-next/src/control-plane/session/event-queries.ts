@@ -21,8 +21,15 @@ import {
   type InsertEventParams,
   type UpsertEventParams,
 } from '../../session/queries/events.js';
-import type { StoredEvent } from '../../websocket/types.js';
+import { MAX_STREAM_FILTER_VALUES, type StoredEvent } from '../../websocket/types.js';
 import { createSessionCostTotals } from './cost-total.js';
+import {
+  EVENT_PRUNE_BATCH_DELAY_MS,
+  EVENT_PRUNE_NEXT_AT_KEY,
+  EVENT_PRUNABLE_COUNT_KEY,
+  EVENT_RETENTION_BATCH,
+  EVENT_RETENTION_KEEP,
+} from './event-pruning.js';
 import { eventMutationCursor, events } from './sqlite-schema.js';
 
 // Nearly every row is `kilocode`, so its index matches the whole table. The unary `+`
@@ -39,6 +46,43 @@ const columns = {
   mutation_cursor: events.mutation_cursor,
 };
 
+/**
+ * The complete set of disposable append-only rows retention may delete:
+ * transport log/notification rows with no entity id, plus the two notification
+ * channels that key by revision. Everything else — every materialized entity
+ * prefix, present or future (`message/`, `part/`, `preparation/`, `status/`,
+ * `session/`, `commit/`, `conversation-source/`, `terminal-message/`,
+ * `cloud-status`, …) — is protected by construction.
+ */
+const PRUNABLE_ENTITY_PREFIXES = ['worktree-changes/', 'workspace-artifacts/'] as const;
+
+/**
+ * The one predicate the retention sweep may delete through. Every cutoff read,
+ * overflow recount and delete uses this constant, so they cannot drift.
+ */
+export const prunableEventPredicate = sql`(
+  ${events.entity_id} IS NULL
+  OR ${sql.join(
+    PRUNABLE_ENTITY_PREFIXES.map(prefix => sql`${events.entity_id} LIKE ${`${prefix}%`}`),
+    sql` OR `
+  )}
+)`;
+
+/** Whether a row written under this entity id may ever be pruned. */
+export function isPrunableEntityId(entityId?: string | null): boolean {
+  return (
+    entityId === null ||
+    entityId === undefined ||
+    PRUNABLE_ENTITY_PREFIXES.some(prefix => entityId.startsWith(prefix))
+  );
+}
+
+/** The /stream parser bounds these lists; SQLite has a bound-parameter limit too. */
+function assertFilterBounds(label: string, values: readonly string[]): void {
+  if (values.length > MAX_STREAM_FILTER_VALUES)
+    throw new RangeError(`${label} filter exceeds ${MAX_STREAM_FILTER_VALUES} values`);
+}
+
 function conditions(filters: EventQueryFilters): SQL[] {
   const result: SQL[] = [];
   if (filters.fromId !== undefined) result.push(gt(events.id, filters.fromId));
@@ -47,9 +91,14 @@ function conditions(filters: EventQueryFilters): SQL[] {
     result.push(gt(events.mutation_cursor, filters.afterCursor));
   if (filters.throughCursor !== undefined)
     result.push(lte(events.mutation_cursor, filters.throughCursor));
-  if (filters.executionIds?.length) result.push(inArray(events.execution_id, filters.executionIds));
-  if (filters.eventTypes?.length)
+  if (filters.executionIds?.length) {
+    assertFilterBounds('executionIds', filters.executionIds);
+    result.push(inArray(events.execution_id, filters.executionIds));
+  }
+  if (filters.eventTypes?.length) {
+    assertFilterBounds('eventTypes', filters.eventTypes);
     result.push(inArray(events.stream_event_type, filters.eventTypes));
+  }
   if (filters.startTime !== undefined) result.push(gte(events.timestamp, filters.startTime));
   if (filters.endTime !== undefined) result.push(lte(events.timestamp, filters.endTime));
   if (filters.materialized) {
@@ -71,11 +120,20 @@ function conditions(filters: EventQueryFilters): SQL[] {
   return result;
 }
 
+/** Hooks the Session DO supplies so a growing log schedules its own sweep. */
+export type SessionEventQueryOptions = {
+  /** Called when a prunable write leaves the log above the retention window. */
+  onPrunableOverflow?: (() => void) | undefined;
+};
+
 export function createSessionEventQueries(
   db: DrizzleSqliteDODatabase,
-  storage: DurableObjectStorage
+  storage: DurableObjectStorage,
+  options?: SessionEventQueryOptions
 ) {
   const costTotals = createSessionCostTotals(db, storage);
+  // A unit-test storage may be a bare SQLite shim with no KV namespace.
+  const kv: DurableObjectStorage['kv'] | undefined = storage.kv;
   const read = (filters: EventQueryFilters) =>
     db
       .select(columns)
@@ -83,6 +141,99 @@ export function createSessionEventQueries(
       .where(and(...conditions(filters)))
       .orderBy(filters.afterCursor === undefined ? asc(events.id) : asc(events.mutation_cursor))
       .$dynamic();
+
+  /**
+   * The exact number of prunable rows, cached in DO KV together with the event
+   * log's high-water mark. KV shares the SQLite transaction of the event rows,
+   * so a rolled-back write reverts the count with the row it counted. The
+   * high-water mark lets a wake notice that a rolled-back Worker inserted rows
+   * without updating the cache and recount once.
+   */
+  function countPrunableEvents(): number {
+    return (
+      db.select({ total: count() }).from(events).where(prunableEventPredicate).get()?.total ?? 0
+    );
+  }
+
+  function latestEventId(): number {
+    return (
+      db
+        .select({ id: max(events.id) })
+        .from(events)
+        .get()?.id ?? 0
+    );
+  }
+
+  function isPrunableCountState(value: unknown): value is { count: number; latestEventId: number } {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      'count' in value &&
+      typeof value.count === 'number' &&
+      'latestEventId' in value &&
+      typeof value.latestEventId === 'number'
+    );
+  }
+
+  function readPrunableCountState(): { count: number; latestEventId: number } | null {
+    const stored = kv?.get<unknown>(EVENT_PRUNABLE_COUNT_KEY);
+    return isPrunableCountState(stored) ? stored : null;
+  }
+
+  /**
+   * The cached count in O(1). `revalidate` recounts when the log's high-water
+   * mark moved without the cache — a rolled-back Worker, or a raw insert.
+   * Missing or legacy (plain-number) state is stale by definition.
+   */
+  function countPrunable(revalidate = false): number {
+    const stored = readPrunableCountState();
+    if (stored !== null && !revalidate) return stored.count;
+    const currentLatestEventId = latestEventId();
+    if (stored !== null && stored.latestEventId === currentLatestEventId) return stored.count;
+    const total = countPrunableEvents();
+    kv?.put(EVENT_PRUNABLE_COUNT_KEY, { count: total, latestEventId: currentLatestEventId });
+    return total;
+  }
+
+  /** Pass called once per DO wake, before scheduling a sweep. */
+  function revalidatePrunableCount(): number {
+    return countPrunable(true);
+  }
+
+  function hasPrunableOverflow(keep = EVENT_RETENTION_KEEP): boolean {
+    return countPrunable() > keep;
+  }
+
+  /**
+   * Record one actually inserted row inside the insert's transaction. The
+   * high-water mark advances for every row; the prunable count only for a
+   * prunable one. Returns true when a prunable row overflowed the window and
+   * this call armed the first deadline; an existing numeric deadline (a batch
+   * continuation or a failed-sweep retry) is never overwritten or re-armed.
+   */
+  function noteInsertedRow(id: number, entityId: string | undefined): boolean {
+    const prunable = isPrunableEntityId(entityId);
+    const stored = readPrunableCountState();
+    let count: number;
+    if (stored !== null) {
+      count = stored.count + (prunable ? 1 : 0);
+      kv?.put(EVENT_PRUNABLE_COUNT_KEY, {
+        count,
+        latestEventId: Math.max(stored.latestEventId, id),
+      });
+    } else if (id > EVENT_RETENTION_KEEP) {
+      // First count: the query already includes the row just written.
+      count = countPrunableEvents();
+      kv?.put(EVENT_PRUNABLE_COUNT_KEY, { count, latestEventId: id });
+    } else {
+      return false;
+    }
+    if (!prunable) return false;
+    if (count <= EVENT_RETENTION_KEEP) return false;
+    if (typeof kv?.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY) === 'number') return false;
+    kv?.put(EVENT_PRUNE_NEXT_AT_KEY, Date.now() + EVENT_PRUNE_BATCH_DELAY_MS);
+    return true;
+  }
 
   const advanceCursor = (): number => {
     const { cursor } = db
@@ -98,8 +249,13 @@ export function createSessionEventQueries(
     return cursor;
   };
 
-  const write = (params: InsertEventParams & { entityId?: string }, unique: boolean) =>
-    storage.transactionSync(() => {
+  const write = (
+    params: InsertEventParams & { entityId?: string },
+    unique: boolean,
+    trackInsertion: boolean
+  ) => {
+    let overflow = false;
+    const id = storage.transactionSync(() => {
       if (unique && params.entityId !== undefined) {
         const existing = db
           .select({ id: events.id })
@@ -114,7 +270,7 @@ export function createSessionEventQueries(
           ? params.entityId
           : null;
       const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
-      const id = db
+      const insertedId = db
         .insert(events)
         .values({
           execution_id: params.executionId,
@@ -131,26 +287,43 @@ export function createSessionEventQueries(
         })
         .returning({ id: events.id })
         .get().id;
-      if (costEntityId !== null) costTotals.recordWrite(id, before);
-      return id;
+      if (costEntityId !== null) costTotals.recordWrite(insertedId, before);
+      if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
+      return insertedId;
     });
+    // Arm outside the transaction: the hook reads and writes alarm state.
+    if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
+    return id;
+  };
 
   return {
     ...createEventQueries(db, storage.sql),
     /** A new revision with no row write, for a live change whose row is written later. */
     advanceCursor,
     insert(params: InsertEventParams): number {
-      const id = write(params, false);
+      const id = write(params, false, true);
       if (id === null) throw new Error('Event insert failed');
       return id;
     },
     upsert(params: UpsertEventParams): number {
-      const id = write(params, false);
+      // A re-upsert of an existing row adds no row, so it must not move the
+      // high-water mark or the count. Read existence once the cache exists (or
+      // for a prunable entity, whose rows are rare); a new prunable entity that
+      // lands while the cache is absent is counted by lazy initialization.
+      const tracked = readPrunableCountState() !== null;
+      const existed =
+        (tracked || isPrunableEntityId(params.entityId)) &&
+        db
+          .select({ id: events.id })
+          .from(events)
+          .where(eq(events.entity_id, params.entityId))
+          .get() !== undefined;
+      const id = write(params, false, !existed);
       if (id === null) throw new Error('Event upsert failed');
       return id;
     },
     insertUnique(params: UpsertEventParams): number | null {
-      return write(params, true);
+      return write(params, true, true);
     },
     findById(id: number): StoredEvent | null {
       return db.select(columns).from(events).where(eq(events.id, id)).get() ?? null;
@@ -202,6 +375,62 @@ export function createSessionEventQueries(
           .get()?.id ?? null
       );
     },
+    /**
+     * Delete at most `batch` prunable rows outside the window, oldest mutation
+     * cursor first.
+     *
+     * The window is ordered by `mutation_cursor` alone — the log's one total
+     * order — so it stays exactly `keep` rows even if row ids and cursors ever
+     * diverge (a re-upserted row keeps its old id and takes a new cursor).
+     * `keep` prunable rows delete nothing, `keep + 1` deletes exactly the
+     * oldest, and `keep = 1` keeps the newest.
+     *
+     * The delete is one SQLite statement with four bound parameters — never an
+     * id list, which would hit Cloudflare's 100-parameter cap at a 5,000-row
+     * batch.
+     */
+    pruneBeyondRetention(
+      keep = EVENT_RETENTION_KEEP,
+      batch = EVENT_RETENTION_BATCH
+    ): { deleted: number; hasMore: boolean } {
+      if (!Number.isSafeInteger(keep) || keep < 1)
+        throw new RangeError('Event retention window must be positive');
+      if (!Number.isSafeInteger(batch) || batch < 1)
+        throw new RangeError('Event retention batch must be positive');
+      const cutoffCursor = db
+        .select({ cursor: events.mutation_cursor })
+        .from(events)
+        .where(prunableEventPredicate)
+        .orderBy(desc(events.mutation_cursor))
+        .limit(1)
+        .offset(keep)
+        .get()?.cursor;
+      if (cutoffCursor === undefined) return { deleted: 0, hasMore: false };
+      const victims = db
+        .select({ id: events.id })
+        .from(events)
+        .where(and(prunableEventPredicate, lte(events.mutation_cursor, cutoffCursor)))
+        .orderBy(asc(events.mutation_cursor))
+        .limit(batch);
+      return storage.transactionSync(() => {
+        const deleted = db
+          .delete(events)
+          .where(inArray(events.id, victims))
+          .returning({ cursor: events.mutation_cursor })
+          .all();
+        const stored = readPrunableCountState();
+        if (stored !== null) {
+          kv?.put(EVENT_PRUNABLE_COUNT_KEY, {
+            count: Math.max(0, stored.count - deleted.length),
+            latestEventId: latestEventId(),
+          });
+        }
+        return { deleted: deleted.length, hasMore: deleted.length >= batch };
+      });
+    },
+    countPrunable,
+    revalidatePrunableCount,
+    hasPrunableOverflow,
     /** `session.status` rows are upserted per native session (`native-events.ts`). */
     getLatestNativeStatus(kiloSessionId: string): StoredEvent | null {
       return (

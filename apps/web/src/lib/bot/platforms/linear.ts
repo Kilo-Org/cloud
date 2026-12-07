@@ -107,8 +107,8 @@ async function getLinearConversationContext(
   }
 
   const issueContext = await fetchLinearIssueContext(linearAdapter, organizationId, issueId).catch(
-    (error: unknown): null => {
-      console.warn('[bot] Failed to fetch Linear issue context', { issueId, error });
+    (): null => {
+      console.warn('[bot] Failed to fetch Linear issue context', { issueId });
       return null;
     }
   );
@@ -183,7 +183,7 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
       const url = new URL(LINEAR_LINK_PATH, APP_URL);
       url.searchParams.set(
         'token',
-        createLinearLinkToken({
+        await createLinearLinkToken({
           platformIntegrationId: platformIntegration.id,
           organizationId: identity.teamId,
         })
@@ -207,7 +207,16 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
           `No Linear organization id for platform integration ${platformIntegration.id}`
         );
       }
-      return await linearAdapter.withInstallation(organizationId, fn);
+      let callbackStarted = false;
+      try {
+        return await linearAdapter.withInstallation(organizationId, async () => {
+          callbackStarted = true;
+          return fn();
+        });
+      } catch (error) {
+        if (callbackStarted) throw error;
+        throw new Error('Linear installation authorization failed');
+      }
     },
 
     async getConversationContext({ thread, triggerMessage, platformIntegration }) {

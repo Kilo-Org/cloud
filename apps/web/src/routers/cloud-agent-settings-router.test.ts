@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import { TRPCClientError } from '@trpc/client';
+import { TRPCError } from '@trpc/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -234,6 +235,42 @@ describe('cloud-agent-settings router', () => {
         canManage: true,
         capabilities: null,
         capabilitiesByPlatform: { github: null, gitlab: null },
+      });
+    });
+
+    test('keeps saved settings when a scoped offers read is unavailable', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.cloudAgentSettings.setContextAllocation({
+        allocation: 'cloudflare-containers-standard-3',
+      });
+      const capabilities = await mockGetSandboxSelectionOptions({});
+      mockGetSandboxSelectionOptions.mockClear();
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce(capabilities).mockRejectedValueOnce(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Sandbox allocation offers are unavailable',
+        })
+      );
+
+      await expect(caller.cloudAgentSettings.get({})).resolves.toMatchObject({
+        canManage: true,
+        contextAllocation: 'cloudflare-containers-standard-3',
+        capabilities: null,
+        capabilitiesByPlatform: { github: null, gitlab: null },
+      });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(3);
+    });
+
+    test('keeps a scoped offers authorization denial fatal', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      mockGetSandboxSelectionOptions.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sandbox allocation offers access denied',
+        })
+      );
+      await expect(caller.cloudAgentSettings.get({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
       });
     });
 

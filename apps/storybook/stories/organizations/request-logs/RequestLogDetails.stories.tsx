@@ -28,7 +28,7 @@ const row: RequestLogRow = {
 const request: RequestLogDetails['request'] = {
   model: 'claude-haiku-5-5',
   requested_model: 'anthropic/claude-haiku-5.5',
-  provider: 'bedrock-byok',
+  provider: 'private-a1b2c3d4e5',
   inference_provider: 'Amazon Bedrock',
   cache_write_tokens: 944,
   status_code: 200,
@@ -40,6 +40,9 @@ const request: RequestLogDetails['request'] = {
   editor_name: 'Visual Studio Code 1.145.2',
   mode: 'code',
   inference_region: null,
+  reasoning_setting: null,
+  parent_session_id: null,
+  auto_routing: null,
 };
 
 const directByokDetails: RequestLogDetails = {
@@ -58,13 +61,13 @@ const directByokDetails: RequestLogDetails = {
           step: 'byok-key',
           outcome: 'selected',
           route: 'direct-byok',
-          provider_id: 'bedrock-byok',
+          provider_id: 'private-a1b2c3d4e5',
         },
       ],
       byok_candidates: [
         {
           route: 'direct-byok',
-          provider_id: 'bedrock-byok',
+          provider_id: 'private-a1b2c3d4e5',
           priority: 1,
           default_rank: 0,
           route_order: 0,
@@ -83,7 +86,7 @@ const directByokDetails: RequestLogDetails = {
         kind: 'provider',
         route: 'direct-byok',
         provider_type: 'direct-byok',
-        byok_provider_ids: ['bedrock-byok'],
+        byok_provider_ids: ['private-a1b2c3d4e5'],
         payer: 'owner-byok-key',
         is_free: false,
       },
@@ -241,6 +244,52 @@ const kiloGatewayDetails: RequestLogDetails = {
           gateway: 'vercel',
           bounded_spending: false,
           kilo_ignored_providers: ['novitaai', 'deepinfra'],
+        },
+      ],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'vercel',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [],
+    },
+  },
+};
+
+const chatGptTurnedOffDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'gpt-5.2',
+    requested_model: 'openai/gpt-5.2',
+    provider: 'vercel',
+    inference_provider: 'OpenAI',
+    cache_write_tokens: 0,
+    finish_reason: 'stop',
+    api_kind: 'responses',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'openai/gpt-5.2',
+      api_kind: 'responses',
+      owner_type: 'organization',
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
+        { step: 'chatgpt', outcome: 'skipped', reason: 'disabled' },
+        { step: 'byok-key', outcome: 'skipped', reason: 'no-candidates' },
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'vercel',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
         },
       ],
       byok_candidates: [],
@@ -555,6 +604,20 @@ export const KiloGateway: Story = {
       cost_microdollars: 41_250,
     },
     details: kiloGatewayDetails,
+  },
+};
+
+export const ChatGptConnectionTurnedOff: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'openai/gpt-5.2',
+      provider: 'OpenAI',
+      is_user_byok: false,
+      cost_microdollars: 18_420,
+      cache_hit_tokens: 0,
+    },
+    details: chatGptTurnedOffDetails,
   },
 };
 

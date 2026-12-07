@@ -67,6 +67,17 @@ the methods its policy allows: credential endpoints answer none, and
 configuration, membership and lifecycle endpoints answer reads only. The
 project root answers reads only.
 
+### Session Ingest caller credential
+
+The scoped session proxy and the child history export call Session Ingest over
+the `SESSION_INGEST` binding only. A binding call sends no credential header and
+does not read the internal API secret. The binding declares the logical caller
+`cloud-agent-next` in every environment, and Session Ingest authorizes the call
+on that caller.
+
+Session Ingest's HTTP receiver must accept binding callers; its separate RPC
+setting does not change how HTTP is authenticated.
+
 ## API Documentation
 
 ### Overview
@@ -158,7 +169,7 @@ const ack = await client.initiateFromKilocodeSessionV2.mutate({
 // match the session's organization and your current membership. A personal
 // session omits the field.
 const ticketResponse = await fetch(
-  'https://your-backend.com/api/cloud-agent/sessions/stream-ticket',
+  'https://your-backend.com/api/cloud-agent-next/sessions/stream-ticket',
   {
     method: 'POST',
     headers: {
@@ -323,7 +334,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 **Authentication:** These endpoints require dual authentication:
 
-- `x-internal-api-key` header matching `INTERNAL_API_SECRET` env var (server-to-server trust)
+- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only`); non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
 - Standard customer token via `Authorization: Bearer <token>` (user identity)
 
 #### `prepareSession`
@@ -715,6 +726,46 @@ Copy and configure `.dev.vars`:
 ```bash
 cp .dev.vars.example .dev.vars
 ```
+
+The Hono `/internal/*` routes (billing, BYOC including AWS setup, `streams/close`,
+`widgets/approval-key`) take only STS where `ENVIRONMENT=production`, whatever
+`INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other environments read that selector. The Web sender's
+own credential is not part of that selector: confirmed Vercel production is pinned to STS and
+every other deployment keeps the shared key.
+`prepareSession`, `updateSession`, `cleanupSession` and both
+`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`; production sets it to
+`sts-only`. Unset or `legacy-only` keeps
+`x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
+service token of audience `cloud-agent-next` with the action's one scope in
+`x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
+`Authorization`. A balance bypass then needs a separate `cloud-agent-next:balance.bypass` token in
+`x-kilo-balance-bypass-authorization`: with an admitted action it must name the same workload;
+without one, the request must carry an authenticated user that is not a delegated Cloud Agent
+authority. Both credentials together are refused, an STS refusal never falls back to the shared
+secret, and a refused bypass runs the normal balance check. STS challenges name
+`/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
+only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
+
+#### Web sender credential switches
+
+The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
+key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
+`https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
+the shared key on STS failure. The confirmed Vercel production deployment (`VERCEL_ENV` and
+`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; staging,
+previews and local development read them.
+
+- `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
+  balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
+  only after the receiver admits STS (`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` or `sts-only`).
+- `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
+  BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
+  the production Web sender must stay on `sts`. The AWS setup route is pinned to its
+  `cloud-agent-next:byoc.aws-setup` scope on confirmed production instead of reading either
+  switch, and keeps the shared secret elsewhere.
+
+A non-production deployment can roll the tRPC sender back to `legacy` (or unset) while its
+receiver still accepts legacy; confirmed production has no such arm.
 
 #### Running
 

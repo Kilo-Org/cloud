@@ -1,12 +1,16 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import * as z from 'zod';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { organizationAIAdoptionRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { readCachedAIAdoption, writeCachedAIAdoption } from './ai-adoption-cache';
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(), set: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(), set: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const schema = z.object({ value: z.number() });
 const key = {

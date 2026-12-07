@@ -5,8 +5,17 @@ import {
   type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
-import { timingSafeEqual } from '@kilocode/encryption';
+import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyCallbackToken } from '@kilocode/worker-utils';
+import {
+  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
+  STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
+  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -15,6 +24,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { consumeOwnerBatch } from './consumer.js';
 import { dispatchDueOwners } from './dispatcher.js';
+import { readSecurityAutoAnalysisSecret } from './secrets';
 import {
   consumeAnalysisCallbackBatch,
   SecurityAnalysisCallbackPayloadSchema,
@@ -31,9 +41,127 @@ import {
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
+import { legacyCallbackRefusal, securityCallbackAcceptMode } from './callback-credential.js';
+import { analysisAttemptState, remediationAttemptState } from './callback-attempt.js';
 
-async function handleFetch(request: Request, env: CloudflareEnv): Promise<Response> {
+import {
+  SECURITY_CALLBACK_BINDING_PATH,
+  SecurityCallbackAttemptSchema,
+} from '@kilocode/worker-utils/security-callback-binding';
+import { receiveSecurityCallback } from './callback-binding.js';
+
+/** The web app's routes here: one scope, sent only by the `web` workload. */
+function webRoute(label: string): InternalRouteContract {
+  return {
+    label,
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  };
+}
+const WEB_ROUTES = {
+  manualAnalysisStart: webRoute('manual_analysis_start'),
+  remediationStart: webRoute('remediation_start'),
+  remediationCancel: webRoute('remediation_cancel'),
+  applyAutoRemediation: webRoute('apply_auto_remediation'),
+} as const;
+
+const CALLBACK_ROUTES = {
+  analysis: {
+    label: 'security-analysis-callback',
+    scope: STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK.scope,
+    workloads: ['cloud-agent-next'],
+    legacyHeader: 'x-callback-token',
+  },
+  remediation: {
+    label: 'security-remediation-callback',
+    scope: STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK.scope,
+    workloads: ['cloud-agent-next'],
+    legacyHeader: 'x-callback-token',
+  },
+} satisfies Record<string, InternalRouteContract>;
+
+/**
+ * One receiver for every STS credential this Worker verifies: the web controls and the two
+ * callback scopes share one audience, origin and metadata path, so one verifier and key-set cache
+ * serves the isolate.
+ */
+const receiver = createInternalServiceReceiver({
+  receiver: 'security-auto-analysis',
+  audience: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.audience,
+  routes: [...Object.values(WEB_ROUTES), ...Object.values(CALLBACK_ROUTES)],
+});
+
+const WEB_SCOPES = [...new Set(Object.values(WEB_ROUTES).map(route => route.scope))];
+const ALL_SCOPES = [
+  ...new Set([...WEB_SCOPES, ...Object.values(CALLBACK_ROUTES).map(route => route.scope)]),
+];
+
+async function admitCallback(
+  request: Request,
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined,
+  kind: keyof typeof CALLBACK_ROUTES,
+  resourceId: string,
+  attemptProof: string
+): Promise<Response | { requireRunning: boolean }> {
+  const route = CALLBACK_ROUTES[kind];
+  if (
+    securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' &&
+    request.headers.has('authorization')
+  ) {
+    const refusal = await receiver.admitSts(request, env, route, {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    });
+    if (refusal !== null) return refusal;
+    if (!SecurityCallbackAttemptSchema.safeParse({ kind, resourceId, attemptProof }).success) {
+      return Response.json({ error: 'Inactive callback attempt' }, { status: 409 });
+    }
+    return { requireRunning: true };
+  }
+
+  const refusal = legacyCallbackRefusal(env);
+  if (refusal !== null) return refusal;
+  const secret = await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET', ctx);
+  const valid =
+    !!secret &&
+    (await verifyCallbackToken({
+      token: request.headers.get(route.legacyHeader),
+      secret,
+      scope: route.label,
+      resourceParts: [resourceId, attemptProof],
+      observation: {
+        receiver: 'security-auto-analysis',
+        caller: request.headers.get(INTERNAL_CALLER_HEADER),
+      },
+    }));
+  return valid
+    ? { requireRunning: false }
+    : Response.json({ error: 'Unauthorized' }, { status: 401 });
+}
+
+/** Web controls require STS; callbacks keep their independent check. */
+function webInternalRefusal(
+  request: Request,
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined,
+  route: InternalRouteContract
+): Promise<Response | null> {
+  return receiver.admitSts(request, env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
+}
+
+async function handleFetch(
+  request: Request,
+  env: CloudflareEnv,
+  ctx?: ExecutionContext
+): Promise<Response> {
   const url = new URL(request.url);
+
+  if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
+    return receiveSecurityCallback(request, env, ctx);
+  }
 
   if (request.method === 'GET' && url.pathname === '/health') {
     return Response.json({
@@ -43,19 +171,12 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
     });
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/dispatch') {
-    const internalSecret = await env.INTERNAL_API_SECRET.get();
-    const authHeader = request.headers.get('x-internal-api-key');
-
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const result = await dispatchDueOwners(env);
-    return Response.json({
-      success: true,
-      ...result,
-    });
+  if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+    // The callback scopes are advertised only while the callback route admits STS.
+    const scopes =
+      securityCallbackAcceptMode(env) === 'legacy-binding-and-sts' ? ALL_SCOPES : WEB_SCOPES;
+    const metadata = receiver.stsProtectedResourceMetadata(env, { scopes });
+    if (metadata !== null) return metadata;
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
@@ -65,11 +186,8 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
         { status: 503 }
       );
     }
-    const internalSecret = await env.INTERNAL_API_SECRET.get();
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -106,11 +224,8 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/remediation/start') {
-    const internalSecret = await env.INTERNAL_API_SECRET.get();
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationStart);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -126,7 +241,7 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
       );
     }
 
-    const result = await startManualRemediation({ env, request: parsedPayload.data });
+    const result = await startManualRemediation({ env, request: parsedPayload.data, ctx });
     if (!result.admitted) {
       return Response.json(
         { success: false, accepted: false, admitted: false, reason: result.reason },
@@ -147,11 +262,8 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/remediation/cancel') {
-    const internalSecret = await env.INTERNAL_API_SECRET.get();
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.remediationCancel);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -167,16 +279,13 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
       );
     }
 
-    const result = await cancelRemediation({ env, request: parsedPayload.data });
+    const result = await cancelRemediation({ env, request: parsedPayload.data, ctx });
     return Response.json(result, { status: 202 });
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/apply-auto-remediation') {
-    const internalSecret = await env.INTERNAL_API_SECRET.get();
-    const authHeader = request.headers.get('x-internal-api-key');
-    if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.applyAutoRemediation);
+    if (refusal !== null) return refusal;
 
     let payload: unknown;
     try {
@@ -229,19 +338,15 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
-    const callbackTokenSecret = await env.CALLBACK_TOKEN_SECRET.get();
-    const callbackToken = request.headers.get('X-Callback-Token');
-    const validCallbackToken =
-      !!callbackTokenSecret &&
-      (await verifyCallbackToken({
-        token: callbackToken,
-        secret: callbackTokenSecret,
-        scope: 'security-remediation-callback',
-        resourceParts: [attemptId, attemptToken],
-      }));
-    if (!validCallbackToken) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const admission = await admitCallback(
+      request,
+      env,
+      ctx,
+      'remediation',
+      attemptId,
+      attemptToken
+    );
+    if (admission instanceof Response) return admission;
 
     let payload: unknown;
     try {
@@ -257,10 +362,21 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
         { status: 400 }
       );
     }
+    if (
+      admission.requireRunning &&
+      (await remediationAttemptState(env, attemptId, attemptToken)) !== 'running'
+    ) {
+      return Response.json({ error: 'Inactive callback attempt' }, { status: 409 });
+    }
 
     await env.REMEDIATION_CALLBACK_QUEUE.sendBatch([
       {
-        body: { attemptId, attemptToken, payload: parsedPayload.data },
+        body: {
+          attemptId,
+          attemptToken,
+          payload: parsedPayload.data,
+          ...(admission.requireRunning ? { requireRunning: true } : {}),
+        },
         contentType: 'json',
       },
     ]);
@@ -285,19 +401,8 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
-    const callbackTokenSecret = await env.CALLBACK_TOKEN_SECRET.get();
-    const callbackToken = request.headers.get('X-Callback-Token');
-    const validCallbackToken =
-      !!callbackTokenSecret &&
-      (await verifyCallbackToken({
-        token: callbackToken,
-        secret: callbackTokenSecret,
-        scope: 'security-analysis-callback',
-        resourceParts: [findingId, attemptToken],
-      }));
-    if (!validCallbackToken) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const admission = await admitCallback(request, env, ctx, 'analysis', findingId, attemptToken);
+    if (admission instanceof Response) return admission;
 
     let payload: unknown;
     try {
@@ -313,10 +418,24 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
         { status: 400 }
       );
     }
+    if (admission.requireRunning) {
+      const state = await analysisAttemptState(env, findingId, attemptToken);
+      if (state === 'not-yet-running') {
+        return Response.json({ error: 'Callback attempt not yet running' }, { status: 503 });
+      }
+      if (state !== 'running') {
+        return Response.json({ error: 'Inactive callback attempt' }, { status: 409 });
+      }
+    }
 
     await env.CALLBACK_QUEUE.sendBatch([
       {
-        body: { findingId, attemptToken, payload: parsedPayload.data },
+        body: {
+          findingId,
+          attemptToken,
+          payload: parsedPayload.data,
+          ...(admission.requireRunning ? { requireRunning: true } : {}),
+        },
         contentType: 'json',
       },
     ]);
@@ -327,11 +446,15 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
-    return handleFetch(request, env);
+  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+    return handleFetch(request, env, ctx);
   },
 
-  async scheduled(controller: ScheduledController, env: CloudflareEnv): Promise<void> {
+  async scheduled(
+    controller: ScheduledController,
+    env: CloudflareEnv,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const dispatchId = randomUUID();
     const run = createScheduledJobRun({
       jobName: 'security_auto_analysis.dispatch',
@@ -345,7 +468,7 @@ export default {
     };
 
     try {
-      const result = await dispatchDueOwners(env, dispatchId);
+      const result = await dispatchDueOwners(env, dispatchId, ctx);
       emitScheduledJobEvent(
         buildScheduledJobSuccessEvent(run, {
           ...scheduleMetadata,
@@ -364,27 +487,31 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<unknown>, env: CloudflareEnv): Promise<void> {
+  async queue(
+    batch: MessageBatch<unknown>,
+    env: CloudflareEnv,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     if (batch.queue.startsWith('security-remediation-attempt-queue')) {
-      await consumeRemediationAttemptBatch(batch, env);
+      await consumeRemediationAttemptBatch(batch, env, ctx);
       return;
     }
     if (batch.queue.startsWith('security-remediation-command-queue')) {
-      await consumeApplyAutoRemediationBatch(batch, env);
+      await consumeApplyAutoRemediationBatch(batch, env, ctx);
       return;
     }
     if (batch.queue.startsWith('security-remediation-callback-queue')) {
-      await consumeRemediationCallbackBatch(batch, env);
+      await consumeRemediationCallbackBatch(batch, env, ctx);
       return;
     }
     if (batch.queue.startsWith('security-auto-analysis-callback-queue')) {
-      await consumeAnalysisCallbackBatch(batch, env);
+      await consumeAnalysisCallbackBatch(batch, env, undefined, ctx);
       return;
     }
     if (batch.queue.startsWith('security-manual-analysis-command-queue')) {
-      await consumeManualAnalysisBatch(batch, env);
+      await consumeManualAnalysisBatch(batch, env, ctx);
       return;
     }
-    await consumeOwnerBatch(batch, env);
+    await consumeOwnerBatch(batch, env, ctx);
   },
 };

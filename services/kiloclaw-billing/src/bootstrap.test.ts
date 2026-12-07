@@ -142,9 +142,6 @@ function createEnv(): BillingWorkerEnv {
     LIFECYCLE_QUEUE: {
       send: vi.fn(),
     } as unknown as BillingWorkerEnv['LIFECYCLE_QUEUE'],
-    TRIAL_INACTIVITY_QUEUE: {
-      send: vi.fn(),
-    } as unknown as BillingWorkerEnv['TRIAL_INACTIVITY_QUEUE'],
     KILOCLAW: {
       fetch: vi.fn(),
     },
@@ -154,7 +151,6 @@ function createEnv(): BillingWorkerEnv {
     STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: 'price_legacy_commit',
     STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: 'price_current_standard',
     STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: 'price_current_commit',
-    INTERNAL_API_SECRET: 'internal-api-secret',
   };
 }
 

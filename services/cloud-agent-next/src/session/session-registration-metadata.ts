@@ -90,6 +90,9 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.githubIntegrationId
           ? { githubIntegrationId: repository.githubIntegrationId }
           : {}),
+        ...(repository.githubRepositoryId !== undefined
+          ? { githubRepositoryId: repository.githubRepositoryId }
+          : {}),
         ...(repository.pullRequestNumber !== undefined
           ? { pullRequestNumber: repository.pullRequestNumber }
           : {}),
@@ -102,6 +105,9 @@ function repositoryMetadataFromRegistrationInput(
         type: 'gitlab',
         url: repository.url,
         platform: 'gitlab',
+        ...(repository.mergeRequestIid === undefined
+          ? {}
+          : { mergeRequestIid: repository.mergeRequestIid }),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),
@@ -114,6 +120,7 @@ function repositoryMetadataFromRegistrationInput(
         workspaceUuid: repository.workspaceUuid,
         repositoryUuid: repository.repositoryUuid,
         bitbucketIntegrationId: repository.bitbucketIntegrationId,
+        ...(repository.reviewTarget ? { reviewTarget: repository.reviewTarget } : {}),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),

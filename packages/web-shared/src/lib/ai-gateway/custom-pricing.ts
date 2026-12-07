@@ -1,15 +1,8 @@
 import { captureMessage } from '@sentry/nextjs';
-import type {
-  CustomPricing,
-  CustomPricingConfig,
-  CustomPricingTiers,
-} from '@kilocode/db/schema-types';
+import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import {
-  formatPricePerToken,
-  getCustomPricing,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
+import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
 type Pricing = CustomPricingTiers[number]['pricing'];
@@ -71,58 +64,6 @@ export function applyPricingTiers(
   pricingTiers: CustomPricingTiers
 ): OpenRouterCatalogModel['pricing'] {
   return applyPricing(pricing, pricingTiers[0].pricing);
-}
-
-/**
- * The custom pricing a display path shows: an entry marked `fallbackOnly` is for billing only, so a
- * model list keeps the catalog price.
- */
-function applicableCustomPricing(
-  config: CustomPricingConfig,
-  modelId: string
-): CustomPricing | undefined {
-  const customPricing = getCustomPricing(config, modelId);
-  return customPricing && !customPricing.fallbackOnly ? customPricing : undefined;
-}
-
-export function applyCustomPricingToPricing(
-  config: CustomPricingConfig,
-  modelId: string,
-  pricing: OpenRouterCatalogModel['pricing']
-): OpenRouterCatalogModel['pricing'] {
-  const customPricing = applicableCustomPricing(config, modelId);
-  return customPricing ? applyPricingTiers(pricing, customPricing.pricing) : pricing;
-}
-
-export function applyCustomPricingToModel(
-  config: CustomPricingConfig,
-  model: OpenRouterCatalogModel
-): OpenRouterCatalogModel {
-  const customPricing = applicableCustomPricing(config, model.id);
-  if (!customPricing) return model;
-
-  const discountSuffix =
-    customPricing.discountPercentage === undefined
-      ? ''
-      : ` (${customPricing.discountPercentage}% off)`;
-
-  return {
-    ...model,
-    name: model.name + discountSuffix,
-    pricing: applyPricingTiers(model.pricing, customPricing.pricing),
-  };
-}
-
-export function calculateCustomCost_mUsd(
-  config: CustomPricingConfig,
-  modelId: string,
-  usage: JustTheCostsUsageStats
-): number | undefined {
-  const customPricing = getCustomPricing(config, modelId);
-  // A `fallbackOnly` entry bills this model only when the provider reported no cost, unlike the
-  // display paths, which skip it entirely.
-  if (!customPricing || (customPricing.fallbackOnly && usage.cost_mUsd > 0)) return undefined;
-  return calculateTieredCost_mUsd(customPricing.pricing, modelId, usage);
 }
 
 export function calculateTieredCost_mUsd(

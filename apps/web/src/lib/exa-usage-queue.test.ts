@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { exa_monthly_usage, exa_usage_log, kilocode_users } from '@kilocode/db/schema';
@@ -14,9 +14,11 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  EXA_API_KEY: 'synthetic-exa-key',
+  APP_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+  // Outside Vercel this deployment's STS is the loopback issuer the local signer serves.
+  STS_URL: jest.requireActual<{ LOCAL_STS_ISSUER: string }>('@kilocode/sts-contracts')
+    .LOCAL_STS_ISSUER,
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
@@ -37,7 +39,6 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import type * as ExaUsageModule from '@/lib/exa-usage';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -45,10 +46,15 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getExaMonthlyUsage, recordExaUsage } from '@/lib/exa-usage';
 import { POST as proxyExaRoute } from '@/app/api/exa/[...path]/route';
 import { POST as writeExaUsageRoute } from '@/app/api/internal/exa-usage/record/route';
+import {
+  usageRecordSts,
+  type StsBinding,
+  type UsageRecordSts,
+} from '@/tests/helpers/sts-usage-record.helper';
 
 const EXA_UPSTREAM_URL = 'https://api.exa.ai/search';
 const INGEST_URL = 'https://ingest.synthetic.invalid/exa-usage';
-const WRITER_ORIGIN = 'https://app.synthetic.invalid';
+const WRITER_ORIGIN = 'https://staging-app.kilo.ai';
 const EXA_WRITER_URL = `${WRITER_ORIGIN}${EXA_USAGE_WRITE_PATH}`;
 const FREE_ALLOWANCE_MICRODOLLARS = 10_000_000;
 const COST_MICRODOLLARS = 7_000;
@@ -67,15 +73,16 @@ const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
     env: {
+      STS_ENVIRONMENT: 'staging';
       USAGE_INGEST_PUBLISH_SECRET: string;
-      USAGE_INGEST_QUEUE: { send: (message: unknown) => Promise<void> };
+      USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
   ) => Promise<Response>;
 }>('../../../../services/usage-ingest/src/publish-usage');
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; USAGE_WRITER_SECRET: string | undefined }
+    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'staging'; STS: StsBinding }
   ) => Promise<void>;
 }>('../../../../services/usage-ingest/src/consume-usage');
 
@@ -85,16 +92,40 @@ const actualRecordExaUsage =
 const queued: unknown[] = [];
 const requestedUrls: string[] = [];
 
+const DEPLOYMENT_ENV = ['USAGE_RECORD_AUTH', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const savedDeploymentEnv = Object.fromEntries(
+  DEPLOYMENT_ENV.map(name => [name, process.env[name]])
+);
+let sts: UsageRecordSts;
+
+beforeAll(async () => {
+  // No Vercel labels: the local deployment verifies the local issuer; production requires STS.
+  for (const name of ['VERCEL_ENV', 'VERCEL_TARGET_ENV']) delete process.env[name];
+  process.env.USAGE_RECORD_AUTH = 'sts';
+  sts = await usageRecordSts();
+});
+
+afterAll(() => {
+  for (const name of DEPLOYMENT_ENV) {
+    const value = savedDeploymentEnv[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
 async function routeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const url = String(input);
+  // The record route's verifier reads the key set the local STS fixture signs with.
+  if (url === sts.jwksUrl) return Response.json(sts.jwks);
   requestedUrls.push(url);
   if (url === EXA_UPSTREAM_URL) {
     return Response.json({ results: [], costDollars: { total: COST_MICRODOLLARS / 1_000_000 } });
   }
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
+      STS_ENVIRONMENT: 'staging',
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
-      USAGE_INGEST_QUEUE: {
+      USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {
           queued.push(message);
         },
@@ -127,6 +158,12 @@ async function accountingState(userId: string) {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    EXA_API_KEY: 'synthetic-exa-key',
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+    USAGE_PUBLISHER_AUTH: 'legacy',
+  });
   afterCallbacks = [];
   queued.length = 0;
   requestedUrls.length = 0;
@@ -171,6 +208,9 @@ describe('Exa usage fallback through the usage queue', () => {
       )
     );
     expect(response.status).toBe(200);
+    expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+    expect(requestedUrls).toEqual([EXA_UPSTREAM_URL]);
+    expect(afterCallbacks).toHaveLength(1);
     for (const callback of afterCallbacks) await callback();
 
     expect(requestedUrls).toEqual([EXA_UPSTREAM_URL, INGEST_URL]);
@@ -193,14 +233,15 @@ describe('Exa usage fallback through the usage queue', () => {
     };
     await handleQueue(
       {
-        queue: 'usage-ingest-processing-eu',
+        queue: 'usage-ingest-enkrypt-eu',
         messages: [delivery],
         ackAll: jest.fn(),
         retryAll: jest.fn(),
       },
       {
         USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-        USAGE_WRITER_SECRET: INTERNAL_API_SECRET,
+        STS_ENVIRONMENT: 'staging',
+        STS: sts.binding,
       }
     );
 

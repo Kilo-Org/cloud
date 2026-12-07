@@ -40,6 +40,30 @@ import {
  */
 export const CONTROL_PLANE_PROCEDURE_BUDGET_MS = 10_000;
 
+/**
+ * The error a bounded control-plane read raises when it uses up its share of
+ * the mobile procedure budget.
+ *
+ * `SERVICE_UNAVAILABLE` is the app's retryable outcome, so this is expected
+ * behaviour rather than a defect: the read-budget module counts each expiry in
+ * one structured log line, and the server Sentry `beforeSend` gate drops this
+ * class so the retry does not become an issue. Matching is by class `name`
+ * because Next.js can evaluate the instrumentation bundle and a route bundle
+ * separately, so each copy of this module has its own class identity.
+ */
+const READ_BUDGET_ERROR_NAME = 'ControlPlaneReadBudgetExceededError';
+
+export class ControlPlaneReadBudgetExceededError extends TRPCError {
+  constructor(message: string, cause?: unknown) {
+    super({ code: 'SERVICE_UNAVAILABLE', message, cause });
+    this.name = READ_BUDGET_ERROR_NAME;
+  }
+}
+
+export function isControlPlaneReadBudgetExceededError(error: unknown): boolean {
+  return error instanceof Error && error.name === READ_BUDGET_ERROR_NAME;
+}
+
 const TRPC_HTTP_PREFIX = '/api/trpc/';
 
 /**
@@ -49,11 +73,21 @@ const TRPC_HTTP_PREFIX = '/api/trpc/';
  */
 export type ControlPlaneRequestInfo = {
   type?: ProcedureType | 'unknown';
-  calls?: ReadonlyArray<{ path: string }>;
+  calls?: ReadonlyArray<{ path: string; getRawInput?: () => Promise<unknown> }>;
   url?: URL | null;
+  /** tRPC's own flag: true for a batch request, even one with a single call. */
+  isBatchCall?: boolean;
+  /** The raw HTTP method, before `allowMethodOverride`. */
+  method?: string;
+  /** The raw `x-http-method-override` header value, when present. */
+  methodOverride?: string | null;
 };
 
 export type ControlPlaneBudgetSurface = 'procedure' | 'context';
+
+export type ControlPlaneProgress = {
+  pendingPhase: 'session_ingest_history_headers' | 'session_ingest_history_body' | undefined;
+};
 
 export type ControlPlaneBudgetOptions<TResult> = {
   /** tRPC procedure path, logged on expiry. Never carries a query string. */
@@ -61,6 +95,7 @@ export type ControlPlaneBudgetOptions<TResult> = {
   type: ProcedureType;
   headersList?: AppHeaderList | null;
   next: () => Promise<TResult>;
+  progress?: ControlPlaneProgress;
   /**
    * `performance.now()` when this request's budget started. Context creation
    * stamps it; the procedure middleware passes it through so both surfaces
@@ -127,6 +162,7 @@ export async function withControlPlaneBudget<TResult>({
   type,
   headersList,
   next,
+  progress,
   startedAt,
   surface = 'procedure',
 }: ControlPlaneBudgetOptions<TResult>): Promise<TResult> {
@@ -147,6 +183,8 @@ export async function withControlPlaneBudget<TResult>({
     logControlPlaneBudgetExceeded({
       path,
       procedureType: type,
+      stage: surface,
+      pendingPhase: progress?.pendingPhase,
       headersList,
       durationMs: performance.now() - clockStart,
     });
@@ -187,18 +225,22 @@ export async function withControlPlaneBudget<TResult>({
 function logControlPlaneBudgetExceeded({
   path,
   procedureType,
+  stage,
+  pendingPhase,
   headersList,
   durationMs,
 }: {
   path: string;
   procedureType: ProcedureType;
+  stage: ControlPlaneBudgetSurface;
+  pendingPhase: ControlPlaneProgress['pendingPhase'];
   headersList?: AppHeaderList | null;
   durationMs: number;
 }): void {
   try {
     console.log(
-      JSON.stringify(
-        buildTimingLine({
+      JSON.stringify({
+        ...buildTimingLine({
           surface: 'trpc',
           path,
           procedureType,
@@ -206,8 +248,11 @@ function logControlPlaneBudgetExceeded({
           ok: false,
           userId: null,
           dimensions: readClientDimensions(headersList),
-        })
-      )
+        }),
+        stage,
+        budget: 'mobile_control_plane',
+        pendingPhase,
+      })
     );
   } catch {
     // Logging must never throw into the request path.

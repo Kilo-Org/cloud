@@ -17,14 +17,14 @@ const fetchSessionMetadata = vi.hoisted(() => vi.fn());
 
 vi.mock('./metadata.js', () => ({ fetchSessionMetadata }));
 
-vi.mock('../auth.js', () => ({
-  resolveSecret: vi.fn(async () => 'secret'),
-}));
-
 vi.mock('@kilocode/worker-utils/runtime-authorization', () => ({
   createRuntimeAuthorization: vi.fn(async () => ({
     authorization: { id: 'authorization-1' },
-    token: 'runtime-token',
+    tokens: {
+      'kilo-api': 'runtime-token',
+      'kilo-gateway': 'gateway-runtime-token',
+      'session-ingest': 'ingest-runtime-token',
+    },
   })),
   sealRuntimeAuthorization: vi.fn(async () => 'runtime-seal'),
 }));
@@ -55,6 +55,7 @@ const metadata = {
 
 function makeEnv(stub: unknown): Env {
   return {
+    NEXTAUTH_SECRET: 'secret',
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => ({ toString: () => name })),
       get: vi.fn(() => stub),
@@ -127,33 +128,34 @@ describe('preflightAndQueuePromptMessage', () => {
   });
 
   it.each(['prompt', 'command'] as const)(
-    'reuses an omitted %s ID across a lost send response',
+    'sends a %s once when a lost response is reported as retryable',
     async type => {
       const sent: string[] = [];
-      let attempts = 0;
+      const error = Object.assign(new Error('Response lost after admission'), {
+        retryable: true,
+      });
       const send = vi.fn(async (payload: { messageId: string }) => {
         sent.push(payload.messageId);
-        attempts += 1;
-        if (attempts === 1)
-          throw Object.assign(new Error('Response lost after admission'), { retryable: true });
-        return { type: 'ok' as const };
+        throw error;
       });
 
-      const response = await preflightAndQueuePromptMessage(
-        {
-          cloudAgentSessionId: 'workspace_existing',
-          turn:
-            type === 'prompt'
-              ? { type, prompt: 'hello' }
-              : { type, command: 'review', arguments: '--all' },
-        },
-        { env: makeEnv({ send }) as Env, userId: 'user_abc' },
-        'send'
-      );
+      await expect(
+        preflightAndQueuePromptMessage(
+          {
+            cloudAgentSessionId: 'workspace_existing',
+            turn:
+              type === 'prompt'
+                ? { type, prompt: 'hello' }
+                : { type, command: 'review', arguments: '--all' },
+          },
+          { env: makeEnv({ send }) as Env, userId: 'user_abc' },
+          'send'
+        )
+      ).rejects.toBe(error);
 
-      expect(attempts).toBe(2);
-      expect(new Set(sent).size).toBe(1);
-      expect(sent[0]).toBe(response.messageId);
+      expect(send).toHaveBeenCalledOnce();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatch(/^msg_/);
     }
   );
 
@@ -392,6 +394,11 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
       expectedOldId: 'authorization-1',
       runtimeAuthorizationSeal: 'runtime-seal',
       runtimeToken: 'runtime-token',
+      runtimeTokens: {
+        'kilo-api': 'runtime-token',
+        'kilo-gateway': 'gateway-runtime-token',
+        'session-ingest': 'ingest-runtime-token',
+      },
     });
   });
 

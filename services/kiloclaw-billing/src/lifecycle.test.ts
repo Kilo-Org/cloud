@@ -10,16 +10,12 @@ vi.mock('@kilocode/db/kiloclaw-paid-hosting', () => ({
 const {
   mockFindLatestPreCutoffUserCommitSwitchQualification,
   mockGetWorkerDb,
-  mockGetMissingSnowflakeConfig,
-  mockQueryKiloclawActiveUserIds,
   mockReconcileCreditExpirations,
 } = vi.hoisted(() => ({
   mockFindLatestPreCutoffUserCommitSwitchQualification: vi.fn<
     () => Promise<DbModule.KiloClawCommitSwitchQualification | null>
   >(async () => null),
   mockGetWorkerDb: vi.fn(),
-  mockGetMissingSnowflakeConfig: vi.fn<() => string[]>(() => []),
-  mockQueryKiloclawActiveUserIds: vi.fn(),
   mockReconcileCreditExpirations: vi.fn(async () => undefined),
 }));
 
@@ -36,11 +32,6 @@ vi.mock('@kilocode/db/credit-expiration', () => ({
   reconcileCreditExpirationsInTransaction: mockReconcileCreditExpirations,
 }));
 
-vi.mock('./snowflake.js', () => ({
-  getMissingSnowflakeConfig: mockGetMissingSnowflakeConfig,
-  queryKiloclawActiveUserIds: mockQueryKiloclawActiveUserIds,
-}));
-
 import {
   buildOrganizationKiloClawLifecycleNotification,
   decideCommitRetirementCreditRenewal,
@@ -48,7 +39,6 @@ import {
   processCreditRenewalItem,
   processOrganizationTrialExpiryPage,
   processTrialExpiryPage,
-  processTrialInactivityStopCandidate,
   recordCreditRenewalTerminalFailure,
   runCommitRetirementGuardSweep,
   runCreditRenewalSweep,
@@ -273,12 +263,6 @@ function createTestBillingSummary() {
     commit_retirement_guard_candidates: 0,
     commit_retirement_guard_requests: 0,
     interrupted_auto_resume_requests: 0,
-    trial_inactivity_candidates: 0,
-    trial_inactivity_batches: 0,
-    trial_inactivity_batch_fallbacks: 0,
-    trial_inactivity_stop_messages_enqueued: 0,
-    trial_inactivity_stops: 0,
-    trial_inactivity_dry_run_candidates: 0,
     trial_warnings: 0,
     earlybird_warnings: 0,
     sweep1_trial_expiry: 0,
@@ -460,20 +444,14 @@ function organizationDestructionCandidateRow(overrides: Partial<Record<string, u
 function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch']): {
   env: BillingWorkerEnv;
   lifecycleSend: ReturnType<typeof vi.fn>;
-  trialInactivitySendBatch: ReturnType<typeof vi.fn>;
 } {
   const lifecycleSend = vi.fn();
-  const trialInactivitySendBatch = vi.fn();
 
   return {
     env: {
       HYPERDRIVE: { connectionString: 'postgres://test' },
       LIFECYCLE_QUEUE: {
         send: lifecycleSend,
-      } as never,
-      TRIAL_INACTIVITY_QUEUE: {
-        send: vi.fn(),
-        sendBatch: trialInactivitySendBatch,
       } as never,
       KILOCLAW: {
         fetch: fetchImpl,
@@ -484,21 +462,20 @@ function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch'
       STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: 'price_legacy_commit',
       STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: 'price_current_standard',
       STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: 'price_current_commit',
-      INTERNAL_API_SECRET: 'internal-api-secret',
-      TRIAL_INACTIVITY_STOP_ENABLED: 'true',
-      TRIAL_INACTIVITY_STOP_DRY_RUN: 'false',
-      SNOWFLAKE_ACCOUNT_HOST: 'fyc17898.us-east-1',
-      SNOWFLAKE_JWT_ACCOUNT_IDENTIFIER: 'FYC17898',
-      SNOWFLAKE_USERNAME: 'KILOCODE_USER',
-      SNOWFLAKE_ROLE: 'KILOCODE_ROLE',
-      SNOWFLAKE_WAREHOUSE: 'WH_KILOCODE',
-      SNOWFLAKE_DATABASE: 'KILO_DW',
-      SNOWFLAKE_SCHEMA: 'DBT_PROD',
-      SNOWFLAKE_PRIVATE_KEY_PEM: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
-      SNOWFLAKE_PUBLIC_KEY_FINGERPRINT: 'SHA256:test',
+      STS: {
+        getBundle: async () => ({
+          status: 'ok',
+          workload: 'kiloclaw-billing',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 } },
+          missing: [],
+        }),
+      },
     },
     lifecycleSend,
-    trialInactivitySendBatch,
   };
 }
 
@@ -627,7 +604,7 @@ describe('Commit retirement credit renewal decisions', () => {
 describe('Commit retirement guard discovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-06-06T00:00:00.000Z'));
   });
 
@@ -7121,450 +7098,6 @@ describe('soft-deleted user lifecycle exclusion', () => {
     expect(summary.earlybird_warnings).toBe(0);
     expect(inserts).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
-  });
-});
-
-describe('trial inactivity stop sweep', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetWorkerDb.mockReset();
-    mockGetMissingSnowflakeConfig.mockReset();
-    mockGetMissingSnowflakeConfig.mockReturnValue([]);
-    mockQueryKiloclawActiveUserIds.mockReset();
-    loggedValues = [];
-    vi.spyOn(console, 'log').mockImplementation((value?: unknown) => {
-      loggedValues.push(value);
-    });
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  it('filters organization-managed rows from trial inactivity discovery SQL', async () => {
-    const { db, selectBuilders } = createMockDb([[]]);
-    mockGetWorkerDb.mockReturnValue(db);
-    const { env, trialInactivitySendBatch } = createEnvWithQueueMocks(vi.fn());
-
-    const summary = await runSweep(
-      env,
-      {
-        runId: '75757575-7575-4757-8757-757575757570',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-
-    const trialInactivityWhere = selectBuilders[0]?.where.mock.calls[0]?.[0];
-    expect(trialInactivityWhere).toBeDefined();
-    if (!trialInactivityWhere) {
-      throw new Error('expected trial inactivity discovery query predicate');
-    }
-
-    const actualDbModule = await vi.importActual<typeof DbModule>('@kilocode/db');
-    const trialInactivitySql = actualDbModule
-      .getWorkerDb('postgres://unused:unused@localhost:0/unused')
-      .select()
-      .from(actualDbModule.kiloclaw_subscriptions)
-      .where(trialInactivityWhere)
-      .toSQL().sql;
-
-    expect(trialInactivitySql).toMatch(/"kiloclaw_instances"\."organization_id"\s+is null/i);
-    expect(summary.trial_inactivity_candidates).toBe(0);
-    expect(summary.trial_inactivity_stop_messages_enqueued).toBe(0);
-    expect(trialInactivitySendBatch).not.toHaveBeenCalled();
-  });
-
-  it('filters organization-managed rows from trial inactivity stop-candidate SQL', async () => {
-    const { db, selectBuilders, updates } = createMockDb([[]]);
-    mockGetWorkerDb.mockReturnValue(db);
-    const fetch = vi.fn();
-
-    const summary = await processTrialInactivityStopCandidate(
-      createEnv(fetch),
-      {
-        kind: 'trial_inactivity_stop_candidate',
-        runId: '74747474-7474-4747-8747-747474747470',
-        sweep: 'trial_inactivity_stop_candidate',
-        subscriptionId: 'sub-org-filter',
-        userId: 'user-org-filter',
-        instanceId: '74747474-7474-4747-8747-747474747474',
-      },
-      1
-    );
-
-    const trialInactivityWhere = selectBuilders[0]?.where.mock.calls[0]?.[0];
-    expect(trialInactivityWhere).toBeDefined();
-    if (!trialInactivityWhere) {
-      throw new Error('expected trial inactivity stop-candidate query predicate');
-    }
-
-    const actualDbModule = await vi.importActual<typeof DbModule>('@kilocode/db');
-    const trialInactivitySql = actualDbModule
-      .getWorkerDb('postgres://unused:unused@localhost:0/unused')
-      .select()
-      .from(actualDbModule.kiloclaw_subscriptions)
-      .where(trialInactivityWhere)
-      .toSQL().sql;
-
-    expect(trialInactivitySql).toMatch(/"kiloclaw_instances"\."organization_id"\s+is null/i);
-    expect(summary.trial_inactivity_candidates).toBe(0);
-    expect(summary.trial_inactivity_stops).toBe(0);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(updates).toEqual([]);
-  });
-
-  it('does not enqueue stop-candidate work for current one-day trial instances', async () => {
-    const instanceId = '76767676-7676-4676-8676-767676767676';
-    const { db } = createMockDb([
-      [
-        {
-          subscription_id: 'sub-current-one-day-inactivity',
-          user_id: 'user-current-one-day-inactivity',
-          instance_id: instanceId,
-          sandbox_id: 'ki_76767676767646768676767676767676',
-          organization_id: null,
-          instance_destroyed_at: null,
-          instance_created_at: '2026-04-18T00:00:00.000Z',
-          kiloclaw_price_version: '2026-05-10',
-        },
-      ],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    mockQueryKiloclawActiveUserIds.mockResolvedValue(new Set());
-    const { env, trialInactivitySendBatch } = createEnvWithQueueMocks(vi.fn());
-
-    const summary = await runSweep(
-      env,
-      {
-        runId: '76767676-7676-4676-8676-767676767670',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_candidates).toBe(0);
-    expect(summary.trial_inactivity_stop_messages_enqueued).toBe(0);
-    expect(mockQueryKiloclawActiveUserIds).not.toHaveBeenCalled();
-    expect(trialInactivitySendBatch).not.toHaveBeenCalled();
-  });
-
-  it('enqueues stop-candidate work for personal trial instances with no qualifying Snowflake usage', async () => {
-    const instanceId = '77777777-7777-4777-8777-777777777777';
-    const { db, updates } = createMockDb([
-      [
-        {
-          subscription_id: 'sub-1',
-          user_id: 'user-1',
-          instance_id: instanceId,
-          sandbox_id: 'ki_77777777777747778777777777777777',
-          organization_id: null,
-          instance_destroyed_at: null,
-          instance_created_at: '2026-04-18T00:00:00.000Z',
-          kiloclaw_price_version: '2026-03-19',
-        },
-      ],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    mockQueryKiloclawActiveUserIds.mockResolvedValue(new Set());
-    const { env, trialInactivitySendBatch } = createEnvWithQueueMocks(vi.fn());
-
-    const summary = await runSweep(
-      env,
-      {
-        runId: '77777777-7777-4777-8777-777777777770',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_candidates).toBe(1);
-    expect(summary.trial_inactivity_batches).toBe(1);
-    expect(summary.trial_inactivity_stop_messages_enqueued).toBe(1);
-    expect(summary.trial_inactivity_stops).toBe(0);
-    expect(trialInactivitySendBatch).toHaveBeenCalledWith([
-      {
-        body: {
-          kind: 'trial_inactivity_stop_candidate',
-          runId: '77777777-7777-4777-8777-777777777770',
-          sweep: 'trial_inactivity_stop_candidate',
-          subscriptionId: 'sub-1',
-          userId: 'user-1',
-          instanceId,
-        },
-      },
-    ]);
-    expect(updates).toEqual([]);
-  });
-
-  it('skips stopping candidates with qualifying Snowflake usage and logs the skip reason', async () => {
-    const instanceId = '78787878-7878-4878-8878-787878787878';
-    const { db, updates } = createMockDb([
-      [
-        {
-          subscription_id: 'sub-active-usage',
-          user_id: 'user-with-usage',
-          instance_id: instanceId,
-          sandbox_id: 'ki_78787878787848788878787878787878',
-          organization_id: null,
-          instance_destroyed_at: null,
-          instance_created_at: '2026-04-18T00:00:00.000Z',
-          kiloclaw_price_version: '2026-03-19',
-        },
-      ],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    mockQueryKiloclawActiveUserIds.mockResolvedValue(new Set(['user-with-usage']));
-    const fetch = vi.fn();
-
-    const summary = await runSweep(
-      createEnv(fetch),
-      {
-        runId: '78787878-7878-4878-8878-787878787870',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_candidates).toBe(1);
-    expect(summary.trial_inactivity_stop_messages_enqueued).toBe(0);
-    expect(summary.trial_inactivity_stops).toBe(0);
-    expect(summary.errors).toBe(0);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(updates).toEqual([]);
-    expect(loggedValues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          message: 'Skipping trial inactivity stop because Snowflake reported recent usage',
-          event: 'subscription_row_skipped',
-          outcome: 'skipped',
-          reason: 'recent_snowflake_usage',
-          userId: 'user-with-usage',
-          instanceId,
-        }),
-      ])
-    );
-  });
-
-  it('enqueues stop-candidate work during dry-run mode without mutating the database', async () => {
-    const instanceId = '88888888-8888-4888-8888-888888888888';
-    const { db, updates } = createMockDb([
-      [
-        {
-          subscription_id: 'sub-1',
-          user_id: 'user-1',
-          instance_id: instanceId,
-          sandbox_id: 'ki_88888888888848888888888888888888',
-          organization_id: null,
-          instance_destroyed_at: null,
-          instance_created_at: '2026-04-18T00:00:00.000Z',
-          kiloclaw_price_version: '2026-03-19',
-        },
-      ],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    mockQueryKiloclawActiveUserIds.mockResolvedValue(new Set());
-    const env = createEnv(vi.fn());
-    env.TRIAL_INACTIVITY_STOP_DRY_RUN = 'true';
-
-    const summary = await runSweep(
-      env,
-      {
-        runId: '88888888-8888-4888-8888-888888888880',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_stop_messages_enqueued).toBe(1);
-    expect(summary.trial_inactivity_dry_run_candidates).toBe(0);
-    expect(summary.trial_inactivity_stops).toBe(0);
-    expect(updates).toEqual([]);
-  });
-
-  it('logs and skips the run when Snowflake config is missing', async () => {
-    const { db } = createMockDb([[]]);
-    mockGetWorkerDb.mockReturnValue(db);
-    mockGetMissingSnowflakeConfig.mockReturnValue(['SNOWFLAKE_ACCOUNT_HOST']);
-
-    const summary = await runSweep(
-      createEnv(vi.fn()),
-      {
-        runId: '99999999-9999-4999-8999-999999999999',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-
-    expect(summary.errors).toBe(1);
-    expect(summary.trial_inactivity_candidates).toBe(0);
-    expect(mockQueryKiloclawActiveUserIds).not.toHaveBeenCalled();
-  });
-
-  it('stops a stop-candidate message with a single stop call and writes the marker', async () => {
-    const instanceId = '98989898-9898-4898-8898-989898989898';
-    const { db, updates } = createMockDb([
-      [
-        {
-          subscription_id: 'sub-stop',
-          user_id: 'user-stop',
-          instance_id: instanceId,
-          sandbox_id: 'ki_98989898989848988898989898989898',
-          organization_id: null,
-          instance_destroyed_at: null,
-          instance_created_at: '2026-04-18T00:00:00.000Z',
-          kiloclaw_price_version: '2026-03-19',
-        },
-      ],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    const fetch = vi.fn(async (request: RequestInfo | URL) => {
-      const url = request instanceof Request ? request.url : String(request);
-      if (url.includes('/api/platform/stop')) {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            stopped: true,
-            previousStatus: 'running',
-            currentStatus: 'stopped',
-            stoppedAt: Date.parse('2026-04-22T00:00:00.000Z'),
-          }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }
-        );
-      }
-      throw new Error(`Unexpected fetch URL: ${url}`);
-    });
-
-    const summary = await processTrialInactivityStopCandidate(
-      createEnv(fetch),
-      {
-        kind: 'trial_inactivity_stop_candidate',
-        runId: '98989898-9898-4898-8898-989898989890',
-        sweep: 'trial_inactivity_stop_candidate',
-        subscriptionId: 'sub-stop',
-        userId: 'user-stop',
-        instanceId,
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_candidates).toBe(1);
-    expect(summary.trial_inactivity_stops).toBe(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(
-      fetch.mock.calls[0]?.[0] instanceof Request
-        ? fetch.mock.calls[0][0].url
-        : String(fetch.mock.calls[0]?.[0])
-    ).toContain('/api/platform/stop');
-    const stopRequest = fetch.mock.calls[0]?.[0];
-    expect(stopRequest).toBeInstanceOf(Request);
-    if (!(stopRequest instanceof Request)) {
-      throw new Error('expected Request');
-    }
-    expect(await stopRequest.json()).toEqual({
-      userId: 'user-stop',
-      reason: 'trial_inactivity',
-    });
-    expect(updates).toContainEqual(
-      expect.objectContaining({ inactive_trial_stopped_at: '2026-04-22T00:00:00.000Z' })
-    );
-  });
-
-  it('treats a non-running stop-candidate message as a skip without marking the row', async () => {
-    const instanceId = '97979797-9797-4979-8979-979797979797';
-    const { db, updates } = createMockDb([
-      [
-        {
-          subscription_id: 'sub-skipped',
-          user_id: 'user-skipped',
-          instance_id: instanceId,
-          sandbox_id: 'ki_97979797979749798979797979797979',
-          organization_id: null,
-          instance_destroyed_at: null,
-          instance_created_at: '2026-04-18T00:00:00.000Z',
-          kiloclaw_price_version: '2026-03-19',
-        },
-      ],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    const fetch = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            ok: true,
-            stopped: false,
-            previousStatus: 'stopped',
-            currentStatus: 'stopped',
-            stoppedAt: Date.parse('2026-04-21T00:00:00.000Z'),
-          }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }
-        )
-    );
-
-    const summary = await processTrialInactivityStopCandidate(
-      createEnv(fetch),
-      {
-        kind: 'trial_inactivity_stop_candidate',
-        runId: '97979797-9797-4979-8979-979797979790',
-        sweep: 'trial_inactivity_stop_candidate',
-        subscriptionId: 'sub-skipped',
-        userId: 'user-skipped',
-        instanceId,
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_candidates).toBe(1);
-    expect(summary.trial_inactivity_stops).toBe(0);
-    expect(updates).toEqual([]);
-    expect(loggedValues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          message: 'Skipping trial inactivity stop because instance is not running',
-          reason: 'instance_not_running',
-          platformStatus: 'stopped',
-          userId: 'user-skipped',
-          instanceId,
-        }),
-      ])
-    );
-  });
-
-  it('skips stop-candidate messages that are no longer eligible before calling the platform', async () => {
-    const { db, updates } = createMockDb([[]]);
-    mockGetWorkerDb.mockReturnValue(db);
-    const fetch = vi.fn();
-
-    const summary = await processTrialInactivityStopCandidate(
-      createEnv(fetch),
-      {
-        kind: 'trial_inactivity_stop_candidate',
-        runId: '96969696-9696-4969-8969-969696969690',
-        sweep: 'trial_inactivity_stop_candidate',
-        subscriptionId: 'sub-missing',
-        userId: 'user-missing',
-        instanceId: '96969696-9696-4969-8969-969696969696',
-      },
-      1
-    );
-
-    expect(summary.trial_inactivity_candidates).toBe(0);
-    expect(summary.trial_inactivity_stops).toBe(0);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(updates).toEqual([]);
-    expect(loggedValues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          message: 'Skipping trial inactivity stop because candidate is no longer eligible',
-          reason: 'candidate_no_longer_eligible',
-          userId: 'user-missing',
-          instanceId: '96969696-9696-4969-8969-969696969696',
-        }),
-      ])
-    );
   });
 });
 

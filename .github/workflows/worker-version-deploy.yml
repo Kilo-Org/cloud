@@ -1,0 +1,70 @@
+name: Deploy a pinned Cloudflare Worker version
+
+on:
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: Production Cloudflare Worker name
+        required: true
+        type: choice
+        options:
+          - audit-relay
+          - auto-routing
+          - auto-routing-benchmark
+          - cloud-agent-next
+          - cloudflare-gmail-push
+          - cloudflare-scim-sync
+          - cloudflare-security-sync
+          - cloudflare-webhook-agent-ingest
+          - container-usage-meter
+          - event-service
+          - git-token-service
+          - kilo-ai-attribution
+          - kilo-chat
+          - kilo-code-review-worker
+          - kilo-mcp
+          - kilo-ops
+          - kiloclaw # Only versions that preserve the serving instance image can be pinned.
+          - kiloclaw-billing
+          - kiloclaw-inbound-email
+          - latency-ingest
+          - model-eval-ingest
+          - models-health-check
+          - web-health-check
+          - notifications
+          - nteract-pages-outputs
+          - o11y
+          - pages-dev
+          - security-auto-analysis
+          - session-ingest
+          - session-sync
+          - sts
+          - usage-ingest
+          - uts
+          - uts-feed
+          # Manual-only: deploy-workers.yml keeps it out of automatic deployment.
+          - user-data-export
+      version_id:
+        description: Full UUID of the existing Worker version
+        required: true
+        type: string
+      reason:
+        description: Reason for the deployment (visible in GitHub and Cloudflare)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  deploy:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    # The called job keeps deploy-workers.yml's existing STS identity and environment.
+    uses: ./.github/workflows/deploy-workers.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      pinned_worker: ${{ inputs.worker }}
+      pinned_version_id: ${{ inputs.version_id }}
+      pinned_reason: ${{ inputs.reason }}

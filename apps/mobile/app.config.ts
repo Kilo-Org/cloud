@@ -148,7 +148,7 @@ const config: ExpoConfig = {
   // This version must stay at or above AGENT_CHANNEL_SPLIT_APP_VERSION in
   // @kilocode/notifications: that is the first build that creates the split
   // agent channels, so older tokens stay on the legacy `agent` channel.
-  version: '1.0.16',
+  version: '1.0.17',
   // Rotation is supported on iOS and Android: `default` resolves to portrait +
   // both landscapes in UISupportedInterfaceOrientations on iOS and all
   // orientations in the Android manifest, satisfying WCAG 1.3.4 (Orientation)
@@ -157,7 +157,10 @@ const config: ExpoConfig = {
   // `ios.requireFullScreen` below is a resizing preference, not a scope.
   orientation: 'default',
   icon: './assets/images/logo.png',
-  scheme: 'kiloapp',
+  // Both schemes are always registered: `kiloapp` carries the app links, and
+  // `com.kilocode.kiloapp` is the UTS OAuth callback the sign-in flow returns
+  // to. Kilo links stay first so a bare `kiloapp:` link keeps resolving.
+  scheme: ['kiloapp', 'com.kilocode.kiloapp'],
   userInterfaceStyle: 'automatic',
   // iOS and Android only (apps/mobile/AGENTS.md): there is no web target, and
   // the dev server's web page is not a product surface. Left undeclared, Expo

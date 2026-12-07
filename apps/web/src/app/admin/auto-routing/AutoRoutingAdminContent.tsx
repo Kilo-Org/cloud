@@ -31,7 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { pinnedModelFor, RouterBenchmarksSection } from './BenchmarksSection';
-import { parseAdminResponse } from './admin-fetch';
+import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 import { useSystemOneModelOptions } from './system-one-models';
 
 const periods: Array<{ value: AutoRoutingAnalyticsPeriod; label: string }> = [
@@ -594,10 +594,12 @@ export function AutoRoutingAdminContent() {
   const classifierModelQuery = useQuery({
     queryKey: ['auto-routing', 'classifier-model'],
     queryFn: fetchClassifierModel,
+    retryDelay: adminRetryDelay,
   });
   const analyticsQuery = useQuery({
     queryKey: ['auto-routing', 'classifier-analytics', period],
     queryFn: () => fetchClassifierAnalytics(period),
+    retryDelay: adminRetryDelay,
   });
   const systemOneModelsQuery = useSystemOneModelOptions();
 
@@ -624,6 +626,9 @@ export function AutoRoutingAdminContent() {
             // the REST list (query key prefix ['openrouter-models']) and the tRPC
             // model selector list the app shell and the newer pickers use.
             void queryClient.invalidateQueries({ queryKey: ['openrouter-models'] });
+            void queryClient.invalidateQueries({
+              queryKey: ['auto-routing', 'benchmark-registry'],
+            });
             void queryClient.invalidateQueries({
               queryKey: trpc.models.selectorList.queryKey(),
             });

@@ -44,6 +44,7 @@ function hedgeEnv(
   vars: Partial<Record<'mode' | 'delay' | 'percent', string>> = { mode: 'on' }
 ): Env {
   return {
+    STS_ENVIRONMENT: 'staging',
     USAGE_INGEST_PUBLISH_SECRET: 'secret',
     USAGE_INGEST_QUEUE: { send: main },
     ...(hedge ? { USAGE_INGEST_HEDGE_QUEUE: { send: hedge } } : {}),
@@ -178,7 +179,6 @@ describe('hedge off or ineligible keeps the single-queue path', () => {
     expect(hedge).not.toHaveBeenCalled();
     expect(logs().map(log => log.event)).toEqual([
       'usage_ingest_enqueue_start',
-      'usage_ingest_enqueue_observed',
       'usage_ingest_enqueue',
     ]);
   });
@@ -334,8 +334,20 @@ describe('hedge on, delay elapses first', () => {
       await Promise.all(pending);
       const outcome = late === 'accept' ? 'accepted' : 'unavailable';
       expect(events(logs(), 'usage_ingest_enqueue_start')).toHaveLength(1);
-      expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([{ outcome }]);
-      expect(events(logs(), 'usage_ingest_enqueue_observed')).toMatchObject([{ outcome }]);
+      expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([
+        {
+          outcome,
+          usage_id: usage.core.id,
+          after_send_at_ms: expect.any(Number),
+          send_duration_ms: expect.any(Number),
+          ...(late === 'accept'
+            ? { publisher_entry_at_ms: expect.any(Number), before_send_at_ms: expect.any(Number) }
+            : {}),
+        },
+      ]);
+      expect(events(logs(), 'usage_ingest_enqueue_observed')).toMatchObject(
+        late === 'reject' ? [{ outcome: 'unavailable' }] : []
+      );
       expect(events(logs(), 'usage_ingest_hedge')).toEqual([
         {
           level: 'info',
@@ -540,26 +552,16 @@ describe('tagged ingress with the LLM hedge on', () => {
     ['/enkrypt-usage', enkryptRecord, enkryptMessage],
     ['/exa-usage', exaRecord, exaMessage],
   ] as const)(
-    '%s sends once to the selected queue and never hedges a slow or failed send',
+    '%s sends once to the dedicated tagged queue and never hedges a slow or failed send',
     async (path, record, message) => {
       structuredLogs();
-      for (const [enabled, outcome] of [
-        ['true', 'accept'],
-        ['true', 'reject'],
-        [undefined, 'accept'],
-        [undefined, 'reject'],
-      ] as const) {
+      for (const outcome of ['accept', 'reject'] as const) {
         const selected = heldSend();
-        const other = vi.fn<SendFn>().mockResolvedValue(undefined);
-        const tagged = enabled === 'true' ? selected : { send: other };
-        const shared = enabled === 'true' ? other : selected.send;
+        const shared = vi.fn<SendFn>().mockResolvedValue(undefined);
         const hedge = vi.fn<SendFn>().mockResolvedValue(undefined);
         const env = {
           ...hedgeEnv(shared, hedge, { mode: 'on', delay: '250', percent: '100' }),
-          USAGE_INGEST_ENKRYPT_QUEUE: { send: tagged.send },
-          ...(enabled === undefined
-            ? {}
-            : { USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: enabled }),
+          USAGE_INGEST_ENKRYPT_QUEUE: { send: selected.send },
         } as unknown as Env;
         const { ctx } = executionContext();
         const work = handleFetch(
@@ -578,7 +580,7 @@ describe('tagged ingress with the LLM hedge on', () => {
         expect((await work).status).toBe(outcome === 'accept' ? 202 : 503);
         expect(selected.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
         expect(hedge).not.toHaveBeenCalled();
-        expect(other).not.toHaveBeenCalled();
+        expect(shared).not.toHaveBeenCalled();
         expect(ctx.waitUntil).not.toHaveBeenCalled();
       }
     }

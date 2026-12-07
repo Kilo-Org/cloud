@@ -16,6 +16,11 @@ import {
 } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import type { PgColumn } from 'drizzle-orm/pg-core';
+import {
+  organizationActionTarget,
+  recordAdminAction,
+  userActionTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 function billingErrorCondition(terminalReasonColumn: PgColumn, errorMessageColumn: PgColumn): SQL {
   return (
@@ -98,6 +103,8 @@ const TERMINAL_REASON_LABELS: Record<string, string> = {
   billing: 'Billing',
   account_blocked: 'Account Blocked',
   model_not_found: 'Model Not Found',
+  model_variant_unsupported: 'Model Variant Unsupported',
+  organization_unavailable: 'Organization Unavailable',
   workspace_capacity: 'Sandbox Capacity',
   sandbox_connection: 'Sandbox Connection',
   container_shutdown: 'Container Shutdown',
@@ -109,6 +116,7 @@ const TERMINAL_REASON_LABELS: Record<string, string> = {
   // should page us and the other should not.
   assistant_rate_limited_byok: 'Rate Limited (customer key)',
   assistant_rate_limited_managed: 'Rate Limited (Kilo key)',
+  assistant_chatgpt_usage_limit: 'ChatGPT Usage Limit (customer plan)',
   assistant_unavailable: 'Assistant Unavailable',
   assistant_provider_disconnect: 'Assistant Provider Disconnect',
   assistant_gateway_unavailable: 'Assistant Gateway Unavailable',
@@ -1116,7 +1124,18 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   // Get CSV export data
-  getExportData: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+  getExportData: adminProcedure.input(FilterSchema).query(async ({ input, ctx }) => {
+    await recordAdminAction(ctx, {
+      action: 'code_review.export_data.view',
+      target: input.userId
+        ? userActionTarget(input.userId)
+        : input.organizationId
+          ? organizationActionTarget(input.organizationId)
+          : null,
+      message: 'Viewed code review export data',
+      metadata: { retryAccountingMode: input.retryAccountingMode },
+    });
+
     const conditions = buildBaseConditions(input);
 
     if (input.retryAccountingMode === 'all_attempts') {

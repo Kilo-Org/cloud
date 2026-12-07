@@ -2,7 +2,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type { User } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
 import { buildGitLabOAuthUrl } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
@@ -26,10 +27,11 @@ import {
 } from '@/lib/integrations/oauth/app-shell-flow';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
+import type { AppShellSession } from '@/lib/app-shell/session';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import type { Owner } from '@/lib/integrations/core/types';
 
-type AuthenticatedOAuthUser = Parameters<typeof ensureOrganizationAccess>[0]['user'];
+type AuthenticatedOAuthUser = User;
 
 const GitLabOAuthConnectPostBodySchema = z.object({
   organizationId: z.string().max(128).optional(),
@@ -52,7 +54,7 @@ type GitLabOAuthConnectOptions = {
 type GitLabConnectCaller = {
   user: AuthenticatedOAuthUser;
   /** The app shell supplies its own session, and every redirect stays on its page. */
-  appShell?: boolean;
+  shellSession?: AppShellSession;
 };
 
 /**
@@ -92,17 +94,17 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
 /**
  * Starts the GitLab dance for an already-identified caller. The web entry point
  * supplies the web session's user; the app shell supplies its own session and
- * `appShell`, which pins the callback to the shell page.
+ * that session pins the callback to the shell page.
  */
 export async function startGitLabOAuthConnect(
   request: NextRequest,
-  { user, appShell }: GitLabConnectCaller
+  { user, shellSession }: GitLabConnectCaller
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const organizationId = searchParams.get('organizationId');
   const instanceUrl = searchParams.get('instanceUrl') || undefined;
   const returnToParam = searchParams.get('returnTo') || undefined;
-  const returnTo = appShell
+  const returnTo = shellSession
     ? buildAppShellIntegrationPath(PLATFORM.GITLAB, organizationId ?? undefined)
     : returnToParam
       ? validateReturnPath(returnToParam)
@@ -112,14 +114,17 @@ export async function startGitLabOAuthConnect(
     organizationId,
     instanceUrl,
     returnTo,
-    appShell,
+    appShell: shellSession !== undefined,
   });
 
   const response = NextResponse.redirect(url);
-  if (appShell) {
+  if (shellSession) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
-      createAppShellFlowToken({ userId: user.id, state }),
+      await createAppShellFlowToken({
+        session: shellSession,
+        state,
+      }),
       appShellFlowCookieOptions()
     );
   }
@@ -178,7 +183,7 @@ export async function handleGitLabOAuthConnectPost(request: NextRequest): Promis
  */
 export async function startGitLabOAuthConnectPost(
   request: NextRequest,
-  { user, appShell }: GitLabConnectCaller
+  { user, shellSession }: GitLabConnectCaller
 ): Promise<Response> {
   let organizationId: string | null = null;
   let hasCustomCredentials = false;
@@ -194,7 +199,7 @@ export async function startGitLabOAuthConnectPost(
     const { instanceUrl, clientId, clientSecret, returnTo: rawReturnTo } = parsedBody.data;
     organizationId = parsedBody.data.organizationId ?? null;
     hasCustomCredentials = Boolean(clientId && clientSecret);
-    const returnTo = appShell
+    const returnTo = shellSession
       ? buildAppShellIntegrationPath(PLATFORM.GITLAB, organizationId ?? undefined)
       : rawReturnTo
         ? validateReturnPath(rawReturnTo)
@@ -206,14 +211,17 @@ export async function startGitLabOAuthConnectPost(
       clientId,
       clientSecret,
       returnTo,
-      appShell,
+      appShell: shellSession !== undefined,
     });
 
     const response = NextResponse.json({ url });
-    if (appShell) {
+    if (shellSession) {
       response.cookies.set(
         APP_SHELL_FLOW_COOKIE,
-        createAppShellFlowToken({ userId: user.id, state }),
+        await createAppShellFlowToken({
+          session: shellSession,
+          state,
+        }),
         appShellFlowCookieOptions()
       );
     }
@@ -300,8 +308,8 @@ async function buildGitLabConnectOAuthUrl(
   // The web entry point has no shell to pin; passing the option only for a shell
   // start keeps the signed payload of a plain web connect identical.
   const state = appShell
-    ? createGitLabOAuthState(statePayload, user.id, { appShell: true })
-    : createGitLabOAuthState(statePayload, user.id);
+    ? await createGitLabOAuthState(statePayload, user.id, { appShell: true })
+    : await createGitLabOAuthState(statePayload, user.id);
 
   return {
     url: buildGitLabOAuthUrl(state, normalizedInstanceUrl, customCredentials),
@@ -320,7 +328,8 @@ async function resolveGitLabOAuthOwner(
   // The stored credential is the organization's shared GitLab authorisation, so
   // binding it is a billing-scoped action whether or not a connection already
   // exists. Asking for the same role set on every start keeps the decision
-  // independent of the current row state.
-  await ensureOrganizationAccess({ user }, organizationId, ORGANIZATION_BILLING_ROLES);
+  // independent of the current row state. Binding a credential is
+  // membership-only: a staff or support grant never stands in.
+  await ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES);
   return { type: 'org', id: organizationId };
 }

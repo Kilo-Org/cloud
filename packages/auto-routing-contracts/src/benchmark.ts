@@ -553,12 +553,22 @@ export const BenchmarkRegistryResponseSchema = z.object({
     .optional(),
   /** Failed rows of the live identity that a queue still wants, retryable and permanent. */
   failedEntries: z.array(BenchmarkRegistryFailedEntrySchema).optional(),
+  /**
+   * Retryable failed platform pairs a bulk requeue can move now, with no live chunk.
+   * Optional so a response from a worker that predates it still parses.
+   */
+  requeueablePlatformFailed: z.number().int().min(0).optional(),
 });
 export type BenchmarkRegistryResponse = z.infer<typeof BenchmarkRegistryResponseSchema>;
 
 export const RequeueBenchmarkRegistryRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
   scope: BenchmarkQueueSelectorSchema,
+  /**
+   * Requeue every retryable failed row now, including one still inside its
+   * `2^(attempts-1)` hour retry window. Permanent failures stay excluded.
+   */
+  ignoreBackoff: z.boolean().default(false),
 });
 export const RequeueBenchmarkRegistryResponseSchema = z.object({
   requeued: z.number().int(),
@@ -572,7 +582,13 @@ export const ReadmitBenchmarkProfileRequestSchema = z.object({
 
 export const RefreshBenchmarkProfilesRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-  mode: z.enum(['refresh', 'repair_unavailable']),
+  mode: z.enum(['refresh', 'repair_unavailable', 'readmit']),
+  /**
+   * Set by the console's readmit fallback: a generic refresh must run the
+   * failed/unavailable-only transition, so a fallback that straddles a deploy
+   * boundary and lands on a newer Worker never refreshes a live row.
+   */
+  failedOnly: z.boolean().optional(),
   entries: z
     .array(
       BenchmarkPairSchema.refine(entry => !entry.model.startsWith('~'), {

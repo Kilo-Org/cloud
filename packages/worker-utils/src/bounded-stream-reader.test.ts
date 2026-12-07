@@ -87,4 +87,15 @@ describe('readBoundedStream', () => {
     await expect(readBoundedStream(stream, 2)).rejects.toBe(error);
     expect(stream.locked).toBe(false);
   });
+
+  it('rejects chunks that cannot participate in the byte limit', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue('not a byte buffer');
+        controller.close();
+      },
+    });
+    await expect(readBoundedStream(stream, 2)).rejects.toThrow('Expected a byte stream');
+    expect(stream.locked).toBe(false);
+  });
 });

@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import type * as DbClientModule from '@kilocode/db/client';
 import { oauth_refresh_exchange_leases } from '@kilocode/db/schema';
@@ -180,10 +181,12 @@ function service() {
   return new BitbucketAuthorizationService({
     HYPERDRIVE: { connectionString: 'postgres://test' },
     BITBUCKET_CLIENT_ID: 'client-id',
-    BITBUCKET_CLIENT_SECRET: 'client-secret',
+    STS: testSts({
+      BITBUCKET_CLIENT_SECRET: 'client-secret',
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
+    }),
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
-    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
   } as unknown as CloudflareEnv);
 }
 

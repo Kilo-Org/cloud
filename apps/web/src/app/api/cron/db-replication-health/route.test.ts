@@ -2,9 +2,9 @@ import { captureException } from '@sentry/nextjs';
 
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@/lib/replication-health', () => ({
   collectReplicationHealth: jest.fn(),

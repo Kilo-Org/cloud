@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
   ENKRYPT_MAX_SCAN_CHARACTERS,
   guardrailBlockMessage,
-  REQUEST_TOO_LARGE_MESSAGE,
+  requestTooLargeMessage,
   type EnkryptDetectDependencies,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import {
@@ -34,6 +34,8 @@ import {
   type EnkryptVerdictCacheEntry,
   type EnkryptVerdictCacheStore,
 } from './verdict-cache';
+
+const REQUEST_TOO_LARGE_MESSAGE = requestTooLargeMessage(ENKRYPT_MAX_SCAN_CHARACTERS);
 
 const mockedWarnExceptInTest = jest.fn();
 
@@ -99,6 +101,9 @@ function makeRequest(
 ): EnkryptGuardrailRequest {
   return {
     sessionId: 'ses_cache',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000006',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: null,
     organizationId,
     kiloUserId: 'oauth/google:123',
     apiKind: 'chat_completions',
@@ -168,6 +173,7 @@ function deps(
     ) as unknown as typeof fetch,
     timeoutMs: 1_000,
     signal: new AbortController().signal,
+    maxScanCharacters: ENKRYPT_MAX_SCAN_CHARACTERS,
     store,
   };
 }
@@ -675,6 +681,30 @@ describe('scanRequestWithVerdictCache', () => {
       },
       ...allowed(keys.slice(2)),
     ]);
+  });
+
+  it('caches no verdict for the calls the rate limit refused', async () => {
+    let room = 2;
+    const dependencies = {
+      ...deps(memoryStore()),
+      admitCall: () => room-- > 0,
+    };
+
+    const result = await scanConversation(makeRequest(conversation), dependencies);
+
+    const keys = keysFor(conversation);
+    // Newest first: the two newest segments were scanned, the three older ones were refused.
+    expect(scannedTexts(dependencies)).toEqual(
+      [4, 3].map(index => renderSegment(conversation[index]))
+    );
+    expect(result.verdict).toEqual({ action: 'fail_open' });
+    expect(result.report).toMatchObject({
+      error: 'rate_limited',
+      failed_calls_cached: 0,
+      calls_cached: 2,
+      call_outcomes: { allowed: 2, flagged: 0, blocked: 0, failed: 0, not_sent: 3 },
+    });
+    expect(result.cacheEntries).toEqual(allowed(keys.slice(3)));
   });
 
   it('caches the block of a lone uncached segment once the others hit', async () => {
@@ -1460,12 +1490,8 @@ describe('scanRequestWithVerdictCache', () => {
         chunks: 5,
       });
       expect(
-        result.usageRecords.map(record => [
-          record.decision,
-          record.scannedCharacters,
-          record.totalCharacters,
-        ])
-      ).toEqual(coldChunks.map(text => ['allowed', text.length, render(cold).length]));
+        result.usageRecords.map(record => [record.decision, record.scannedCharacters])
+      ).toEqual(coldChunks.map(text => ['allowed', text.length]));
       expect(result.cacheEntries).toEqual(allowed(keysFor(cold)));
       const logs = await Promise.all(captured);
       expect(logs.map(log => [log.part, log.chunk, log.request.text])).toEqual([

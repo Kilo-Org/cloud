@@ -1,6 +1,9 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { Hono } from 'hono';
+import type * as SecretsModule from '../secrets';
 import type { AuthContext } from '../auth';
 import { botAuthMiddleware } from '../auth-bot';
 import { registerBotRoutes } from '../routes/bot-messages';
@@ -8,6 +11,19 @@ import { registerConversationRoutes } from '../routes/conversations';
 import { handleAttachmentInit } from '../routes/handler';
 import { deriveGatewayToken } from '../lib/gateway-token';
 import { makeApp, withTestExecutionCtx } from './helpers';
+
+let secretsUnavailable = false;
+
+vi.mock('../secrets', async importOriginal => {
+  const actual = await importOriginal<typeof SecretsModule>();
+  return {
+    ...actual,
+    readKiloChatSecrets: (...args: Parameters<typeof actual.readKiloChatSecrets>) =>
+      secretsUnavailable
+        ? Promise.reject(new SecretUnavailableError('unavailable'))
+        : actual.readKiloChatSecrets(...args),
+  };
+});
 
 const ownershipMap = new Map<string, Set<string>>();
 const sandboxOwnerMap = new Map<string, string>();
@@ -37,12 +53,23 @@ const GATEWAY_SECRET = 'test-gateway-secret';
 const R2_ACCESS_KEY = 'AKIA-TEST';
 const R2_SECRET_KEY = 'SECRET-TEST';
 
-function makeEnv(): Env {
+function makeEnv(source: 'sts' | 'local'): Env {
+  if (source === 'local') {
+    return {
+      ...env,
+      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true',
+      GATEWAY_TOKEN_SECRET: { get: async () => GATEWAY_SECRET },
+      R2_ACCESS_KEY_ID: { get: async () => R2_ACCESS_KEY },
+      R2_SECRET_ACCESS_KEY: { get: async () => R2_SECRET_KEY },
+    } as Env;
+  }
   return {
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(GATEWAY_SECRET) },
-    R2_ACCESS_KEY_ID: { get: () => Promise.resolve(R2_ACCESS_KEY) },
-    R2_SECRET_ACCESS_KEY: { get: () => Promise.resolve(R2_SECRET_KEY) },
+    STS: stsBinding({
+      GATEWAY_TOKEN_SECRET: GATEWAY_SECRET,
+      R2_ACCESS_KEY_ID: R2_ACCESS_KEY,
+      R2_SECRET_ACCESS_KEY: R2_SECRET_KEY,
+    }),
   } as unknown as Env;
 }
 
@@ -64,7 +91,7 @@ async function tokenFor(sandboxId: string): Promise<string> {
   return deriveGatewayToken(sandboxId, GATEWAY_SECRET);
 }
 
-async function createConversationAsUser(suffix: string) {
+async function createConversationAsUser(suffix: string, source: 'sts' | 'local' = 'sts') {
   const userId = `user-${suffix}`;
   const sandboxId = `sandbox-${suffix}`;
   grantSandbox(userId, sandboxId);
@@ -78,7 +105,7 @@ async function createConversationAsUser(suffix: string) {
   registerConversationRoutes(setupAppBase);
   const setupApp = withTestExecutionCtx(setupAppBase);
 
-  const testEnv = makeEnv();
+  const testEnv = makeEnv(source);
   const res = await setupApp.request(
     '/v1/conversations',
     {
@@ -182,6 +209,39 @@ describe('POST /v1/attachments/init (user)', () => {
     expect(body.putUrl).toContain('.r2.cloudflarestorage.com/');
   });
 
+  it('answers 503 with retry-after when the bundle is temporarily unavailable', async () => {
+    const { userId, conversationId, testEnv } =
+      await createConversationAsUser('att-init-r2-outage');
+    const userApp = makeUserApp(userId);
+
+    secretsUnavailable = true;
+    try {
+      const res = await userApp.request(
+        '/v1/attachments/init',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            conversationId,
+            mimeType: 'image/png',
+            size: 100,
+            filename: 'a.png',
+          }),
+        },
+        testEnv
+      );
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('retry-after')).toBe('5');
+      await expect(res.json()).resolves.toEqual({
+        error: 'R2 credentials temporarily unavailable',
+      });
+    } finally {
+      secretsUnavailable = false;
+    }
+  });
+
   it('rejects non-member with 403', async () => {
     const { conversationId, testEnv } = await createConversationAsUser('att-init-stranger');
     const strangerApp = makeUserApp('user-stranger-att-init');
@@ -205,8 +265,11 @@ describe('POST /v1/attachments/init (user)', () => {
 });
 
 describe('POST /bot/v1/sandboxes/:sandboxId/attachments/init (bot)', () => {
-  it('returns putUrl when bot is a member', async () => {
-    const { sandboxId, conversationId, testEnv } = await createConversationAsUser('att-init-bot');
+  it.each(['sts', 'local'] as const)('returns putUrl for a member bot (%s)', async source => {
+    const { sandboxId, conversationId, testEnv } = await createConversationAsUser(
+      `att-init-bot-${source}`,
+      source
+    );
     const app = makeBotApp();
     const token = await tokenFor(sandboxId);
 
@@ -237,6 +300,7 @@ describe('POST /bot/v1/sandboxes/:sandboxId/attachments/init (bot)', () => {
     }>();
     expect(body.attachmentId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(body.putUrl).toContain('.r2.cloudflarestorage.com/');
+    expect(new URL(body.putUrl).searchParams.get('X-Amz-Credential')).toMatch(/^AKIA-TEST\//);
     expect(body.putHeaders['Content-Type']).toBe('image/png');
     expect(body.putHeaders['Content-Length']).toBe('256');
     expect(typeof body.putUrlExpiresAt).toBe('number');

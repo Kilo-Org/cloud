@@ -11,6 +11,8 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   RUNTIME_WEB_SEARCH_HEADER,
   RUNTIME_WEB_SEARCH_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -22,6 +24,8 @@ import type {
   NativeConnectionPhase,
 } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import { redactSecrets } from '../redact-output.js';
+import { CLOUD_WAKEUP_HEADER, CLOUD_WAKEUP_CAPABILITY } from '../../../src/shared/cloud-wakeup.js';
 
 /** Spec §7 Connection: the bounded outbound buffer holds at most this many frames. */
 export const CONTROL_PLANE_OUTBOX_MAX_FRAMES = 1_000;
@@ -66,7 +70,7 @@ function outboxKindOf(frame: ControlPlaneWrapperFrame): OutboxKind {
 
 type WebSocketWithHeadersCtor = new (
   url: string,
-  options?: { headers?: Record<string, string> }
+  options?: { headers?: Record<string, string>; proxy?: string }
 ) => WebSocket;
 
 export type ControlPlaneHeartbeat = { active: boolean; degraded: boolean; workspaceBusy?: boolean };
@@ -83,8 +87,10 @@ export type ControlPlaneConnectionSnapshot = {
 export type ControlPlaneConnectionOptions = {
   url: string;
   credential: string;
+  proxyUrl?: string;
   allocationId: string;
   timers: ControlPlaneTimers;
+  snapshotRestoreConfirmed?: true;
   wrapperId?: string;
   /** Sent as an upgrade header so the Worker can attribute runs to Kilo v1 or v2. */
   runtimeHarness?: RuntimeHarness;
@@ -113,6 +119,7 @@ export type ControlPlaneConnection = {
   supportsTransferGrants(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
+  sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
   recycle(): void;
   close(): void;
 };
@@ -289,6 +296,7 @@ export function createControlPlaneConnection(
           allocationId: options.allocationId,
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           ...(FALLBACK_HELLO_CAPABILITIES[index] ?? {}),
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
         })
       )
         return;
@@ -437,12 +445,17 @@ export function createControlPlaneConnection(
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
+        proxy: options.proxyUrl,
         headers: {
           Authorization: `Bearer ${options.credential}`,
           [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
           [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+          [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+          ...(options.runtimeHarness === 'kilo2'
+            ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY }
+            : {}),
           ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
           ...(options.runtimeVersions?.kiloCliVersion
             ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
@@ -453,7 +466,8 @@ export function createControlPlaneConnection(
         },
       });
     } catch (error) {
-      log(`control-plane connection failed: ${messageOf(error)}`);
+      // The reason can embed the proxy URL, so strip its credentials first.
+      log(`control-plane connection failed: ${redactSecrets(messageOf(error))}`);
       reportDisconnectEpisode('connect_attempt');
       phase = 'idle';
       scheduleReconnect();
@@ -482,6 +496,7 @@ export function createControlPlaneConnection(
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           heartbeatAck: true,
           workspaceSnapshots: true,
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
           redactsNamedSecrets: true,
           installsSkillsSh: true,
           startCommands: true,
@@ -513,6 +528,12 @@ export function createControlPlaneConnection(
     }
     if (phase === 'connected' && socket && write(socket, serialized)) return;
     enqueue(frame, serialized);
+  }
+
+  function sendWakeupRequest(
+    frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>
+  ): boolean {
+    return phase === 'connected' && socket !== null && writeRaw(socket, frame);
   }
 
   function recycle(): void {
@@ -552,6 +573,7 @@ export function createControlPlaneConnection(
     supportsTransferGrants: () => transferGrantsSupported,
     start,
     send,
+    sendWakeupRequest,
     recycle,
     close,
   };

@@ -14,14 +14,15 @@ on:
       - '.env.local.example'
       - 'apps/web/.env'
       - 'apps/web/.env.development.local.example'
+      - 'dev/local/cli.ts'
       - 'dev/local/setup-env.ts'
       - 'dev/local/env-sync/**'
       - 'scripts/dev.sh'
+      - 'scripts/worktree-prepare.sh'
       - '.github/workflows/setup-smoke.yml'
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -30,27 +31,24 @@ concurrency:
 jobs:
   setup-smoke:
     # Guard: a fork with Actions enabled can trigger this on schedule or via
-    # workflow_dispatch, and it posts issue comments via GITHUB_TOKEN. Only
-    # the canonical repo needs this smoke test.
+    # workflow_dispatch. Only the canonical repo needs this smoke test.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
 
     env:
       NODE_ENV: development
-      DEBUG_SHOW_DEV_UI: 'true'
       PORT: '3000'
-      NEXTAUTH_URL: http://localhost:3000
+      # Playwright inserts its fixture independently of the dev stack's dotenv files.
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       POSTGRES_CONNECT_TIMEOUT: '30000'
-      SKIP_STRIPE_API: 'true'
-      NEXT_PUBLIC_POSTHOG_KEY: fake-token
       PLAYWRIGHT_BASE_URL: http://localhost:3000
 
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           lfs: true
+          persist-credentials: false
 
       # The only package-manager provisioner in this job: the action installs the
       # version pinned by package.json's packageManager field and exports
@@ -136,7 +134,7 @@ jobs:
       - name: Wait for web app
         run: |
           for _ in {1..60}; do
-            if curl -fsSL http://localhost:3000/users/sign_in >/dev/null; then
+            if curl -fsS -o /dev/null http://localhost:3000/users/sign_in; then
               exit 0
             fi
 
@@ -205,10 +203,24 @@ jobs:
             dev/logs
           retention-days: 7
 
+  notify-failure:
+    needs: [setup-smoke]
+    # Failure comments need issues: write, so this job runs with no checkout and
+    # never on pull_request events.
+    if: >-
+      failure() &&
+      needs.setup-smoke.result == 'failure' &&
+      github.repository == 'Kilo-Org/cloud' &&
+      github.event_name != 'pull_request'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Notify setup smoke failure
-        if: failure() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ISSUE_NUMBER: '3791'
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -221,4 +233,4 @@ jobs:
           Trigger: ${GITHUB_EVENT_NAME}
           EOF
 
-          gh issue comment "$ISSUE_NUMBER" --body-file /tmp/setup-smoke-failure.md
+          gh issue comment "$ISSUE_NUMBER" --repo "$GH_REPO" --body-file /tmp/setup-smoke-failure.md

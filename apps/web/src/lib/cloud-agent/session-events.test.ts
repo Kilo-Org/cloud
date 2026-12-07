@@ -1,23 +1,29 @@
-import { generateBoundedInternalServiceToken } from '@kilocode/web-shared/lib/tokens';
+import {
+  generateBoundedInternalServiceToken,
+  generatePurposeLabelledInternalServiceToken,
+} from '@/lib/auth/kilo-token-signing';
 import { notifyCliSessionRenamed } from './session-events';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://ingest.test.example.com',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateBoundedInternalServiceToken: jest.fn().mockReturnValue('mock-jwt-token'),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
+  generatePurposeLabelledInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
 
 const mockGenerateBoundedInternalServiceToken = jest.mocked(generateBoundedInternalServiceToken);
+const mockGeneratePurposeLabelledToken = jest.mocked(generatePurposeLabelledInternalServiceToken);
 
 describe('notifyCliSessionRenamed', () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    mockGenerateBoundedInternalServiceToken.mockReset().mockReturnValue('mock-jwt-token');
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
+    mockGeneratePurposeLabelledToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it('returns delivered on success', async () => {
@@ -30,7 +36,8 @@ describe('notifyCliSessionRenamed', () => {
     const result = await notifyCliSessionRenamed({
       sessionId: 'ses_abc123',
       title: 'New title',
-      userId: 'user_123',
+      organizationId: null,
+      credential: 'user_123',
     });
 
     expect(result).toEqual({ delivered: true });
@@ -46,10 +53,11 @@ describe('notifyCliSessionRenamed', () => {
     await notifyCliSessionRenamed({
       sessionId: 'ses_abc123',
       title: 'Renamed session',
-      userId: 'user_test_456',
+      organizationId: null,
+      credential: 'user_test_456',
     });
 
-    expect(mockGenerateBoundedInternalServiceToken).toHaveBeenCalledWith('user_test_456', {
+    expect(mockGeneratePurposeLabelledToken).toHaveBeenCalledWith('user_test_456', {
       audience: 'session-ingest',
       expiresIn: 60 * 60,
     });
@@ -61,8 +69,30 @@ describe('notifyCliSessionRenamed', () => {
           Authorization: 'Bearer mock-jwt-token',
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ title: 'Renamed session' }),
+        body: JSON.stringify({ title: 'Renamed session', organization_id: null }),
         signal: expect.any(AbortSignal),
+      })
+    );
+  });
+
+  it('carries the committed organization tenant in the body', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ delivered: true }),
+    });
+
+    await notifyCliSessionRenamed({
+      sessionId: 'ses_abc123',
+      title: 'Organization title',
+      organizationId: 'org_123',
+      credential: 'user_123',
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123/rename-notify',
+      expect.objectContaining({
+        body: JSON.stringify({ title: 'Organization title', organization_id: 'org_123' }),
       })
     );
   });
@@ -77,7 +107,8 @@ describe('notifyCliSessionRenamed', () => {
     await notifyCliSessionRenamed({
       sessionId: 'ses_with spaces&special',
       title: 'T',
-      userId: 'user_123',
+      organizationId: null,
+      credential: 'user_123',
     });
 
     expect(mockFetch).toHaveBeenCalledWith(
@@ -98,7 +129,8 @@ describe('notifyCliSessionRenamed', () => {
       notifyCliSessionRenamed({
         sessionId: 'ses_abc123',
         title: 'T',
-        userId: 'user_123',
+        organizationId: null,
+        credential: 'user_123',
       })
     ).rejects.toThrow(
       'Session ingest rename-notify failed: 500 Internal Server Error - something broke'

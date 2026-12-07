@@ -4,10 +4,6 @@ import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { enqueueAffiliateEventForUser } from '@/lib/impact/affiliate-events';
 import { enforceKiloClawCommitRetirementGuard } from '@/lib/kiloclaw/commit-retirement';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-secret',
-}));
-
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   send: jest.fn(),
 }));
@@ -24,13 +20,14 @@ jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({
   isIntroPriceId: jest.fn().mockReturnValue(true),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       retrieve: jest.fn(),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('@/lib/impact/affiliate-events', () => ({
   enqueueAffiliateEventForUser: jest.fn(),
@@ -76,6 +73,17 @@ function findJsonLog(spy: ConsoleSpy, message: string): Record<string, unknown> 
     .map(value => JSON.parse(value) as Record<string, unknown>)
     .find(record => record.message === message);
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('POST /api/internal/kiloclaw/billing-side-effects', () => {
   let consoleLogSpy: jest.SpiedFunction<typeof console.log>;

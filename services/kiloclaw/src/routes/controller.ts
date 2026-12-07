@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
@@ -510,7 +511,10 @@ controller.post('/google/token', async (c: Context<AppEnv>) => {
     return c.json({ error: 'Requested capabilities are not granted for this instance' }, 412);
   }
 
-  const encryptionKey = c.env.GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY;
+  const encryptionKey = await readProviderSecret(
+    c.env,
+    'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'
+  );
   if (!encryptionKey) {
     return c.json({ error: 'Google OAuth broker is not configured' }, 503);
   }
@@ -521,7 +525,7 @@ controller.post('/google/token', async (c: Context<AppEnv>) => {
   let clientSecret =
     profile === 'legacy'
       ? (connection.oauth_client_secret_encrypted ?? '')
-      : (c.env.GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET ?? '');
+      : ((await readProviderSecret(c.env, 'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET')) ?? '');
 
   if (!clientId || !clientSecret) {
     return c.json({ error: `Google OAuth broker profile ${profile} is not configured` }, 503);
@@ -661,7 +665,10 @@ controller.post('/google/migrate-legacy', async (c: Context<AppEnv>) => {
   const { db, instance, stub } = authorized;
   const existing = await getGoogleOAuthConnectionByInstanceId(db, instance.id);
 
-  const encryptionKey = c.env.GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY;
+  const encryptionKey = await readProviderSecret(
+    c.env,
+    'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'
+  );
   if (!encryptionKey) {
     return c.json({ error: 'Google OAuth broker is not configured' }, 503);
   }

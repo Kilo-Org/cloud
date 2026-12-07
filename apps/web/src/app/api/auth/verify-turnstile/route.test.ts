@@ -1,13 +1,10 @@
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'test-secret',
   NEXTAUTH_URL: 'http://localhost:3000',
-}));
-jest.mock('@/lib/web-config.server', () => ({
-  TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
 }));
 
 const originalFetch = global.fetch;
@@ -31,7 +28,11 @@ function verifySiteverifyCalls() {
 
 beforeEach(() => {
   global.fetch = jest.fn().mockResolvedValue(Response.json({ success: true }));
-  process.env = { ...originalEnv };
+  process.env = {
+    ...originalEnv,
+    NEXTAUTH_SECRET: 'test-secret',
+    TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
+  };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
 });
@@ -72,6 +73,34 @@ describe('POST /api/auth/verify-turnstile client address', () => {
     expect(cookie).toBeDefined();
     const payload = jwt.verify(cookie ?? '', 'test-secret');
     expect(payload).toMatchObject({ ip: '1.2.3.4' });
+  });
+
+  it('uses the selected verification and signing secrets without a fallback', async () => {
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    const body = JSON.stringify({ token: 'turnstile-token' });
+    const missing = new Error('Selected Turnstile secret is missing');
+    try {
+      installServerSecretRead(async name => {
+        if (name === 'TURNSTILE_SECRET_KEY') return 'selected-turnstile-secret';
+        expect(name).toBe('NEXTAUTH_SECRET');
+        return 'selected-session-secret';
+      });
+      const response = await POST(createRequest(body));
+      expect(verifySiteverifyCalls()).toEqual([
+        { secret: 'selected-turnstile-secret', response: 'turnstile-token', remoteip: '1.2.3.4' },
+      ]);
+      const cookie = response.cookies.get('turnstile_jwt')?.value ?? '';
+      expect(jwt.verify(cookie, 'selected-session-secret')).toMatchObject({ ip: '1.2.3.4' });
+
+      jest.mocked(global.fetch).mockClear();
+      installServerSecretRead(async () => {
+        throw missing;
+      });
+      await expect(POST(createRequest(body))).rejects.toBe(missing);
+      expect(global.fetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
   });
 
   it('refuses to mint a token without a resolvable client address', async () => {

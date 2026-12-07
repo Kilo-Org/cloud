@@ -948,6 +948,9 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
         organizationId: step.organizationId ?? 'e2e-org',
         kiloUserId: step.kiloUserId ?? 'e2e-user',
         sessionId: 'e2e-session',
+        microdollarUsageId: crypto.randomUUID(),
+        requestedModel: 'e2e-model',
+        projectId: null,
         apiKind: step.request.kind,
         clientRequestId: null,
         config: scanConfigs[kind],
@@ -959,6 +962,7 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
         timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
         deadline,
         signal,
+        maxScanCharacters: ENKRYPT_MAX_SCAN_CHARACTERS,
         store: step.store,
         requestLog: { guardrail: 'input', capture: entry => logs.push(entry) },
       }

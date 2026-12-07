@@ -71,6 +71,13 @@ export type TrpcErrorContext = {
    */
   accountBlocked?: boolean;
   /**
+   * The support-access refusal reason the server formatter copies from the
+   * error's cause (`data.supportAccessReason`). Read only to keep one value
+   * reported: a lookup failure is an outage answering `FORBIDDEN`, not an
+   * access decision, so it is never an expected answer.
+   */
+  supportAccessReason?: string;
+  /**
    * The input paths a `BAD_REQUEST` validation failure names, comma-separated,
    * never its messages: a Zod message can echo the input value back, while the
    * path only names the field. Capped by {@link MAX_INVALID_FIELD_PATHS} and
@@ -89,6 +96,13 @@ export type NetworkErrorContext = {
   statusText?: string;
   durationMs: number;
   error?: unknown;
+  /**
+   * The exact init object this invocation was fetched with, for
+   * {@link NetworkErrorFetchOptions.isExpectedAnswer} classifiers that key
+   * on per-invocation identity (never on its contents). Classifier-only:
+   * no report, breadcrumb, or fingerprint reads it.
+   */
+  init?: RequestInit;
 };
 
 export type NetworkErrorFetchOptions = {
@@ -169,6 +183,10 @@ const TrpcErrorDataSchema = z.looseObject({
   // `packages/web-shared/src/lib/trpc/transport.ts`): the app answers it with
   // the blocked-account explanation, so it is a handled state, not a defect.
   accountBlocked: z.boolean().optional(),
+  // The support-access refusal reason (`data.supportAccessReason`, same
+  // formatter): only its lookup-failure value is read, to keep that outage
+  // reported (see {@link TrpcErrorContext.supportAccessReason}).
+  supportAccessReason: z.string().optional(),
 });
 
 const DirectTrpcErrorSchema = z.looseObject({
@@ -251,26 +269,59 @@ const EXPECTED_HTTP_STATUSES: ReadonlySet<number> = new Set([401, 402, 404, 409,
 const FORBIDDEN_STATUS = 403;
 
 /**
- * The one procedure whose `FORBIDDEN` the screen already presents: the personal
- * branch listing answers it only when the provider installation no longer
- * grants the repository, which the screen renders as a permanent note with no
- * retry, and the app can only learn about the lost grant by asking.
- * Organization-scoped procedures are not exempt: their `FORBIDDEN` also comes
- * from the organization access middleware, including a transient support-access
- * lookup failure, so it still names a state worth reporting.
+ * The procedures whose `FORBIDDEN` a screen already presents as the answer, so
+ * the same refusal filed here would name no defect:
+ * - `cloudAgentNext.listRepositoryBranches`: the personal branch listing
+ *   answers it only when the provider installation no longer grants the
+ *   repository, which the screen renders as a permanent note with no retry,
+ *   and the app can only learn about the lost grant by asking.
+ * - `cloudAgentNext.sendMessage` (and its organization twin): the session SDK
+ *   renders its failed-send indicator above the composer for every failure.
+ * - The reviewer/security config writes: their save hooks map the refusal to
+ *   localized copy and treat `FORBIDDEN` as terminal (no retry is offered).
+ * - `codeReviews.get` / `githubPrReview.listChecks`: the screens classify
+ *   `FORBIDDEN` into a rendered permission state.
+ * - `user.unlinkAuthProvider`: the login-methods screen maps the refusal to
+ *   its own catalog copy and state.
+ * Procedures not listed stay reported: their `FORBIDDEN` also comes from the
+ * organization access middleware, where it still names a state worth
+ * reporting. The one outage typed as a refusal — a failed support-grant
+ * lookup — is carved out for every procedure in {@link isExpectedStatus}.
  */
-const HANDLED_FORBIDDEN_PROCEDURE = 'cloudAgentNext.listRepositoryBranches';
+const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
+  'cloudAgentNext.listRepositoryBranches',
+  'cloudAgentNext.sendMessage',
+  'organizations.cloudAgentNext.sendMessage',
+  'organizations.reviewAgent.toggleReviewAgent',
+  'organizations.reviewAgent.patchReviewConfig',
+  'organizations.securityAgent.saveConfig',
+  'codeReviews.get',
+  'githubPrReview.listChecks',
+  'user.unlinkAuthProvider',
+]);
+
+/**
+ * The support-access reason that is an outage, not a decision: the grant
+ * lookup itself failed, so the server answered `FORBIDDEN` without knowing
+ * the caller's access. It stays reported on every procedure, allowlisted or
+ * not; the other reasons are answers a caller renders like any refusal.
+ */
+const SUPPORT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
 
 /**
  * True when a status is an expected answer: one of
  * {@link EXPECTED_HTTP_STATUSES}, a 403 with no tRPC error code, a
- * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURE}, or a 403 whose body
+ * `FORBIDDEN` from {@link HANDLED_FORBIDDEN_PROCEDURES}, or a 403 whose body
  * carries the account-blocked marker (`data.accountBlocked`), which the app
- * answers with the blocked-account explanation — the same refusal the 401 path
- * exempted before the dedicated error shape landed. Production 403s come
- * from the edge firewall (OFAC-sanctioned regions, IP blocks), whose body is not
- * a tRPC error. A 403 from a tRPC procedure carries its code (`FORBIDDEN`) and
- * names app code, so it is still reported unless the caller renders the refusal.
+ * answers with the blocked-account explanation — the same refusal the 401
+ * path exempted before the dedicated error shape landed. Production 403s
+ * come from the edge firewall (OFAC-sanctioned regions, IP blocks), whose
+ * body is not a tRPC error. A 403 from a tRPC procedure carries its code
+ * (`FORBIDDEN`) and names app code, so it is still reported unless the
+ * caller renders the refusal. A `BAD_REQUEST` is never expected here: no
+ * typed field separates a business refusal from a validation failure on
+ * every route (a worker-rethrown validation arrives without its Zod
+ * context), so demoting one would hide contract defects.
  */
 function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (EXPECTED_HTTP_STATUSES.has(status)) {
@@ -279,13 +330,20 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (status !== FORBIDDEN_STATUS) {
     return false;
   }
+  if (trpc.supportAccessReason === SUPPORT_LOOKUP_FAILED_REASON) {
+    return false;
+  }
   if (trpc.accountBlocked === true) {
     return true;
   }
   if (trpc.code === undefined) {
     return true;
   }
-  return trpc.code === 'FORBIDDEN' && trpc.path === HANDLED_FORBIDDEN_PROCEDURE;
+  return (
+    trpc.code === 'FORBIDDEN' &&
+    trpc.path !== undefined &&
+    HANDLED_FORBIDDEN_PROCEDURES.has(trpc.path)
+  );
 }
 
 /**
@@ -351,6 +409,7 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
         directData?.accountBlocked === true || shapedData?.accountBlocked === true
           ? true
           : undefined,
+      supportAccessReason: directData?.supportAccessReason ?? shapedData?.supportAccessReason,
       ...readValidationContext(directData?.zodError ?? shapedData?.zodError),
     };
   } catch {
@@ -810,8 +869,8 @@ function expectedByCaller(
  * True when a failed response is an expected answer: the caller's protocol
  * answer ({@link NetworkErrorFetchOptions.isExpectedAnswer}, such as the MCP
  * client's optional SSE probe), a status the app handles
- * ({@link isExpectedStatus}; for a tRPC batch, the inner status), or a terminal
- * refusal on a sign-in route, which the auth layer reports once.
+ * ({@link isExpectedStatus}; for a tRPC batch, the inner status), or a
+ * terminal refusal on a sign-in route, which the auth layer reports once.
  */
 function isExpectedResponse(
   context: NetworkErrorContext,
@@ -927,6 +986,7 @@ function recordTransportFailure(
     // Telemetry must never throw into app code.
   }
 }
+
 function requestMethod(input: RequestInfo | URL, init?: RequestInit): string | undefined {
   if (init?.method !== undefined) {
     return init.method;
@@ -1023,6 +1083,7 @@ export function createNetworkErrorFetch(
           statusText: response.statusText,
           durationMs: Date.now() - startedAt,
           ...(error === undefined ? {} : { error }),
+          ...(init === undefined ? {} : { init }),
         };
         if (isBatchEnvelopeWithoutError(context)) {
           return response;

@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createTestHarness, unstable_readConfig } from 'wrangler';
 import { expect, it, vi } from 'vitest';
-import { usage } from './usage.test-fixture';
+import { stsStandIn } from './sts-stand-in.test-fixture';
+import { usage, wireUsage } from './usage.test-fixture';
 
 it('consumes a copy published to the staging hedge queue once, and its EU duplicate as duplicate', async () => {
   const writes: unknown[] = [];
@@ -33,7 +34,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
     const configPath = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
     const staging = unstable_readConfig({ config: configPath, env: 'staging' });
     const queueFor = (binding: string): string => {
-      for (const producer of staging.queues.producers) {
+      for (const producer of staging.queues.producers ?? []) {
         if (producer.binding === binding && producer.queue) return producer.queue;
       }
       throw new Error(`Missing staging ${binding} binding`);
@@ -50,10 +51,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             // The main local send is fast, so a hedge would only add a timing-dependent copy.
             USAGE_INGEST_HEDGE_MODE: 'off',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
-            USAGE_WRITER_SECRET: 'local-writer',
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
         },
         {
           // Publishes through the same ingress straight into the hedge queue, as a hedge send does.
@@ -62,10 +60,11 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
             compatibility_date: staging.compatibility_date,
             compatibility_flags: staging.compatibility_flags,
-            vars: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
+            vars: { STS_ENVIRONMENT: 'staging', USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
             queues: { producers: [{ binding: 'USAGE_INGEST_QUEUE', queue: hedgeQueue }] },
           },
         },
+        stsStandIn('staging'),
       ],
     });
     harness = server;
@@ -91,7 +90,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
       { queue: hedgeQueue, outcome: 'recorded', queue_action: 'ack', usage_id: usage.core.id },
       { queue: mainQueue, outcome: 'duplicate', queue_action: 'ack', usage_id: usage.core.id },
     ]);
-    expect(writes).toEqual([usage, usage]);
+    expect(writes).toEqual([wireUsage, wireUsage]);
   } finally {
     try {
       await harness?.close();

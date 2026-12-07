@@ -21,19 +21,10 @@
       "enabled": true,
       "head_sampling_rate": 1,
     },
-    // observability.enabled alone does not turn on tracing while Workers tracing is
-    // in beta, and a destination only receives spans from Workers that name it, so
-    // both keys below are required. "axiom-traces" must match the destination
-    // configured under Workers Observability in the Cloudflare dashboard; without it
-    // Axiom receives only the one-off pre-flight span emitted when the destination
-    // is saved. Sampling stays at 1: this Worker runs a 5-minute cron plus one queue
-    // message per export, so full-fidelity tracing is far below the free tier.
-    "traces": {
-      "enabled": true,
-      "persist": true,
-      "head_sampling_rate": 1,
-      "destinations": ["axiom-traces"],
-    },
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts). The Axiom traces destination carried only
+    // spans, so it went with them; logs stay on above.
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "routes": [
@@ -47,7 +38,44 @@
     "R2_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "R2_BUCKET_NAME": "user-data-export",
     "USER_DATA_EXPORT_WEB_URL": "https://api.kilo.ai",
+    // The deployment's environment, which fixes the UTS issuer and the key one
+    // `env` claim may carry (src/index.ts).
+    "WORKER_ENV": "production",
+    // The bearer families the user routes accept. `legacy-and-uts` keeps every
+    // legacy assertion admitted and adds UTS access tokens for the dispatch and
+    // download routes (src/uts-route.ts). The feed binding below verifies them.
+    // Inbound dispatch/download accept the shared key or an STS service token
+    // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
+    // independent export owner assertion. Production requires the STS token whatever this says
+    // (src/index.ts), and the Web app's USER_DATA_EXPORT_SENDER_AUTH is STS-only in production
+    // too. A shared-key rollback must restore the INTERNAL_API_SECRET grant in
+    // services/sts/policy/user-data-export.yaml and deploy it first, then change both deployments.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
   },
+  "services": [
+    // STS serves both entry points over the account-internal binding. `props.caller` is what STS
+    // authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // user-data-export.yaml grants NEXTAUTH_SECRET and the R2 key pair. The production
+    // ready-notification token is minted over this binding. Production reads every secret over
+    // this binding: a shared-key rollback must restore the revoked INTERNAL_API_SECRET grant in
+    // that policy and deploy it first.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "user-data-export" },
+    },
+    // The UTS revocation feed and key set. `props.caller` is the Worker's own
+    // deployed name; services/uts-feed/src/reader.ts admits it in production.
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "user-data-export" },
+    },
+  ],
   "triggers": {
     "crons": ["*/5 * * * *"],
   },

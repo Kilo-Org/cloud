@@ -1,0 +1,22 @@
+workload: ci-cloud-extension-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/extension-store-release.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 6
+    maxPerRun: 4

@@ -51,6 +51,18 @@ export type CodeReviewTerminalReasonCopy = {
 const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 
 /**
+ * Fixed subtype marker carried by the "summary not published" notice.
+ *
+ * The notice keeps the canonical marker so a later run can find and replace it
+ * in place, but this subtype lets the GitLab publication verifier exclude the
+ * notice from the current summary section instead of reading it as a published
+ * summary. It is intentionally a fixed string that cannot prove a later
+ * publication; the verifier checks the current summary section, never the
+ * notice embedded in collapsed prior-summary history.
+ */
+export const REVIEW_SUMMARY_NOT_PUBLISHED_MARKER = '<!-- kilo-review-summary-missing -->';
+
+/**
  * A Map rather than an object literal. Callers pass the raw `terminal_reason`
  * column, so a value of 'constructor' or '__proto__' would resolve an inherited
  * Object.prototype member on an object literal. That value is truthy, defeating
@@ -156,6 +168,23 @@ automatically, because the quota is your provider's; push a new commit once it
 resets. Any inline comments below are from an earlier review.`,
     },
   ],
+  [
+    'review_summary_not_published',
+    {
+      label: 'Summary not published',
+      message: 'The review finished, but its summary was not published to the merge request.',
+      checkTitle: 'Kilo Code Review did not publish a summary',
+      checkSummary: 'The review finished, but its summary was not published to the merge request.',
+      summaryBody: `${KILO_REVIEW_MARKER}
+## Code Review Summary
+
+**This review did not publish a summary.** The review finished, but Kilo found no
+summary note from it on this merge request. Re-run the review to publish a
+summary.
+
+${REVIEW_SUMMARY_NOT_PUBLISHED_MARKER}`,
+    },
+  ],
 ]);
 
 /**
@@ -170,4 +199,31 @@ export function getCodeReviewTerminalReasonCopy(
 ): CodeReviewTerminalReasonCopy | null {
   if (!terminalReason) return null;
   return COPY_BY_TERMINAL_REASON.get(terminalReason as CodeReviewTerminalReason) ?? null;
+}
+
+/** Where a customer changes the review model. */
+export const MODEL_NOT_FOUND_SUMMARY_URL = 'https://app.kilo.ai/code-reviews';
+
+/**
+ * The fixed "selected model is no longer available" notice. It is authored copy,
+ * not a review summary, so the GitLab verifier excludes it like the copy-map
+ * bodies. Owned here so the route and the verifier share one string.
+ */
+export const MODEL_NOT_FOUND_SUMMARY_BODY = `<!-- kilo-review -->
+## Code Review Summary
+
+The review did not run because the selected model is no longer available.
+
+Choose another model in Kilo Code review settings: ${MODEL_NOT_FOUND_SUMMARY_URL}`;
+
+/**
+ * Every fixed notice Kilo authors into a summary comment. A current section that
+ * equals one of these records an outcome, not a published review, so the GitLab
+ * verifier must not read it as a publication.
+ */
+export function listAuthoredSummaryBodies(): string[] {
+  return [
+    ...Array.from(COPY_BY_TERMINAL_REASON.values(), copy => copy.summaryBody),
+    MODEL_NOT_FOUND_SUMMARY_BODY,
+  ];
 }

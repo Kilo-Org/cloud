@@ -28,7 +28,7 @@ const mockedEvaluate = (
 const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
 
 function requireFresh(
-  credential?: 'session' | 'human_bearer',
+  credential?: 'session' | 'uts_session' | 'human_bearer',
   actionClass: SupportActionClass = 'support_write'
 ) {
   return supportStepUpPort.requireFresh({
@@ -79,6 +79,14 @@ describe('support step-up adapter', () => {
   test('a stale or missing proof is MFA_REQUIRED', async () => {
     mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
     expect(await stepUpCode(requireFresh('session'))).toBe('MFA_REQUIRED');
+  });
+
+  test('a UTS browser session is checked against the proof bound to its own session', async () => {
+    mockedEvaluate.mockResolvedValue({ state: { status: 'fresh' } } as never);
+    await expect(requireFresh('uts_session', 'support_read')).resolves.toBeUndefined();
+    expect(mockedEvaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ webSessionId: 'session-1', actionClass: 'support_read' })
+    );
   });
 
   test('binds the proof to the organization it acts on', async () => {

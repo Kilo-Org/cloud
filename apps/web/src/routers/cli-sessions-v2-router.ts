@@ -1,6 +1,11 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -24,6 +29,11 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { captureException } from '@sentry/nextjs';
 import { TRPCClientError } from '@trpc/client';
 import {
+  isExpectedSessionIngestCredentialFailure,
+  type SessionIngestCredentialUnavailableError,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import {
+  cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_user_settings,
@@ -31,15 +41,35 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
   organization_memberships,
+  operation_ledgers,
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import {
+  deleteScopedHostedWorkspaceSession,
+  deleteScopedSession,
+  hostedWorkspaceSessionDeleteOperationKey,
+} from '@/lib/cloud-agent-next/scoped-personal-delete';
+import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,
 } from '@/lib/cloud-agent-next/first-page-stream-state';
+import {
+  readPersonalUtsSession,
+  readPersonalUtsSessionParent,
+  readNativeUtsSession,
+  usesNativeUtsRuntimeRead,
+  usesPersonalUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
 import {
   fetchSessionSnapshot,
   fetchSessionMessagesPage,
@@ -47,6 +77,8 @@ import {
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
+  SessionIngestAuthDeniedError,
+  SessionIngestUnavailableError,
   SessionShareTooLargeError,
   sessionIngestTrpcError,
   unshareSession as unshareSessionIngest,
@@ -67,16 +99,13 @@ import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
-import {
-  recordKiloAdminElevation,
-  UNSCOPED_TARGET,
-} from '@kilocode/web-shared/lib/admin/admin-access-log';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   fetchPullRequestByNumber,
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
@@ -136,6 +165,22 @@ function isSessionConflictError(err: unknown): boolean {
 
 function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
+}
+
+async function readRuntimeSessionFromWorker(
+  ctx: TRPCContext,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+) {
+  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+    headers: ctx.headersList,
+    organizationId: organizationId ?? undefined,
+    tokenSource: 'cloud-agent',
+  });
+  const client = createCloudAgentNextClient(token);
+  return organizationId === null
+    ? client.getSessionIfPresent(cloudAgentSessionId)
+    : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
 }
 
 const privateTranscriptPathFields = new Set([
@@ -533,12 +578,14 @@ function worktreeMembershipCondition(userId: string, organizationId: string | nu
 const sessionIdField = z.string().min(1);
 const cloudAgentSessionIdField = z.string().min(1).max(255);
 
-/**
- * Verify the user owns the session and still has access to its organization.
- */
-async function getSessionWithAccessCheck(
+function sessionNotFound() {
+  return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+}
+
+/** Verify the user owns the session and still has access to its organization. */
+async function findSessionWithAccessCheck(
   sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0]
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
 ) {
   const [session] = await db
     .select()
@@ -548,17 +595,26 @@ async function getSessionWithAccessCheck(
     )
     .limit(1);
 
-  if (!session) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'Session not found',
-    });
+  // A UTS bearer reads only the caller's personal sessions. An owned row that
+  // belongs to an organization is refused here, before any organization access
+  // check or upstream read, because the mobile history grant is personal.
+  if (session?.organization_id && ctx.userBearerFamily === 'uts') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
 
-  if (session.organization_id) {
+  if (session?.organization_id) {
     await ensureOrganizationAccess(ctx, session.organization_id);
   }
 
+  return session;
+}
+
+async function getSessionWithAccessCheck(
+  sessionId: string,
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
+) {
+  const session = await findSessionWithAccessCheck(sessionId, ctx);
+  if (!session) throw sessionNotFound();
   return session;
 }
 
@@ -782,23 +838,25 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
 
 async function addOrganizationCondition(
   whereConditions: SQL[],
-  ctx: Parameters<typeof ensureOrganizationAccess>[0],
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' },
   organizationId: string | null | undefined
 ): Promise<void> {
-  if (organizationId === undefined) {
-    if (ctx.user.is_admin && !isSupportAccessEnabled()) {
-      // No membership predicate is added at all, so the query spans every
-      // organization's sessions. This is the broadest read in the file and it
-      // never touches `adminProcedure`, so it must be recorded here.
-      await recordKiloAdminElevation(ctx, {
-        reason: 'cli_session_cross_org_query',
-        target: UNSCOPED_TARGET,
-      });
-    } else {
-      whereConditions.push(
-        activeOrganizationAccessSql(cli_sessions_v2.organization_id, ctx.user.id)
-      );
+  // A UTS bearer lists and searches only personal rows. The mobile history
+  // grant is personal, so an explicit organization is refused and an omitted
+  // one never widens to the organizations the user belongs to.
+  if (ctx.userBearerFamily === 'uts') {
+    if (organizationId !== undefined && organizationId !== null) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
+    whereConditions.push(isNull(cli_sessions_v2.organization_id));
+    return;
+  }
+
+  if (organizationId === undefined) {
+    // Staff included: a session in an organization the caller does not belong
+    // to is listed only through an explicit `organizationId`, which the
+    // organization access check admits.
+    whereConditions.push(activeOrganizationAccessSql(cli_sessions_v2.organization_id, ctx.user.id));
     return;
   }
 
@@ -869,6 +927,32 @@ function encodedBranchNeedle(needle: string): string {
   // case while the SQL compares against `lower(git_branch)`, so lowercasing
   // first would break the non-ASCII arm that the stored branch already matched.
   return encodePercentEncodedSegments(needle).toLowerCase();
+}
+
+/**
+ * What a rename's best-effort CLI notification reports when it fails.
+ *
+ * A rate-limited credential is the expected answer on the caller path, where the tRPC
+ * answer carries `Retry-After` and the Sentry filter drops it. Here the rename has already
+ * been committed and the notification is skipped without a retry, so the same error must
+ * not take that filter: it reports under its own type, with the credential's stage and
+ * reason as tags and the original error as its cause.
+ */
+function renameNotifyFailure(error: unknown): {
+  report: unknown;
+  tags: Record<string, string>;
+} {
+  if (!isExpectedSessionIngestCredentialFailure(error)) return { report: error, tags: {} };
+  const failure = error as SessionIngestCredentialUnavailableError;
+  const skipped = new Error(
+    'CLI rename notification was skipped: the Session Ingest credential was rate-limited',
+    { cause: error }
+  );
+  skipped.name = 'SessionIngestRenameNotifySkippedError';
+  return {
+    report: skipped,
+    tags: { credential_stage: failure.stage, credential_reason: failure.reason },
+  };
 }
 
 /**
@@ -1101,20 +1185,27 @@ export const cliSessionsV2Router = createTRPCRouter({
 
     if (!anchor) return null;
 
+    const useUts = usesPersonalUtsRuntimeRead(ctx, input.organizationId);
+
     let parentCloudAgentSessionId: string | undefined;
     try {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: input.organizationId ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const anchorMetadata =
-        await createCloudAgentNextClient(authToken).getSession(anchorSessionId);
-      parentCloudAgentSessionId = anchorMetadata.parentCloudAgentSessionId;
+      if (useUts) {
+        parentCloudAgentSessionId = await readPersonalUtsSessionParent(ctx, anchorSessionId);
+      } else {
+        const runtime = await readRuntimeSessionFromWorker(
+          ctx,
+          input.organizationId,
+          anchorSessionId
+        );
+        parentCloudAgentSessionId = runtime?.parentCloudAgentSessionId;
+      }
     } catch (error) {
-      if (isParentLookupUnavailableError(error)) return null;
+      if (
+        (useUts && error instanceof TRPCError && error.code === 'FORBIDDEN') ||
+        isParentLookupUnavailableError(error)
+      ) {
+        return null;
+      }
       throw error;
     }
 
@@ -1692,22 +1783,28 @@ export const cliSessionsV2Router = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const client = createCloudAgentNextClient(
-        (
-          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-            headers: ctx.headersList,
-            organizationId: input.organizationId ?? undefined,
-            tokenSource: 'cloud-agent',
-          })
-        ).token
-      );
+      const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
       try {
+        if (
+          ctx.scopedUtsBrowserSession === true &&
+          organizationId === null &&
+          onlyIfSoleSessionId !== undefined
+        ) {
+          return await deleteScopedSoleWorktree(ctx, { worktreeId, onlyIfSoleSessionId });
+        }
+        const client = createCloudAgentNextClient(
+          (
+            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+              headers: ctx.headersList,
+              organizationId: organizationId ?? undefined,
+              tokenSource: 'cloud-agent',
+            })
+          ).token
+        );
         return await client.deleteWorktree({
-          worktreeId: input.worktreeId,
-          ...(input.onlyIfSoleSessionId ? { onlyIfSoleSessionId: input.onlyIfSoleSessionId } : {}),
-          ...(input.organizationId === null
-            ? {}
-            : { kilocodeOrganizationId: input.organizationId }),
+          worktreeId,
+          ...(onlyIfSoleSessionId ? { onlyIfSoleSessionId } : {}),
+          ...(organizationId === null ? {} : { kilocodeOrganizationId: organizationId }),
         });
       } catch (error) {
         if (error instanceof TRPCClientError) {
@@ -1727,168 +1824,178 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * List sessions for the current user with cursor-based pagination.
    */
-  list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
-    const {
-      cursor,
-      limit,
-      orderBy,
-      includeChildren,
-      sharedOnly,
-      createdOnPlatform,
-      organizationId,
-      worktreeId,
-      gitUrl,
-      updatedSince,
-      version,
-    } = input;
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(ListSessionsInputSchema)
+    .query(async ({ ctx, input }) => {
+      const {
+        cursor,
+        limit,
+        orderBy,
+        includeChildren,
+        sharedOnly,
+        createdOnPlatform,
+        organizationId,
+        worktreeId,
+        gitUrl,
+        updatedSince,
+        version,
+      } = input;
 
-    const orderColumn = sessionOrderColumn(orderBy);
+      const orderColumn = sessionOrderColumn(orderBy);
 
-    const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
+      const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
-    await addOrganizationCondition(whereConditions, ctx, organizationId);
-    if (worktreeId) {
-      whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
-    }
-    addCreatedOnPlatformConditions(whereConditions, createdOnPlatform);
-    addGitUrlConditions(whereConditions, gitUrl);
-    addHideUningestedPlaceholderCondition(whereConditions);
+      await addOrganizationCondition(whereConditions, ctx, organizationId);
+      if (worktreeId) {
+        whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
+      }
+      addCreatedOnPlatformConditions(whereConditions, createdOnPlatform);
+      addGitUrlConditions(whereConditions, gitUrl);
+      addHideUningestedPlaceholderCondition(whereConditions);
 
-    if (cursor) {
-      whereConditions.push(lt(orderColumn, cursor));
-    }
+      if (cursor) {
+        whereConditions.push(lt(orderColumn, cursor));
+      }
 
-    if (!includeChildren) {
-      whereConditions.push(isNull(cli_sessions_v2.parent_session_id));
-    }
+      if (!includeChildren) {
+        whereConditions.push(isNull(cli_sessions_v2.parent_session_id));
+      }
 
-    if (sharedOnly) {
-      whereConditions.push(isNotNull(cli_sessions_v2.public_id));
-    }
+      if (sharedOnly) {
+        whereConditions.push(isNotNull(cli_sessions_v2.public_id));
+      }
 
-    if (updatedSince) {
-      whereConditions.push(
-        gte(
-          orderBy === 'activity' ? sessionActivityTime : sql<string>`${cli_sessions_v2.updated_at}`,
-          updatedSince
-        )
-      );
-    }
-
-    if (version !== undefined) {
-      whereConditions.push(eq(cli_sessions_v2.version, version));
-    }
-
-    const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
-
-    const rawResults = await db
-      .select(commonSessionFieldsWithPr)
-      .from(cli_sessions_v2)
-      .leftJoinLateral(sessionAssociatedPr, sql`true`)
-      .where(and(...whereConditions))
-      .orderBy(desc(orderColumn))
-      .limit(effectiveLimit + 1);
-
-    if (input.fetchReviewDecision) {
-      const hasPendingPrRows = rawResults.some(r => r.review_decision_pending === true);
-      after(() =>
-        triggerBatchReviewDecisionFetchIfNeeded(hasPendingPrRows, {
-          userId: ctx.user.id,
-          organizationId: input.organizationId ?? null,
-        })
-      );
-    }
-
-    const results = rawResults.map(projectAssociatedPr);
-
-    const hasMore = results.length > effectiveLimit;
-    const resultSessions = hasMore ? results.slice(0, effectiveLimit) : results;
-
-    const nextCursor =
-      resultSessions.length > 0
-        ? new Date(
+      if (updatedSince) {
+        whereConditions.push(
+          gte(
             orderBy === 'activity'
-              ? (resultSessions[resultSessions.length - 1].last_activity_at ??
-                  resultSessions[resultSessions.length - 1].created_at)
-              : orderBy === 'updated_at'
-                ? resultSessions[resultSessions.length - 1].updated_at
-                : resultSessions[resultSessions.length - 1].created_at
-          ).toISOString()
-        : null;
+              ? sessionActivityTime
+              : sql<string>`${cli_sessions_v2.updated_at}`,
+            updatedSince
+          )
+        );
+      }
 
-    return {
-      cliSessions: resultSessions,
-      nextCursor: hasMore ? nextCursor : null,
-    };
-  }),
+      if (version !== undefined) {
+        whereConditions.push(eq(cli_sessions_v2.version, version));
+      }
+
+      const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+
+      const rawResults = await db
+        .select(commonSessionFieldsWithPr)
+        .from(cli_sessions_v2)
+        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .where(and(...whereConditions))
+        .orderBy(desc(orderColumn))
+        .limit(effectiveLimit + 1);
+
+      // A UTS read grant lists only. The caller-controlled refresh claims tenant rows, calls GitHub
+      // and writes the results, so it needs its own authorization; it never runs under this scope.
+      if (input.fetchReviewDecision && ctx.userBearerFamily !== 'uts') {
+        const hasPendingPrRows = rawResults.some(r => r.review_decision_pending === true);
+        after(() =>
+          triggerBatchReviewDecisionFetchIfNeeded(hasPendingPrRows, {
+            userId: ctx.user.id,
+            organizationId: input.organizationId ?? null,
+          })
+        );
+      }
+
+      const results = rawResults.map(projectAssociatedPr);
+
+      const hasMore = results.length > effectiveLimit;
+      const resultSessions = hasMore ? results.slice(0, effectiveLimit) : results;
+
+      const nextCursor =
+        resultSessions.length > 0
+          ? new Date(
+              orderBy === 'activity'
+                ? (resultSessions[resultSessions.length - 1].last_activity_at ??
+                    resultSessions[resultSessions.length - 1].created_at)
+                : orderBy === 'updated_at'
+                  ? resultSessions[resultSessions.length - 1].updated_at
+                  : resultSessions[resultSessions.length - 1].created_at
+            ).toISOString()
+          : null;
+
+      return {
+        cliSessions: resultSessions,
+        nextCursor: hasMore ? nextCursor : null,
+      };
+    }),
 
   /**
    * Search sessions by title or session_id with ILIKE matching.
    */
-  search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
-    const {
-      search_string,
-      limit,
-      offset,
-      cursor,
-      orderBy,
-      createdOnPlatform,
-      organizationId,
-      worktreeId,
-      includeChildren,
-      sharedOnly,
-      gitUrl,
-    } = input;
+  search: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(SearchInputSchema)
+    .query(async ({ ctx, input }) => {
+      const {
+        search_string,
+        limit,
+        offset,
+        cursor,
+        orderBy,
+        createdOnPlatform,
+        organizationId,
+        worktreeId,
+        includeChildren,
+        sharedOnly,
+        gitUrl,
+      } = input;
 
-    const pageOffset = cursor ?? offset;
+      const pageOffset = cursor ?? offset;
 
-    const orderColumn = sessionOrderColumn(orderBy);
+      const orderColumn = sessionOrderColumn(orderBy);
 
-    const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
+      const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
-    await addOrganizationCondition(whereConditions, ctx, organizationId);
-    if (worktreeId) {
-      whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
-    }
-    addCreatedOnPlatformConditions(whereConditions, createdOnPlatform);
-    addGitUrlConditions(whereConditions, gitUrl);
-    addHideUningestedPlaceholderCondition(whereConditions);
+      await addOrganizationCondition(whereConditions, ctx, organizationId);
+      if (worktreeId) {
+        whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
+      }
+      addCreatedOnPlatformConditions(whereConditions, createdOnPlatform);
+      addGitUrlConditions(whereConditions, gitUrl);
+      addHideUningestedPlaceholderCondition(whereConditions);
 
-    if (!includeChildren) {
-      whereConditions.push(isNull(cli_sessions_v2.parent_session_id));
-    }
+      if (!includeChildren) {
+        whereConditions.push(isNull(cli_sessions_v2.parent_session_id));
+      }
 
-    if (sharedOnly) {
-      whereConditions.push(isNotNull(cli_sessions_v2.public_id));
-    }
+      if (sharedOnly) {
+        whereConditions.push(isNotNull(cli_sessions_v2.public_id));
+      }
 
-    // Use position() for a case-insensitive substring match. This avoids LIKE
-    // wildcard semantics entirely, so %, _, and \ in user input are matched
-    // literally without any escaping dance.
-    const trimmed = search_string.trim().toLowerCase();
-    const needle = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
-    const encodedNeedle = encodedBranchNeedle(needle);
-    // `SearchInputSchema` only enforces `min(1)`, so `'#'` and `'  '` reduce
-    // to an empty needle after the trim and leading-`#` strip. In PostgreSQL
-    // `position('' in …)` is always > 0, so an empty needle would match every
-    // stored session. Match zero rows instead.
-    if (needle.length === 0) {
-      whereConditions.push(sql`false`);
-    } else {
-      const matchArms: SQL[] = [
-        sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.title}, ''))) > 0`,
-        sql`position(${needle} in lower(${cli_sessions_v2.session_id}::text)) > 0`,
-        sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.git_url}, ''))) > 0`,
-        sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.git_branch}, ''))) > 0`,
-        // The ref is stored percent-encoded while the row paints the decoded
-        // branch, so a person searching the branch they read (`fix/請求書`,
-        // `fix/a&b`) must still find the row. This arm is the decoder's
-        // inverse: it escapes `&`, `;`, `+`, `$`, `,`, `=`, `@` along with
-        // non-ASCII, keeps `/` literal, and leaves a plain needle unchanged;
-        // the arm above still matches the stored form.
-        sql`position(${encodedNeedle} in lower(COALESCE(${cli_sessions_v2.git_branch}, ''))) > 0`,
-        sql`position(${needle} in lower(COALESCE(${sessionAssociatedPr.pr_title}, ''))) > 0`,
-        sql`EXISTS (
+      // Use position() for a case-insensitive substring match. This avoids LIKE
+      // wildcard semantics entirely, so %, _, and \ in user input are matched
+      // literally without any escaping dance.
+      const trimmed = search_string.trim().toLowerCase();
+      const needle = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+      const encodedNeedle = encodedBranchNeedle(needle);
+      // `SearchInputSchema` only enforces `min(1)`, so `'#'` and `'  '` reduce
+      // to an empty needle after the trim and leading-`#` strip. In PostgreSQL
+      // `position('' in …)` is always > 0, so an empty needle would match every
+      // stored session. Match zero rows instead.
+      if (needle.length === 0) {
+        whereConditions.push(sql`false`);
+      } else {
+        const matchArms: SQL[] = [
+          sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.title}, ''))) > 0`,
+          sql`position(${needle} in lower(${cli_sessions_v2.session_id}::text)) > 0`,
+          sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.git_url}, ''))) > 0`,
+          sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.git_branch}, ''))) > 0`,
+          // The ref is stored percent-encoded while the row paints the decoded
+          // branch, so a person searching the branch they read (`fix/請求書`,
+          // `fix/a&b`) must still find the row. This arm is the decoder's
+          // inverse: it escapes `&`, `;`, `+`, `$`, `,`, `=`, `@` along with
+          // non-ASCII, keeps `/` literal, and leaves a plain needle unchanged;
+          // the arm above still matches the stored form.
+          sql`position(${encodedNeedle} in lower(COALESCE(${cli_sessions_v2.git_branch}, ''))) > 0`,
+          sql`position(${needle} in lower(COALESCE(${sessionAssociatedPr.pr_title}, ''))) > 0`,
+          sql`EXISTS (
           SELECT 1 FROM ${cloud_agent_worktrees}
           WHERE ${cloud_agent_worktrees.worktree_id} = ${cli_sessions_v2.cloud_agent_worktree_id}
             AND ${cloud_agent_worktrees.kilo_user_id} = ${cli_sessions_v2.kilo_user_id}
@@ -1897,48 +2004,49 @@ export const cliSessionsV2Router = createTRPCRouter({
             AND ${cloud_agent_worktrees.deletion_completed_at} IS NULL
             AND position(${needle} in lower(COALESCE(${cloud_agent_worktrees.name}, ''))) > 0
         )`,
-      ];
-      // `#1234` and a bare `1234` name one pull request; they are not a
-      // substring search over every stored number. An equality test on the
-      // integer column costs one comparison, while the previous
-      // `position(needle in pr_number::text)` cast the joined cache row for
-      // every session the user owns.
-      const prNumber = Number(needle);
-      if (/^\d+$/.test(needle) && prNumber <= PG_MAX_INTEGER) {
-        matchArms.push(eq(sessionAssociatedPr.pr_number, prNumber));
+        ];
+        // `#1234` and a bare `1234` name one pull request; they are not a
+        // substring search over every stored number. An equality test on the
+        // integer column costs one comparison, while the previous
+        // `position(needle in pr_number::text)` cast the joined cache row for
+        // every session the user owns.
+        const prNumber = Number(needle);
+        if (/^\d+$/.test(needle) && prNumber <= PG_MAX_INTEGER) {
+          matchArms.push(eq(sessionAssociatedPr.pr_number, prNumber));
+        }
+        whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
       }
-      whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
-    }
 
-    const baseWhere = and(...whereConditions);
+      const baseWhere = and(...whereConditions);
 
-    // Fetch one row past the page to learn whether another page exists, the
-    // same way `list` does. The previous companion `COUNT(*)` had to walk and
-    // join every session the user owns on every keystroke — it could never
-    // stop early the way this ordered LIMIT does — and its `total` was never
-    // rendered anywhere.
-    const rawResults = await db
-      .select(commonSessionFieldsWithPr)
-      .from(cli_sessions_v2)
-      .leftJoinLateral(sessionAssociatedPr, sql`true`)
-      .where(baseWhere)
-      .orderBy(desc(orderColumn))
-      .limit(limit + 1)
-      .offset(pageOffset);
+      // Fetch one row past the page to learn whether another page exists, the
+      // same way `list` does. The previous companion `COUNT(*)` had to walk and
+      // join every session the user owns on every keystroke — it could never
+      // stop early the way this ordered LIMIT does — and its `total` was never
+      // rendered anywhere.
+      const rawResults = await db
+        .select(commonSessionFieldsWithPr)
+        .from(cli_sessions_v2)
+        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .where(baseWhere)
+        .orderBy(desc(orderColumn))
+        .limit(limit + 1)
+        .offset(pageOffset);
 
-    const hasMore = rawResults.length > limit;
+      const hasMore = rawResults.length > limit;
 
-    const results = (hasMore ? rawResults.slice(0, limit) : rawResults).map(projectAssociatedPr);
+      const results = (hasMore ? rawResults.slice(0, limit) : rawResults).map(projectAssociatedPr);
 
-    return {
-      results,
-      limit,
-      offset: pageOffset,
-      nextCursor: hasMore ? pageOffset + results.length : null,
-    };
-  }),
+      return {
+        results,
+        limit,
+        offset: pageOffset,
+        nextCursor: hasMore ? pageOffset + results.length : null,
+      };
+    }),
 
   recentRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(
       z.object({
         organizationId: z.uuid().nullable().optional(),
@@ -1978,59 +2086,68 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * Get a single session by session_id.
    */
-  get: baseProcedure.input(GetSessionInputSchema).query(async ({ ctx, input }) => {
-    const { session_id } = input;
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(GetSessionInputSchema)
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
 
-    // Look the rows up without the owner filter first, so a session that exists
-    // but belongs to another account is distinguishable from one that does not
-    // exist. The session-resume gate (web) and the mobile session route render
-    // the two denials differently ("Not found" vs "Access denied"), which is
-    // only possible when the lookup says which one happened. Session ids are
-    // high-entropy, so the existence signal is not enumerable; the row itself
-    // is never returned to a non-owner.
-    //
-    // `session_id` alone is not unique — the primary key is
-    // `(session_id, kilo_user_id)` — so the lookup cannot take the first row:
-    // that could pick another account's row for the same id and deny the owner
-    // their own session. Read the rows for the id and prefer the caller's.
-    //
-    // The read is one primary-key lookup plus the three latest-run subqueries,
-    // each of which walks its own `(cloud_agent_session_id, queued_at)` index,
-    // so a slow answer is the database, not the plan. It is bounded for the
-    // mobile client, whose procedure has a 10s budget the read must not
-    // consume.
-    const sessions = await withControlPlaneReadBudget({
-      clock: ctx,
-      message: 'Session details took too long to load. Try again.',
-      read: () =>
-        db
-          .select({ ...getTableColumns(cli_sessions_v2), ...latestRunFields })
-          .from(cli_sessions_v2)
-          .where(eq(cli_sessions_v2.session_id, session_id)),
-    });
+      // Look the rows up without the owner filter first, so a session that exists
+      // but belongs to another account is distinguishable from one that does not
+      // exist. The session-resume gate (web) and the mobile session route render
+      // the two denials differently ("Not found" vs "Access denied"), which is
+      // only possible when the lookup says which one happened. Session ids are
+      // high-entropy, so the existence signal is not enumerable; the row itself
+      // is never returned to a non-owner.
+      //
+      // `session_id` alone is not unique — the primary key is
+      // `(session_id, kilo_user_id)` — so the lookup cannot take the first row:
+      // that could pick another account's row for the same id and deny the owner
+      // their own session. Read the rows for the id and prefer the caller's.
+      //
+      // The read is one primary-key lookup plus the three latest-run subqueries,
+      // each of which walks its own `(cloud_agent_session_id, queued_at)` index,
+      // so a slow answer is the database, not the plan. It is bounded for the
+      // mobile client, whose procedure has a 10s budget the read must not
+      // consume.
+      const sessions = await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Session details took too long to load. Try again.',
+        read: () =>
+          db
+            .select({ ...getTableColumns(cli_sessions_v2), ...latestRunFields })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, session_id)),
+      });
 
-    const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
 
-    if (!session) {
-      throw new TRPCError(
-        sessions.length > 0
-          ? {
-              code: 'UNAUTHORIZED',
-              message: 'You do not have access to this session',
-            }
-          : {
-              code: 'NOT_FOUND',
-              message: 'Session not found',
-            }
-      );
-    }
+      // A UTS bearer reads only the caller's personal sessions; an owned row that
+      // belongs to an organization is refused before any organization check.
+      if (session?.organization_id && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
 
-    if (session.organization_id) {
-      await ensureOrganizationAccess(ctx, session.organization_id);
-    }
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
 
-    return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
-  }),
+      if (session.organization_id) {
+        await ensureOrganizationAccess(ctx, session.organization_id);
+      }
+
+      return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
+    }),
 
   /**
    * Get a session by its cloud_agent_session_id.
@@ -2070,12 +2187,14 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Get snapshot metadata and messages for a V2 session from the session ingest worker.
    */
   getSessionMessages: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       try {
-        const snapshot = await fetchSessionSnapshot(input.session_id, ctx.user.id);
+        const snapshot = await fetchSessionSnapshot(input.session_id, credential);
         if (!snapshot) {
           return { info: {}, messages: [] };
         }
@@ -2103,6 +2222,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * retryable from non-retryable failures without inferring retry semantics.
    */
   getSessionMessagesPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2111,40 +2231,67 @@ export const cliSessionsV2Router = createTRPCRouter({
       // event-log watermark, so the transport can use `fromId` on its first
       // WebSocket connect instead of `replay=false`, and the preparation
       // attempts, so the transcript shows those rows before the stream does.
-      // Cursor pages skip the Cloud Agent reads. Each read fails open to an
-      // empty value, so these optional reads never block the page, and they
-      // run concurrently with the worker page fetch rather than serially.
+      // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
+      // opted-in UTS reads fail the request rather than falling back to legacy.
       const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
       const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
         ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
         : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
 
-      // Start the page fetch first so it is in flight before the optional
-      // stream-state reads above resolve.
+      // One upstream deadline covers the credential mint and the transcript
+      // fetch: a cold UTS mint spends the same budget as the fetch, and the two
+      // serialized would each get a fresh one and break the live CLI's 15s
+      // replay deadline. The stream-state read above is independent and starts
+      // beside them, not after the mint.
+      const fetchStartedAt = Date.now();
+      const fetchDeadlineAt = fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+
       const pagePromise = (async () => {
         try {
-          return await fetchSessionMessagesPage(input.session_id, ctx.user.id, {
+          const credential = await withinBudget(
+            sessionIngestUserCredential(ctx, session.organization_id, 'read'),
+            fetchDeadlineAt - Date.now(),
+            'credential'
+          );
+          return await fetchSessionMessagesPage(input.session_id, credential, {
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
+            ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
+            budgetMs: fetchDeadlineAt - Date.now(),
           });
         } catch (error) {
+          // A refusal from the credential helper already carries its own
+          // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
+          if (error instanceof TRPCError) throw error;
           // Match the existing `getSessionMessages` error contract: surface a
-          // stable code the mobile client can map without inferring retry
-          // semantics from the worker's text — the budget expiry as the
-          // retryable `SERVICE_UNAVAILABLE`, anything else as
-          // `INTERNAL_SERVER_ERROR`. The client already calls
+          // stable code the client can map without inferring retry semantics
+          // from the worker's text — a budget expiry or a worker 503 as the
+          // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
+          // anything else as `INTERNAL_SERVER_ERROR`. The client already calls
           // `captureException`; we do not double-capture here.
-          console.error(
-            `Failed to fetch session messages page for session ${input.session_id}:`,
-            error instanceof Error ? error.message : error
-          );
+          if (error instanceof ServiceFetchTimeoutError) {
+            console.log(
+              JSON.stringify({
+                type: 'session_ingest_timeout',
+                route: '/api/session/:sessionId/messages',
+                stage: error.stage,
+                budget: 'control_plane_upstream',
+                durationMs: Date.now() - fetchStartedAt,
+                outcome: 'timeout',
+              })
+            );
+          } else {
+            console.error(
+              `Failed to fetch session messages page for session ${input.session_id}:`,
+              error instanceof Error ? error.message : error
+            );
+          }
           throw sessionIngestTrpcError('Failed to fetch session messages page', error);
+        } finally {
+          if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
         }
       })();
 
-      // The stream-state promise never rejects (each read resolves to an empty
-      // value on failure), so a rejecting page promise cannot leave it as an
-      // unhandled rejection.
       const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
         pagePromise,
         streamStatePromise,
@@ -2198,6 +2345,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * oversized diff is a typed `too_large` result.
    */
   getSessionDiff: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2234,6 +2382,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Failures reading a supported runtime ID still propagate to the caller.
    */
   getWithRuntimeState: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSessionInputSchema)
     .output(
       z.object({
@@ -2295,6 +2444,12 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .limit(1);
 
+      // The UTS grant is personal: refuse an owned organization row before any
+      // runtime-state read or organization check.
+      if (row?.session.organization_id && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
+
       if (!row) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -2316,17 +2471,26 @@ export const cliSessionsV2Router = createTRPCRouter({
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
+        const nativeUts = ctx.userBearerFamily === 'uts';
+        if (nativeUts && !usesNativeUtsRuntimeRead(ctx, session.organization_id)) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Cloud Agent runtime state is unavailable',
+          });
+        }
+        const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
         try {
-          const authToken = (
-            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-              headers: ctx.headersList,
-              organizationId: session.organization_id ?? undefined,
-              tokenSource: 'cloud-agent',
-            })
-          ).token;
-          const client = createCloudAgentNextClient(authToken);
-          runtimeState = await client.getSession(session.cloud_agent_session_id);
+          runtimeState = nativeUts
+            ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
+            : useUts
+              ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
+              : await readRuntimeSessionFromWorker(
+                  ctx,
+                  session.organization_id,
+                  session.cloud_agent_session_id
+                );
         } catch (error) {
+          if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
           // For transient errors (network, timeout, 5xx), re-throw so the client can retry
           if (isSessionNotFoundError(error)) {
@@ -2675,6 +2839,16 @@ export const cliSessionsV2Router = createTRPCRouter({
             cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
           });
         }
+        if (isGitHubIpAllowListDenial(error)) {
+          logExceptInTest(
+            JSON.stringify({ event: 'github.pr_refresh_denied', reason: 'github_ip_allow_list' })
+          );
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
+          });
+        }
         captureException(error, {
           tags: {
             source: 'cli-sessions-v2-router',
@@ -2911,139 +3085,272 @@ export const cliSessionsV2Router = createTRPCRouter({
       };
     }),
 
-  delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
-    const { session_id } = input;
-    const session = await getSessionWithAccessCheck(session_id, ctx);
-    let cleanup: 'complete' | 'pending' = 'complete';
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(DeleteSessionInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const session = await findSessionWithAccessCheck(session_id, ctx);
+      let cleanup: 'complete' | 'pending' = 'complete';
+      let scopedManagedCloudId: string | undefined;
 
-    const hostedCloudSessionId =
-      session.cloud_agent_session_id !== null &&
-      SESSION_ID_RE.test(session.cloud_agent_session_id) &&
-      session.cloud_agent_worktree_id !== null &&
-      session.parent_session_id === null
-        ? session.cloud_agent_session_id
-        : null;
-    if (hostedCloudSessionId !== null) {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: session.organization_id ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const client = createCloudAgentNextClient(authToken);
-      try {
-        const result = await client.deleteHostedWorkspaceSession({
+      const scopedHostedDelete = ctx.scopedUtsBrowserSession === true;
+      const hostedOperationKey =
+        scopedHostedDelete || !session
+          ? hostedWorkspaceSessionDeleteOperationKey(session_id)
+          : undefined;
+      if (!session && hostedOperationKey !== undefined) {
+        const ledger = operation_ledgers;
+        const [operation] = await db
+          .select({ status: ledger.status, outcomeCode: ledger.outcome_code })
+          .from(ledger)
+          .where(
+            and(
+              eq(ledger.kilo_user_id, ctx.user.id),
+              eq(ledger.domain, 'session'),
+              eq(ledger.intent, 'delete_workspace_session'),
+              isNull(ledger.organization_id),
+              eq(ledger.operation_key, hostedOperationKey),
+              sql`${ledger.canonical_result}->>'kiloSessionId' = ${session_id}`,
+              sql`${ledger.canonical_result} ? 'generation'`
+            )
+          )
+          .limit(1);
+        if (operation?.status === 'failed') {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: operation.outcomeCode ?? 'session_deletion_failed',
+          });
+        }
+        if (operation !== undefined) {
+          return {
+            success: true,
+            session_id,
+            cleanup:
+              operation.status === 'completed' ? ('complete' as const) : ('pending' as const),
+          };
+        }
+      }
+
+      const hostedCloudSessionId =
+        session &&
+        session.cloud_agent_session_id !== null &&
+        SESSION_ID_RE.test(session.cloud_agent_session_id) &&
+        session.cloud_agent_worktree_id !== null &&
+        session.parent_session_id === null
+          ? session.cloud_agent_session_id
+          : null;
+      if (
+        session?.organization_id === null &&
+        hostedCloudSessionId !== null &&
+        hostedOperationKey !== undefined
+      ) {
+        const result = await deleteScopedHostedWorkspaceSession(ctx, {
           workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
           sessionId: hostedCloudSessionId,
-          operationKey: input.operationKey ?? randomUUID(),
+          kiloSessionId: session_id,
+          operationKey: hostedOperationKey,
         });
-        return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
-      } catch (err) {
-        const code = sessionTrpcErrorCode(err);
-        if (
-          code === 'CONFLICT' ||
-          code === 'FORBIDDEN' ||
-          code === 'UNAUTHORIZED' ||
-          code === 'PRECONDITION_FAILED' ||
-          code === 'BAD_REQUEST'
-        ) {
-          throw new TRPCError({
-            code,
-            message:
-              err instanceof Error && err.message === WORKSPACE_REQUIRES_ROOT_SESSION
+        return { success: true, session_id, cleanup: result.cleanup };
+      }
+      if (session && hostedCloudSessionId !== null) {
+        const authToken = (
+          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+            headers: ctx.headersList,
+            organizationId: session.organization_id ?? undefined,
+            tokenSource: 'cloud-agent',
+          })
+        ).token;
+        const client = createCloudAgentNextClient(authToken);
+        try {
+          const result = await client.deleteHostedWorkspaceSession({
+            workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
+            sessionId: hostedCloudSessionId,
+            kiloSessionId: session_id,
+            operationKey:
+              ctx.userBearerFamily === 'uts' && session.organization_id === null
+                ? hostedWorkspaceSessionDeleteOperationKey(session_id)
+                : (input.operationKey ?? randomUUID()),
+          });
+          return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
+        } catch (err) {
+          const code = sessionTrpcErrorCode(err);
+          if (
+            code === 'CONFLICT' ||
+            code === 'FORBIDDEN' ||
+            code === 'UNAUTHORIZED' ||
+            code === 'PRECONDITION_FAILED' ||
+            code === 'BAD_REQUEST'
+          ) {
+            throw new TRPCError({
+              code,
+              message:
+                err instanceof Error && err.message === WORKSPACE_REQUIRES_ROOT_SESSION
+                  ? WORKSPACE_REQUIRES_ROOT_SESSION
+                  : err instanceof Error
+                    ? err.message
+                    : 'session_deletion_conflict',
+              cause: err,
+            });
+          }
+          if (!isSessionNotFoundError(err)) {
+            captureException(err, {
+              tags: {
+                source: 'cli-sessions-v2-router',
+                endpoint: 'delete-hosted-workspace-session',
+              },
+              extra: {
+                session_id,
+                cloud_agent_session_id: session.cloud_agent_session_id,
+                cloud_agent_worktree_id: session.cloud_agent_worktree_id,
+              },
+            });
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to clean up cloud-agent session',
+              cause: err,
+            });
+          }
+        }
+      } else if (
+        ctx.scopedUtsBrowserSession === true &&
+        session?.organization_id === null &&
+        session.cloud_agent_session_id &&
+        SESSION_ID_RE.test(session.cloud_agent_session_id)
+      ) {
+        await deleteScopedSession(ctx, {
+          sessionId: session.cloud_agent_session_id,
+          kiloSessionId: session_id,
+        });
+        scopedManagedCloudId = session.cloud_agent_session_id;
+      } else if (
+        session?.cloud_agent_session_id &&
+        SESSION_ID_RE.test(session.cloud_agent_session_id)
+      ) {
+        const authToken = (
+          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+            headers: ctx.headersList,
+            organizationId: session.organization_id ?? undefined,
+            tokenSource: 'cloud-agent',
+          })
+        ).token;
+        const client = createCloudAgentNextClient(authToken);
+        try {
+          const result = await client.deleteSession(session.cloud_agent_session_id, session_id);
+          if (!result.success) {
+            throw new Error('Cloud-agent session deletion was not confirmed');
+          }
+          // A forwarded mobile personal grant leaves the same managed row the browser branch
+          // finalizes, so Session Ingest must take the `/managed-personal` path for it too.
+          if (ctx.userBearerFamily === 'uts' && session.organization_id === null) {
+            scopedManagedCloudId = session.cloud_agent_session_id;
+          }
+        } catch (err) {
+          if (isSessionConflictError(err)) {
+            const message =
+              err instanceof Error && err.message.includes(WORKSPACE_REQUIRES_ROOT_SESSION)
                 ? WORKSPACE_REQUIRES_ROOT_SESSION
-                : err instanceof Error
-                  ? err.message
-                  : 'session_deletion_conflict',
-            cause: err,
-          });
-        }
-        if (!isSessionNotFoundError(err)) {
-          captureException(err, {
-            tags: { source: 'cli-sessions-v2-router', endpoint: 'delete-hosted-workspace-session' },
-            extra: {
-              session_id,
-              cloud_agent_session_id: session.cloud_agent_session_id,
-              cloud_agent_worktree_id: session.cloud_agent_worktree_id,
-            },
-          });
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Failed to clean up cloud-agent session',
-            cause: err,
-          });
+                : 'session_deletion_conflict';
+            throw new TRPCError({ code: 'CONFLICT', message, cause: err });
+          }
+          const code = sessionTrpcErrorCode(err);
+          if (code === 'SERVICE_UNAVAILABLE') {
+            throw new TRPCError({
+              code,
+              message: err instanceof Error ? err.message : 'Session deletion is retryable',
+              cause: err,
+            });
+          }
+          if (
+            code === 'FORBIDDEN' ||
+            code === 'UNAUTHORIZED' ||
+            code === 'PRECONDITION_FAILED' ||
+            code === 'BAD_REQUEST'
+          ) {
+            throw new TRPCError({
+              code,
+              message: err instanceof Error ? err.message : 'Session access denied',
+              cause: err,
+            });
+          }
+          if (code !== 'NOT_FOUND') {
+            captureException(err, {
+              tags: { source: 'cli-sessions-v2-router', endpoint: 'delete' },
+              extra: {
+                session_id,
+                cloud_agent_session_id: session.cloud_agent_session_id,
+              },
+            });
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Cloud Agent could not confirm session deletion',
+              cause: err,
+            });
+          }
+          // Session not found in cloud-agent DO — already gone, continue with DB cleanup.
         }
       }
-    } else if (
-      session.cloud_agent_session_id &&
-      SESSION_ID_RE.test(session.cloud_agent_session_id)
-    ) {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: session.organization_id ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const client = createCloudAgentNextClient(authToken);
+
+      // Delegate DB deletion (including child sessions) and ingest DO/cache cleanup
+      // to the session-ingest worker. The call is mapped like every other
+      // session-ingest call: a budget expiry is a retryable upstream answer, not
+      // an internal defect.
       try {
-        const result = await client.deleteSession(session.cloud_agent_session_id);
-        if (!result.success) {
-          throw new Error('Cloud-agent session deletion was not confirmed');
+        if (!session) {
+          const [retirement] = await db
+            .select({ id: cli_session_retirements.session_id })
+            .from(cli_session_retirements)
+            .where(
+              and(
+                eq(cli_session_retirements.session_id, session_id),
+                eq(cli_session_retirements.kilo_user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (!retirement) throw sessionNotFound();
         }
+        // Cloud Agent keeps responsibility for its managed sessions, so only a plain
+        // personal row is eligible for the scoped browser bearer.
+        const credential =
+          session &&
+          (session.cloud_agent_session_id !== null ||
+            session.cloud_agent_session_scope_id !== null ||
+            session.cloud_agent_worktree_id !== null)
+            ? ctx.user.id
+            : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
+        const ingestDelete =
+          scopedManagedCloudId === undefined
+            ? deleteSessionIngest(session_id, credential)
+            : deleteSessionIngest(session_id, credential, {
+                personalCloudSessionId: scopedManagedCloudId,
+              });
+        const ingestCleanup = await ingestDelete.catch(async (error: unknown) => {
+          if (!session || !(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
+          const [remaining] = await db
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, session_id),
+                eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (remaining) throw error;
+          return 'pending' as const;
+        });
+        if (ingestCleanup === 'pending') cleanup = 'pending';
       } catch (err) {
-        if (isSessionConflictError(err)) {
-          const message =
-            err instanceof Error && err.message.includes(WORKSPACE_REQUIRES_ROOT_SESSION)
-              ? WORKSPACE_REQUIRES_ROOT_SESSION
-              : 'session_deletion_conflict';
-          throw new TRPCError({ code: 'CONFLICT', message, cause: err });
-        }
-        const code = sessionTrpcErrorCode(err);
-        if (
-          code === 'FORBIDDEN' ||
-          code === 'UNAUTHORIZED' ||
-          code === 'PRECONDITION_FAILED' ||
-          code === 'BAD_REQUEST'
-        ) {
-          throw new TRPCError({
-            code,
-            message: err instanceof Error ? err.message : 'Session access denied',
-            cause: err,
-          });
-        }
-        if (!isSessionNotFoundError(err)) {
-          captureException(err, {
-            tags: { source: 'cli-sessions-v2-router', endpoint: 'delete' },
-            extra: {
-              session_id,
-              cloud_agent_session_id: session.cloud_agent_session_id,
-            },
-          });
-          cleanup = 'pending';
-        }
-        // Session not found in cloud-agent DO — already gone, continue with DB cleanup.
+        // `deleteSession` raises its own `TRPCError` for the worker's workspace
+        // conflicts (409). The client reads that code and message to cascade into
+        // deleting the workspace, so forward it unchanged; only a transport
+        // failure is mapped.
+        if (err instanceof TRPCError) throw err;
+        throw sessionIngestTrpcError('Failed to delete session', err);
       }
-    }
 
-    // Delegate DB deletion (including child sessions) and ingest DO/cache cleanup
-    // to the session-ingest worker. The call is mapped like every other
-    // session-ingest call: a budget expiry is a retryable upstream answer, not
-    // an internal defect.
-    try {
-      await deleteSessionIngest(session_id, ctx.user.id);
-    } catch (err) {
-      // `deleteSession` raises its own `TRPCError` for the worker's workspace
-      // conflicts (409). The client reads that code and message to cascade into
-      // deleting the workspace, so forward it unchanged; only a transport
-      // failure is mapped.
-      if (err instanceof TRPCError) throw err;
-      throw sessionIngestTrpcError('Failed to delete session', err);
-    }
-
-    return { success: true, session_id, cleanup };
-  }),
+      return { success: true, session_id, cleanup };
+    }),
 
   /**
    * Rename a V2 session by updating its title.
@@ -3051,47 +3358,65 @@ export const cliSessionsV2Router = createTRPCRouter({
    * After a successful DB write, best-effort notify the owning CLI via
    * session-ingest (Next `after` — rename response never fails on notify errors).
    */
-  rename: baseProcedure.input(RenameSessionInputSchema).mutation(async ({ ctx, input }) => {
-    const { session_id, title } = input;
-    const session = await getSessionWithAccessCheck(session_id, ctx);
+  rename: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(RenameSessionInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { session_id, title } = input;
+      const session = await getSessionWithAccessCheck(session_id, ctx);
 
-    const [updated] = await db
-      .update(cli_sessions_v2)
-      .set({ title, updated_at: session.updated_at })
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, session_id),
-          eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+      const [updated] = await db
+        .update(cli_sessions_v2)
+        .set({ title, updated_at: session.updated_at })
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, session_id),
+            eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+            // Constrain the write to the tenant the access check authorized, so a session that
+            // moved tenants between the check and this update is not renamed across tenants.
+            session.organization_id === null
+              ? isNull(cli_sessions_v2.organization_id)
+              : eq(cli_sessions_v2.organization_id, session.organization_id)
+          )
         )
-      )
-      .returning({ title: cli_sessions_v2.title });
+        .returning({ title: cli_sessions_v2.title });
 
-    if (!updated) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: 'Session not found',
-      });
-    }
-
-    // Input title is validated non-empty; DB column is nullable so prefer input for notify.
-    after(() =>
-      notifyCliSessionRenamed({
-        sessionId: session_id,
-        title,
-        userId: ctx.user.id,
-      }).catch(error => {
-        captureException(error, {
-          tags: {
-            source: 'cli-sessions-v2-router',
-            endpoint: 'rename-notify',
-          },
-          extra: { sessionId: session_id },
+      if (!updated) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Session not found',
         });
-      })
-    );
+      }
 
-    return { title: updated.title };
-  }),
+      // Input title is validated non-empty; DB column is nullable so prefer input for notify.
+      // The rename is already committed: a refused or failed notify is reported, never undone.
+      after(async () => {
+        try {
+          await notifyCliSessionRenamed({
+            sessionId: session_id,
+            title,
+            organizationId: session.organization_id,
+            credential: await sessionIngestUserCredential(
+              ctx,
+              session.organization_id,
+              'renameNotify'
+            ),
+          });
+        } catch (error) {
+          const failure = renameNotifyFailure(error);
+          captureException(failure.report, {
+            tags: {
+              source: 'cli-sessions-v2-router',
+              endpoint: 'rename-notify',
+              ...failure.tags,
+            },
+            extra: { sessionId: session_id },
+          });
+        }
+      });
+
+      return { title: updated.title };
+    }),
 
   /**
    * Share a V2 session by issuing an opaque JWT share token.
@@ -3100,31 +3425,43 @@ export const cliSessionsV2Router = createTRPCRouter({
    * capability. Each call issues a fresh share generation and invalidates the
    * previous link.
    */
-  share: baseProcedure.input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
-    const { session_id, ...shareOptions } = input;
-    await getSessionWithAccessCheck(session_id, ctx);
+  share: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(ShareSessionInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { session_id, ...shareOptions } = input;
+      const session = await getSessionWithAccessCheck(session_id, ctx);
+      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
-    try {
-      const result = await shareSessionIngest(session_id, ctx.user.id, shareOptions);
-      /* Both the token and the capability: the app compares the capability it
+      try {
+        const result = await shareSessionIngest(session_id, credential, shareOptions);
+        /* Both the token and the capability: the app compares the capability it
          created with the one a later read reports, so a client can tell its own
          link from one made elsewhere. */
-      return { share_token: result.share_token, public_id: result.public_id };
-    } catch (error) {
-      if (error instanceof SessionShareTooLargeError) {
-        throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message, cause: error });
+        return { share_token: result.share_token, public_id: result.public_id };
+      } catch (error) {
+        if (error instanceof SessionShareTooLargeError) {
+          throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message, cause: error });
+        }
+        // The selected UTS arm keeps the worker's meaning: an auth denial is
+        // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+        if (
+          error instanceof SessionIngestAuthDeniedError ||
+          error instanceof SessionIngestUnavailableError
+        ) {
+          throw sessionIngestTrpcError('Failed to share session', error);
+        }
+        captureException(error, {
+          tags: { source: 'cli-sessions-v2-router', endpoint: 'share' },
+          extra: { session_id },
+        });
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to share session',
+          cause: error,
+        });
       }
-      captureException(error, {
-        tags: { source: 'cli-sessions-v2-router', endpoint: 'share' },
-        extra: { session_id },
-      });
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to share session',
-        cause: error,
-      });
-    }
-  }),
+    }),
 
   /**
    * Revoke a V2 session's public share link.
@@ -3132,28 +3469,40 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Owner-only, matching the session-ingest worker. A missing or inaccessible
    * session is NOT_FOUND. Worker 404 is mapped the same way.
    */
-  unshare: baseProcedure.input(UnshareSessionInputSchema).mutation(async ({ ctx, input }) => {
-    const { session_id } = input;
-    await getSessionWithAccessCheck(session_id, ctx);
+  unshare: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(UnshareSessionInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const session = await getSessionWithAccessCheck(session_id, ctx);
+      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
-    try {
-      await unshareSessionIngest(session_id, ctx.user.id);
-      return { success: true as const };
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Session not found') {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+      try {
+        await unshareSessionIngest(session_id, credential);
+        return { success: true as const };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Session not found') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+        }
+        // The selected UTS arm keeps the worker's meaning: an auth denial is
+        // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+        if (
+          error instanceof SessionIngestAuthDeniedError ||
+          error instanceof SessionIngestUnavailableError
+        ) {
+          throw sessionIngestTrpcError('Failed to unshare session', error);
+        }
+        captureException(error, {
+          tags: { source: 'cli-sessions-v2-router', endpoint: 'unshare' },
+          extra: { session_id },
+        });
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to unshare session',
+          cause: error,
+        });
       }
-      captureException(error, {
-        tags: { source: 'cli-sessions-v2-router', endpoint: 'unshare' },
-        extra: { session_id },
-      });
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to unshare session',
-        cause: error,
-      });
-    }
-  }),
+    }),
 
   /**
    * Read a publicly shared session by its share token.
@@ -3169,11 +3518,14 @@ export const cliSessionsV2Router = createTRPCRouter({
    * `transcriptUnavailable`, so a transient upstream fault never reads as a
    * revoked link.
    */
-  getSharedSession: baseProcedure.input(GetSharedSessionInputSchema).query(async ({ input }) => {
-    const shared = await fetchSharedSession(input.share_token);
-    if (!shared) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
-    }
-    return shared;
-  }),
+  getSharedSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(GetSharedSessionInputSchema)
+    .query(async ({ input }) => {
+      const shared = await fetchSharedSession(input.share_token);
+      if (!shared) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
+      }
+      return shared;
+    }),
 });

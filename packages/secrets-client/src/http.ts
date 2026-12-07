@@ -1,0 +1,227 @@
+import {
+  BundleResultSchema,
+  STS_BUNDLE_HTTP_PATH,
+  STS_FETCHED_AT_HEADER,
+  STS_STALE_HEADER,
+  bundleResultHttpStatus,
+  type BundleRequest,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
+import { z } from 'zod';
+import { FIRST_LOAD_DEADLINE_MS, PendingIdentityDenialError, createSecrets } from './client';
+import type { Secrets } from './types';
+
+/**
+ * One HTTP request may outlive the attempt that sent it: a fill of an empty bundle object can
+ * take most of the first-load window, and its answer still lands after the client has started
+ * a newer attempt. Both tries of one attempt share this deadline.
+ */
+const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
+/** A retry the source confirmed is not a denial: the attempt ran out of time instead. */
+const RETRY_DEADLINE_MESSAGE = 'STS bundle retry exceeded request deadline';
+/** The source has not said whether it dropped the refused token by the attempt's deadline. */
+const INVALIDATION_TIMED_OUT = Symbol('invalidation timed out');
+
+const FetchedAtSchema = z.iso.datetime();
+
+/**
+ * Returns the caller's identity token for one attempt. `invalidate`, when the source caches
+ * tokens it did not obtain itself, hears of every token STS refused: it drops one it took from
+ * that cache, or notes that another request already replaced it, and says whether the attempt
+ * may ask once more for a different one.
+ */
+export type IdentityTokenSource = {
+  (): string | Promise<string>;
+  invalidate?: (token: string) => Promise<boolean>;
+};
+
+export type HttpSecretsOptions = {
+  /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
+  stsUrl: string;
+  /** Returns the caller's identity token for one attempt, for example a GitHub OIDC token. */
+  getIdentityToken: IdentityTokenSource;
+  fetch?: typeof fetch;
+};
+
+/**
+ * Reads the bundle over `POST /v1/bundle` for runtimes outside the Cloudflare account. A token
+ * provider that fails or returns an empty token is a retryable failure, so the client keeps
+ * serving the bundle it holds. When STS answers `identity_rejected`, the identity source hears
+ * of it through `invalidate`; when it drops a token it took from a shared cache, or a concurrent
+ * request already replaced one, the same attempt asks once more with a different one. Both tries
+ * share one request deadline; a retry the source confirmed but the deadline cut short is a
+ * retryable timeout, never a denial, and a refusal of the second token reaches `invalidate` too.
+ * A source that never answers, or confirms it dropped the second token as well, makes both
+ * refusals a retryable pending denial: only a source that keeps the second token ends the denial.
+ * An `invalidate` that does not settle before the deadline is a retryable failure as well: the
+ * source may still finish dropping the token, so its refusal is never cached as a denial.
+ */
+export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
+  const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_BUNDLE_HTTP_PATH}`;
+  const fetchFn = options.fetch ?? fetch;
+  const identity = options.getIdentityToken;
+
+  return createSecrets(async request => {
+    const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+    const token = await identityBefore(identity, deadline);
+    if (!token) throw new Error('STS identity token is empty');
+
+    const first = await postBundle(fetchFn, url, request, token, deadline);
+    if (
+      first.status !== 'denied' ||
+      first.reason !== 'identity_rejected' ||
+      identity.invalidate === undefined
+    ) {
+      return first;
+    }
+
+    /** One more try with `fresh`; a refusal there reaches `invalidate` too. */
+    async function retryWith(fresh: string): Promise<BundleResult> {
+      if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
+      const second = await postBundle(fetchFn, url, request, fresh, deadline);
+      if (second.status === 'denied' && second.reason === 'identity_rejected') {
+        // A source that dropped the first token and still confirms dropping this one has nothing
+        // left STS would accept, and one that never answers may still drop it: the refusal stays
+        // provisional. Only a source that keeps this token ends the denial.
+        if ((await invalidateBefore(identity, fresh, deadline)) !== false) {
+          throw new PendingIdentityDenialError();
+        }
+      }
+      return second;
+    }
+
+    const invalidation = await invalidateBefore(identity, token, deadline);
+    if (invalidation === INVALIDATION_TIMED_OUT) {
+      // Its own timer came first: the source may still drop the refused token. The client keeps
+      // the bundle unservable for one backoff and then retries with a fresh identity, instead of
+      // caching a denial that would outlive the identity it names.
+      throw new PendingIdentityDenialError();
+    }
+    if (invalidation) {
+      // The source dropped the refused token, or another request already replaced it: the
+      // attempt owes a retry with the token the source answers now. Running out of time before
+      // that retry is a retryable timeout, never a terminal denial.
+      if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
+      const fresh = await identityBefore(identity, deadline);
+      if (!fresh) throw new Error('STS identity token is empty');
+      return await retryWith(fresh);
+    }
+    return first;
+  });
+}
+
+/** The identity token, or a rejection once `deadline` passes first. */
+async function identityBefore(identity: IdentityTokenSource, deadline: number): Promise<string> {
+  const late = Promise.withResolvers<never>();
+  const handle = setTimeout(
+    () => late.reject(new Error('the STS identity token was not ready in time for a bundle read')),
+    Math.max(0, deadline - Date.now())
+  );
+  try {
+    return await Promise.race([Promise.resolve().then(() => identity()), late.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
+ * Whether the identity source dropped the refused token, before `deadline`. `false` is the
+ * source's own refusal, which keeps the denial terminal; a source that throws does the same. When
+ * the waiter's own timer comes first the answer is `INVALIDATION_TIMED_OUT`: the source may still
+ * finish dropping the token, so the caller answers a retryable failure instead of a cached denial.
+ */
+async function invalidateBefore(
+  identity: IdentityTokenSource,
+  token: string,
+  deadline: number
+): Promise<boolean | typeof INVALIDATION_TIMED_OUT> {
+  const invalidate = identity.invalidate;
+  if (invalidate === undefined) return false;
+  const late = Promise.withResolvers<typeof INVALIDATION_TIMED_OUT>();
+  const handle = setTimeout(
+    () => late.resolve(INVALIDATION_TIMED_OUT),
+    Math.max(0, deadline - Date.now())
+  );
+  try {
+    const dropped = Promise.resolve()
+      .then(() => invalidate(token))
+      .catch(() => false);
+    return await Promise.race([dropped, late.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+async function postBundle(
+  fetchFn: typeof fetch,
+  url: string,
+  request: BundleRequest,
+  token: string,
+  deadline: number
+): Promise<BundleResult> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+  if (request.ifNoneMatch !== undefined) headers['If-None-Match'] = request.ifNoneMatch;
+
+  const response = await fetchFn(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(request),
+    // The request carries the identity token: a redirect is never followed, it fails the attempt.
+    redirect: 'manual',
+    signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+  });
+  return bundleResultFor(response);
+}
+
+async function bundleResultFor(response: Response): Promise<BundleResult> {
+  if (response.status === 304) {
+    const etag = response.headers.get('ETag');
+    if (etag === null) throw new Error('STS answered 304 without an ETag');
+    const stale = response.headers.get(STS_STALE_HEADER);
+    if (stale === null) throw new Error(`STS answered 304 without a ${STS_STALE_HEADER} header`);
+    const fetchedAt = response.headers.get(STS_FETCHED_AT_HEADER);
+    if (fetchedAt === null) {
+      throw new Error(`STS answered 304 without a ${STS_FETCHED_AT_HEADER} header`);
+    }
+    return {
+      status: 'not_modified',
+      etag,
+      stale: staleHeader(stale),
+      fetchedAt: fetchedAtHeader(fetchedAt),
+    };
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel();
+    throw new Error(`STS answered a redirect (${response.status})`);
+  }
+
+  const result = BundleResultSchema.parse(await response.json());
+  const expected = bundleResultHttpStatus(result);
+  if (expected !== response.status) {
+    throw new Error(`STS answered ${response.status} for a ${result.status} result`);
+  }
+  return result;
+}
+
+function staleHeader(value: string): boolean {
+  switch (value) {
+    case 'false':
+      return false;
+    case 'true':
+      return true;
+    default:
+      throw new Error(`STS answered 304 with an invalid ${STS_STALE_HEADER} header`);
+  }
+}
+
+function fetchedAtHeader(value: string): string {
+  const parsed = FetchedAtSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`STS answered 304 with an invalid ${STS_FETCHED_AT_HEADER} header`);
+  }
+  return parsed.data;
+}

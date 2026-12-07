@@ -29,11 +29,17 @@ import { OpenRouterProvidersResponse } from '@kilocode/web-shared/lib/ai-gateway
 import { fetchModelsForProvider } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsByProvider, ai_gateway_config } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { desc, eq, lt, sql } from 'drizzle-orm';
+import { desc, eq, lt } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import {
+  getCatalogModelIds,
+  lockSnapshotPublication,
+  MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+  reconcileModelAllowLists,
+} from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   LatestAliasTargetsConfigSchema,
@@ -54,7 +60,7 @@ import {
   type AliasPromotionResult,
 } from '@/lib/providers/openrouter/sync-alias-pins';
 import { lockAliasPromotionWrite } from '@/lib/auto-routing-custom-routers';
-import { recordSyncCompleted } from '@/lib/providers/openrouter/sync-providers-stale-alert';
+import { recordSyncCompleted } from '@/lib/providers/sync-state';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import {
   applyFreeEndpointDataPolicy,
@@ -79,14 +85,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
-
-/**
- * Advisory lock key hashed from a stable identifier. Serializes concurrent
- * calls to `applySnapshotChangesAndAudit` so two overlapping syncs cannot
- * both read the same "previous" snapshot and emit duplicate system audit
- * logs for the same diff. Auto-releases on transaction commit/rollback.
- */
-const SYNC_PROVIDERS_SNAPSHOT_LOCK_KEY = 'sync-providers:snapshot';
 
 export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
   url: 'https://openrouter.ai/api/frontend/v1/all-providers',
@@ -231,7 +229,7 @@ export async function renderProviders(params: {
     unavailableModelIds
   );
 
-  injectVercelModels({
+  await injectVercelModels({
     vercelModels,
     openRouterCatalogModels,
     openRouterModelIds: [
@@ -243,7 +241,7 @@ export async function renderProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = buildPublicCustomLlmSnapshotModels(
+  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()
@@ -366,7 +364,7 @@ async function generateVercelModelIdOverrides(
   vercelModels: GatewayModelMap
 ): Promise<VercelModelIdOverride[] | null> {
   try {
-    return buildVercelModelIdOverrides({
+    return await buildVercelModelIdOverrides({
       modelsDevCatalog: await loadModelsDevCatalog(),
       openrouterModelIds: new Set(Object.keys(openrouterModels)),
       vercelModelIds: new Set(Object.keys(vercelModels)),
@@ -438,31 +436,35 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
  * this with a new synthetic snapshot, and assert on the resulting rows in
  * `organization_audit_logs`.
  *
- * Concurrency safety: a transaction-scoped Postgres advisory lock
- * (`pg_advisory_xact_lock`) is taken before the previous-snapshot read so
- * two overlapping sync runs cannot both observe the same "previous" row
- * and emit duplicate system audit logs for the same diff. The lock is
- * released automatically on commit/rollback.
+ * Concurrency safety: the snapshot publication lock (`lockSnapshotPublication`) is taken before
+ * the previous-snapshot read so two overlapping sync runs cannot both observe the same "previous"
+ * row and emit duplicate system audit logs for the same diff. It also waits for an in-flight
+ * `reconcileModelAllowLists` batch, which holds it in shared mode. The lock is released
+ * automatically on commit/rollback.
  *
  * `aliasTargets` are the targets the snapshot was rendered from. A later promotion can commit
  * between that render and this write, so when given, the stored targets are compared under the
  * same lock and a mismatch stores nothing: the snapshot must never name an alias target the
  * database has replaced. The next sync cycle renders the newer targets.
+ *
+ * After the snapshot commits, the cycle's catalog change is applied (`logAutoModelChangesForAllOrgs`)
+ * and then `model_allow_list` is reconciled (`reconcileModelAllowLists`) for at most
+ * `MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, and not past `modelAllowListReconcile.deadline` (epoch
+ * milliseconds), which the cron sets from its own start so the whole run fits its time limit.
  */
 export async function applySnapshotChangesAndAudit(params: {
   providers: NormalizedOpenRouterResponse;
   aliasTargets?: readonly LatestAliasTarget[];
+  modelAllowListReconcile?: { batchSize?: number; deadline?: number };
 }): Promise<{
   id: number;
   data: NormalizedOpenRouterResponse;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
-  const { providers, aliasTargets } = params;
+  const { providers, aliasTargets, modelAllowListReconcile } = params;
 
   const { row, previousSnapshot } = await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${SYNC_PROVIDERS_SNAPSHOT_LOCK_KEY}))`
-    );
+    await lockSnapshotPublication(tx);
 
     if (aliasTargets) {
       // A promotion takes the same key exclusively, so no promotion can commit between this
@@ -497,11 +499,42 @@ export async function applySnapshotChangesAndAudit(params: {
     return { row: results[0], previousSnapshot };
   });
 
+  // The catalog change goes first: the snapshot above already consumed the diff, so audit rows
+  // and deny list writes skipped now would be lost. It also writes the deny list before the
+  // reconcile pass computes catalog minus deny list, so a model this cycle disabled stays off the
+  // allow list of an organization the pass initializes.
   try {
-    await logAutoModelChangesForAllOrgs(previousSnapshot, providers);
+    await logAutoModelChangesForAllOrgs(previousSnapshot, providers, row.id);
   } catch (err) {
     console.error('[sync-providers] auto-change audit logging failed', err);
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
+  }
+
+  try {
+    const catalogModelIds = getCatalogModelIds(providers);
+    const previousCatalogModelIds = previousSnapshot
+      ? getCatalogModelIds(previousSnapshot)
+      : catalogModelIds;
+    const result = await reconcileModelAllowLists({
+      snapshotId: row.id,
+      catalogModelIds,
+      newModelIds: new Set(
+        [...catalogModelIds].filter(modelId => !previousCatalogModelIds.has(modelId))
+      ),
+      deadline: Math.min(
+        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
+      ),
+      batchSize: modelAllowListReconcile?.batchSize,
+    });
+    if (result.status !== 'complete') {
+      console.warn(
+        `[sync-providers] model allow list reconcile ${result.status} after ${result.updatedCount} updates; the next cycle continues`
+      );
+    }
+  } catch (err) {
+    console.error('[sync-providers] model allow list reconcile failed', err);
+    captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };
@@ -532,8 +565,16 @@ export async function resolveSnapshot(params: {
   return { providers: rendered, aliasTargets: [...targets] };
 }
 
+/**
+ * How long after a sync starts its allow list reconcile may start a new batch. The cron route's
+ * `maxDuration` is 240 seconds, so this leaves room for a last batch and `recordSyncCompleted`
+ * however long the provider fetches and the catalog change took.
+ */
+const MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS = 180_000;
+
 export async function syncAndStoreProviders() {
   const startTime = performance.now();
+  const reconcileDeadline = Date.now() + MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS;
 
   const openRouterModels = await fetchGatewayModels(OPENROUTER, openRouterGatewayModelsSource);
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
@@ -598,9 +639,11 @@ export async function syncAndStoreProviders() {
   if (generatedVercelModelIdOverrides) {
     await storeVercelModelIdOverrides(generatedVercelModelIdOverrides);
   }
-  const result = await applySnapshotChangesAndAudit(
-    snapshotTargets ? { providers, aliasTargets: snapshotTargets } : { providers }
-  );
+  const result = await applySnapshotChangesAndAudit({
+    providers,
+    ...(snapshotTargets ? { aliasTargets: snapshotTargets } : {}),
+    modelAllowListReconcile: { deadline: reconcileDeadline },
+  });
 
   const completed_at = await recordSyncCompleted('providers');
 

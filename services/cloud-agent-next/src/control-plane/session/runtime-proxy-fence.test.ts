@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_DO_RETRY_CONFIG } from '@kilocode/worker-utils';
 import {
   RuntimeAuthorizationExpiredError,
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { shouldCaptureCloudAgentException } from '../../sentry.js';
+import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 import {
   classifyRuntimeProxyFenceError,
   isRuntimeProxyScopeViewDenialError,
@@ -135,14 +136,12 @@ describe('readRuntimeProxyFence', () => {
     }
   );
 
-  it('retries a retryable Sandbox DO RPC failure within the bound, then reports transport', async () => {
+  it('reports transport after one retryable Sandbox DO RPC failure, without a caller retry', async () => {
     const rpcError = Object.assign(new Error('sandbox rpc reset'), { retryable: true });
     const peer = peerFailing(rpcError);
     const promise = readRuntimeProxyFence({ getPeer: () => peer, request, correlation });
     await expect(promise).rejects.toBeInstanceOf(RuntimeProxyFenceTransportError);
-    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(
-      DEFAULT_DO_RETRY_CONFIG.maxAttempts
-    );
+    expect(peer.getRuntimeCredentialProxyFence).toHaveBeenCalledTimes(1);
     const error = await promise.catch((caught: unknown) => caught);
     expect(classifyRuntimeProxyFenceError(error)).toBe('retry');
     expect((error as RuntimeProxyFenceTransportError).cause).toBe(rpcError);
@@ -173,6 +172,19 @@ describe('classifyRuntimeProxyFenceError', () => {
     ).toBe('deny');
   });
 
+  it('denies a missing token destination as permanent, matched by instanceof', () => {
+    expect(classifyRuntimeProxyFenceError(new RuntimeTokenDestinationRequiredError())).toBe('deny');
+    // The same message from any other error keeps the retryable default.
+    const plain = new Error('Runtime token destination required');
+    expect(classifyRuntimeProxyFenceError(plain)).toBe('retry');
+    plain.name = 'RuntimeTokenDestinationRequiredError';
+    expect(classifyRuntimeProxyFenceError(plain)).toBe('retry');
+  });
+
+  it('denies a refused runtime Session Ingest parent, never a retry or a scope fallback', () => {
+    expect(classifyRuntimeProxyFenceError(new SessionIngestRuntimeDeniedError())).toBe('deny');
+  });
+
   it('retries a fence transport failure', () => {
     expect(
       classifyRuntimeProxyFenceError(new RuntimeProxyFenceTransportError(new Error('x')))
@@ -180,8 +192,14 @@ describe('classifyRuntimeProxyFenceError', () => {
   });
 
   it('falls back only for a revoked or expired local runtime authorization', () => {
-    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationRevokedError())).toBe('fallback');
-    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationExpiredError())).toBe('fallback');
+    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationRevokedError())).toEqual({
+      type: 'denied',
+      reason: 'revoked',
+    });
+    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationExpiredError())).toEqual({
+      type: 'denied',
+      reason: 'expired',
+    });
   });
 
   it('retries an unrecognized failure', () => {

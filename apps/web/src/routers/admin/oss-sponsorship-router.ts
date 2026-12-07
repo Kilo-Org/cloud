@@ -2,6 +2,11 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  enqueueUserAuthorities,
+  membershipAuthorityEvent,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
   organizations,
   organization_invitations,
   organization_memberships,
@@ -20,7 +25,11 @@ import {
 } from '@kilocode/web-shared/lib/email';
 import { getAcceptInviteUrl } from '@kilocode/web-shared/lib/organizations/organizations';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
-import { organizationActionTarget, recordAdminAction } from '@/lib/admin/admin-action-audit';
+import {
+  organizationActionTarget,
+  recordAdminAction,
+  setAdminAuditTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { TRPCError } from '@trpc/server';
 import { getPrimaryGitHubIntegrationForOrganization } from '@/lib/integrations/db/platform-integrations';
 import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
@@ -138,7 +147,7 @@ async function processOssRow(
     const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
     const creditsMicrodollars = creditsDollars > 0 ? creditsDollars * 1_000_000 : null;
 
-    const result = await db.transaction(async (tx: DrizzleTransaction) => {
+    const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
       // 1. Create organization
       const [organization] = await tx
         .insert(organizations)
@@ -171,6 +180,14 @@ async function processOssRow(
           role: 'owner',
           invited_by: adminUser.id,
         });
+        await enqueueUserAuthorities(tx, [
+          membershipAuthorityEvent(
+            existingUser.id,
+            organization.id,
+            'owner',
+            `admin:${adminUser.id}`
+          ),
+        ]);
 
         // Send welcome email (not an invite - they're already added)
         await sendOssInviteExistingUserEmail({
@@ -241,6 +258,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
    * Individual row failures don't fail the entire batch.
    */
   processOssCsv: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
     .input(ProcessOssCsvInputSchema)
     .mutation(async ({ input, ctx }): Promise<ProcessOssCsvResult[]> => {
       const results: ProcessOssCsvResult[] = [];
@@ -261,6 +279,15 @@ export const ossSponsorshipRouter = createTRPCRouter({
             },
           });
         }
+      }
+
+      if (!results.some(result => result.success && result.orgId)) {
+        await recordAdminAction(ctx, {
+          action: 'oss_sponsorship.enroll',
+          target: null,
+          message: 'Enrolled no OSS sponsorship organizations from CSV',
+          metadata: { source: 'csv', rowCount: input.length },
+        });
       }
 
       return results;
@@ -479,6 +506,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
    * Optionally sends an email to the organization's owners.
    */
   addExistingOrgToOss: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
     .input(
       z.object({
         organizationId: z.string().uuid(),
@@ -490,6 +518,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { organizationId, tier, monthlyTopUpDollars, addInitialGrant, sendEmail } = input;
+      setAdminAuditTarget(organizationActionTarget(organizationId));
       const creditsMicrodollars = monthlyTopUpDollars > 0 ? monthlyTopUpDollars * 1_000_000 : null;
       const now = new Date();
 

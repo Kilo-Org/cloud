@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { signPreviewTicket, signStreamTicket } from './stream-ticket';
 
 type DecodedTicket = jwt.JwtPayload & {
@@ -20,9 +20,9 @@ function decode(ticket: string): DecodedTicket {
 }
 
 describe('signPreviewTicket', () => {
-  it('mints a 60s preview entry ticket with the preview audience', () => {
+  it('mints a 60s preview entry ticket with the preview audience', async () => {
     const before = Math.floor(Date.now() / 1000);
-    const { ticket, expiresAt } = signPreviewTicket({
+    const { ticket, expiresAt } = await signPreviewTicket({
       userId: 'user_1',
       cloudAgentSessionId: WORKSPACE_ID,
       port: 5173,
@@ -42,21 +42,21 @@ describe('signPreviewTicket', () => {
     expect(expiresAt).toBe(decoded.exp);
 
     expect(() =>
-      jwt.verify(ticket, NEXTAUTH_SECRET, {
+      jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
         algorithms: ['HS256'],
         audience: 'cloud-agent-preview',
       })
     ).not.toThrow();
     expect(() =>
-      jwt.verify(ticket, NEXTAUTH_SECRET, {
+      jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
         algorithms: ['HS256'],
         audience: 'cloud-agent-stream',
       })
     ).toThrow();
   });
 
-  it('mints a worktree target without a session id', () => {
-    const { ticket } = signPreviewTicket({
+  it('mints a worktree target without a session id', async () => {
+    const { ticket } = await signPreviewTicket({
       userId: 'user_1',
       worktreeId: WORKTREE_ID,
       port: 5173,
@@ -70,8 +70,8 @@ describe('signPreviewTicket', () => {
     expect(decoded.cloudAgentSessionId).toBeUndefined();
   });
 
-  it('carries the organization when one is supplied', () => {
-    const { ticket } = signPreviewTicket({
+  it('carries the organization when one is supplied', async () => {
+    const { ticket } = await signPreviewTicket({
       userId: 'user_1',
       cloudAgentSessionId: WORKSPACE_ID,
       port: 5173,
@@ -81,7 +81,7 @@ describe('signPreviewTicket', () => {
     expect(decode(ticket).organizationId).toBe('org_1');
   });
 
-  it('returns an expiry that equals the token expiry when the clock advances during signing', () => {
+  it('returns an expiry that equals the token expiry when the clock advances during signing', async () => {
     let calls = 0;
     const now = jest.spyOn(Date, 'now').mockImplementation(() => {
       calls += 1;
@@ -89,7 +89,7 @@ describe('signPreviewTicket', () => {
     });
 
     try {
-      const { ticket, expiresAt } = signPreviewTicket({
+      const { ticket, expiresAt } = await signPreviewTicket({
         userId: 'user_1',
         cloudAgentSessionId: WORKSPACE_ID,
         port: 5173,
@@ -105,18 +105,20 @@ describe('signPreviewTicket', () => {
 });
 
 describe('signStreamTicket', () => {
-  it('keeps the stream audience for explicit and unspecified stream purposes', () => {
+  it('keeps the stream audience for explicit and unspecified stream purposes', async () => {
     const explicit = decode(
-      signStreamTicket({ purpose: 'stream', userId: 'u', cloudAgentSessionId: 's' }).ticket
+      (await signStreamTicket({ purpose: 'stream', userId: 'u', cloudAgentSessionId: 's' })).ticket
     );
-    const defaulted = decode(signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' }).ticket);
+    const defaulted = decode(
+      (await signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' })).ticket
+    );
 
     expect(explicit.aud).toBe('cloud-agent-stream');
     expect(defaulted.aud).toBe('cloud-agent-stream');
   });
 
-  it('keeps the terminal audience and the 60s default TTL for terminal tickets', () => {
-    const { ticket } = signStreamTicket({
+  it('keeps the terminal audience and the 60s default TTL for terminal tickets', async () => {
+    const { ticket } = await signStreamTicket({
       purpose: 'terminal',
       userId: 'u',
       cloudAgentSessionId: 's',

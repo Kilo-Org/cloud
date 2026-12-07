@@ -10,6 +10,7 @@ import {
   containerCapacityForService,
   formatContainerCapacity,
 } from '@/lib/cloudflare/container-capacity';
+import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
 import type { ResolvedSession } from '@kilocode/cloud-agent-sdk';
 
 export const SANDBOX_STATUS_FRESHNESS_MS = 15_000;
@@ -20,6 +21,30 @@ export type SandboxObservation = { snapshot: unknown; requestedAt: number; recei
 
 export function sandboxObservationKey(scopeId: string, organizationId?: string) {
   return ['cloud-agent-sandbox-observation', organizationId ?? null, scopeId];
+}
+
+export type SandboxStreamState = 'idle' | 'live' | 'transient' | 'refused';
+
+/**
+ * How the indicator describes the observation. A refused ticket is unknown, not
+ * "not available yet": no retry is pending, so the page must not suggest one.
+ */
+export function sandboxObservationState({
+  initialized,
+  enabled,
+  stream,
+  hasData,
+}: {
+  initialized: boolean;
+  enabled: boolean;
+  stream: SandboxStreamState;
+  hasData: boolean;
+}): 'checking' | 'paused' | 'unavailable' | 'observing' {
+  if (!initialized) return 'checking';
+  if (!enabled) return 'paused';
+  if (stream === 'refused') return 'unavailable';
+  if (stream !== 'live') return hasData ? 'unavailable' : 'checking';
+  return 'observing';
 }
 
 /** Use the observed allocation, which can differ from the requested sandbox after a fallback. */
@@ -131,6 +156,8 @@ export type SandboxStatusPresentation = {
   detail: string;
   provider: SandboxProviderLabel;
   sandboxType: string;
+  /** The fixed instance type, when the provider runs one. */
+  instanceType: string | null;
   capacity: string | null;
   kiloCliVersion: string | null;
   wrapperVersion: string | null;
@@ -169,6 +196,7 @@ export function sandboxStatusPresentation({
     detail: SANDBOX_STATUS_DETAIL_MESSAGES.status_unavailable,
     provider: 'Unknown',
     sandboxType: 'Unknown',
+    instanceType: null,
     capacity: null,
     kiloCliVersion: null,
     wrapperVersion: null,
@@ -244,6 +272,13 @@ export function sandboxStatusPresentation({
   }
 
   const runtime = snapshot.runtime;
+  const instanceType = runtime?.instanceType ?? null;
+  const instanceCapacity =
+    instanceType == null ? undefined : AWS_EC2_INSTANCE_CAPACITY[instanceType];
+  const fixedCapacity =
+    instanceCapacity == null
+      ? null
+      : `${instanceCapacity.vcpus} vCPU / ${instanceCapacity.memoryGib} GiB`;
 
   return {
     status: sleepingSoon ? 'sleeping-soon' : snapshot.status,
@@ -255,7 +290,8 @@ export function sandboxStatusPresentation({
         : SANDBOX_STATUS_DETAIL_MESSAGES[snapshot.detailCode],
     provider: snapshot.provider,
     sandboxType: sandboxTypes[runtime?.sandboxType ?? 'unknown'],
-    capacity: sandboxTypeCapacity(runtime?.sandboxType),
+    instanceType,
+    capacity: fixedCapacity ?? sandboxTypeCapacity(runtime?.sandboxType),
     kiloCliVersion: runtime?.kiloCliVersion ?? null,
     wrapperVersion: runtime?.wrapperVersion ?? null,
     startedAt: runtime?.startedAt ?? null,

@@ -42,6 +42,7 @@ import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-
 import {
   _resetUnregisterSessionForTests,
   deleteActivityTokens,
+  noteObservedRegistration,
   readUnregisterAuthToken,
   unionTokens,
 } from './unregister-session';
@@ -109,12 +110,13 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
-      await trpcClient.user.registerActivityToken.mutate({
+      const answer = await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: target.kind,
         platform: target.kind === 'android_ongoing' ? 'android' : 'ios',
         organizationId: target.organizationId,
       });
+      noteObservedRegistration(token, undefined, answer.registration);
       target.registeredToken = token;
     });
   } catch {

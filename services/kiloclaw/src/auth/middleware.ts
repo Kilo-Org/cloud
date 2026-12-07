@@ -1,8 +1,10 @@
 import type { Context, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { timingSafeEqual } from '@kilocode/encryption';
 import type { AppEnv } from '../types';
 import { KILOCLAW_AUTH_COOKIE } from '../config';
+import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { validateKiloToken } from './jwt';
 import { getWorkerDb, findPepperByUserId } from '../db';
 
@@ -14,7 +16,8 @@ import { getWorkerDb, findPepperByUserId } from '../db';
  * 3. Verify HS256 with NEXTAUTH_SECRET; check version and env
  * 4. Validate apiTokenPepper against DB via Hyperdrive
  * 5. Reject the request when the user is blocked
- * 6. Set ctx.userId, ctx.authToken on context
+ * 6. Validate any device session against its current record and owner
+ * 7. Set ctx.userId, ctx.authToken on context
  */
 export async function authMiddleware(c: Context<AppEnv>, next: Next) {
   const secret = c.env.NEXTAUTH_SECRET;
@@ -43,12 +46,7 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
     return c.json({ error: 'Authentication failed' }, 401);
   }
 
-  // Validate pepper against DB via Hyperdrive.
-  // Both the JWT pepper and DB pepper must match:
-  // - JWT null + DB null: user never rotated, valid
-  // - JWT string + DB same string: pepper matches, valid
-  // - JWT null + DB string: pre-rotation token used after rotation, revoked
-  // - JWT string + DB different string: wrong pepper, revoked
+  // The token must carry the account's current pepper (`isKiloUserCredentialPepperCurrent`).
   if (!c.env.HYPERDRIVE?.connectionString) {
     console.error('[auth] HYPERDRIVE not configured -- cannot validate token pepper');
     return c.json({ error: 'Server configuration error' }, 500);
@@ -61,8 +59,9 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
       console.warn('[auth] User not found in DB:', result.userId);
       return c.json({ error: 'User not found' }, 401);
     }
-    const dbPepper = user.api_token_pepper ?? null;
-    if (dbPepper !== result.pepper) {
+    if (
+      !isKiloUserCredentialPepperCurrent({ apiTokenPepper: result.pepper }, user.api_token_pepper)
+    ) {
       console.warn('[auth] Pepper mismatch for user:', result.userId);
       return c.json({ error: 'Token revoked' }, 401);
     }
@@ -74,6 +73,35 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
   } catch (err) {
     console.error('[auth] Pepper validation failed:', err);
     return c.json({ error: 'Authentication service unavailable' }, 500);
+  }
+
+  if (result.deviceSessionId !== undefined) {
+    try {
+      const active = await findActiveDeviceSession(
+        c.env.HYPERDRIVE.connectionString,
+        result.deviceSessionId,
+        result.userId
+      );
+      if (!active) {
+        console.warn(
+          JSON.stringify({
+            event: 'device_session_revoked',
+            receiver: 'kiloclaw',
+            stage: 'legacy_auth',
+          })
+        );
+        return c.json({ error: 'Token revoked' }, 401);
+      }
+    } catch {
+      console.error(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'kiloclaw',
+          stage: 'legacy_auth',
+        })
+      );
+      return c.json({ error: 'Authentication service unavailable' }, 503);
+    }
   }
 
   c.set('userId', result.userId);

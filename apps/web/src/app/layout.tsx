@@ -5,6 +5,7 @@ import './globals.css';
 import { PostHogProvider } from '../components/PostHogProvider';
 import { Providers } from '../components/Providers';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { DataLayerProvider } from '../components/DataLayerProvider';
 import { ImpactIdentify } from '@/components/ImpactIdentify';
 import { StagingEnvironmentBanner } from '@/components/shared/StagingEnvironmentBanner';
@@ -106,11 +107,12 @@ export const viewport: Viewport = {
  * Root layout component
  * This is a server component that wraps the entire application
  */
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const browserSessions: 'uts' | 'nextauth' = servesUtsBrowserSignIn() ? 'uts' : 'nextauth';
   return (
     <html
       suppressHydrationWarning
@@ -120,7 +122,7 @@ export default function RootLayout({
       <head />
       <body>
         {isStagingEnvironment ? <StagingEnvironmentBanner /> : null}
-        <Providers stepUpEnabled={isAdminStepUpEnabled()}>
+        <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
           <DataLayerProvider />
           <ImpactIdentify />
           <PostHogProvider>{children}</PostHogProvider>

@@ -6,13 +6,16 @@ import {
   OrganizationFeaturesCompatibleInputSchema,
   AnthropicUserProfilesSettingsInputSchema,
   GatewayAnthropicUserProfilesConfigSchema,
+  EnkryptLimitsInputSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type {
   AnthropicUserProfilesSettings,
+  EnkryptLimits,
   GatewayConfig,
   OrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { readOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { readEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
 import {
   ai_gateway_config,
@@ -53,17 +56,20 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     return readConfig();
   }),
 
-  set: adminProcedure.input(GatewayConfigInputSchema).mutation(async ({ input, ctx }) => {
-    const config: GatewayConfig = {
-      vercel_routing_opt_out_models: input.vercel_routing_opt_out_models,
-      updated_at: new Date().toISOString(),
-      updated_by: ctx.user.id,
-      updated_by_email: ctx.user.google_user_email,
-      note: input.note,
-    };
-    await mergeIntoConfig(config);
-    return config;
-  }),
+  set: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'gateway_config.set' } })
+    .input(GatewayConfigInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const config: GatewayConfig = {
+        vercel_routing_opt_out_models: input.vercel_routing_opt_out_models,
+        updated_at: new Date().toISOString(),
+        updated_by: ctx.user.id,
+        updated_by_email: ctx.user.google_user_email,
+        note: input.note,
+      };
+      await mergeIntoConfig(config);
+      return config;
+    }),
 
   getOrganizationFeatures: adminProcedure.query(async () => {
     return readOrganizationFeatures(db);
@@ -92,13 +98,15 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     }),
 
   setOrganizationFeatures: adminProcedure
+    .meta({
+      adminAudit: { kind: 'declarative', action: 'gateway_config.organization_features.set' },
+    })
     .input(OrganizationFeaturesCompatibleInputSchema)
     .mutation(async ({ input }) => {
       const orgPermissionPolicy =
         input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
       const organization_features: OrganizationFeatures = {
-        experimental_byok: input.experimental_byok,
-        enkrypt_output_guardrail: input.enkrypt_output_guardrail,
+        byok_private_providers: input.byok_private_providers,
         gateway_settings: input.gateway_settings,
         org_permission_policy: orgPermissionPolicy,
       };
@@ -106,11 +114,27 @@ export const adminGatewayConfigRouter = createTRPCRouter({
       return organization_features;
     }),
 
+  getEnkryptLimits: adminProcedure.query(async () => {
+    return readEnkryptLimits(db);
+  }),
+
+  setEnkryptLimits: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'gateway_config.enkrypt_limits.set' } })
+    .input(EnkryptLimitsInputSchema)
+    .mutation(async ({ input }) => {
+      const enkrypt: EnkryptLimits = input;
+      await mergeIntoConfig({ enkrypt });
+      return enkrypt;
+    }),
+
   getAnthropicUserProfiles: adminProcedure.query(async () => {
     return readAnthropicUserProfilesSettings(db);
   }),
 
   setAnthropicUserProfiles: adminProcedure
+    .meta({
+      adminAudit: { kind: 'declarative', action: 'gateway_config.anthropic_user_profiles.set' },
+    })
     .input(AnthropicUserProfilesSettingsInputSchema)
     .mutation(async ({ input }) => {
       const anthropic_user_profiles: AnthropicUserProfilesSettings = {

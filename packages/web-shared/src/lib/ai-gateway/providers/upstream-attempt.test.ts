@@ -8,6 +8,7 @@ jest.mock('./gateway-models-cache', () => ({
   ...jest.requireActual('./gateway-models-cache'),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
   getOpenRouterChatModelIdsFromDatabase: jest.fn(),
+  getVercelModelsMetadataFromDatabase: jest.fn(),
   isValidOpenRouterModelId: jest.fn(),
 }));
 jest.mock('./openrouter', () => ({
@@ -18,15 +19,23 @@ jest.mock('./vercel', () => ({
   ...jest.requireActual('./vercel'),
   isValidVercelModelId: jest.fn(),
 }));
+jest.mock('./vercel/mapModelIdToVercel', () => ({
+  ...jest.requireActual('./vercel/mapModelIdToVercel'),
+  getVercelModelIdOverrides: jest.fn(),
+}));
 jest.mock('./preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(),
 }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
+import { eq } from 'drizzle-orm';
+import { openai_chatgpt_connections } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
@@ -42,11 +51,13 @@ import { applyProviderSpecificLogic } from './apply-provider-specific-logic';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
+  getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
 } from './gateway-models-cache';
 import { getRawOpenRouterModels } from './openrouter';
 import { getPreferredProviderOrderConfig } from './preferred-provider-order-config';
 import { isValidVercelModelId } from './vercel';
+import { getVercelModelIdOverrides } from './vercel/mapModelIdToVercel';
 import { upstreamRequest } from './upstream-request';
 import { sendUpstreamAttempt } from './upstream-attempt';
 
@@ -86,6 +97,8 @@ describe('bounded spending provider enforcement', () => {
     jest.mocked(isValidVercelModelId).mockResolvedValue(true);
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [model.id]: model });
     jest.mocked(getOpenRouterChatModelIdsFromDatabase).mockResolvedValue(new Set([model.id]));
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
+    jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
     jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [catalogEntry] });
     jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue({
       rules: [{ includes: ['test/'], providers: ['preferred-route'] }],
@@ -95,7 +108,8 @@ describe('bounded spending provider enforcement', () => {
   function attempt(
     providerId: string,
     userByok: BYOKResult[] | null,
-    availableBalanceMicrodollars = 2_000_000
+    availableBalanceMicrodollars = 2_000_000,
+    isFree = false
   ) {
     jest.mocked(upstreamRequest).mockResolvedValue({
       type: 'success',
@@ -104,7 +118,7 @@ describe('bounded spending provider enforcement', () => {
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
-      providerContext: { provider: { type: providerId }, userByok } as never,
+      providerContext: { provider: { type: providerId }, userByok, isFree } as never,
       requestedModel: model.id,
       request: {
         kind: 'chat_completions',
@@ -152,6 +166,13 @@ describe('bounded spending provider enforcement', () => {
       });
     }
     expect(upstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('applies no debit limit to a free route, which Kilo never debits', async () => {
+    const result = await attempt('vercel', null, 0, true);
+
+    expect(result.type).toBe('success');
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
   });
 
   it('caps an OpenRouter attempt at the cheaper picker route price', async () => {
@@ -405,36 +426,33 @@ describe('upstream model catalog validation', () => {
     expect(result.type).toBe(type);
   });
 
-  it.each([
-    'direct-byok',
-    'mistral',
-    'inception',
-    'custom',
-    'custom-public',
-    'partner',
-    'dev-tools',
-  ] as const)('does not validate %s models against a gateway catalog', async providerId => {
-    const result = await attempt({
-      providerId,
-      requestedModel: 'not-in-catalog',
-      wireModel: 'provider-specific-model',
-    });
+  it.each(['direct-byok', 'mistral', 'custom', 'custom-public', 'partner', 'dev-tools'] as const)(
+    'does not validate %s models against a gateway catalog',
+    async providerId => {
+      const result = await attempt({
+        providerId,
+        requestedModel: 'not-in-catalog',
+        wireModel: 'provider-specific-model',
+      });
 
-    expect(result.type).toBe('success');
-    expect(isValidOpenRouterModelId).not.toHaveBeenCalled();
-    expect(isValidVercelModelId).not.toHaveBeenCalled();
-    expect(upstreamRequest).toHaveBeenCalledTimes(1);
-  });
+      expect(result.type).toBe('success');
+      expect(isValidOpenRouterModelId).not.toHaveBeenCalled();
+      expect(isValidVercelModelId).not.toHaveBeenCalled();
+      expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    }
+  );
 });
 describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => {
   let owner: OpenAiChatGptOwner;
+  let credentialKeyId: string;
+  const kms = useFakeByokKms();
 
   beforeEach(async () => {
     const user = await insertTestUser({
       google_user_email: `upstream-attempt-${randomUUID()}@example.com`,
     });
     owner = { kiloUserId: user.id, organizationId: null };
-    await saveOpenAiChatGptConnection(
+    ({ credentialKeyId } = await saveOpenAiChatGptConnection(
       owner,
       {
         access_token: ACCESS_TOKEN,
@@ -447,7 +465,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
         status: 'connected',
       },
       user.id
-    );
+    ));
     // The real transform puts the delegated token in this header.
     jest.mocked(applyProviderSpecificLogic).mockImplementation(async ({ extraHeaders }) => {
       extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER] = ACCESS_TOKEN;
@@ -460,7 +478,11 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
       dataRegion: null,
       upstreamDurationBudgetMs,
       providerContext: {
-        provider: { type: 'openai-chatgpt', chatGptOwner: owner },
+        provider: {
+          type: 'openai-chatgpt',
+          chatGptOwner: owner,
+          chatGptCredentialKeyId: credentialKeyId,
+        },
         userByok: null,
       } as never,
       requestedModel: 'openai/gpt-6.1-sol',
@@ -493,6 +515,50 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
       status: 'error',
       error_message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
     });
+  });
+
+  it('passes the 403 on and still disables the connection when the KMS service cannot create a data key', async () => {
+    kms.fail('/data-key');
+
+    const result = await send(
+      jsonResponse(403, {
+        error: {
+          message: 'The ChatGPT user is not eligible for subscription sharing.',
+          code: 'subscription_sharing_user_not_eligible',
+        },
+      })
+    );
+
+    expect(result.type === 'success' && result.response.status).toBe(403);
+    // The refusal cannot be sealed, so the refused credential is deleted: it reads as no
+    // connection.
+    const rows = await db
+      .select({ id: openai_chatgpt_connections.id })
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
+    expect(rows).toEqual([]);
+    await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toBeNull();
+  });
+
+  it('deletes the refused credential by its key id when the KMS service cannot open it', async () => {
+    kms.fail('/decrypt');
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await send(
+      jsonResponse(403, {
+        error: {
+          message: 'The ChatGPT user is not eligible for subscription sharing.',
+          code: 'subscription_sharing_user_not_eligible',
+        },
+      })
+    ).finally(() => consoleError.mockRestore());
+
+    expect(result.type === 'success' && result.response.status).toBe(403);
+    const rows = await db
+      .select({ id: openai_chatgpt_connections.id })
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
+    expect(rows).toEqual([]);
   });
 
   it('keeps the connection on another 403', async () => {

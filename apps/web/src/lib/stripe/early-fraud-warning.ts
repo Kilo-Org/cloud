@@ -16,7 +16,7 @@ import { and, eq, isNull, not, or } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -189,6 +189,7 @@ export async function observeStripeEarlyFraudWarningCreated({
     return null;
   }
 
+  const client = await getStripeClient();
   let charge: Stripe.Charge;
   try {
     charge = await client.charges.retrieve(chargeId);

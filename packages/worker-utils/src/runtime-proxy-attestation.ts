@@ -1,21 +1,26 @@
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { verifyKiloTokenSignature } from './kilo-token-verification';
+import {
+  RuntimeTokenDestinationSchema,
+  Sha256HexDigestSchema,
+} from './runtime-authorization-contract';
 import { sha256Hex } from './sha256';
 
 export const RUNTIME_PROXY_ATTESTATION_HEADER = 'X-Kilo-Runtime-Proxy-Attestation';
 export const RUNTIME_PROXY_ATTESTATION_ISSUER = 'kilocode-runtime-proxy';
 export const RUNTIME_PROXY_ATTESTATION_TYPE = 'cloud-agent-next-runtime-proxy';
 export const RUNTIME_PROXY_ATTESTATION_VERSION = 1;
-export const RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS = 30;
+/**
+ * Deploy all verifiers with the higher bound before increasing the issued lifetime.
+ * Roll back issuers first: older verifiers reject proofs with a lifetime above their bound.
+ */
+export const RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS = 120;
 /** Sanity bound on the untrusted header value in characters, checked before any JWT parsing runs. */
 export const RUNTIME_PROXY_ATTESTATION_MAX_VALUE_LENGTH = 4096;
 
-export const RuntimeProxyAttestationAudienceSchema = z.enum([
-  'kilo-api',
-  'kilo-gateway',
-  'session-ingest',
-]);
+/** An attestation names the one destination whose runtime token it accompanies. */
+export const RuntimeProxyAttestationAudienceSchema = RuntimeTokenDestinationSchema;
 export type RuntimeProxyAttestationAudience = z.infer<typeof RuntimeProxyAttestationAudienceSchema>;
 
 export const CloudAgentNextRuntimeAuthorizationClaimSchema = z
@@ -38,7 +43,7 @@ const runtimeProxyAttestationClaims = z
     userId: z.string().min(1),
     authorizationId: z.string().uuid(),
     resourceId: z.string().min(1),
-    bearerDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    bearerDigest: Sha256HexDigestSchema,
     iat: z.number().int().nonnegative(),
     exp: z.number().int().positive(),
   })
@@ -79,7 +84,7 @@ export async function issueRuntimeProxyAttestation(
     iss: RUNTIME_PROXY_ATTESTATION_ISSUER,
     type: RUNTIME_PROXY_ATTESTATION_TYPE,
     version: RUNTIME_PROXY_ATTESTATION_VERSION,
-    aud: RuntimeProxyAttestationAudienceSchema.parse(input.audience),
+    aud: input.audience,
     userId: input.userId,
     authorizationId: input.authorizationId,
     resourceId: input.resourceId,
@@ -87,6 +92,10 @@ export async function issueRuntimeProxyAttestation(
     iat: issuedAt,
     exp: issuedAt + RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS,
   });
+  // The schema allows up to 120 seconds for verifiers, so issuance enforces its own lifetime.
+  if (claims.exp - claims.iat !== RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS) {
+    throw new Error('Invalid issued runtime proxy attestation lifetime');
+  }
   return new SignJWT(claims)
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .sign(signingKey(input.secret));

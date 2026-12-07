@@ -1,18 +1,36 @@
+import { ZodError } from 'zod';
 import { SignJWT } from 'jose';
+import { deviceSessionIdSchema } from '@kilocode/worker-utils/device-session-auth';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import { KILO_TOKEN_VERSION, KILOCLAW_AUTH_COOKIE_MAX_AGE } from '../config';
 
 export type ValidateResult =
-  | { success: true; userId: string; token: string; pepper: string | null }
+  | {
+      success: true;
+      userId: string;
+      token: string;
+      pepper: string | null | undefined;
+      deviceSessionId?: string;
+    }
   | { success: false; error: string };
+
+function reportInvalidDeviceSessionClaim(): void {
+  console.warn(
+    JSON.stringify({
+      event: 'device_session_claim_invalid',
+      receiver: 'kiloclaw',
+      stage: 'legacy_auth',
+    })
+  );
+}
 
 /**
  * Verify a Kilo JWT using HS256 symmetric secret.
  *
  * Checks: signature, expiration (built into jose), version === 3 (via shared schema),
  * KILOCLAW_AUDIENCE when an audience is present (legacy audience-less tokens are accepted),
- * and optional env match against the worker's WORKER_ENV.
+ * optional env match against the worker's WORKER_ENV, and device-session claim format.
  */
 export async function validateKiloToken(
   token: string,
@@ -26,6 +44,10 @@ export async function validateKiloToken(
       mode: 'allow-legacy',
     });
   } catch (err) {
+    if (err instanceof ZodError && err.issues.some(issue => issue.path[0] === 'deviceSessionId')) {
+      reportInvalidDeviceSessionClaim();
+      return { success: false, error: 'Invalid token' };
+    }
     const message = err instanceof Error ? err.message : 'JWT verification failed';
     return { success: false, error: message };
   }
@@ -34,11 +56,20 @@ export async function validateKiloToken(
     return { success: false, error: 'Invalid token' };
   }
 
+  if (
+    payload.deviceSessionId !== undefined &&
+    !deviceSessionIdSchema.safeParse(payload.deviceSessionId).success
+  ) {
+    reportInvalidDeviceSessionClaim();
+    return { success: false, error: 'Invalid token' };
+  }
+
   return {
     success: true,
     userId: payload.kiloUserId,
     token,
-    pepper: payload.apiTokenPepper ?? null,
+    pepper: payload.apiTokenPepper,
+    ...(payload.deviceSessionId === undefined ? {} : { deviceSessionId: payload.deviceSessionId }),
   };
 }
 

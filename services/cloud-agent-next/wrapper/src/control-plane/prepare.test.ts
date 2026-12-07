@@ -819,6 +819,7 @@ function createHarness(
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
+    runSetup?: PrepareDeps['runSetup'];
     releaseCleanupDeadlineMs?: number;
     runtimes?: PrepareRuntimePort;
     runSkillInstall?: typeof processUtils.runProcess;
@@ -826,6 +827,8 @@ function createHarness(
     readRecentHistory?: PrepareDeps['readRecentHistory'];
     readHistoryPage?: PrepareDeps['readHistoryPage'];
     supportsHistoryPreload?: boolean;
+    /** The trusted startup env the manager reads the launch gate from. */
+    inheritedEnv?: NodeJS.ProcessEnv;
   } = {}
 ): Harness {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -1010,7 +1013,7 @@ function createHarness(
     runtimes,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
-    inheritedEnv: {},
+    inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
     allocationId: 'alloc-current',
     readRecentHistory: options.readRecentHistory,
@@ -1053,9 +1056,10 @@ function createHarness(
       }
       return result(0);
     },
-    runSetup: async (command, _directory, _env, onOutput) => {
+    runSetup: async (command, directory, env, onOutput, signal) => {
       setupCalls.push(command);
       await options.beforeWorkspace?.();
+      if (options.runSetup) return options.runSetup(command, directory, env, onOutput, signal);
       setupOutput?.(onOutput ?? (() => undefined));
       return setupResult;
     },
@@ -1260,6 +1264,134 @@ function createRegistryRuntimes(): {
 }
 
 describe('createPreparationManager', () => {
+  it.each(['release', 'replacement'])(
+    'aborts setup on %s and prepares the next attempt',
+    async action => {
+      const entered = Promise.withResolvers<void>();
+      const results: ExecResult[] = [];
+      let active = 0;
+      let maxActive = 0;
+      const harness = createHarness(FAST_TIMERS, {
+        runSetup: async (command, _directory, _env, _onOutput, signal) => {
+          maxActive = Math.max(maxActive, ++active);
+          try {
+            const result = await processUtils.runProcess('sh', ['-c', command], {
+              cwd: os.tmpdir(),
+              signal,
+              timeoutMs: 2_000,
+              terminationGraceMs: 50,
+              onOutput: () => entered.resolve(),
+            });
+            results.push(result);
+            return result;
+          } finally {
+            active--;
+          }
+        },
+      });
+      const spec = routeSpec({ setupCommands: ['echo started; sleep 30'] });
+      const running = harness.manager.prepare(spec);
+      await entered.promise;
+      expect(harness.manager.prepare(spec)).toBe(running);
+      if (action === 'release') harness.manager.release(spec.sessionId);
+      const next = harness.manager.prepare({
+        ...spec,
+        attemptId: 'attempt-2',
+        setupCommands: ['true'],
+      });
+      expect(next).not.toBe(running);
+      await Promise.all([running, next]);
+      expect(results[0]?.terminationReason).toBe('abort');
+      expect(results.map(result => result.exitCode)).toEqual([124, 0]);
+      expect(maxActive).toBe(1);
+      expect(harness.manager.isPreparing()).toBe(false);
+      expect(harness.manager.isPrepared(spec.sessionId)).toBe(true);
+      expect(harness.frames.filter(frame => frame.type === 'session.ready')).toHaveLength(1);
+      expect(harness.frames.some(frame => frame.type === 'session.failed')).toBe(false);
+      const commandEnds = harness.frames.flatMap(frame =>
+        frame.type === 'session.events'
+          ? frame.events.filter(event => event.type === 'session.setup.finished')
+          : []
+      );
+      expect(commandEnds).toHaveLength(1);
+    }
+  );
+
+  it('fails a timed-out commit read before starting Kilo, including without setup commands', async () => {
+    const harness = createHarness();
+    const commitReads: Array<ProcessOptions | undefined> = [];
+    harness.setGit((args, options) => {
+      if (args.join(' ') !== 'rev-parse HEAD') return result(0);
+      commitReads.push(options);
+      return { ...result(124), terminationReason: 'timeout' };
+    });
+    await harness.manager.prepare(routeSpec({ git: { url: 'https://git.test/repo' } }));
+    expect(harness.ensureCalls()).toBe(0);
+    expect(commitReads).toEqual([
+      expect.objectContaining({ timeoutMs: 30_000, signal: expect.any(AbortSignal) }),
+    ]);
+    expect(harness.manager.isPreparing()).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      reason: 'workspace_setup_failed',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(
+      harness.logs.some(line => line.includes('Reading the repository commit timed out'))
+    ).toBe(true);
+    expect(progressSteps(harness.frames)).not.toContain('setup');
+  });
+
+  it.each([
+    [undefined, 'workspace_setup_unknown'],
+    ['', 'workspace_setup_unknown'],
+    ['0', 'workspace_setup_unknown'],
+    ['true', 'workspace_setup_unknown'],
+    ['1', 'commit_read_timeout'],
+  ] as const)(
+    'reports the commit-read timeout subtype %s => %s from the launch gate only',
+    async (gate, expectedSubtype) => {
+      const harness = createHarness(FAST_TIMERS, {
+        inheritedEnv: gate === undefined ? {} : { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: gate },
+      });
+      const commitReads: Array<ProcessOptions | undefined> = [];
+      harness.setGit((args, options) => {
+        if (args.join(' ') !== 'rev-parse HEAD') return result(0);
+        commitReads.push(options);
+        return { ...result(124), terminationReason: 'timeout' };
+      });
+
+      await harness.manager.prepare(routeSpec({ git: { url: 'https://git.test/repo' } }));
+
+      // The gate changes only the reported subtype: one 30 s HEAD read, no Kilo start.
+      expect(commitReads).toEqual([
+        expect.objectContaining({ timeoutMs: 30_000, signal: expect.any(AbortSignal) }),
+      ]);
+      expect(harness.ensureCalls()).toBe(0);
+      const failures = harness.frames.filter(frame => frame.type === 'session.failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        reason: 'workspace_setup_failed',
+        subtype: expectedSubtype,
+      });
+      // Both wire sources carry the one selected subtype.
+      const failed = failures[0];
+      const step = failed?.type === 'session.failed' ? failed.step : undefined;
+      expect(
+        harness.nativeDiagnostics.filter(
+          entry => entry.event === 'wrapper.lifecycle' && entry.fields.phase === 'prepare_failed'
+        )
+      ).toEqual([
+        expect.objectContaining({
+          fields: expect.objectContaining({
+            preparationStep: step,
+            subtype: expectedSubtype,
+          }),
+        }),
+      ]);
+    }
+  );
+
   it('starts a fresh preparation requested before the released owner finishes', async () => {
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -1590,6 +1722,192 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('adds review checkout diagnostics to a ready review preparation', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          treeEntryCount: 0,
+          rootLfsRule: 'not_declared',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+    });
+
+    it('adds review checkout diagnostics when the checkout times out', async () => {
+      const harness = createHarness();
+      harness.setGit(async args => {
+        if (args[0] === 'checkout') {
+          // Let the probe settle first so this test covers the settled fields.
+          await new Promise(resolve => setTimeout(resolve, 10));
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          treeEntryCount: 0,
+          rootLfsRule: 'not_declared',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+    });
+
+    it('emits session.ready without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args =>
+        args[0] === '--no-lazy-fetch' ? new Promise<ExecResult>(() => undefined) : result(0)
+      );
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('emits a checkout timeout without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === '--no-lazy-fetch') return new Promise<ExecResult>(() => undefined);
+        if (args[0] === 'checkout') {
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('does not add review checkout diagnostics to an ordinary preparation', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'feature/one',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when a snapshot restores a review ref', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({ allocationId: 'alloc-builder', commit: 'old-commit' });
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') return result(1);
+        if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({ git: { url: 'https://github.com/acme/repo.git' }, branch: 'refs/pull/12/head' })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        workspace: 'adopted',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when an ordinary session requests a synthetic ref', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(
+        harness.gitCalls.some(args => args[0] === 'fetch' && args[3] === 'refs/pull/12/head')
+      ).toBe(true);
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not attach checkout diagnostics to a later preparation failure', async () => {
+      const harness = createHarness();
+      harness.setEnsureRejects(true);
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'kilo_runtime',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
     it.each([
       ['code-review', 'bitbucket', 'plain-token', false],
       ['code-review', 'bitbucket', undefined, false],
@@ -1841,7 +2159,9 @@ describe('createPreparationManager', () => {
     await harness.manager.prepare(spec);
 
     const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
-    expect(failureLog).toContain('matcher=git_rate_limited http=429 operation=clone route=managed');
+    expect(failureLog).toContain(
+      'matcher=git_rate_limited http=429 operation=clone route=managed termination=nonzero_exit'
+    );
     expect(failureLog).not.toContain('github.com');
     // Classification, retry count and the wire frame are unchanged.
     expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(3);
@@ -1851,6 +2171,42 @@ describe('createPreparationManager', () => {
       reason: 'workspace_setup_failed',
       step: 'clone',
       subtype: 'git_rate_limited',
+    });
+  });
+
+  it('names the inactivity timeout class on the failure line for a silent review-ref fetch', async () => {
+    const harness = createHarness();
+    const fetchOptions: ProcessOptions[] = [];
+    harness.setGit((args, options) => {
+      if (args[0] === 'config') return { ...result(0), stdout: 'true\n' };
+      if (args[0] === 'fetch') {
+        fetchOptions.push(options ?? {});
+        return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'inactivity_timeout' };
+      }
+      return result(0);
+    });
+    const spec = routeSpec({
+      createdOnPlatform: 'code-review',
+      git: { url: 'https://github.com/acme/repo.git', platform: 'github', token: 'git-1' },
+      branch: 'refs/pull/12/head',
+    });
+
+    await harness.manager.prepare(spec);
+
+    // A review-ref fetch is the git call that runs under the inactivity timer;
+    // a plain clone only has the preparation deadline.
+    expect(fetchOptions[0]).toMatchObject({
+      inactivityTimeoutMs: 120_000,
+      hardTimeoutMs: 300_000,
+    });
+    const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
+    expect(failureLog).toContain(
+      'matcher=timeout http=none operation=checkout route=managed termination=inactivity_timeout'
+    );
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_checkout_timeout',
     });
   });
 
@@ -3708,6 +4064,40 @@ describe('restoring a workspace tail snapshot', () => {
       const ready = lastFrame(harness.frames);
       expect(ready).toMatchObject({ type: 'session.ready', workspace: 'adopted' });
       expect(ready).not.toHaveProperty('commandFailures');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+  it('logs the failed provenance check and its allocations', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
+    const directory = path.join(root, 'workspace');
+    await fs.mkdir(directory);
+    const workspaceId = 'worktree_00000000-0000-4000-8000-000000000000';
+    try {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({
+        allocationId: 'alloc-other',
+        commit: 'old-commit',
+        workspaceId,
+        directory,
+      });
+      const spec = routeSpec({
+        directory,
+        kilo: { ...routeSpec().kilo!, scopeId: workspaceId },
+        git: { url: REPO },
+        workspaceSnapshot: { sourceAllocationId: 'alloc-builder', workspaceId, directory },
+      });
+
+      await harness.manager.prepare(spec);
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'restore',
+        reason: 'workspace_setup_failed',
+      });
+      expect(harness.logs.filter(line => line.includes('provenance mismatch'))).toEqual([
+        'workspace snapshot provenance mismatch session=ses_00000000000000000000000000 check=allocation stampAllocation=alloc-other sourceAllocation=alloc-builder allocation=alloc-current',
+      ]);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

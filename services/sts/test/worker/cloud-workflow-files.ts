@@ -1,0 +1,43 @@
+/**
+ * Every workflow file in Kilo-Org/cloud's `.github/workflows`. `ci-cloud-policies.test.ts` presents
+ * a token of each one to every cloud CI policy, so the list must match the directory: a PR that
+ * adds or removes a workflow file updates it.
+ */
+export const CLOUD_WORKFLOW_FILES = [
+  'check-deployment-changes.yml',
+  'check-md-table-padding.yml',
+  'ci.yml',
+  'cloud-agent-runtime-publish.yml',
+  'cloud-agent-sentry-sourcemaps.yml',
+  'decide-vercel-apps.yml',
+  'codeql.yml',
+  'deploy-ai-gateway-secure-proxy.yml',
+  'deploy-production.yml',
+  'deploy-workers.yml',
+  'explorer-ios-release.yml',
+  'extension-ci.yml',
+  'extension-store-release.yml',
+  'install-vercel-cli.yml',
+  'kilo-app-changelog-history.yml',
+  'kilo-app-ci.yml',
+  'kilo-app-release.yml',
+  'kilo-mcp-catalog-publish.yml',
+  'kilo-mcp-catalog.yml',
+  'kilo-mcp-release.yml',
+  'meta-janitor-approve.yml',
+  'mobile-native-build.yml',
+  'notify-main-failure.yml',
+  'notify-production-deploy-failure.yml',
+  'prod-operator-script.yml',
+  'promote-vercel-deployment.yml',
+  'redeploy-web.yml',
+  'sbom.yml',
+  'setup-smoke.yml',
+  'stage-vercel-deployment.yml',
+  'stale-prs.yaml',
+  'sts-deployment-watch-health.yml',
+  'sts-deployment-watch.yml',
+  'trufflehog.yml',
+  'uts-production-migrations.yml',
+  'worker-version-deploy.yml',
+] as const;

@@ -3,6 +3,20 @@ import type { PostMessageAsUserParams, PostMessageAsUserResult } from '@kilocode
 import type * as TokenMintingModule from './services/token-minting-service.js';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
 import { checkWorkspaceChatTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import { z } from 'zod';
+import { hashCallbackCapability } from './util/callback-capability';
+import type {
+  DispatchClaim,
+  DispatchClaimResult,
+  ProcessStatus,
+  TriggerConfig,
+} from './dos/TriggerDO';
+import { mintFixtureServiceTokens } from '../test/cloud-agent-sts-fixture';
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOriginal => ({
   ...(await importOriginal<typeof SessionAccessModule>()),
@@ -10,9 +24,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 }));
 
 // Mock module-level imports before importing the unit under test. These mocks
-// stand in for: DB lookup of sandbox id, the kilo-chat service binding cast
-// helper, and the durable-object retry wrapper. Logger and prompt-template
-// are left unmocked because they are pure and side-effect-free.
+// stand in for the DB lookup of the sandbox id and the kilo-chat service
+// binding cast helper. Logger and prompt-template are left unmocked because
+// they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
@@ -36,15 +50,7 @@ vi.mock('./kilo-chat-binding', () => ({
   }),
 }));
 
-// withDORetry: run the operation once with the stub. Tests do not exercise
-// retry behaviour for these branches; they verify status-flip invariants.
-vi.mock('./util/do-retry', () => ({
-  withDORetry: async <Stub, T>(
-    getStub: () => Stub,
-    op: (stub: Stub) => Promise<T>,
-    _label: string
-  ): Promise<T> => op(getStub()),
-}));
+vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
 import { handleWebhookDeliveryBatch, processKiloclawChatMessage } from './queue-consumer';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
@@ -104,6 +110,7 @@ function makeTriggerConfig(overrides: Record<string, unknown> = {}) {
 
 function makeEnv() {
   return {
+    ENVIRONMENT: 'development',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     KILO_CHAT: {} as unknown,
   } as unknown as Env;
@@ -151,7 +158,6 @@ describe('existing Cloud Agent chat delivery', () => {
     });
     const env = {
       ...makeEnv(),
-      INTERNAL_API_SECRET: 'internal-secret',
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
     } as unknown as Env;
@@ -312,6 +318,9 @@ describe('creator Cloud Agent dispatch', () => {
       })),
       getConfig: vi.fn(async () => config),
       updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+      settleExecutionCallback: vi.fn(async () => 'settled'),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
     };
     const cache = { get: vi.fn(async () => 'cached-bot-token'), put: vi.fn() };
     const calls: Request[] = [];
@@ -322,15 +331,16 @@ describe('creator Cloud Agent dispatch', () => {
         : Response.json({ result: { data: { status: 'running' } } });
     });
     const env = {
+      ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: cache,
-      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: 'callback-secret',
       TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
       CLOUD_AGENT: { fetch },
     } as unknown as Env;
     const ack = vi.fn();
-    const retry = vi.fn();
+    const retry = vi.fn<(options?: { delaySeconds?: number }) => void>();
     const batch = {
       queue: 'webhook-delivery',
       messages: [{ body: { ...makeWebhook(), namespace: 'org/org-1' }, attempts: 1, ack, retry }],
@@ -346,6 +356,35 @@ describe('creator Cloud Agent dispatch', () => {
       isBot: false,
     });
   });
+
+  it.each(['SERVICE_UNAVAILABLE', 'INTERNAL_SERVER_ERROR'])(
+    'settles only the unconfirmed registration response: %s',
+    async code => {
+      const h = harness();
+      const message = 'Session registration could not be confirmed.';
+      h.fetch.mockResolvedValueOnce(
+        Response.json({ error: { message, data: { code } } }, { status: 503 })
+      );
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.fetch).toHaveBeenCalledOnce();
+      expect(h.stub.claimDispatch).not.toHaveBeenCalled();
+      if (code === 'SERVICE_UNAVAILABLE') {
+        expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ process_status: 'failed', error_message: message }),
+          null
+        );
+        expect(h.ack).toHaveBeenCalledOnce();
+        expect(h.retry).not.toHaveBeenCalled();
+      } else {
+        expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+        expect(h.ack).not.toHaveBeenCalled();
+        expect(h.retry).toHaveBeenCalledOnce();
+      }
+    }
+  );
 
   it('bypasses cached bot tokens and forwards creator authorization with organization billing', async () => {
     const h = harness();
@@ -384,6 +423,122 @@ describe('creator Cloud Agent dispatch', () => {
     );
   });
 
+  it.each([
+    [503, 'rpc_error'],
+    [400, 'repository_not_installed'],
+  ] as const)(
+    'handles GitHub preflight HTTP %s without starting a session',
+    async (status, reason) => {
+      const h = harness();
+      const message = `GitHub repository authorization failed (${reason})`;
+      h.fetch.mockResolvedValueOnce(Response.json({ error: { message } }, { status }));
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.fetch).toHaveBeenCalledOnce();
+      const [request] = h.fetch.mock.calls[0];
+      expect(request.url).toContain('/trpc/prepareSession');
+      expect(await request.json()).not.toHaveProperty('githubIntegrationId');
+      if (status === 503) {
+        expect(h.retry).toHaveBeenCalledOnce();
+        expect(h.retry).toHaveBeenCalledWith();
+        expect(h.ack).not.toHaveBeenCalled();
+        expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+      } else {
+        expect(h.retry).not.toHaveBeenCalled();
+        expect(h.ack).toHaveBeenCalledOnce();
+        expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+          'req-1',
+          expect.objectContaining({ process_status: 'failed', error_message: message }),
+          null
+        );
+      }
+    }
+  );
+
+  it.each([
+    ['120', 120],
+    ['0', 1],
+    ['900', 300],
+    ['soon', undefined],
+  ] as const)(
+    'honours the bounded Retry-After %s of a retryable prepare 503',
+    async (value, delaySeconds) => {
+      const h = harness();
+      h.fetch.mockResolvedValueOnce(
+        Response.json(
+          { error: { message: 'temporarily unavailable' } },
+          { status: 503, headers: { 'retry-after': value } }
+        )
+      );
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.ack).not.toHaveBeenCalled();
+      expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+      if (delaySeconds === undefined) expect(h.retry).toHaveBeenCalledWith();
+      else expect(h.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds });
+    }
+  );
+
+  it('starts the same delivery after an incomplete login repair cools down', async () => {
+    const h = harness();
+    const message = h.batch.messages[0];
+    let nowSeconds = 0;
+    let cooldownUntil = 0;
+    const repair = vi.fn<() => boolean>().mockReturnValueOnce(false).mockReturnValue(true);
+    h.fetch.mockImplementation(async request => {
+      h.calls.push(request);
+      if (!request.url.endsWith('/prepareSession')) {
+        return Response.json({ result: { data: { status: 'running' } } });
+      }
+      if (nowSeconds >= cooldownUntil) {
+        cooldownUntil = nowSeconds + 15 * 60;
+        if (repair()) {
+          return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+        }
+      }
+      return Response.json(
+        {
+          error: {
+            message:
+              'GitHub repository authorization failed (installation_login_repair_incomplete)',
+          },
+        },
+        { status: 503 }
+      );
+    });
+
+    const deliver = (attempts: number) =>
+      handleWebhookDeliveryBatch(
+        {
+          ...h.batch,
+          messages: [{ ...message, attempts }],
+        },
+        h.env
+      );
+    await deliver(1);
+    expect(h.ack).not.toHaveBeenCalled();
+    expect(h.stub.claimDispatch).not.toHaveBeenCalled();
+
+    for (const attempt of [2, 3]) {
+      nowSeconds += h.retry.mock.calls.at(-1)?.[0]?.delaySeconds ?? 0;
+      await deliver(attempt);
+      if (h.ack.mock.calls.length) break;
+    }
+
+    expect(repair).toHaveBeenCalledTimes(2);
+    expect(h.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 15 * 60 });
+    expect(h.stub.claimDispatch).toHaveBeenCalledExactlyOnceWith(
+      message.body.requestId,
+      expect.objectContaining({ cloudAgentSessionId: 'session-1' })
+    );
+    expect(h.calls.at(-1)?.url).toContain('/trpc/initiateFromKilocodeSessionV2');
+    expect(await h.calls.at(-1)?.json()).toEqual({ cloudAgentSessionId: 'session-1' });
+    expect(h.ack).toHaveBeenCalledOnce();
+    expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+  });
+
   it('allows user GitHub authorization for scheduled creator dispatch', async () => {
     const h = harness('captured', null, 'profile-1', 'SCHEDULED');
     await handleWebhookDeliveryBatch(h.batch, h.env);
@@ -414,13 +569,18 @@ describe('creator Cloud Agent dispatch', () => {
         )
       );
       await handleWebhookDeliveryBatch(h.batch, h.env);
-      expect(h.stub.updateRequest).toHaveBeenCalledWith(
-        'req-1',
-        expect.objectContaining({
-          process_status: 'failed',
-          error_message: 'Creator execution user is no longer a direct organization member',
-        })
-      );
+      const failed = expect.objectContaining({
+        process_status: 'failed',
+        error_message: 'Creator execution user is no longer a direct organization member',
+      });
+      // A captured request is not this delivery's yet: its failure only applies while the row is
+      // still captured. An in-progress retry follows the stored session and fails it as before.
+      if (status === 'captured') {
+        expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', failed, null);
+        expect(h.stub.updateRequest).not.toHaveBeenCalled();
+      } else {
+        expect(h.stub.settleExecutionCallback).toHaveBeenCalledWith('req-1', 'session-1', failed);
+      }
       expect(h.fetch).not.toHaveBeenCalled();
       expect(h.cache.get).not.toHaveBeenCalled();
       expect(h.ack).toHaveBeenCalledOnce();
@@ -596,7 +756,6 @@ describe('processKiloclawChatMessage', () => {
 
 describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
   it('stores scoped callback token instead of raw internal API key', async () => {
-    const internalSecret = 'test-internal-secret';
     const callbackTokenSecret = 'test-callback-token-secret';
     const webhook = makeWebhook();
     const prepareRequests: Request[] = [];
@@ -615,14 +774,20 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         })
       ),
       updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(
+        async (_requestId: string, _claim: DispatchClaim): Promise<DispatchClaimResult> => ({
+          outcome: 'claimed',
+        })
+      ),
     };
     const env = {
+      ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: {
         get: vi.fn(async () => 'api-token'),
         put: vi.fn(async () => undefined),
       },
-      INTERNAL_API_SECRET: { get: vi.fn(async () => internalSecret) },
+      STS: { mintTokens: mintFixtureServiceTokens },
       CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => callbackTokenSecret) },
       TRIGGER_DO: {
         idFromName: vi.fn((name: string) => name),
@@ -662,6 +827,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         url: 'https://hooks.test/api/callbacks/execution',
         headers: {
           'X-Callback-Token': expectedToken,
+          'x-webhook-callback-capability': expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,
@@ -671,6 +837,22 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     expect(prepareBody).not.toMatchObject({
       callbackTarget: { headers: { 'x-internal-api-key': expect.any(String) } },
     });
+    // One claim stores this session id with the hash of the dispatched capability, never the value.
+    const sent = sentCapability(prepareBody);
+    const [storedRequestId, stored] = stub.claimDispatch.mock.calls[0] ?? [];
+    expect(storedRequestId).toBe(webhook.requestId);
+    expect(stored?.cloudAgentSessionId).toBe('cloud-session-1');
+    expect(stored?.capabilityHash).toBe(await hashCallbackCapability(sent));
+    expect(stored?.capabilityHash).not.toContain(sent);
+    expect(stored?.capabilityExpiresAt).toBeGreaterThan(Date.now());
+    expect(prepareBody).toMatchObject({
+      callbackTarget: {
+        headers: {
+          'x-webhook-callback-capability-expires-at': String(stored?.capabilityExpiresAt),
+        },
+      },
+    });
+    expect(stub.updateRequest).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -695,12 +877,14 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
           })
         ),
         updateRequest: vi.fn(async () => ({ success: true })),
+        claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         SHARED_RESOURCE_TOKENS_ENABLED: sharedResourceTokensEnabled,
         WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
-        INTERNAL_API_SECRET: { get: vi.fn(async () => 'test-internal-secret') },
+        STS: { mintTokens: mintFixtureServiceTokens },
         CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
         TRIGGER_DO: { idFromName: vi.fn((name: string) => name), get: vi.fn(() => stub) },
         CLOUD_AGENT: {
@@ -779,14 +963,16 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
           })
         ),
         updateRequest: vi.fn(async () => ({ success: true })),
+        claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
         },
-        INTERNAL_API_SECRET: { get: vi.fn(async () => 'test-internal-secret') },
+        STS: { mintTokens: mintFixtureServiceTokens },
         CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
         TRIGGER_DO: {
           idFromName: vi.fn((name: string) => name),
@@ -866,14 +1052,16 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
           })
         ),
         updateRequest: vi.fn(async () => ({ success: true })),
+        claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
           get: vi.fn(async () => 'api-token'),
           put: vi.fn(async () => undefined),
         },
-        INTERNAL_API_SECRET: { get: vi.fn(async () => 'test-internal-secret') },
+        STS: { mintTokens: mintFixtureServiceTokens },
         CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
         TRIGGER_DO: {
           idFromName: vi.fn((name: string) => name),
@@ -936,6 +1124,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         ),
         getConfig: vi.fn(async () => makeTriggerConfig({ activationMode })),
         updateRequest: vi.fn(async () => ({ success: true })),
+        claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const cloudAgentFetch = vi.fn();
       const env = {
@@ -970,6 +1159,637 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       );
       expect(ack).toHaveBeenCalledTimes(1);
       expect(retry).not.toHaveBeenCalled();
+    }
+  );
+});
+
+/** The capability a prepared callback target carries. */
+function sentCapability(prepareBody: unknown): string {
+  return z
+    .object({
+      callbackTarget: z.object({
+        headers: z.object({ 'x-webhook-callback-capability': z.string() }),
+      }),
+    })
+    .parse(prepareBody).callbackTarget.headers['x-webhook-callback-capability'];
+}
+
+describe('Cloud Agent dispatch claim', () => {
+  type Row = {
+    processStatus: ProcessStatus;
+    cloudAgentSessionId: string | null;
+    capabilityHash: string | null;
+  };
+
+  const CAPTURED: Row = {
+    processStatus: 'captured',
+    cloudAgentSessionId: null,
+    capabilityHash: null,
+  };
+
+  /**
+   * One request row behind a trigger stub with TriggerDO's claim semantics: `claimDispatch` changes
+   * the row only while it is `captured`, and `failUnclaimedRequest` only while it is `captured` or
+   * holds the given dispatch's claim. `claimFailures` makes the next claims throw, before
+   * (`'before'`) or after (`'after'`) the write commits.
+   */
+  function harness(
+    row: Row | null = { ...CAPTURED },
+    { environment = 'development' }: { environment?: string } = {}
+  ) {
+    const state = { row, claimFailures: [] as ('before' | 'after')[] };
+    const stub = {
+      getRequest: vi.fn(async () =>
+        state.row === null
+          ? null
+          : {
+              ...makeRequest(state.row.processStatus),
+              cloudAgentSessionId: state.row.cloudAgentSessionId,
+            }
+      ),
+      getConfig: vi.fn(async (): Promise<TriggerConfig | null> =>
+        makeTriggerConfig({
+          targetType: 'cloud_agent',
+          mode: 'code',
+          model: 'model-1',
+          githubRepo: 'owner/repo',
+        })
+      ),
+      updateRequest: vi.fn(async (_id: string, patch: { process_status?: ProcessStatus }) => {
+        if (state.row && patch.process_status !== undefined) {
+          state.row.processStatus = patch.process_status;
+        }
+        return { success: true };
+      }),
+      claimDispatch: vi.fn(
+        async (_id: string, claim: DispatchClaim): Promise<DispatchClaimResult> => {
+          const failure = state.claimFailures.shift();
+          if (failure === 'before') throw new Error('Durable Object reset');
+          if (state.row === null) return { outcome: 'missing' };
+          if (state.row.processStatus === 'captured') {
+            state.row = {
+              processStatus: 'inprogress',
+              cloudAgentSessionId: claim.cloudAgentSessionId,
+              capabilityHash: claim.capabilityHash,
+            };
+            if (failure === 'after') throw new Error('Durable Object reset after commit');
+            return { outcome: 'claimed' };
+          }
+          if (
+            state.row.processStatus === 'inprogress' &&
+            state.row.cloudAgentSessionId === claim.cloudAgentSessionId &&
+            state.row.capabilityHash === claim.capabilityHash
+          ) {
+            return { outcome: 'claimed' };
+          }
+          return {
+            outcome: 'lost',
+            processStatus: state.row.processStatus,
+            cloudAgentSessionId: state.row.cloudAgentSessionId,
+          };
+        }
+      ),
+      failUnclaimedRequest: vi.fn(
+        async (
+          _id: string,
+          _failure: unknown,
+          dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null
+        ) => {
+          const owned =
+            state.row?.processStatus === 'captured' ||
+            (dispatch !== null &&
+              state.row?.processStatus === 'inprogress' &&
+              state.row.cloudAgentSessionId === dispatch.cloudAgentSessionId &&
+              state.row.capabilityHash === dispatch.capabilityHash);
+          if (!owned || state.row === null) return { failed: false };
+          state.row.processStatus = 'failed';
+          return { failed: true };
+        }
+      ),
+    };
+
+    const prepares: { body: unknown; release: (sessionId: string) => void }[] = [];
+    const initiated: string[] = [];
+    let prepareStatus = 200;
+    const fetch = vi.fn(async (request: Request) => {
+      if (request.url.includes('/trpc/prepareSession')) {
+        const body: unknown = await request.json();
+        if (prepareStatus !== 200) {
+          return Response.json({ error: { message: 'refused' } }, { status: prepareStatus });
+        }
+        const { promise, resolve } = Promise.withResolvers<string>();
+        prepares.push({ body, release: resolve });
+        const sessionId = await promise;
+        return Response.json({ result: { data: { cloudAgentSessionId: sessionId } } });
+      }
+      const { cloudAgentSessionId } = z
+        .object({ cloudAgentSessionId: z.string() })
+        .parse(await request.json());
+      initiated.push(cloudAgentSessionId);
+      return Response.json({ result: { data: { executionId: 'execution-1', status: 'running' } } });
+    });
+    const env = {
+      ENVIRONMENT: environment,
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
+      STS: { mintTokens: mintFixtureServiceTokens },
+      CALLBACK_TOKEN_SECRET: 'callback-secret',
+      TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
+      CLOUD_AGENT: { fetch },
+    } as unknown as Env;
+
+    function deliver(attempts = 1) {
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const batch = {
+        queue: 'webhook-delivery',
+        messages: [{ body: makeWebhook(), attempts, ack, retry }],
+      } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+      return { done: handleWebhookDeliveryBatch(batch, env), ack, retry };
+    }
+
+    async function preparesArrived(count: number) {
+      await vi.waitFor(() => expect(prepares).toHaveLength(count));
+    }
+
+    return {
+      state,
+      stub,
+      prepares,
+      initiated,
+      deliver,
+      preparesArrived,
+      refusePrepare: (status: number) => {
+        prepareStatus = status;
+      },
+    };
+  }
+
+  it.each([
+    ['the first prepared dispatch claims first', 0],
+    ['the second prepared dispatch claims first', 1],
+  ] as const)(
+    'persists exactly the winning session and capability when %s',
+    async (_name, winnerIndex) => {
+      const h = harness();
+      const deliveries = [h.deliver(), h.deliver()];
+      await h.preparesArrived(2);
+      const winner = h.prepares[winnerIndex];
+      const loser = h.prepares[1 - winnerIndex];
+      winner?.release('session-winner');
+      await vi.waitFor(() => expect(h.initiated).toEqual(['session-winner']));
+      loser?.release('session-loser');
+      await Promise.all(deliveries.map(delivery => delivery.done));
+
+      expect(h.initiated).toEqual(['session-winner']);
+      expect(h.state.row).toEqual({
+        processStatus: 'inprogress',
+        cloudAgentSessionId: 'session-winner',
+        capabilityHash: await hashCallbackCapability(sentCapability(winner?.body)),
+      });
+      expect(h.state.row?.capabilityHash).not.toBe(
+        await hashCallbackCapability(sentCapability(loser?.body))
+      );
+      for (const delivery of deliveries) {
+        expect(delivery.ack).toHaveBeenCalledOnce();
+        expect(delivery.retry).not.toHaveBeenCalled();
+      }
+      expect(h.stub.updateRequest).not.toHaveBeenCalled();
+      expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it('retries a transient loser, which then follows the stored winning session', async () => {
+    const h = harness();
+    const deliveries = [h.deliver(), h.deliver()];
+    await h.preparesArrived(2);
+    h.prepares[0]?.release('session-winner');
+    await vi.waitFor(() => expect(h.initiated).toEqual(['session-winner']));
+    h.state.claimFailures.push('before');
+    h.prepares[1]?.release('session-loser');
+    await Promise.all(deliveries.map(delivery => delivery.done));
+
+    const retried = deliveries.filter(delivery => delivery.retry.mock.calls.length > 0);
+    expect(retried).toHaveLength(1);
+    expect(retried[0]?.ack).not.toHaveBeenCalled();
+    expect(h.initiated).toEqual(['session-winner']);
+    expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+    const winningRow: Row = {
+      processStatus: 'inprogress',
+      cloudAgentSessionId: 'session-winner',
+      capabilityHash: await hashCallbackCapability(sentCapability(h.prepares[0]?.body)),
+    };
+    expect(h.state.row).toEqual(winningRow);
+
+    const redelivered = h.deliver(2);
+    await redelivered.done;
+    expect(h.prepares).toHaveLength(2);
+    expect(h.initiated).toEqual(['session-winner', 'session-winner']);
+    expect(h.state.row).toEqual(winningRow);
+    expect(redelivered.ack).toHaveBeenCalledOnce();
+  });
+
+  it('never fails a claimed request from a loser whose last claim attempt failed', async () => {
+    const h = harness({
+      processStatus: 'inprogress',
+      cloudAgentSessionId: 'session-a',
+      capabilityHash: 'a'.repeat(64),
+    });
+    // The loser read the row while it was still captured.
+    h.stub.getRequest.mockResolvedValueOnce({
+      ...makeRequest('captured'),
+      cloudAgentSessionId: null,
+    });
+    h.state.claimFailures.push('before');
+    const b = h.deliver(3);
+    await h.preparesArrived(1);
+    h.prepares[0]?.release('session-b');
+    await b.done;
+
+    expect(b.retry).not.toHaveBeenCalled();
+    expect(b.ack).toHaveBeenCalledOnce();
+    expect(h.initiated).toEqual([]);
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledOnce();
+    expect(h.stub.updateRequest).not.toHaveBeenCalled();
+    expect(h.state.row).toEqual({
+      processStatus: 'inprogress',
+      cloudAgentSessionId: 'session-a',
+      capabilityHash: 'a'.repeat(64),
+    });
+  });
+
+  it('initiates its own session after a claim that committed but answered with an error', async () => {
+    const h = harness();
+    h.state.claimFailures.push('after');
+    const a = h.deliver();
+    await h.preparesArrived(1);
+    h.prepares[0]?.release('session-a');
+    await a.done;
+    expect(a.retry).toHaveBeenCalledOnce();
+    expect(h.initiated).toEqual([]);
+
+    const redelivered = h.deliver(2);
+    await redelivered.done;
+    expect(h.prepares).toHaveLength(1);
+    expect(h.initiated).toEqual(['session-a']);
+    expect(h.state.row?.capabilityHash).toBe(
+      await hashCallbackCapability(sentCapability(h.prepares[0]?.body))
+    );
+  });
+
+  it('fails its own committed claim when the last claim attempt answered with an error', async () => {
+    const h = harness();
+    h.state.claimFailures.push('after');
+    const a = h.deliver(3);
+    await h.preparesArrived(1);
+    h.prepares[0]?.release('session-a');
+    await a.done;
+    expect(a.retry).not.toHaveBeenCalled();
+    expect(a.ack).toHaveBeenCalledOnce();
+    expect(h.initiated).toEqual([]);
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', expect.anything(), {
+      cloudAgentSessionId: 'session-a',
+      capabilityHash: await hashCallbackCapability(sentCapability(h.prepares[0]?.body)),
+    });
+    expect(h.state.row?.processStatus).toBe('failed');
+  });
+
+  it('initiates nothing when the request row is gone at claim time', async () => {
+    const h = harness();
+    const a = h.deliver();
+    await h.preparesArrived(1);
+    h.state.row = null;
+    h.prepares[0]?.release('session-a');
+    await a.done;
+    expect(h.initiated).toEqual([]);
+    expect(a.ack).toHaveBeenCalledOnce();
+    expect(a.retry).not.toHaveBeenCalled();
+  });
+
+  it('does not fail a request another delivery claimed when its own prepare is refused', async () => {
+    const h = harness({
+      processStatus: 'inprogress',
+      cloudAgentSessionId: 'session-a',
+      capabilityHash: 'a'.repeat(64),
+    });
+    h.stub.getRequest.mockResolvedValueOnce({
+      ...makeRequest('captured'),
+      cloudAgentSessionId: null,
+    });
+    h.refusePrepare(400);
+    const b = h.deliver();
+    await b.done;
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', expect.anything(), null);
+    expect(h.stub.updateRequest).not.toHaveBeenCalled();
+    expect(h.state.row?.processStatus).toBe('inprogress');
+    expect(b.ack).toHaveBeenCalledOnce();
+  });
+
+  /** A row another delivery claimed, read by this delivery while it was still captured. */
+  function claimedByPeer(options: { environment?: string } = {}) {
+    const h = harness(
+      {
+        processStatus: 'inprogress',
+        cloudAgentSessionId: 'session-a',
+        capabilityHash: 'a'.repeat(64),
+      },
+      options
+    );
+    h.stub.getRequest.mockResolvedValueOnce({
+      ...makeRequest('captured'),
+      cloudAgentSessionId: null,
+    });
+    return h;
+  }
+
+  it.each<[string, TriggerConfig | null]>([
+    ['the trigger config is gone', null],
+    [
+      'the trigger lacks required fields',
+      makeTriggerConfig({
+        targetType: 'cloud_agent',
+        mode: null,
+        model: 'model-1',
+        githubRepo: 'owner/repo',
+      }),
+    ],
+  ])('does not fail a request another delivery claimed when %s', async (_name, config) => {
+    const h = claimedByPeer();
+    h.stub.getConfig.mockResolvedValueOnce(config);
+    const b = h.deliver();
+    await b.done;
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', expect.anything(), null);
+    expect(h.stub.updateRequest).not.toHaveBeenCalled();
+    expect(h.state.row?.processStatus).toBe('inprogress');
+    expect(h.initiated).toEqual([]);
+    expect(b.ack).toHaveBeenCalledOnce();
+  });
+
+  it('does not fail a request another delivery claimed after a last pre-dispatch failure', async () => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    try {
+      const h = claimedByPeer({ environment: 'staging' });
+      const b = h.deliver(3);
+      await b.done;
+      expect(h.prepares).toHaveLength(0);
+      expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', expect.anything(), null);
+      expect(h.stub.updateRequest).not.toHaveBeenCalled();
+      expect(h.state.row?.processStatus).toBe('inprogress');
+      expect(b.ack).toHaveBeenCalledOnce();
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
+// Synthetic fixture values only. Each source holds a different value, so a dispatch that read the
+// wrong source, or fell back to it, sends a value the test refuses.
+const STORE_INTERNAL = 'store-internal-fixture-0123456789abcdef';
+const STORE_CALLBACK = 'store-callback-fixture-0123456789abcdef';
+const BUNDLE_CALLBACK = 'bundle-callback-fixture-0123456789abcdef';
+const UNAVAILABLE = 'Webhook credentials are temporarily unavailable';
+
+type BundleResult = Awaited<ReturnType<BundleBinding['getBundle']>>;
+
+function stsBundle(secrets: Record<string, string>): BundleResult {
+  return {
+    status: 'ok',
+    workload: 'cloudflare-webhook-agent-ingest',
+    environment: 'production',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing: [],
+  };
+}
+
+const FULL_BUNDLE = stsBundle({
+  CALLBACK_TOKEN_SECRET: BUNDLE_CALLBACK,
+});
+
+describe('queue consumer secrets source', () => {
+  beforeEach(() => {
+    vi.mocked(checkWorkspaceChatTarget).mockReset().mockResolvedValue(null);
+    mockMintToken
+      .mockReset()
+      .mockResolvedValue({ token: 'test-token', userId: 'user-1', isBot: false });
+  });
+
+  /** One message for a trigger of `targetType`; a fresh STS binding per harness. */
+  function harness(
+    targetType: 'cloud_agent' | 'cloud_agent_chat',
+    environment: string | undefined,
+    bundle: BundleResult = FULL_BUNDLE
+  ) {
+    const config = makeTriggerConfig({
+      targetType,
+      mode: 'code',
+      model: 'model-1',
+      githubRepo: 'owner/repo',
+      cloudAgentSessionId:
+        targetType === 'cloud_agent_chat' ? 'workspace_00000000-0000-4000-8000-000000000003' : null,
+    });
+    const request = { ...makeRequest(), id: 'req-1', cloudAgentSessionId: null };
+    const stub = {
+      getRequest: vi.fn(async () => ({ ...request })),
+      getConfig: vi.fn(async () => config),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
+    };
+    const calls: Request[] = [];
+    const fetch = vi.fn(async (outgoing: Request) => {
+      calls.push(outgoing);
+      if (outgoing.url.includes('/trpc/prepareSession')) {
+        return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+      }
+      if (outgoing.url.includes('/trpc/send')) {
+        const body = (await outgoing.clone().json()) as {
+          cloudAgentSessionId: string;
+          message: { id: string };
+        };
+        return Response.json({
+          result: {
+            data: { messageId: body.message.id, cloudAgentSessionId: body.cloudAgentSessionId },
+          },
+        });
+      }
+      return Response.json({ result: { data: { status: 'running' } } });
+    });
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
+    const internalGet = vi.fn(async () => STORE_INTERNAL);
+    const callbackGet = vi.fn(async () => STORE_CALLBACK);
+    const mintTokens = vi.fn(mintFixtureServiceTokens);
+    const env = {
+      ...makeEnv(),
+      ENVIRONMENT: environment,
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'cached-token'), put: vi.fn() },
+      INTERNAL_API_SECRET: { get: internalGet },
+      CALLBACK_TOKEN_SECRET: { get: callbackGet },
+      STS: { getBundle, mintTokens },
+      TRIGGER_DO: { idFromName: (name: string) => name, get: () => stub },
+      CLOUD_AGENT: { fetch },
+    } as unknown as Env;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const deliver = (attempts = 1) =>
+      handleWebhookDeliveryBatch(
+        {
+          queue: 'webhook-delivery',
+          messages: [{ body: makeWebhook(), attempts, ack, retry }],
+        } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>,
+        env
+      );
+    return { stub, calls, getBundle, mintTokens, internalGet, callbackGet, ack, retry, deliver };
+  }
+
+  async function expectedCallbackToken(secret: string) {
+    const webhook = makeWebhook();
+    return deriveCallbackToken({
+      secret,
+      scope: 'webhook-execution-callback',
+      resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+    });
+  }
+
+  it('dispatches with the Secrets Store values and reads no bundle in development', async () => {
+    const h = harness('cloud_agent', 'development');
+
+    await h.deliver();
+
+    const prepare = h.calls[0];
+    expect(prepare?.headers.has('x-internal-api-key')).toBe(false);
+    expect(await prepare?.json()).toMatchObject({
+      callbackTarget: {
+        headers: { 'X-Callback-Token': await expectedCallbackToken(STORE_CALLBACK) },
+      },
+    });
+    expect(h.getBundle).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('uses separate service tokens and sends only the capability proof in production', async () => {
+    const h = harness('cloud_agent', 'production');
+
+    await h.deliver();
+
+    const [prepare, initiate] = h.calls;
+    expect(prepare?.headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)?.split(' ')).toEqual([
+      'Bearer',
+      'fixture-cloud-agent-next:session.prepare',
+    ]);
+    expect(prepare?.headers.has(BALANCE_BYPASS_AUTHORIZATION_HEADER)).toBe(false);
+    expect(prepare?.headers.has('x-skip-balance-check')).toBe(false);
+    expect(initiate?.headers.get(BALANCE_BYPASS_AUTHORIZATION_HEADER)?.split(' ')).toEqual([
+      'Bearer',
+      'fixture-cloud-agent-next:balance.bypass',
+    ]);
+    expect(initiate?.headers.get('x-skip-balance-check')).toBe('true');
+    expect(initiate?.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(false);
+    for (const call of h.calls) {
+      expect(call.headers.get('authorization')).toBe('Bearer cached-token');
+      expect(call.headers.has('x-internal-api-key')).toBe(false);
+      expect(call.redirect).toBe('manual');
+    }
+    const prepareBody = (await prepare?.json()) as {
+      callbackTarget: { headers: Record<string, string> };
+    };
+    // Production's receiver proves the callback with the per-request capability: no HMAC, and no
+    // secret read at all, so a bundle STS cannot serve leaves the dispatch working.
+    expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
+    expect(prepareBody.callbackTarget.headers['x-webhook-callback-capability']).toMatch(
+      /^[A-Za-z0-9_-]{43}$/
+    );
+    expect(h.getBundle).not.toHaveBeenCalled();
+    expect(h.internalGet).not.toHaveBeenCalled();
+    expect(h.callbackGet).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('sends an existing-chat message with only customer authorization', async () => {
+    const h = harness('cloud_agent_chat', 'production', stsBundle({}));
+
+    await h.deliver();
+
+    expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/trpc/send']);
+    expect(h.calls[0]?.headers.get('authorization')).toBe('Bearer test-token');
+    expect(h.calls[0]?.headers.has('x-internal-api-key')).toBe(false);
+    expect(h.calls[0]?.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(false);
+    expect(h.calls[0]?.headers.has(BALANCE_BYPASS_AUTHORIZATION_HEADER)).toBe(false);
+    expect(h.getBundle).not.toHaveBeenCalled();
+    expect(h.mintTokens).not.toHaveBeenCalled();
+    expect(h.internalGet).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('fails the request without retrying when the action mint is denied', async () => {
+    const h = harness('cloud_agent', 'production');
+    h.mintTokens.mockResolvedValue({ status: 'identity_rejected' });
+
+    await h.deliver();
+    expect(h.calls).toHaveLength(0);
+    expect(h.stub.claimDispatch).not.toHaveBeenCalled();
+    expect(h.internalGet).not.toHaveBeenCalled();
+    // A denial needs a policy or identity change: a retry only repeats it.
+    expect(h.retry).not.toHaveBeenCalled();
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledOnce();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('fails a prepared claim without retrying when the separate bypass mint is denied', async () => {
+    const h = harness('cloud_agent', 'production');
+    h.mintTokens.mockImplementation(request =>
+      request.tokens[0]?.scope === 'cloud-agent-next:balance.bypass'
+        ? Promise.resolve({ status: 'identity_rejected' })
+        : mintFixtureServiceTokens(request)
+    );
+
+    await h.deliver();
+    expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/trpc/prepareSession']);
+    expect(h.stub.claimDispatch).toHaveBeenCalledOnce();
+    expect(h.stub.updateRequest).not.toHaveBeenCalled();
+    expect(h.internalGet).not.toHaveBeenCalled();
+    expect(h.retry).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a staging ENVIRONMENT', 'staging', FULL_BUNDLE],
+    ['no ENVIRONMENT', undefined, FULL_BUNDLE],
+  ] as const)(
+    'retries %s for the callback credential, sends nothing and never falls back',
+    async (_case, environment, bundle) => {
+      const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      try {
+        const h = harness('cloud_agent', environment, bundle);
+        await h.deliver(1);
+        expect(h.retry).toHaveBeenCalledOnce();
+        expect(h.ack).not.toHaveBeenCalled();
+
+        await h.deliver(3);
+        const failed = expect.objectContaining({
+          process_status: 'failed',
+          error_message: UNAVAILABLE,
+        });
+        // A captured Cloud Agent request is not owned by this delivery until claimed.
+        expect(h.stub.failUnclaimedRequest).toHaveBeenLastCalledWith('req-1', failed, null);
+        expect(h.stub.updateRequest).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith(
+          'Failed to process webhook',
+          expect.objectContaining({ error: UNAVAILABLE })
+        );
+        expect(h.calls).toHaveLength(0);
+        expect(h.internalGet).not.toHaveBeenCalled();
+        expect(h.callbackGet).not.toHaveBeenCalled();
+        expect(h.getBundle).not.toHaveBeenCalled();
+        expect(h.ack).toHaveBeenCalledOnce();
+      } finally {
+        log.mockRestore();
+      }
     }
   );
 });

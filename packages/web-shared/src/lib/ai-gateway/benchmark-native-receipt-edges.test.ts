@@ -1,6 +1,6 @@
 // Must run before any billing module loads its Stripe configuration.
 import './benchmark-billing-test-env';
-import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, microdollar_usage } from '@kilocode/db/schema';
@@ -18,10 +18,8 @@ import { eq } from 'drizzle-orm';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-receipts-edge-secret',
 }));
 
-import type * as ReceiptRoute from './handlers/benchmark-usage-receipts';
 import type * as UsageWriter from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type * as TerminalReceipt from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
 import type * as Admission from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
@@ -31,7 +29,8 @@ const SECRET = 'benchmark-receipts-edge-secret';
 const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
 const PROJECT = benchmarkProjectId({ scope: 'user', slug: 'paid-pool', routerId: ROUTER_ID });
 
-let handleBenchmarkUsageReceipts: typeof ReceiptRoute.handleBenchmarkUsageReceipts;
+/** The handler as the web route serves it under its legacy credential. */
+let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 let insertUsageRecord: typeof UsageWriter.insertUsageRecord;
 let recordTerminalNoChargeReceipt: typeof TerminalReceipt.recordTerminalNoChargeReceipt;
 let readGatewayBalance: typeof Admission.readGatewayBalance;
@@ -39,12 +38,22 @@ let canSpendPaidUsage: typeof AccountAccess.canSpendPaidUsage;
 
 beforeAll(async () => {
   jest.resetModules();
-  ({ handleBenchmarkUsageReceipts } = await import('./handlers/benchmark-usage-receipts'));
+  const receipts = await import('./handlers/benchmark-usage-receipts');
+  handleBenchmarkUsageReceipts = request =>
+    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
   ({ recordTerminalNoChargeReceipt } =
     await import('@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt'));
   ({ readGatewayBalance } = await import('@kilocode/web-shared/lib/ai-gateway/gateway-admission'));
   ({ canSpendPaidUsage } = await import('@kilocode/worker-utils/account-access'));
+});
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, INTERNAL_API_SECRET: SECRET });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 type Receipt = {
@@ -81,9 +90,8 @@ function benchmarkContext(userId: string, usageId: string): MicrodollarUsageCont
     requested_model: 'openai/gpt-4o',
     is_free: false,
     custom_llm_pricing: null,
-    promptInfo: { system_prompt_prefix: '', system_prompt_length: 0, user_prompt_prefix: '' },
+    promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     max_tokens: 5,
-    has_middle_out_transform: false,
     isStreaming: false,
     prior_microdollar_usage: 0,
     project_id: PROJECT,

@@ -48,8 +48,8 @@ import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { POST } from './route';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { generateApiToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
@@ -90,7 +90,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
   test('answers 429 to a limited address and writes no device session', async () => {
     const user = await insertTestUser({ api_token_pepper: null });
-    const token = generateApiToken(user);
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
     mockAddressRateLimited.mockResolvedValue(true);
 
     const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
@@ -106,7 +106,11 @@ describe('POST /api/auth/native/exchange integration', () => {
 
   test('exchanges a legacy generated API token with a null pepper and device authorization code', async () => {
     const user = await insertTestUser({ api_token_pepper: null });
-    const token = generateApiToken(user, { deviceAuthRequestCode: 'ABCD-EFGH' });
+    const token = await generateApiToken(
+      user,
+      { deviceAuthRequestCode: 'ABCD-EFGH' },
+      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+    );
     mockCreateDeviceSessionWithCredentials.mockResolvedValue({
       ...credentials,
       sessionId: 'device-session-id',
@@ -151,18 +155,24 @@ describe('POST /api/auth/native/exchange integration', () => {
             env: process.env.NODE_ENV,
             aud: KILO_GATEWAY_AUDIENCE,
           },
-          NEXTAUTH_SECRET,
+          getEnvVariable('NEXTAUTH_SECRET'),
           { algorithm: 'HS256', expiresIn: TOKEN_EXPIRY.oneHour }
         ),
     ],
     [
       'cloud-agent token',
       (user: Awaited<ReturnType<typeof insertTestUser>>) =>
-        generateApiToken(user, { tokenSource: 'cloud-agent' }),
+        generateApiToken(
+          user,
+          { tokenSource: 'cloud-agent' },
+          { expiresIn: TOKEN_EXPIRY.thirtyDays }
+        ),
     ],
   ])('rejects a %s without issuing credentials', async (_name, createToken) => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const response = await POST(createRequest({ Authorization: `Bearer ${createToken(user)}` }));
+    const response = await POST(
+      createRequest({ Authorization: `Bearer ${await createToken(user)}` })
+    );
 
     expect(response.status).toBe(401);
     expectNoCredentialsIssued();
@@ -206,7 +216,7 @@ describe('POST /api/auth/native/exchange integration', () => {
     expectNoCredentialsIssued();
   });
 
-  test('does not issue credentials for a same-origin blocked session', async () => {
+  test('does not issue credentials for a same-origin request holding only the retired cookie', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for integration test' });
     setCurrentSession(user.id, null);
 
@@ -217,7 +227,7 @@ describe('POST /api/auth/native/exchange integration', () => {
       })
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
     expectNoCredentialsIssued();
   });
 
@@ -233,10 +243,9 @@ describe('POST /api/auth/native/exchange integration', () => {
       ...credentials,
       sessionId: 'device-session-id',
     });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
-    const response = await POST(
-      createRequest({ Authorization: `Bearer ${generateApiToken(user)}` })
-    );
+    const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(credentials);
@@ -256,10 +265,9 @@ describe('POST /api/auth/native/exchange integration', () => {
       keyId: 'ios-key',
       existingKeyUserId: 'another-account',
     });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
-    const response = await POST(
-      createRequest({ Authorization: `Bearer ${generateApiToken(user)}` })
-    );
+    const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });

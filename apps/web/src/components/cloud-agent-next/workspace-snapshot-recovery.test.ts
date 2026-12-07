@@ -1,4 +1,7 @@
-import { workspaceSnapshotRecoveryOffered } from './workspace-snapshot-recovery';
+import {
+  workspaceSnapshotRecoveryHint,
+  workspaceSnapshotRecoveryOffered,
+} from './workspace-snapshot-recovery';
 
 describe('workspaceSnapshotRecoveryOffered', () => {
   it('offers the capture time only for a failed preparation with a snapshot', () => {
@@ -67,5 +70,22 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         isReadOnly: true,
       })
     ).toBeNull();
+  });
+});
+
+describe('workspaceSnapshotRecoveryHint', () => {
+  it('does not promise that Retry helps when the saved workspace blocks every start', () => {
+    expect(workspaceSnapshotRecoveryHint({ capturedAt: null }, true)).toBe(
+      'Retry cannot fix this. Start fresh discards the saved workspace.'
+    );
+  });
+
+  it('suggests Retry for a snapshot with a trusted capture time', () => {
+    expect(workspaceSnapshotRecoveryHint({ capturedAt: 1_700_000_000_000 }, true)).toBe(
+      'Retry usually fixes this. Start fresh discards the snapshot.'
+    );
+    expect(workspaceSnapshotRecoveryHint({ capturedAt: 1_700_000_000_000 }, false)).toBe(
+      'Send your message again to retry. Start fresh discards the snapshot.'
+    );
   });
 });

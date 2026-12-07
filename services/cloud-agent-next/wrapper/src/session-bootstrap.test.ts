@@ -7,7 +7,7 @@ import { gunzipSync } from 'node:zlib';
 import { createLogArchiveId, createLogUploader, type LogUploader } from './log-uploader';
 import {
   materializePromptAttachments,
-  prepareWrapperBootstrapWorkspace,
+  prepareWrapperBootstrapWorkspace as prepareWrapperBootstrapWorkspaceImpl,
   type WrapperBootstrapDeps,
 } from './session-bootstrap';
 import type {
@@ -96,12 +96,36 @@ function gitCredentialsPath(sessionHome: string): string {
 
 describe('prepareWrapperBootstrapWorkspace', () => {
   let tmpDir: string;
+  let sessionImportDirectory: string;
   let originalEnv: Record<string, string | undefined>;
   let originalFetch: typeof fetch;
   const uploaders: LogUploader[] = [];
 
+  /**
+   * The production empty-import directory `/var/lib/kilo` needs root. Every test
+   * injects a writable directory through the same deps seam production uses;
+   * a test can still override it explicitly.
+   */
+  function prepareWrapperBootstrapWorkspace(
+    request: Parameters<typeof prepareWrapperBootstrapWorkspaceImpl>[0],
+    progress?: Parameters<typeof prepareWrapperBootstrapWorkspaceImpl>[1],
+    deps: WrapperBootstrapDeps = {},
+    externalSignal?: AbortSignal
+  ): ReturnType<typeof prepareWrapperBootstrapWorkspaceImpl> {
+    return prepareWrapperBootstrapWorkspaceImpl(
+      request,
+      progress,
+      {
+        ...deps,
+        sessionImportDirectory: deps.sessionImportDirectory ?? sessionImportDirectory,
+      },
+      externalSignal
+    );
+  }
+
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-bootstrap-'));
+    sessionImportDirectory = path.join(tmpDir, 'kilo-state');
     originalFetch = globalThis.fetch;
     originalEnv = {
       HOME: process.env.HOME,
@@ -162,6 +186,11 @@ describe('prepareWrapperBootstrapWorkspace', () => {
       },
       restoreSession: async (kiloSessionId, workspacePath, filePath) => {
         restoreCalls.push({ kiloSessionId, workspacePath, filePath });
+        if (filePath !== undefined) {
+          expect(JSON.parse(await fsp.readFile(filePath, 'utf8')).info.id).toBe('kilo_sess_1');
+          expect((await fsp.stat(filePath)).mode & 0o777).toBe(0o600);
+          expect((await fsp.stat(sessionImportDirectory)).mode & 0o777).toBe(0o700);
+        }
         return {
           ok: true,
           downloaded: false,
@@ -187,7 +216,9 @@ describe('prepareWrapperBootstrapWorkspace', () => {
       kiloSessionId: 'kilo_sess_1',
       workspacePath: request.workspace.workspacePath,
     });
-    expect(restoreCalls[0].filePath).toContain('/tmp/kilo-empty-session-kilo_sess_1.json');
+    expect(restoreCalls[0].filePath).toBe(
+      path.join(sessionImportDirectory, 'kilo-empty-session-kilo_sess_1.json')
+    );
     expect(
       fs.existsSync(
         path.join(request.workspace.sessionHome, '.kilocode/skills/test-skill/SKILL.md')
@@ -2406,7 +2437,9 @@ describe('prepareWrapperBootstrapWorkspace', () => {
 
     expect(restoreCalls).toHaveLength(2);
     expect(restoreCalls[0].filePath).toBeUndefined();
-    expect(restoreCalls[1].filePath).toContain('/tmp/kilo-empty-session-kilo_sess_1.json');
+    expect(restoreCalls[1].filePath).toBe(
+      path.join(sessionImportDirectory, 'kilo-empty-session-kilo_sess_1.json')
+    );
     expect(result.restore).toEqual({ path: 'cold' });
   });
 
@@ -2439,6 +2472,11 @@ describe('prepareWrapperBootstrapWorkspace', () => {
       },
       restoreSession: async (kiloSessionId, workspacePath, filePath) => {
         restoreCalls.push({ kiloSessionId, workspacePath, filePath });
+        if (filePath !== undefined) {
+          expect(JSON.parse(await fsp.readFile(filePath, 'utf8')).info.id).toBe('kilo_sess_1');
+          expect((await fsp.stat(filePath)).mode & 0o777).toBe(0o600);
+          expect((await fsp.stat(sessionImportDirectory)).mode & 0o777).toBe(0o700);
+        }
         return {
           ok: true,
           downloaded: false,
@@ -2461,8 +2499,35 @@ describe('prepareWrapperBootstrapWorkspace', () => {
       kiloSessionId: 'kilo_sess_1',
       workspacePath: request.workspace.workspacePath,
     });
-    expect(restoreCalls[0].filePath).toContain('/tmp/kilo-empty-session-kilo_sess_1.json');
+    expect(restoreCalls[0].filePath).toBe(
+      path.join(sessionImportDirectory, 'kilo-empty-session-kilo_sess_1.json')
+    );
     expect(setupCalls).toEqual([['bash', '-e', '-o', 'pipefail', '-c', 'pnpm install']]);
+  });
+
+  it('fails the empty import when a file blocks the session import directory', async () => {
+    const request = makeRequest(tmpDir);
+    const blockingPath = path.join(tmpDir, 'not-a-directory');
+    await fsp.writeFile(blockingPath, 'x');
+
+    expect(
+      prepareWrapperBootstrapWorkspace(request, undefined, {
+        git: async args => {
+          if (args[0] === 'clone') {
+            await fsp.mkdir(path.join(request.workspace.workspacePath, '.git'), {
+              recursive: true,
+            });
+          }
+          if (args[0] === 'rev-parse') return { stdout: '', stderr: '', exitCode: 1 };
+          return { stdout: '', stderr: '', exitCode: 0 };
+        },
+        sessionImportDirectory: blockingPath,
+      })
+    ).rejects.toMatchObject({
+      code: 'WORKSPACE_SETUP_FAILED',
+      subtype: 'workspace_setup_unknown',
+      message: 'Workspace setup failed',
+    });
   });
 
   it('leaves a cold Bitbucket review origin credential-free before restoring Kilo', async () => {
@@ -2566,6 +2631,7 @@ describe('prepareWrapperBootstrapWorkspace', () => {
     expect(rules).toContain('**New stacked workspace**');
     expect(rules).toContain('The parent does not need an open PR.');
     expect(rules).toContain('does not register a Cloud workspace');
+    expect(rules).not.toContain('spawn_session');
   });
 
   it('atomically rotates warm credentials without rerunning runtime bootstrap', async () => {

@@ -24,8 +24,11 @@
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
   "observability": {
     "enabled": true,
+    "traces": { "enabled": false },
   },
   "logpush": true,
   // Watchdog only. The Durable Object reschedules its own alarm after every
@@ -45,6 +48,13 @@
     // applied over REST so the app keeps the advisory locks, the depth check,
     // the soft-delete side effects and the removal tombstone in one place.
     "BACKEND_API_URL": "https://app.kilo.ai",
+    // Public WorkOS client ID of the production environment. The Events API authorizes on the API
+    // key, so this identifier names the environment without being a credential; staging binds its
+    // own value from the Secrets Store below.
+    "WORKOS_CLIENT_ID": "client_01K1V7KF5MXBPGS665QA5JRXSX",
+    // Production pins the app credential to STS (`ENVIRONMENT=production`); WEB_INTERNAL_AUTH
+    // governs non-production deployments only, and staging declares its legacy value below.
+
     // Seconds between polls. Read on every alarm, so a change takes effect on
     // the first tick after deploy. Clamped in code to 10..3600: a sub-second
     // interval would keep the Durable Object from hibernating and bill
@@ -59,28 +69,16 @@
     // mutually exclusive in the Events API.
     "WORKOS_EVENT_CURSOR": "",
   },
-  // One key pair per WorkOS environment. The Events API is scoped to whichever
-  // WorkOS environment issued the key, so these names are what decide which
-  // directory stream a deployment consumes — not `ENVIRONMENT`.
-  "secrets_store_secrets": [
+  // STS serves the runtime secret bundle and mints the scoped service tokens over the
+  // account-internal binding. `props.caller` is what STS authorizes on and must equal this
+  // Worker's top-level name; services/sts/policy/cloudflare-scim-sync.yaml grants WORKOS_API_KEY.
+  // Staging uses its own Secrets Store bindings.
+  "services": [
     {
-      "binding": "WORKOS_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "WORKOS_API_KEY",
-    },
-    // `x-internal-api-key` for the app's `/api/internal/scim/*` endpoints.
-    // A missing or wrong value is an operator problem rather than a bad
-    // event, so the loop classifies the resulting 401 as `unavailable` and
-    // retries indefinitely instead of parking the stream.
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "WORKOS_CLIENT_ID",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "WORKOS_CLIENT_ID",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloudflare-scim-sync" },
     },
   ],
   "durable_objects": {
@@ -116,12 +114,19 @@
   "env": {
     "staging": {
       "name": "cloudflare-scim-sync-staging",
+      "logpush": true,
       "workers_dev": false,
+      // A config that binds STS names its schedule in every block
+      // (services/sts/test/repo/worker-configs.ts); staging keeps the same watchdog cron as
+      // production.
+      "triggers": { "crons": ["*/5 * * * *"] },
       "vars": {
         "ENVIRONMENT": "staging",
         "BACKEND_API_URL": "https://staging-app.kilo.ai",
         "SCIM_POLL_INTERVAL_SECONDS": "60",
         "WORKOS_EVENT_CURSOR": "",
+        // Staging binds no STS and its app accepts only the secret.
+        "WEB_INTERNAL_AUTH": "legacy",
       },
       "secrets_store_secrets": [
         {

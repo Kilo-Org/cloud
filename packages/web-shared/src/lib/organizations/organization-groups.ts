@@ -26,6 +26,7 @@ import {
   type OrganizationGroupPolicies,
   type OrganizationGroupPolicy,
   type OrganizationGroupPolicyType,
+  type OrganizationGroupModelAccessPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import {
   assertOrganizationPermissionPolicyFits,
@@ -33,6 +34,11 @@ import {
   permissionPolicies,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.server';
 import { isOrganizationPermissionPolicyType } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
+import {
+  applyNamedPolicyChanges,
+  type NamedGroupPolicyAssignments,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import type { NamedPolicyDraft } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import { and, asc, count, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -47,10 +53,12 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { normalizeRegisteredOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/registry.server';
 import {
-  DEFAULT_ORGANIZATION_GROUP_POLICIES,
+  createOrganizationGroupPolicySettingsRow,
+  lockOrganizationGroupPolicy,
   parseGroupPolicies,
   canonicalSettingsFrom,
   readOrganizationGroupPolicySettingsRow,
+  writeOrganizationGroupPolicyRevision,
   type CanonicalOrganizationGroupPolicySettings,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import { readLiveOrganization } from '@kilocode/web-shared/lib/organizations/organization-read.server';
@@ -66,7 +74,11 @@ type NamedGroupPolicyLink = {
   kind: NamedOrganizationPolicyKind;
 };
 
-export type { CanonicalOrganizationGroupPolicySettings } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
+export {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicy,
+  type CanonicalOrganizationGroupPolicySettings,
+} from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 
 export type OrganizationGroupWithMembers = OrganizationGroup & {
   policies: OrganizationGroupPolicies;
@@ -153,61 +165,6 @@ async function assertEnterpriseOrganization(
     });
   }
   return organization;
-}
-
-export async function lockOrganizationGroupPolicy(tx: DrizzleTransaction, organizationId: string) {
-  await tx.execute(sql`
-    SELECT pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended(${`organization-group-policy:${organizationId.toLowerCase()}`}, 0)
-    )
-  `);
-}
-
-/** Create the settings row at revision 1. Callers hold the policy advisory lock. */
-async function createOrganizationGroupPolicySettingsRow(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  actorUserId: string | null
-) {
-  await tx.insert(organization_group_policy_settings).values({
-    organization_id: organizationId,
-    default_policies: DEFAULT_ORGANIZATION_GROUP_POLICIES,
-    policy_revision: 1,
-    updated_by_kilo_user_id: actorUserId,
-  });
-}
-
-/** Publish `policyRevision` on an existing settings row. */
-async function writeOrganizationGroupPolicyRevision(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  actorUserId: string | null,
-  policyRevision: number
-) {
-  await tx
-    .update(organization_group_policy_settings)
-    .set({
-      policy_revision: policyRevision,
-      updated_by_kilo_user_id: actorUserId,
-      updated_at: sql`now()`,
-    })
-    .where(eq(organization_group_policy_settings.organization_id, organizationId));
-}
-
-export async function bumpOrganizationGroupPolicyRevision(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  actorUserId: string | null
-) {
-  await lockOrganizationGroupPolicy(tx, organizationId);
-  const existing = await readOrganizationGroupPolicySettingsRow(tx, organizationId);
-  if (!existing) {
-    await createOrganizationGroupPolicySettingsRow(tx, organizationId, actorUserId);
-    return 1;
-  }
-  const policyRevision = existing.policy_revision + 1;
-  await writeOrganizationGroupPolicyRevision(tx, organizationId, actorUserId, policyRevision);
-  return policyRevision;
 }
 
 export async function getOrganizationGroupPolicySettings(
@@ -612,7 +569,10 @@ export async function createOrganizationGroup(params: {
   actor: OrganizationGroupActor;
   name: string;
   description?: string | null;
+  userIds?: string[];
   policies: OrganizationGroupPolicies;
+  namedPolicyAssignments?: NamedGroupPolicyAssignments;
+  namedPolicyDrafts?: readonly NamedPolicyDraft[];
   permissionPolicyAdmin?: boolean;
 }) {
   return await withOrganizationGroupPolicyMutation(
@@ -642,6 +602,8 @@ export async function createOrganizationGroup(params: {
 
       const canonicalName = parseGroupName(params.name);
       await assertGroupNameAvailable(tx, params.organizationId, canonicalName);
+      const userIds = [...new Set(params.userIds ?? [])];
+      await assertDirectMembers(tx, params.organizationId, userIds);
 
       const [group] = await tx
         .insert(organization_groups)
@@ -653,9 +615,27 @@ export async function createOrganizationGroup(params: {
           created_by_kilo_user_id: params.actor.id,
         })
         .returning();
+      await applyOrganizationGroupMemberDiff(
+        tx,
+        params.organizationId,
+        group.id,
+        diffMemberIds([], userIds),
+        params.actor.id
+      );
       if (policyTypes.length > 0) {
         await assertOrganizationPermissionPolicyFits(params.organizationId, tx);
       }
+      const namedPolicyChanged = await applyNamedPolicyChanges(
+        tx,
+        {
+          organizationId: params.organizationId,
+          actor: { id: params.actor.id, isBrowserSession: params.permissionPolicyAdmin === true },
+        },
+        { type: 'group', groupId: group.id },
+        pendingPolicyRevision,
+        params.namedPolicyAssignments,
+        params.namedPolicyDrafts
+      );
       await createAuditLog({
         action: 'organization.group.create',
         ...actorAudit(params.actor),
@@ -664,7 +644,10 @@ export async function createOrganizationGroup(params: {
         organization_id: params.organizationId,
         tx,
       });
-      return { result: { ...group, policies }, policyStateChanged: policies.length > 0 };
+      return {
+        result: { ...group, policies, memberIds: userIds },
+        policyStateChanged: userIds.length > 0 || policies.length > 0 || namedPolicyChanged,
+      };
     }
   );
 }
@@ -719,6 +702,9 @@ export async function updateOrganizationGroupDetails(params: {
   name: string;
   description?: string | null;
   userIds: string[];
+  modelPolicy?: OrganizationGroupModelAccessPolicy | null;
+  namedPolicyAssignments?: NamedGroupPolicyAssignments;
+  namedPolicyDrafts?: readonly NamedPolicyDraft[];
   permissionPolicyAdmin?: boolean;
 }) {
   return await withOrganizationGroupPolicyMutation(
@@ -743,11 +729,20 @@ export async function updateOrganizationGroupDetails(params: {
         userIds,
         params.permissionPolicyAdmin
       );
+      let updatedPolicies: OrganizationGroupPolicies | undefined;
+      if (params.modelPolicy !== undefined) {
+        const currentPolicies = parseGroupPolicies(existing, params.organizationId);
+        const nextPolicies = params.modelPolicy
+          ? upsertPolicy(currentPolicies, params.modelPolicy)
+          : currentPolicies.filter(policy => policy.type !== 'model_access');
+        if (!samePolicies(currentPolicies, nextPolicies)) updatedPolicies = nextPolicies;
+      }
       const [group] = await tx
         .update(organization_groups)
         .set({
           name: canonicalName,
           description: params.description ?? null,
+          ...(updatedPolicies && { policies: updatedPolicies }),
           updated_at: sql`now()`,
         })
         .where(
@@ -764,17 +759,32 @@ export async function updateOrganizationGroupDetails(params: {
         memberDiff,
         params.actor.id
       );
+      const namedPolicyChanged = await applyNamedPolicyChanges(
+        tx,
+        {
+          organizationId: params.organizationId,
+          actor: { id: params.actor.id, isBrowserSession: params.permissionPolicyAdmin === true },
+        },
+        { type: 'group', groupId: params.groupId },
+        pendingPolicyRevision,
+        params.namedPolicyAssignments,
+        params.namedPolicyDrafts
+      );
+      const modelPolicyAudit = updatedPolicies
+        ? `; ${params.modelPolicy ? 'set' : 'removed'} model access policy at revision ${pendingPolicyRevision}`
+        : '';
       await createAuditLog({
         action: 'organization.group.update',
         ...actorAudit(params.actor),
         details: { id: 'group.members', name: existing.name, count: userIds.length },
-        message: `Updated group "${existing.name}" (${existing.id}) with ${counted(userIds.length, 'member', 'members')}${permissionPolicyAuditSuffix(policyTypes, pendingPolicyRevision, namedPolicies)}`,
+        message: `Updated group "${existing.name}" (${existing.id}) with ${counted(userIds.length, 'member', 'members')}${permissionPolicyAuditSuffix(policyTypes, pendingPolicyRevision, namedPolicies)}${modelPolicyAudit}`,
         organization_id: params.organizationId,
         tx,
       });
       return {
         result: { ...group, memberIds: userIds },
-        policyStateChanged: memberDiff.changed,
+        policyStateChanged:
+          memberDiff.changed || updatedPolicies !== undefined || namedPolicyChanged,
       };
     }
   );
@@ -1118,6 +1128,92 @@ export async function deleteOrganizationGroup(params: {
   );
 }
 
+async function writeDefaultPolicy(
+  context: {
+    tx: DrizzleTransaction;
+    currentSettings: CanonicalOrganizationGroupPolicySettings;
+    pendingPolicyRevision: number;
+  },
+  params: {
+    organizationId: string;
+    actor: OrganizationGroupActor;
+    policyType: OrganizationGroupPolicyType;
+    policy: OrganizationGroupPolicy | null;
+  }
+) {
+  const { tx, currentSettings, pendingPolicyRevision } = context;
+  const { organizationId, actor, policyType, policy } = params;
+  const isPermissionPolicy = isOrganizationPermissionPolicyType(policyType);
+  if (isPermissionPolicy) await assertOrganizationPermissionPolicyWriteEnabled(organizationId, tx);
+
+  const defaultPolicies = policy
+    ? upsertPolicy(currentSettings.defaultPolicies, policy)
+    : currentSettings.defaultPolicies.filter(existing => existing.type !== policyType);
+  const policyStateChanged = !samePolicies(defaultPolicies, currentSettings.defaultPolicies);
+  await tx
+    .update(organization_group_policy_settings)
+    .set({ default_policies: defaultPolicies, updated_at: sql`now()` })
+    .where(eq(organization_group_policy_settings.organization_id, organizationId));
+  if (policy && isPermissionPolicy)
+    await assertOrganizationPermissionPolicyFits(organizationId, tx);
+
+  const message = `${policy ? 'Set' : 'Removed'} default ${policyType} group policy`;
+  await createAuditLog({
+    action: policy
+      ? 'organization.group.default_policy.set'
+      : 'organization.group.default_policy.remove',
+    ...actorAudit(actor),
+    details: policy
+      ? { id: 'group.defaultPolicySet', policyType }
+      : { id: 'group.defaultPolicyRemoved', policyType },
+    message: policyStateChanged ? `${message} at revision ${pendingPolicyRevision}` : message,
+    organization_id: organizationId,
+    tx,
+  });
+  return { result: defaultPolicies, policyStateChanged };
+}
+
+export async function updateDefaultOrganizationGroupPolicies(params: {
+  organizationId: string;
+  actor: OrganizationGroupActor;
+  modelPolicy?: OrganizationGroupModelAccessPolicy | null;
+  namedPolicyAssignments?: NamedGroupPolicyAssignments;
+  namedPolicyDrafts?: readonly NamedPolicyDraft[];
+  permissionPolicyAdmin: boolean;
+}) {
+  const {
+    organizationId,
+    actor,
+    modelPolicy,
+    namedPolicyAssignments,
+    namedPolicyDrafts,
+    permissionPolicyAdmin,
+  } = params;
+  return await withOrganizationGroupPolicyMutation(organizationId, actor.id, async context => {
+    const modelUpdate =
+      modelPolicy === undefined
+        ? undefined
+        : await writeDefaultPolicy(context, {
+            organizationId,
+            actor,
+            policyType: 'model_access',
+            policy: modelPolicy,
+          });
+    const namedPolicyChanged = await applyNamedPolicyChanges(
+      context.tx,
+      { organizationId, actor: { id: actor.id, isBrowserSession: permissionPolicyAdmin } },
+      { type: 'default' },
+      context.pendingPolicyRevision,
+      namedPolicyAssignments,
+      namedPolicyDrafts
+    );
+    return {
+      result: modelUpdate?.result ?? context.currentSettings.defaultPolicies,
+      policyStateChanged: Boolean(modelUpdate?.policyStateChanged || namedPolicyChanged),
+    };
+  });
+}
+
 export async function setDefaultOrganizationGroupPolicy(params: {
   organizationId: string;
   actor: OrganizationGroupActor;
@@ -1126,31 +1222,7 @@ export async function setDefaultOrganizationGroupPolicy(params: {
   return await withOrganizationGroupPolicyMutation(
     params.organizationId,
     params.actor.id,
-    async ({ tx, currentSettings, pendingPolicyRevision }) => {
-      if (isOrganizationPermissionPolicyType(params.policy.type)) {
-        await assertOrganizationPermissionPolicyWriteEnabled(params.organizationId, tx);
-      }
-      const defaultPolicies = upsertPolicy(currentSettings.defaultPolicies, params.policy);
-      const policyStateChanged = !samePolicies(defaultPolicies, currentSettings.defaultPolicies);
-      await tx
-        .update(organization_group_policy_settings)
-        .set({ default_policies: defaultPolicies, updated_at: sql`now()` })
-        .where(eq(organization_group_policy_settings.organization_id, params.organizationId));
-      if (isOrganizationPermissionPolicyType(params.policy.type)) {
-        await assertOrganizationPermissionPolicyFits(params.organizationId, tx);
-      }
-      await createAuditLog({
-        action: 'organization.group.default_policy.set',
-        ...actorAudit(params.actor),
-        details: { id: 'group.defaultPolicySet', policyType: params.policy.type },
-        message: policyStateChanged
-          ? `Set default ${params.policy.type} group policy at revision ${pendingPolicyRevision}`
-          : `Set default ${params.policy.type} group policy`,
-        organization_id: params.organizationId,
-        tx,
-      });
-      return { result: defaultPolicies, policyStateChanged };
-    }
+    context => writeDefaultPolicy(context, { ...params, policyType: params.policy.type })
   );
 }
 
@@ -1162,29 +1234,6 @@ export async function removeDefaultOrganizationGroupPolicy(params: {
   return await withOrganizationGroupPolicyMutation(
     params.organizationId,
     params.actor.id,
-    async ({ tx, currentSettings, pendingPolicyRevision }) => {
-      if (isOrganizationPermissionPolicyType(params.policyType)) {
-        await assertOrganizationPermissionPolicyWriteEnabled(params.organizationId, tx);
-      }
-      const defaultPolicies = currentSettings.defaultPolicies.filter(
-        policy => policy.type !== params.policyType
-      );
-      const policyStateChanged = !samePolicies(defaultPolicies, currentSettings.defaultPolicies);
-      await tx
-        .update(organization_group_policy_settings)
-        .set({ default_policies: defaultPolicies, updated_at: sql`now()` })
-        .where(eq(organization_group_policy_settings.organization_id, params.organizationId));
-      await createAuditLog({
-        action: 'organization.group.default_policy.remove',
-        ...actorAudit(params.actor),
-        details: { id: 'group.defaultPolicyRemoved', policyType: params.policyType },
-        message: policyStateChanged
-          ? `Removed default ${params.policyType} group policy at revision ${pendingPolicyRevision}`
-          : `Removed default ${params.policyType} group policy`,
-        organization_id: params.organizationId,
-        tx,
-      });
-      return { result: defaultPolicies, policyStateChanged };
-    }
+    context => writeDefaultPolicy(context, { ...params, policy: null })
   );
 }

@@ -91,6 +91,7 @@ function resolve(
     capability?: 'review' | 'remediation';
     environmentAllocation?: string;
     readiness?: { vercelUnavailableReason?: string };
+    ctx?: { waitUntil(promise: Promise<unknown>): void };
   } = {}
 ) {
   return resolveSavedSandboxAllocation({
@@ -101,6 +102,7 @@ function resolve(
     ...(args.capability ? { capability: args.capability } : {}),
     ...(args.environmentAllocation ? { environmentAllocation: args.environmentAllocation } : {}),
     ...(args.readiness ? { readiness: args.readiness } : {}),
+    ...(args.ctx ? { ctx: args.ctx } : {}),
   });
 }
 
@@ -324,8 +326,18 @@ describe('resolveSavedSandboxAllocation', () => {
     );
     expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(
       { ...env, BYOC_VERCEL_IDS: owner.orgId },
-      owner.orgId
+      owner.orgId,
+      undefined
     );
+  });
+
+  it('hands its invocation context to the BYOC enrollment lookup', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({ contextAllocation: 'vercel-small' });
+    const ctx = { waitUntil: vi.fn() };
+    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
+
+    await expect(resolve({ env: byocEnv, ctx })).resolves.toBe('vercel-small');
+    expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(byocEnv, owner.orgId, ctx);
   });
 
   it('resolves a saved Vercel choice from BYOC enrollment without the selection allowlist', async () => {
@@ -621,9 +633,19 @@ describe('withSavedSandboxAllocation', () => {
 
   describe('egress policy', () => {
     const vercelArgs = { ...args, env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env };
+    // A Vercel sandbox enforces an allowlist, but cannot audit without one.
     const restricted: [string, SessionRuntimeIntent][] = [
-      ['an allowlist', { egressMode: 'allowlist', egressAllowlist: ['example.com'] }],
       ['an egress audit', { egressAudit: true }],
+      ['an unrestricted egress audit', { egressMode: 'unrestricted', egressAudit: true }],
+    ];
+    const supported: [string, SessionRuntimeIntent | undefined][] = [
+      ['no policy', undefined],
+      ['an unrestricted policy', { egressMode: 'unrestricted', egressAudit: false }],
+      ['an allowlist', { egressMode: 'allowlist', egressAllowlist: ['example.com'] }],
+      [
+        'an audited allowlist',
+        { egressMode: 'allowlist', egressAllowlist: ['example.com'], egressAudit: true },
+      ],
     ];
     const environments = [
       ['V1', v1],
@@ -666,15 +688,7 @@ describe('withSavedSandboxAllocation', () => {
 
     it.each(
       environments.flatMap(([version, environment]) =>
-        [undefined, { egressMode: 'unrestricted', egressAudit: false } as const].map(
-          runtime =>
-            [
-              version,
-              runtime === undefined ? 'no policy' : 'an unrestricted policy',
-              environment,
-              runtime,
-            ] as const
-        )
+        supported.map(([policy, runtime]) => [version, policy, environment, runtime] as const)
       )
     )(
       'keeps a Vercel owner default for a %s environment with %s',

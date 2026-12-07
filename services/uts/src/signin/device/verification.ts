@@ -1,0 +1,257 @@
+import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
+import { z } from 'zod';
+import { identifyClient } from '../../oauth/clients';
+import { classifyFailure } from '../../oauth/errors';
+import { readForm } from '../../oauth/params';
+import type { FeedPublish } from '../../revocation/publish';
+import { jsonResponse } from '../../responses';
+import { base64url, sha256 } from '../../token/credentials';
+import type { SignInDeps } from '../deps';
+import { signInChoices } from '../flows';
+import { requestSession } from '../handoff';
+import { requestNetwork } from '../network';
+import {
+  deviceApprovalPage,
+  deviceCodeEntryPage,
+  deviceMessagePage,
+  signInPage,
+  unavailablePage,
+} from '../pages';
+import { isSameOriginPost, readSameOriginJson } from '../requests';
+import { endSessionCookie, sessionCookieValue } from '../session';
+import type { UserCodeSource } from '../store';
+import type { DeviceDeps } from './authorization';
+import { continuationOf, newContinuation } from './continuation';
+import { formatUserCode, importUserCodeKey, normalizeUserCode, userCodeHash } from './user-code';
+
+/**
+ * The device verification page (RFC 8628 section 3.3) and its decision. The user signs in on the
+ * page if needed and enters the code. A code from a link reaches the page in the tab's
+ * `sessionStorage`, from the fragment of `verification_uri_complete` or from a continuation
+ * (src/signin/device/continuation.ts); the page script fills the field from it, before and after
+ * a sign-in, and no URL, return path or `Referer` after the first request holds the code. The page
+ * posts the code back to itself from this origin, and only that POST looks the code up and counts
+ * a wrong one, so a link from another site cannot use up the account's wrong codes. The approval
+ * page shows what asks and from where (section 5.4); the user approves or denies. An approval
+ * needs the tier B check (design 5.11): a passkey step-up of the session within 10 minutes, or,
+ * for a code the user typed, a sign-in within 10 minutes; otherwise the page asks for the step-up
+ * and sends the decision again.
+ */
+
+const DecisionSchema = z.strictObject({
+  user_code: z.string().max(32),
+  source: z.enum(['typed', 'link']),
+  approval_session: z.string().length(43),
+  approve: z.boolean(),
+});
+
+const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
+const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
+
+// Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
+async function approvalSession(cookie: string): Promise<string> {
+  return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
+/** GET /device shows the code entry page; POST /device, from that page, looks the code up. */
+export async function handleDevicePage(request: Request, deps: DeviceDeps): Promise<Response> {
+  if (request.method === 'GET') return await showEntryPage(request, deps);
+  if (request.method === 'POST') return await lookUpCode(request, deps);
+  return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, POST' });
+}
+
+/**
+ * A link of the query form (`?user_code=`), issued before the fragment form: a 303 that takes the
+ * code out of the URL. It starts a continuation only for a navigation from no site or this origin;
+ * from another site, or with a malformed code, the 303 goes to the empty page.
+ */
+function queryLinkRedirect(request: Request, fromUrl: string): Response {
+  const normalized = normalizeUserCode(fromUrl);
+  // A navigation the user started outside any site (address bar, another app) or on this origin.
+  const site = request.headers.get('Sec-Fetch-Site');
+  const continuation =
+    normalized !== null && (site === 'none' || site === 'same-origin')
+      ? newContinuation(normalized)
+      : null;
+  const headers = new Headers({
+    Location: new URL(
+      continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH,
+      request.url
+    ).toString(),
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  if (continuation !== null) headers.set('Set-Cookie', continuation.cookie);
+  return new Response(null, { status: 303, headers });
+}
+
+/**
+ * The 303 of a query link, or the sign-in page, or the entry page. A continuation's code goes to
+ * the page's script, and the response ends its cookie; a store failure keeps it for the retry.
+ * One statement.
+ */
+async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Response> {
+  const fromUrl = new URL(request.url).searchParams.get('user_code');
+  if (fromUrl !== null) return queryLinkRedirect(request, fromUrl);
+  const continuation = continuationOf(request);
+  const handoff = continuation?.code ?? null;
+  const ended = (response: Response) => {
+    if (continuation !== null) response.headers.append('Set-Cookie', continuation.endCookie);
+    return response;
+  };
+  // A provider, SSO or email sign-in returns to this device page; the tab keeps the code.
+  const signIn = () =>
+    ended(
+      signInPage({
+        ...signInChoices(deps.methods, request, UTS_DEVICE_VERIFICATION_PATH),
+        device: { handoff },
+      })
+    );
+  if (sessionCookieValue(request) === null) return signIn();
+  try {
+    const session = await requestSession(request, deps);
+    if (session === null) return signIn();
+    return ended(deviceCodeEntryPage(null, handoff));
+  } catch (error) {
+    // The way back keeps the continuation, whose cookie this failure leaves in place.
+    return unavailablePage(
+      classifyFailure(error, 'device_page') === 'retryable',
+      continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH
+    );
+  }
+}
+
+/**
+ * The entry page's POST: `user_code`, and `linked_code` when the tab's code from a link filled the
+ * field. The code counts as typed unless it is the linked one. Without a live session the browser
+ * goes back to the entry page, which signs the user in first; the tab keeps its code. One
+ * statement. Every page this answers after a lookup ends the tab's code (src/signin/script.ts).
+ */
+async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response> {
+  if (!isSameOriginPost(request)) return deviceMessagePage('Open this page again.', 403);
+  const entryPage = new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString();
+  const cookie = sessionCookieValue(request);
+  if (cookie === null) return Response.redirect(entryPage, 303);
+  const form = await readForm(request);
+  if (form.status === 'invalid') return deviceMessagePage('Open this page again.', 400);
+  const entered = form.params.one('user_code');
+  const normalized = entered.status === 'present' ? normalizeUserCode(entered.value) : null;
+  if (normalized === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+  const linkedParam = form.params.one('linked_code');
+  const source: UserCodeSource =
+    linkedParam.status === 'present' && normalizeUserCode(linkedParam.value) === normalized
+      ? 'link'
+      : 'typed';
+  try {
+    const key = await importUserCodeKey(deps.userCodeSecret);
+    const entry = {
+      userCodeHash: await userCodeHash(key, normalized),
+      sessionTokenHash: await sha256(cookie),
+      clientIp: requestNetwork(request).clientIp,
+    };
+    const read = await deps.signIn(store => store.readDeviceCode(entry));
+    switch (read.outcome) {
+      case 'pending': {
+        const client = identifyClient(read.clientId);
+        const name = client.kind === 'first_party' ? client.client.name : read.clientId;
+        return deviceApprovalPage(
+          formatUserCode(normalized),
+          source,
+          name,
+          read,
+          deps.config.relyingParty.rpId,
+          await approvalSession(cookie)
+        );
+      }
+      case 'no_session':
+        return Response.redirect(entryPage, 303);
+      case 'unknown_code':
+        return deviceCodeEntryPage(UNKNOWN_CODE, null);
+      case 'too_many_attempts':
+        return deviceMessagePage(TOO_MANY, 429);
+    }
+  } catch (error) {
+    return unavailablePage(
+      classifyFailure(error, 'device_page') === 'retryable',
+      UTS_DEVICE_VERIFICATION_PATH
+    );
+  }
+}
+
+/** POST from the approval form. End only the issuer session shown on that page. */
+export async function handleDeviceSignOut(
+  request: Request,
+  deps: SignInDeps,
+  publish: FeedPublish
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  if (!isSameOriginPost(request)) return deviceMessagePage('Open this page again.', 403);
+  const headers = new Headers({
+    Location: new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString(),
+    'Cache-Control': 'no-store',
+  });
+  const cookie = sessionCookieValue(request);
+  if (cookie !== null) {
+    try {
+      const form = await readForm(request);
+      const binding = form.status === 'invalid' ? null : form.params.one('approval_session');
+      if (binding?.status === 'present' && binding.value === (await approvalSession(cookie))) {
+        const hash = await sha256(cookie);
+        const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
+        if ((await publish(entries)) === 'unpublished') return unavailablePage(true);
+        headers.set('Set-Cookie', endSessionCookie());
+      }
+    } catch (error) {
+      return unavailablePage(classifyFailure(error, 'device_sign_out') === 'retryable');
+    }
+  }
+  return new Response(null, { status: 303, headers });
+}
+
+const DECISION_STATUS = {
+  approved: 200,
+  denied: 200,
+  no_session: 401,
+  unknown_code: 404,
+  too_many_attempts: 429,
+  gate_required: 403,
+} as const;
+
+/** POST /device/decision from the approval page. */
+export async function handleDeviceDecision(request: Request, deps: DeviceDeps): Promise<Response> {
+  const body = await readSameOriginJson(request, DecisionSchema, 1024);
+  if (body instanceof Response) return body;
+  const cookie = sessionCookieValue(request);
+  if (cookie === null) return jsonResponse({ error: 'no_session' }, 401);
+  const normalized = normalizeUserCode(body.user_code);
+  if (normalized === null) return jsonResponse({ error: 'unknown_code' }, 404);
+  try {
+    if (body.approval_session !== (await approvalSession(cookie))) {
+      return jsonResponse({ error: 'session_changed' }, 409);
+    }
+    const key = await importUserCodeKey(deps.userCodeSecret);
+    const codeHash = await userCodeHash(key, normalized);
+    const sessionHash = await sha256(cookie);
+    const outcome = await deps.signIn(store =>
+      store.decideDeviceCode({
+        environment: deps.config.environment,
+        userCodeHash: codeHash,
+        sessionTokenHash: sessionHash,
+        clientIp: requestNetwork(request).clientIp,
+        source: body.source,
+        approve: body.approve,
+      })
+    );
+    const status = DECISION_STATUS[outcome];
+    return jsonResponse(status === 200 ? { outcome } : { error: outcome }, status);
+  } catch (error) {
+    const retryable = classifyFailure(error, 'device_decision') === 'retryable';
+    return jsonResponse(
+      { error: retryable ? 'temporarily_unavailable' : 'server_error' },
+      retryable ? 503 : 500,
+      retryable ? { 'Retry-After': '2' } : {}
+    );
+  }
+}

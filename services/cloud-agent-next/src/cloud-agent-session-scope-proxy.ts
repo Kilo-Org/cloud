@@ -1,4 +1,5 @@
 import {
+  cloudAgentOrganizationIdSchema,
   cloudAgentSessionScopeHeaders,
   cloudAgentSessionScopeProtocolVersion,
   cloudAgentSessionScopeProtocolVersionV2,
@@ -11,7 +12,7 @@ import {
 import { RUNTIME_PROXY_ATTESTATION_HEADER } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
 
-type ScopeProxyEnv = Pick<Cloudflare.Env, 'INTERNAL_API_SECRET_PROD' | 'SESSION_INGEST'>;
+type ScopeProxyEnv = Pick<Cloudflare.Env, 'SESSION_INGEST'>;
 
 function getCloudAgentSessionScopeInternalUrl(requestUrl: string): URL | null {
   const url = new URL(requestUrl);
@@ -64,9 +65,14 @@ export function encodeCloudAgentSessionScopeV2ViewHeaders(
 ): Record<string, string> | null {
   const worktreeId = cloudAgentWorktreeIdSchema.safeParse(view.scopeId);
   if (!worktreeId.success) return null;
+  const organizationId =
+    view.expectedOrganizationId === null
+      ? null
+      : cloudAgentOrganizationIdSchema.safeParse(view.expectedOrganizationId);
+  if (organizationId !== null && !organizationId.success) return null;
   const encoded = tryEncodeCloudAgentSessionScopeV2Headers({
     worktreeId: worktreeId.data,
-    organizationId: view.expectedOrganizationId,
+    organizationId: organizationId === null ? null : organizationId.data,
     memberRootKiloSessionIds: view.memberRootKiloSessionIds,
   });
   if (encoded === null) return null;
@@ -97,12 +103,8 @@ export async function forwardCloudAgentSessionScopeRequest(
   if (!url || request.method !== 'POST')
     throw new Error('Unsupported Cloud Agent session scope route');
 
-  const internalSecret = await env.INTERNAL_API_SECRET_PROD.get();
-  if (!internalSecret) throw new Error('Session Ingest internal secret unavailable');
-
   const headers = stripCallerScopeHeaders(request);
   headers.set('Authorization', result.authorization);
-  headers.set('X-Internal-Secret', internalSecret);
   headers.set(
     cloudAgentSessionScopeHeaders.cloudAgentSessionId,
     result.sessionIngestScope.cloudAgentSessionId
@@ -137,12 +139,8 @@ export async function forwardCloudAgentSessionScopeV2Request(
   const url = getCloudAgentSessionScopeV2InternalUrl(request.url);
   if (!url) throw new Error('Unsupported Cloud Agent session scope v2 route');
 
-  const internalSecret = await env.INTERNAL_API_SECRET_PROD.get();
-  if (!internalSecret) throw new Error('Session Ingest internal secret unavailable');
-
   const headers = stripCallerScopeHeaders(request);
   headers.set('Authorization', result.authorization);
-  headers.set('X-Internal-Secret', internalSecret);
   for (const [name, value] of Object.entries(result.scopeHeaders)) headers.set(name, value);
   if (result.runtimeProxyAttestation) {
     headers.set(RUNTIME_PROXY_ATTESTATION_HEADER, result.runtimeProxyAttestation);

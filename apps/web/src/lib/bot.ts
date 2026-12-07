@@ -1,47 +1,33 @@
-import { Chat, type Message, type Thread } from 'chat';
+import { Chat, Message, ThreadImpl, type Adapter, type SerializedThread, type Thread } from 'chat';
 import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { createChatState } from '@/lib/bot/state';
-import { githubAdapter } from '@/lib/bot/github-adapter';
-import { linearAdapter } from '@/lib/bot/linear-adapter';
-import { slackAdapter } from '@/lib/bot/slack-adapter';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotState } from '@/lib/bot/state';
+import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
 
-function createKiloBot(
-  slackAdapter: SlackAdapter,
-  githubAdapter: GitHubAdapter,
-  linearAdapter: LinearAdapter
-) {
+function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({
     userName: process.env.NODE_ENV === 'production' ? 'Kilo' : 'Henk',
-    adapters: {
-      github: githubAdapter,
-      slack: slackAdapter,
-      linear: linearAdapter,
-    },
-    state: createChatState(),
+    adapters,
+    state: getBotState(),
     logger: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
   });
-
-  chatBot.webhooks.slack = createSlackWebhookHandler(chatBot, slackAdapter);
-  chatBot.webhooks.linear = createLinearWebhookHandler(chatBot, linearAdapter);
 
   chatBot.onNewMention(async function handleIncomingMessage(
     thread: Thread,
     message: Message
   ): Promise<void> {
-    const botPlatform = botPlatforms.requireByAdapter(thread.adapter);
     const identity = await botPlatform.getIdentity({ thread, message });
     const [platformIntegration, kiloUserId] = await Promise.all([
       getPlatformIntegration(identity),
@@ -77,6 +63,13 @@ function createKiloBot(
     const user = await findUserById(kiloUserId);
 
     if (!user) {
+      if (identity.platform === 'slack' || identity.platform === 'github') {
+        await retireBotActorLink({
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
+      }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
         thread,
@@ -89,6 +82,13 @@ function createKiloBot(
     }
 
     if (!(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id))) {
+      if (identity.platform === 'slack' || identity.platform === 'github') {
+        await retireBotActorLink({
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
+      }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
         thread,
@@ -109,27 +109,82 @@ function createKiloBot(
   });
 
   chatBot.onAction(async event => {
-    await botPlatforms.getByAdapter(event.adapter)?.handleAction?.(event);
+    await botPlatform.handleAction?.(event);
   });
 
   chatBot.onAssistantThreadStarted(async event => {
-    await botPlatforms.getByAdapter(event.adapter)?.handleAssistantThreadStarted?.(event);
+    await botPlatform.handleAssistantThreadStarted?.(event);
   });
 
   chatBot.onMemberJoinedChannel(async event => {
-    await botPlatforms.getByAdapter(event.adapter)?.handleMemberJoinedChannel?.(event);
+    await botPlatform.handleMemberJoinedChannel?.(event);
   });
 
   chatBot.onAppHomeOpened(async event => {
-    await botPlatforms.getByAdapter(event.adapter)?.handleAppHomeOpened?.(event);
+    await botPlatform.handleAppHomeOpened?.(event);
   });
 
   return chatBot;
 }
 
-export const bot = createKiloBot(slackAdapter, githubAdapter, linearAdapter);
+function cacheBot<A extends Adapter, B>(
+  load: () => Promise<{ adapter: A; platform: BotPlatform }>,
+  create: (adapter: A, platform: BotPlatform) => B
+) {
+  const bots = new WeakMap<A, B>();
+  return async () => {
+    const { adapter, platform } = await load();
+    let bot = bots.get(adapter);
+    if (!bot) {
+      bot = create(adapter, platform);
+      bots.set(adapter, bot);
+    }
+    return bot;
+  };
+}
 
-// registerSingleton is synchronous and idempotent and is required for
-// ThreadImpl.fromJSON deserialization. Doing it once at module load means
-// callers don't need to repeat it on every request.
-bot.registerSingleton();
+const bots = {
+  github: cacheBot(botPlatformLoaders.github, (adapter, platform) =>
+    createKiloBot({ github: adapter }, platform)
+  ),
+  linear: cacheBot(botPlatformLoaders.linear, (adapter, platform) => {
+    const bot = createKiloBot({ linear: adapter }, platform);
+    bot.webhooks.linear = createLinearWebhookHandler(bot, adapter);
+    return bot;
+  }),
+  slack: cacheBot(botPlatformLoaders.slack, (adapter, platform) => {
+    const bot = createKiloBot({ slack: adapter }, platform);
+    bot.webhooks.slack = createSlackWebhookHandler(bot, adapter);
+    return bot;
+  }),
+};
+
+type PlatformBots = {
+  github: Chat<{ github: GitHubAdapter }>;
+  linear: Chat<{ linear: LinearAdapter }>;
+  slack: Chat<{ slack: SlackAdapter }>;
+};
+
+export type PlatformBot<P extends keyof PlatformBots> = PlatformBots[P];
+
+export function getBot<P extends keyof PlatformBots>(platform: P): Promise<PlatformBot<P>>;
+export function getBot(platform: string): Promise<Chat>;
+export async function getBot(platform: string): Promise<Chat> {
+  return bots[requireBotPlatformName(platform)]();
+}
+
+export function restoreBotThread(bot: Chat, thread: SerializedThread): ThreadImpl {
+  const adapter = bot.getAdapter(thread.adapterName);
+  if (!adapter) throw new Error('Thread adapter does not match the selected bot');
+
+  // ThreadImpl.fromJSON resolves state through Chat's process-wide singleton even if given an adapter.
+  return new ThreadImpl({
+    adapter,
+    stateAdapter: bot.getState(),
+    id: thread.id,
+    channelId: thread.channelId,
+    channelVisibility: thread.channelVisibility,
+    currentMessage: thread.currentMessage ? Message.fromJSON(thread.currentMessage) : undefined,
+    isDM: thread.isDM,
+  });
+}

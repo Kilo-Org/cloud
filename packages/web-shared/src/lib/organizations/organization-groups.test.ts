@@ -859,12 +859,10 @@ describe('organization group policy revision', () => {
       .set({ default_policies: [storedPolicy] })
       .where(eq(organization_group_policy_settings.organization_id, organization.id));
 
-    const originalWriteSwitch = process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
     const [existingConfig] = await db
       .select()
       .from(ai_gateway_config)
       .where(eq(ai_gateway_config.id, 1));
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
     await db
       .insert(ai_gateway_config)
       .values({ config: { organization_features: { org_permission_policy: [organization.id] } } })
@@ -915,9 +913,6 @@ describe('organization group policy revision', () => {
       expect(defaultMessages).toEqual(['Set default agent_permissions group policy']);
       expect([...groupMessages, ...defaultMessages].join(' ')).not.toContain('revision');
     } finally {
-      if (originalWriteSwitch === undefined)
-        delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-      else process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = originalWriteSwitch;
       if (existingConfig === undefined) {
         await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
       } else {

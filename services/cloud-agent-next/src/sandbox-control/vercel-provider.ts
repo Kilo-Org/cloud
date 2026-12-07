@@ -9,15 +9,25 @@ import {
   type VercelSandboxSession,
 } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import type { VercelSandboxRuntimeConfig } from '../agent-sandbox/vercel/vercel-runtime-config.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEADLINE_MS } from './deadlines.js';
 import { logControlDiagnostic } from './diagnostics.js';
-import { buildControlNetworkPolicy, type SessionCredentialGrant } from './session-credentials.js';
 import type { SecretBinding } from '../auth.js';
 import { runtimeProxyOriginProof } from '../runtime-credential-proxy-origin.js';
+import { configuredVercelForwardUrl } from '../scm-broker/targets.js';
+import { verifiedVercelSandboxIdentityContract } from '../scm-broker/vercel-identity.js';
+import type { VercelSandboxNetworkPolicy } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
+import {
+  buildControlCredentialPolicy,
+  buildControlNetworkPolicy,
+  type SessionCredentialGrant,
+} from './session-credentials.js';
+import { restrictVercelEgress } from './vercel-network-policy.js';
 import type { ObserveResult } from './provider.js';
 import type { ProviderAdapter, ProviderCreateIntent } from './provider.js';
-import { ProviderCreationError } from './provider.js';
+import { ProviderCreationError, SandboxNetworkPolicyError } from './provider.js';
 import { CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { readControlWrapperLog } from './control-wrapper-log.js';
 
 const LOG_MAX_BYTES = 1024 * 1024;
 
@@ -121,9 +131,44 @@ function isNotFound(error: unknown): boolean {
   return error instanceof VercelSandboxRestError && error.status === 404;
 }
 
+/** The egress allowlist of the provider pin, with the logical sandbox that owns the egress route. */
+export type VercelRestrictedEgress = { allowlist: readonly string[]; logicalSandboxId: string };
+
+/**
+ * The network policy of one sandbox, at create and at each credential refresh.
+ * Without an allowlist it is the open policy of today; with one it is the
+ * restricted policy, or `invalid_configuration` when it cannot be built.
+ */
+function buildSandboxNetworkPolicy(
+  grants: readonly SessionCredentialGrant[],
+  handles: ReadonlyMap<string, readonly string[]> | undefined,
+  env: { WORKER_URL?: string } | undefined,
+  restricted: VercelRestrictedEgress | undefined,
+  originProof: string | undefined
+): VercelSandboxNetworkPolicy {
+  if (restricted === undefined) return buildControlNetworkPolicy(grants, handles, env, originProof);
+  const forwardURL = configuredVercelForwardUrl(env ?? {}, restricted.logicalSandboxId);
+  const policy =
+    forwardURL === null || !verifiedVercelSandboxIdentityContract
+      ? null
+      : restrictVercelEgress(
+          buildControlCredentialPolicy(grants, handles, originProof),
+          restricted.allowlist,
+          {
+            forwardURL,
+            workerHost: new URL(forwardURL).hostname,
+          }
+        );
+  if (policy === null) throw new SandboxNetworkPolicyError();
+  return policy;
+}
+
 export function createVercelProviderAdapter(deps: {
   sandboxName: string;
   env?: { WORKER_URL?: string; NEXTAUTH_SECRET?: SecretBinding };
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
+  restrictedEgress?: VercelRestrictedEgress;
   config?: VercelSandboxRuntimeConfig;
   restClient?: VercelControlRestClient;
   now?: () => number;
@@ -167,11 +212,14 @@ export function createVercelProviderAdapter(deps: {
   const controlNetworkPolicy = async (grants: readonly SessionCredentialGrant[]) => {
     const sandboxId = grants[0]?.sandboxId;
     const originProof =
-      sandboxId === undefined ? null : await runtimeProxyOriginProof(deps.env ?? {}, sandboxId);
-    return buildControlNetworkPolicy(
+      sandboxId === undefined
+        ? null
+        : await runtimeProxyOriginProof(deps.env ?? {}, sandboxId, deps.ctx);
+    return buildSandboxNetworkPolicy(
       grants,
       await deps.readAcceptedRuntimeProxyHandles?.(),
       deps.env,
+      deps.restrictedEgress,
       originProof ?? undefined
     );
   };
@@ -192,7 +240,7 @@ export function createVercelProviderAdapter(deps: {
   };
 
   return {
-    environmentSnapshots: 'create',
+    environmentSnapshots: { provider: 'vercel', phase: 'create' },
     ensureBillingAdmission,
     describeRuntime(ref) {
       const parsed = decodeOwnedProviderRef(ref);
@@ -365,12 +413,15 @@ export function createVercelProviderAdapter(deps: {
       const parsed = decodeOwnedProviderRef(ref);
       if (parsed === null) return `vercel ${ref}`;
       try {
-        const bytes = await withTimeout(
-          restClient.readFile(parsed.sessionId, CONTROL_WRAPPER_LOG_PATH, LOG_MAX_BYTES),
+        return await withTimeout(
+          readControlWrapperLog(path =>
+            restClient
+              .readFile(parsed.sessionId, path, LOG_MAX_BYTES)
+              .then(bytes => new TextDecoder().decode(bytes))
+          ),
           DEADLINE_MS.stopAttempt,
           'Vercel sandbox logs timed out'
         );
-        return new TextDecoder().decode(bytes);
       } catch {
         return `vercel ${parsed.sessionId} logs unavailable`;
       }

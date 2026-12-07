@@ -5,6 +5,7 @@ import { NativeRemoteEntryScreen } from './native-remote-entry-screen';
 
 const mocks = vi.hoisted(() => ({
   token: 'native-token' as string | undefined,
+  utsUserId: undefined as string | undefined,
   authEpoch: 1,
   isSigningOut: false,
   organizationId: null as string | null,
@@ -117,7 +118,7 @@ describe('native remote entry', () => {
     });
   });
 
-  it('waits for restored scope and forwards the selected organization without replacing credentials', () => {
+  it('waits for restored scope and refuses an organization session instead of replacing credentials', () => {
     mocks.isLoaded = false;
     const renderer = mount();
     expect(mocks.client).not.toHaveBeenCalled();
@@ -126,10 +127,10 @@ describe('native remote entry', () => {
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
     });
-    expect(mocks.demo).toHaveBeenLastCalledWith(
-      expect.objectContaining({ organizationID: 'org-owned' }),
-      undefined
-    );
+    // The hosted credential is personal: an organization grant is refused
+    // rather than exchanged for this session's personal token.
+    expect(mocks.demo).not.toHaveBeenCalled();
+    expect(mocks.redirect).toHaveBeenCalled();
     mocks.organizationId = null;
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
@@ -142,6 +143,28 @@ describe('native remote entry', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('accepts the UTS session without a bearer token and refuses an organization-bound relay', () => {
+    mocks.token = undefined;
+    mocks.utsUserId = 'owned-fixture';
+    const renderer = mount();
+    expect(mocks.client).toHaveBeenCalledTimes(1);
+    expect(mocks.demo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationID: undefined }),
+      undefined
+    );
+    // The UTS grant is personal; the organization-bound exchange needs its own grant.
+    mocks.organizationId = 'org-owned';
+    act(() => {
+      renderer.update(createElement(NativeRemoteEntryScreen));
+    });
+    expect(mocks.redirect).toHaveBeenCalled();
+    expect(mocks.client).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+    mocks.utsUserId = undefined;
   });
 
   it('keeps refreshes on one client and replaces it for a new account epoch', () => {

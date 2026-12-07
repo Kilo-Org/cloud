@@ -1,0 +1,1 @@
+export const BULK_BLOCK_MAX_IDENTIFIERS = 2_000;

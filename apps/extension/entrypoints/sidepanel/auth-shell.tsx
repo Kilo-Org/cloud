@@ -9,7 +9,7 @@ import {
   loadAnalyticsOptOut,
   setAnalyticsOptOut,
 } from '@/src/shared/analytics';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { KiloLogo } from '@/src/shared/kilo-logo';
 import type { AnalyticsSettingsState } from './analytics-settings-logic';
@@ -238,7 +238,7 @@ export const SignedInHeaderActions = ({
   organizationOptions,
   selectedOrganizationId,
 }: {
-  auth: StoredAuth;
+  auth: SignedInAccount;
   beforeSettings?: ReactNode;
   onOrganizationChange: (organizationId: string) => void;
   onSignOut: () => void;
@@ -255,7 +255,7 @@ export const SignedInHeaderActions = ({
     >
       <div className="min-w-0 rounded-xl border border-border bg-surface-raised p-3">
         <p className="type-label text-foreground-muted">Signed in</p>
-        <p className="type-body mt-1 truncate text-foreground">{auth.userEmail ?? 'Kilo user'}</p>
+        <p className="type-body mt-1 truncate text-foreground">{auth.email ?? 'Kilo user'}</p>
       </div>
       <MemorySettings />
       <WorkflowSettings />
@@ -267,7 +267,7 @@ export const SignedInHeaderActions = ({
       <WebMcpSettings />
       <RemoteMcpSettings />
       <LocalAgentsSettings />
-      <AnalyticsSettingsRow userEmail={auth.userEmail} />
+      <AnalyticsSettingsRow userEmail={auth.email} />
       <button
         className="type-label h-9 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background"
         onClick={() => {

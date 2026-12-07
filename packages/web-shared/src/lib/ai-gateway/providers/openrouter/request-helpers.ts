@@ -36,13 +36,6 @@ export function getReasoningEffortTimeoutSuggestion(effort: string | null): stri
     : '';
 }
 
-export function hasMiddleOutTransform(request: GatewayRequest) {
-  return (
-    (request.kind === 'chat_completions' && request.body.transforms?.includes('middle-out')) ||
-    false
-  );
-}
-
 function findEnvironmentDetailsCacheTargetIndex(
   content: ReadonlyArray<{ type: string; text?: string }>
 ) {

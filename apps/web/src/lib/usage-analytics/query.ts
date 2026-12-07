@@ -1,0 +1,991 @@
+import { sql, type SQL } from 'drizzle-orm';
+
+import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import {
+  MODEL_REWRITE_EXEMPT_MODELS,
+  MODEL_REWRITE_EXEMPT_PREFIXES,
+} from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import {
+  RENAMED_FEATURES,
+  rawFeatureNamesFor,
+  UNKNOWN_FEATURE,
+} from '@/lib/usage-analytics/canonical-features';
+import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
+import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
+import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
+import type {
+  BreakdownDimension,
+  CostSource,
+  Granularity,
+  Metric,
+  UsageAnalyticsFilters,
+} from '@/routers/usage-analytics-schemas';
+
+// ---------------------------------------------------------------------------
+// Query window
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function floorUtcDayMs(ms: number): number {
+  return Math.floor(ms / DAY_MS) * DAY_MS;
+}
+
+function ceilUtcDayMs(ms: number): number {
+  const floor = floorUtcDayMs(ms);
+  return floor === ms ? ms : floor + DAY_MS;
+}
+
+function floorUtcMonthMs(ms: number): number {
+  const date = new Date(ms);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+}
+
+function ceilUtcMonthMs(ms: number): number {
+  const floor = floorUtcMonthMs(ms);
+  if (floor === ms) return ms;
+  const date = new Date(ms);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+}
+
+/** A half-open `[start, end)` window over `usage_hourly.hour`, as ISO strings. */
+export type HourWindow = { start: string; end: string };
+
+/**
+ * The `usage_hourly` window a request reads, or null when it is empty.
+ *
+ * Hourly requests read their exact window. Day and week requests widen it to
+ * whole UTC days, and month requests to whole UTC months, as the Snowflake
+ * daily rollup did. The result is then clamped to the readable coverage, so a
+ * request never reads history that is not built, or only partly built, and
+ * cannot be read live either.
+ */
+export function resolveHourWindow(
+  filters: Pick<UsageAnalyticsFilters, 'startDate' | 'endDate' | 'granularity'>,
+  coverage: UsageCoverage
+): HourWindow | null {
+  let startMs = Date.parse(filters.startDate);
+  let endMs = Date.parse(filters.endDate);
+  if (filters.granularity === 'day' || filters.granularity === 'week') {
+    startMs = floorUtcDayMs(startMs);
+    endMs = ceilUtcDayMs(endMs);
+  } else if (filters.granularity === 'month') {
+    startMs = floorUtcMonthMs(startMs);
+    endMs = ceilUtcMonthMs(endMs);
+  }
+  startMs = Math.max(startMs, Date.parse(coverage.startDate));
+  endMs = Math.min(endMs, Date.parse(coverage.endDate));
+  if (startMs >= endMs) return null;
+  return { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() };
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+function ceilUtcHourMs(ms: number): number {
+  return Math.ceil(ms / HOUR_MS) * HOUR_MS;
+}
+
+/**
+ * The window a sales demo organization's live usage is read over: built history
+ * starts at `USAGE_HOURLY_START`, and it ends after the current UTC day. The
+ * demo reset seeds the whole of today at once, across all of its hours, and
+ * the demo's daily limits already count it, so day buckets show all of it. An
+ * hour read still ends at its own `endDate`.
+ */
+export function liveUsageCoverage(nowMs: number): UsageCoverage {
+  return {
+    startDate: USAGE_HOURLY_START,
+    endDate: new Date(floorUtcDayMs(nowMs) + DAY_MS).toISOString(),
+  };
+}
+
+/**
+ * What a read of a scope that is not a sales demo covers: the `built` rollup
+ * coverage, then the hours after `builtEnd`, which are not built yet and are
+ * read live, through the end of the current UTC hour. So the newest usage
+ * shows without the rollup's build lag. With nothing built, as where the
+ * rollup does not run, every hour from `USAGE_HOURLY_START` is read live.
+ *
+ * `maxLiveMs` caps the hours read live. A live read scans all usage in its
+ * hours, so a rollup that stalls for long would otherwise make every read
+ * time out instead of showing slightly stale usage.
+ */
+export function rollupReadCoverage(
+  built: UsageCoverage | null,
+  nowMs: number,
+  { maxLiveMs = null }: { maxLiveMs?: number | null } = {}
+): { coverage: UsageCoverage; builtEnd: string } {
+  const builtEnd = built?.endDate ?? USAGE_HOURLY_START;
+  const builtEndMs = Date.parse(builtEnd);
+  const liveEndMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS + HOUR_MS;
+  const cappedEndMs = maxLiveMs === null ? liveEndMs : Math.min(liveEndMs, builtEndMs + maxLiveMs);
+  const endMs = Math.max(cappedEndMs, builtEndMs);
+  return {
+    coverage: {
+      startDate: built?.startDate ?? USAGE_HOURLY_START,
+      endDate: new Date(endMs).toISOString(),
+    },
+    builtEnd,
+  };
+}
+
+/**
+ * Splits a window at `builtEnd`, an hour, into the part the rollups hold and
+ * the part after it, which is read live. Either is null when it is empty.
+ */
+export function splitAtBuiltEnd(
+  window: HourWindow,
+  builtEnd: string
+): { built: HourWindow | null; unbuilt: HourWindow | null } {
+  const startMs = Date.parse(window.start);
+  const endMs = Date.parse(window.end);
+  const builtEndMs = Date.parse(builtEnd);
+  const builtUntilMs = Math.min(endMs, builtEndMs);
+  const unbuiltFromMs = Math.max(startMs, builtEndMs);
+  return {
+    built:
+      startMs < builtUntilMs
+        ? { start: window.start, end: new Date(builtUntilMs).toISOString() }
+        : null,
+    unbuilt:
+      unbuiltFromMs < endMs
+        ? { start: new Date(unbuiltFromMs).toISOString(), end: window.end }
+        : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Row sources
+// ---------------------------------------------------------------------------
+
+/**
+ * A half-open `[start, end)` run read from one rollup table, as ISO strings:
+ * on UTC hours for `usage_hourly`, on UTC days for `usage_daily`.
+ */
+export type RollupSegment = { table: 'usage_hourly' | 'usage_daily'; start: string; end: string };
+
+/**
+ * The text ids that narrow a live read of unbuilt hours to the raw usage a
+ * scope can match, so it scans by indexed columns: the scope's organizations,
+ * its user, or both. The scope conditions still decide which rows match.
+ */
+export type LiveScope =
+  | { organizationIds: readonly string[]; userId: string | null }
+  | { organizationIds: null; userId: string };
+
+/**
+ * Raw usage read live. `sales-demo` reads the usage of the given sales demo
+ * organizations, which the rollups leave out and only those organizations'
+ * reads may use. `unbuilt` reads the hours the rollups have not built yet,
+ * and leaves out what the rollups do: sales demo usage, and usage of an
+ * organization missing from `organizations`.
+ */
+export type LiveRows =
+  | { kind: 'sales-demo'; window: HourWindow; organizationIds: readonly string[] }
+  | { kind: 'unbuilt'; window: HourWindow; scope: LiveScope };
+
+/** The rows a read groups: runs of `usage_hourly` and `usage_daily`, then raw usage. */
+export type UsageRows = { rollup: readonly RollupSegment[]; live: LiveRows | null };
+
+/** How a row source stores dimensions: the rollups as lookup ids, raw usage partly as text. */
+export type UsageReadMode = 'rollup' | 'live';
+
+/**
+ * A read's row source as a `FROM` item aliased `u`, and which row sources it
+ * unions: `mixed` holds both rollup rows and live rows.
+ */
+export type UsageSource = { from: SQL; mode: UsageReadMode | 'mixed' };
+
+/**
+ * Splits a rollup window into the whole UTC days in `dailyDays`, read from
+ * `usage_daily`, and the hours around them, read from `usage_hourly`. Adjacent
+ * runs of the same table are merged, so a window with no daily day is a single
+ * `usage_hourly` run.
+ */
+export function planRollupSegments(
+  window: HourWindow,
+  dailyDays: ReadonlySet<string>
+): RollupSegment[] {
+  const segments: RollupSegment[] = [];
+  const push = (table: RollupSegment['table'], startMs: number, endMs: number) => {
+    if (startMs >= endMs) return;
+    const last = segments.at(-1);
+    if (last && last.table === table && Date.parse(last.end) === startMs) {
+      last.end = new Date(endMs).toISOString();
+    } else {
+      segments.push({
+        table,
+        start: new Date(startMs).toISOString(),
+        end: new Date(endMs).toISOString(),
+      });
+    }
+  };
+  const startMs = Date.parse(window.start);
+  const endMs = Date.parse(window.end);
+  let cursorMs = startMs;
+  for (let dayMs = ceilUtcDayMs(startMs); dayMs + DAY_MS <= endMs; dayMs += DAY_MS) {
+    if (!dailyDays.has(new Date(dayMs).toISOString().slice(0, 10))) continue;
+    push('usage_hourly', cursorMs, dayMs);
+    push('usage_daily', dayMs, dayMs + DAY_MS);
+    cursorMs = dayMs + DAY_MS;
+  }
+  push('usage_hourly', cursorMs, endMs);
+  return segments;
+}
+
+/**
+ * The whole UTC days in `window` that `usage_daily` holds as they are now
+ * built, as `YYYY-MM-DD`: recorded in `usage_daily_days`, with all 24 hours
+ * recorded, and built after the latest build of any of those hours. A day whose
+ * hour was rebuilt since is left out until the daily rollup rebuilds it, so a
+ * daily read sums the same rows as the hourly one. Read it in the snapshot
+ * the rows are read in, since a day's rows and its record commit together and
+ * a later rebuild of one of its hours would make the day stale.
+ */
+export async function loadDailyDays(db: DrizzleDatabase, window: HourWindow): Promise<Set<string>> {
+  const firstDayMs = ceilUtcDayMs(Date.parse(window.start));
+  const endDayMs = floorUtcDayMs(Date.parse(window.end));
+  if (firstDayMs >= endDayMs) return new Set();
+  const start = new Date(firstDayMs).toISOString();
+  const end = new Date(endDayMs).toISOString();
+  const result = await db.execute<{ day: string }>(sql`
+    SELECT to_char(days.day, 'YYYY-MM-DD') AS day
+    FROM usage_daily_days AS days
+    JOIN (
+      SELECT (hour AT TIME ZONE 'UTC')::date AS day, count(*) AS hours, max(built_at) AS built_at
+      FROM usage_hourly_hours
+      WHERE hour >= ${start}::timestamptz AND hour < ${end}::timestamptz
+      GROUP BY 1
+    ) AS hours ON hours.day = days.day
+    WHERE days.day >= ${start.slice(0, 10)}::date
+      AND days.day < ${end.slice(0, 10)}::date
+      AND hours.hours = 24
+      AND days.hours_built_at >= hours.built_at
+  `);
+  return new Set(result.rows.map(row => row.day));
+}
+
+const ROLLUP_COLUMNS = sql.raw(
+  [
+    'user_numeric_id',
+    'organization_numeric_id',
+    'model_id',
+    'requested_model_id',
+    'auto_model_id',
+    'provider_id',
+    'inference_provider_id',
+    'feature_id',
+    'mode_id',
+    'project_id',
+    'is_user_byok',
+    'is_free',
+    'input_tokens',
+    'output_tokens',
+    'cache_write_tokens',
+    'cache_hit_tokens',
+    'cost_microdollars',
+    'market_cost_microdollars',
+    'latency_ms_sum',
+    'generation_time_ms_sum',
+    'request_count',
+    'error_count',
+    'cancelled_count',
+    'latency_count',
+    'generation_time_count',
+  ]
+    .map(column => `u.${column}`)
+    .join(', ')
+);
+
+/**
+ * The text dimensions of a live row, which a rollup row stores as lookup ids.
+ * Every row source carries them after `ROLLUP_COLUMNS`, as NULL on rollup
+ * rows, so rollup and live rows can be read as one union.
+ */
+const LIVE_TEXT_COLUMNS = ['model', 'requested_model', 'provider', 'inference_provider', 'project'];
+const NULL_LIVE_TEXT_COLUMNS = sql.raw(
+  LIVE_TEXT_COLUMNS.map(column => `NULL::text AS ${column}`).join(', ')
+);
+const LIVE_TEXT_COLUMNS_SQL = sql.raw(LIVE_TEXT_COLUMNS.map(column => `u.${column}`).join(', '));
+
+function andSql(conditions: SQL[]): SQL {
+  return conditions.length === 0 ? sql`true` : sql.join(conditions, sql` AND `);
+}
+
+/** One rollup run's rows, with a `usage_daily` day read as the hour it starts at. */
+function rollupSegmentSql(segment: RollupSegment, conditions: SQL[]): SQL {
+  if (segment.table === 'usage_hourly') {
+    return sql`
+      SELECT u.hour, ${ROLLUP_COLUMNS}, ${NULL_LIVE_TEXT_COLUMNS}
+      FROM usage_hourly u
+      WHERE ${andSql([
+        sql`u.hour >= ${segment.start}::timestamptz`,
+        sql`u.hour < ${segment.end}::timestamptz`,
+        ...conditions,
+      ])}`;
+  }
+  return sql`
+    SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, ${ROLLUP_COLUMNS}, ${NULL_LIVE_TEXT_COLUMNS}
+    FROM usage_daily u
+    WHERE ${andSql([
+      sql`u.day >= ${segment.start.slice(0, 10)}::date`,
+      sql`u.day < ${segment.end.slice(0, 10)}::date`,
+      ...conditions,
+    ])}`;
+}
+
+/**
+ * Raw usage, one row per usage call, with the columns of `usage_hourly` and
+ * `LIVE_TEXT_COLUMNS`. Dimensions and measures are mapped the way the hourly
+ * rollup maps them (`usageHourlyRequestSource`), except that model, provider
+ * and project stay text, with NULL ids, since a live read cannot add values to
+ * their lookup tables.
+ *
+ * A `sales-demo` read joins only sales demo organizations, so no other
+ * organization's usage is ever read for it. Seeded demo metadata has no
+ * `created_at`, so it is matched on its id alone. An `unbuilt` read leaves out
+ * the usage the hourly rollup leaves out, so it matches a later build.
+ */
+function liveRowsSql(rows: LiveRows): SQL {
+  // A rollup read counts the hours that start in its window, so an hour read
+  // with a bound inside an hour counts the usage of `[ceil(start), ceil(end))`.
+  const start = new Date(ceilUtcHourMs(Date.parse(rows.window.start))).toISOString();
+  const end = new Date(ceilUtcHourMs(Date.parse(rows.window.end))).toISOString();
+  const requests = usageHourlyRequestSource(start, end, {
+    metadataById: rows.kind === 'sales-demo',
+  });
+  const salesDemo = isSalesDemoSettings(sql.raw('o.settings'));
+  const organizationIn = (ids: readonly string[]) =>
+    sql`r.organization_id = ANY(${sql.param([...ids])}::uuid[])`;
+  let organizationsJoin: SQL;
+  const conditions: SQL[] = [];
+  if (rows.kind === 'sales-demo') {
+    organizationsJoin = sql`JOIN organizations o ON o.id = r.organization_id AND ${salesDemo}`;
+    conditions.push(organizationIn(rows.organizationIds));
+  } else {
+    organizationsJoin = sql`LEFT JOIN organizations o ON o.id = r.organization_id`;
+    conditions.push(
+      sql`(r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT ${salesDemo}))`
+    );
+    if (rows.scope.organizationIds) conditions.push(organizationIn(rows.scope.organizationIds));
+    if (rows.scope.userId !== null) conditions.push(sql`r.kilo_user_id = ${rows.scope.userId}`);
+  }
+  return sql`
+    SELECT
+      r.created_at AS hour,
+      usage_user.user_numeric_id,
+      o.organization_numeric_id,
+      NULL::integer AS model_id,
+      NULL::integer AS requested_model_id,
+      r.auto_model_id,
+      NULL::integer AS provider_id,
+      NULL::integer AS inference_provider_id,
+      r.feature_id,
+      r.mode_id,
+      NULL::integer AS project_id,
+      r.model,
+      r.requested_model,
+      r.provider,
+      r.inference_provider,
+      r.project,
+      r.is_user_byok,
+      r.is_free,
+      r.input_tokens,
+      r.output_tokens,
+      r.cache_write_tokens,
+      r.cache_hit_tokens,
+      r.cost_microdollars,
+      COALESCE(r.market_cost, 0) AS market_cost_microdollars,
+      COALESCE(round(r.latency)::bigint, 0) AS latency_ms_sum,
+      COALESCE(round(r.generation_time)::bigint, 0) AS generation_time_ms_sum,
+      1 AS request_count,
+      CASE WHEN r.has_error THEN 1 ELSE 0 END AS error_count,
+      CASE WHEN r.cancelled THEN 1 ELSE 0 END AS cancelled_count,
+      CASE WHEN r.latency IS NULL THEN 0 ELSE 1 END AS latency_count,
+      CASE WHEN r.generation_time IS NULL THEN 0 ELSE 1 END AS generation_time_count
+    FROM (${requests}) r
+    ${organizationsJoin}
+    LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
+    WHERE ${andSql(conditions)}`;
+}
+
+/**
+ * The rows a read groups, as a `FROM` item aliased `u` with the columns of
+ * `usage_hourly` and `LIVE_TEXT_COLUMNS`, narrowed by `conditions`, which are
+ * built for each row source's mode and may only name `u` columns.
+ */
+export function usageSourceSql(
+  rows: UsageRows,
+  conditions: (mode: UsageReadMode) => SQL[]
+): UsageSource {
+  const branches = rows.rollup.map(segment => rollupSegmentSql(segment, conditions('rollup')));
+  if (rows.live) {
+    branches.push(sql`
+      SELECT u.hour, ${ROLLUP_COLUMNS}, ${LIVE_TEXT_COLUMNS_SQL}
+      FROM (${liveRowsSql(rows.live)}) u
+      WHERE ${andSql(conditions('live'))}`);
+  }
+  if (branches.length === 0) throw new Error('A usage read needs at least one row source');
+  const mode = !rows.live ? 'rollup' : rows.rollup.length === 0 ? 'live' : 'mixed';
+  return { mode, from: sql`(${sql.join(branches, sql` UNION ALL `)}) u` };
+}
+
+// ---------------------------------------------------------------------------
+// Text <-> numeric user and organization ids
+// ---------------------------------------------------------------------------
+
+export type NumericIds = {
+  users: ReadonlyMap<string, number>;
+  organizations: ReadonlyMap<string, number>;
+};
+
+/** The text user ids and organization ids a request's scope and filters name. */
+export function scopeIdsToResolve(
+  filters: UsageAnalyticsFilters,
+  ctxUserId: string
+): { userIds: string[]; organizationIds: string[] } {
+  const userIds = new Set([...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])]);
+  const multiOrg = (filters.organizationIds?.length ?? 0) > 0;
+  if (!multiOrg && (!filters.organizationId || filters.viewAs === 'self')) userIds.add(ctxUserId);
+  const organizationIds = multiOrg
+    ? (filters.organizationIds ?? [])
+    : filters.organizationId
+      ? [filters.organizationId]
+      : [];
+  return { userIds: [...userIds], organizationIds: [...new Set(organizationIds)] };
+}
+
+/** The text ids that narrow a live read of a request's scope, as `scopeConditions` scopes it. */
+export function liveScopeOf(filters: UsageAnalyticsFilters, ctxUserId: string): LiveScope {
+  if (filters.organizationIds && filters.organizationIds.length > 0) {
+    return { organizationIds: filters.organizationIds, userId: null };
+  }
+  if (filters.organizationId) {
+    return {
+      organizationIds: [filters.organizationId],
+      userId: filters.viewAs === 'self' ? ctxUserId : null,
+    };
+  }
+  return { organizationIds: null, userId: ctxUserId };
+}
+
+/** Maps text user and organization ids to their numeric ids in one query. Unknown ids are left out. */
+export async function resolveNumericIds(
+  db: DrizzleDatabase,
+  { userIds, organizationIds }: { userIds: string[]; organizationIds: string[] }
+): Promise<NumericIds> {
+  const users = new Map<string, number>();
+  const organizations = new Map<string, number>();
+  if (userIds.length === 0 && organizationIds.length === 0) return { users, organizations };
+  const result = await db.execute<{
+    kind: 'user' | 'organization';
+    id: string;
+    numeric_id: number;
+  }>(
+    sql`
+      SELECT 'user' AS kind, id, user_numeric_id AS numeric_id
+      FROM kilocode_users
+      WHERE id = ANY(${sql.param(userIds)}::text[])
+      UNION ALL
+      SELECT 'organization' AS kind, id::text, organization_numeric_id AS numeric_id
+      FROM organizations
+      WHERE id = ANY(${sql.param(organizationIds)}::uuid[])
+    `
+  );
+  for (const row of result.rows) {
+    (row.kind === 'user' ? users : organizations).set(row.id, row.numeric_id);
+  }
+  return { users, organizations };
+}
+
+function numericIdsOf(ids: ReadonlyMap<string, number>, values: readonly string[]): number[] {
+  return values.flatMap(value => {
+    const id = ids.get(value);
+    return id === undefined ? [] : [id];
+  });
+}
+
+function numericIn(column: SQL, ids: number[]): SQL {
+  return sql`${column} = ANY(${sql.param(ids)}::int[])`;
+}
+
+function numericNotIn(column: SQL, ids: number[]): SQL {
+  return sql`${column} <> ALL(${sql.param(ids)}::int[])`;
+}
+
+const USER_COLUMN = sql.raw('u.user_numeric_id');
+const ORGANIZATION_COLUMN = sql.raw('u.organization_numeric_id');
+
+/**
+ * Scope conditions over numeric ids. Authorization is checked before this
+ * runs; this only narrows rows. A text id with no numeric id matches nothing,
+ * and usage without an account (a NULL user) never matches a user or
+ * organization scope. Returns null when the scope can match no row, such as an
+ * organization the replica does not have yet, so callers can skip the query.
+ */
+export function scopeConditions(
+  filters: UsageAnalyticsFilters,
+  ctxUserId: string,
+  ids: NumericIds
+): SQL[] | null {
+  const conditions: SQL[] = [];
+  let matchesNothing = false;
+  const requireIn = (column: SQL, numericIds: number[]) => {
+    if (numericIds.length === 0) matchesNothing = true;
+    conditions.push(numericIn(column, numericIds));
+  };
+  const addUserFilters = () => {
+    conditions.push(sql`${USER_COLUMN} IS NOT NULL`);
+    if (filters.userIds && filters.userIds.length > 0) {
+      requireIn(USER_COLUMN, numericIdsOf(ids.users, filters.userIds));
+    }
+    if (filters.excludedUserIds && filters.excludedUserIds.length > 0) {
+      conditions.push(numericNotIn(USER_COLUMN, numericIdsOf(ids.users, filters.excludedUserIds)));
+    }
+  };
+
+  if (filters.organizationIds && filters.organizationIds.length > 0) {
+    requireIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, filters.organizationIds));
+    addUserFilters();
+  } else if (filters.organizationId) {
+    requireIn(ORGANIZATION_COLUMN, numericIdsOf(ids.organizations, [filters.organizationId]));
+    if (filters.viewAs === 'self') {
+      requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
+    } else {
+      addUserFilters();
+    }
+  } else {
+    requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
+    if (filters.personalScope === 'personal-only') {
+      conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+    }
+  }
+  return matchesNothing ? null : conditions;
+}
+
+// ---------------------------------------------------------------------------
+// Dimensions
+// ---------------------------------------------------------------------------
+
+type LookupDimension = {
+  /** `usage_hourly` id column. */
+  idColumn: string;
+  /** Lookup table, its id column and its value column. */
+  table: string;
+  tableId: string;
+  tableValue: string;
+  /** API value for usage with no value, matching the Snowflake rollup. */
+  placeholder: string;
+  /**
+   * The text column of a live row, for a dimension whose lookup ids the hourly
+   * rollup adds as it builds: a live read cannot add them, so it groups and
+   * filters on the text.
+   */
+  liveColumn?: string;
+};
+
+/**
+ * How each API dimension maps onto `usage_hourly`. `model` is the requested
+ * model, or the served one for routed models (see `responseModelSql`), and `provider` the
+ * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
+ * missing values to.
+ */
+const DIMENSIONS = {
+  feature: {
+    idColumn: 'feature_id',
+    table: 'feature',
+    tableId: 'feature_id',
+    tableValue: 'feature',
+    placeholder: UNKNOWN_FEATURE,
+  },
+  model: {
+    idColumn: 'model_id',
+    table: 'usage_model',
+    tableId: 'usage_model_id',
+    tableValue: 'usage_model',
+    placeholder: 'unknown',
+    liveColumn: 'model',
+  },
+  autoModel: {
+    idColumn: 'auto_model_id',
+    table: 'auto_model',
+    tableId: 'auto_model_id',
+    tableValue: 'auto_model',
+    placeholder: '',
+  },
+  mode: {
+    idColumn: 'mode_id',
+    table: 'mode',
+    tableId: 'mode_id',
+    tableValue: 'mode',
+    placeholder: 'unknown',
+  },
+  provider: {
+    idColumn: 'provider_id',
+    table: 'usage_provider',
+    tableId: 'usage_provider_id',
+    tableValue: 'usage_provider',
+    placeholder: 'unknown',
+    liveColumn: 'provider',
+  },
+  inferenceProvider: {
+    idColumn: 'inference_provider_id',
+    table: 'usage_provider',
+    tableId: 'usage_provider_id',
+    tableValue: 'usage_provider',
+    placeholder: 'unknown',
+    liveColumn: 'inference_provider',
+  },
+  project: {
+    idColumn: 'project_id',
+    table: 'usage_project',
+    tableId: 'usage_project_id',
+    tableValue: 'usage_project',
+    placeholder: '',
+    liveColumn: 'project',
+  },
+  user: {
+    idColumn: 'user_numeric_id',
+    table: 'kilocode_users',
+    tableId: 'user_numeric_id',
+    tableValue: 'id',
+    placeholder: '',
+  },
+  organization: {
+    idColumn: 'organization_numeric_id',
+    table: 'organizations',
+    tableId: 'organization_numeric_id',
+    tableValue: 'id::text',
+    placeholder: '',
+  },
+} as const satisfies Record<BreakdownDimension, LookupDimension>;
+
+/** Feature values are canonicalized; every other lookup value is used as stored. */
+function canonicalValueSql(dimension: BreakdownDimension, value: SQL): SQL {
+  if (dimension !== 'feature' || RENAMED_FEATURES.length === 0) return value;
+  const branches = RENAMED_FEATURES.map(([raw, canonical]) => sql`WHEN ${raw} THEN ${canonical}`);
+  return sql`CASE ${value} ${sql.join(branches, sql` `)} ELSE ${value} END`;
+}
+
+/** Raw lookup values an API filter value covers. */
+function rawValuesFor(dimension: BreakdownDimension, value: string): string[] {
+  return dimension === 'feature' ? rawFeatureNamesFor(value) : [value];
+}
+
+/** Whether `model` names a model whose gateway responses report the model that served them. */
+function rewriteExemptModelSql(model: SQL): SQL {
+  const servedPrefixes = [...MODEL_REWRITE_EXEMPT_PREFIXES, KILO_AUTO_MODEL_PREFIX];
+  return sql.join(
+    [
+      ...servedPrefixes.map(prefix => sql`starts_with(${model}, ${prefix})`),
+      sql`${model} = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[])`,
+    ],
+    sql` OR `
+  );
+}
+
+/**
+ * The reported model: the requested model, except for routed models, which
+ * report the model that served them. This follows how
+ * `rewriteResponseMetadata` names the model in gateway responses
+ * (`isModelRewriteExempt`). Kilo Auto requests are recorded with the model they
+ * resolved to, so a `kilo-auto/` requested model only remains on synthetic rows
+ * such as classifier overhead, which keep their served name too. Rows recorded
+ * without a requested model fall back to the served model, and vice versa.
+ * Rollup rows give its `usage_model` id, live rows its text.
+ */
+function responseModelSql(mode: UsageReadMode): SQL {
+  if (mode === 'live') {
+    return sql`(CASE
+      WHEN u.requested_model IS NULL OR ${rewriteExemptModelSql(sql.raw('u.requested_model'))}
+      THEN COALESCE(u.model, u.requested_model)
+      ELSE u.requested_model
+    END)`;
+  }
+  const exempt = rewriteExemptModelSql(sql.raw('usage_model'));
+  return sql`(CASE
+    WHEN u.requested_model_id IS NULL
+      OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE ${exempt})
+    THEN COALESCE(u.model_id, u.requested_model_id)
+    ELSE u.requested_model_id
+  END)`;
+}
+
+/** The text column a live read groups and filters a dimension on, or undefined when it uses the id. */
+function liveTextColumn(dimension: BreakdownDimension, mode: UsageReadMode): string | undefined {
+  if (mode !== 'live') return undefined;
+  const def: LookupDimension = DIMENSIONS[dimension];
+  return def.liveColumn;
+}
+
+/** A dimension's id on a row, or its text for a live read of a text dimension. */
+function idSql(dimension: BreakdownDimension, mode: UsageReadMode): SQL {
+  if (dimension === 'model') return responseModelSql(mode);
+  const column = liveTextColumn(dimension, mode) ?? DIMENSIONS[dimension].idColumn;
+  return sql.raw(`u.${column}`);
+}
+
+/** Whether live rows store a dimension as text rather than as a lookup id. */
+function hasLiveText(dimension: BreakdownDimension): boolean {
+  return liveTextColumn(dimension, 'live') !== undefined;
+}
+
+/** The alias of a dimension's id column in the grouped `agg` CTE. */
+function aggIdColumn(dimension: BreakdownDimension): SQL {
+  return sql.raw(`d_${DIMENSIONS[dimension].idColumn}`);
+}
+
+/** The alias of a dimension's live text column in the grouped `agg` CTE of a mixed source. */
+function aggTextColumn(dimension: BreakdownDimension): SQL {
+  return sql.raw(`t_${DIMENSIONS[dimension].idColumn}`);
+}
+
+/**
+ * The `agg` columns a source groups a dimension by: its id, or its text for a
+ * live source. A mixed source groups a text dimension by both, since only one
+ * is set on a row: the id on rollup rows, the text on live rows.
+ */
+function aggColumns(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL[] {
+  if (mode !== 'mixed') return [sql`${idSql(dimension, mode)} AS ${aggIdColumn(dimension)}`];
+  const id = sql`${idSql(dimension, 'rollup')} AS ${aggIdColumn(dimension)}`;
+  if (!hasLiveText(dimension)) return [id];
+  return [id, sql`${idSql(dimension, 'live')} AS ${aggTextColumn(dimension)}`];
+}
+
+function lookupAlias(dimension: BreakdownDimension): string {
+  return `l_${DIMENSIONS[dimension].idColumn}`;
+}
+
+/** `LEFT JOIN` that labels a dimension's grouped id in the outer query; none for grouped text. */
+function lookupJoin(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL {
+  if (mode === 'live' && hasLiveText(dimension)) return sql``;
+  const def = DIMENSIONS[dimension];
+  const alias = lookupAlias(dimension);
+  return sql.raw(
+    `LEFT JOIN ${def.table} ${alias} ON ${alias}.${def.tableId} = agg.d_${def.idColumn}`
+  );
+}
+
+/**
+ * The API value of a dimension in the outer query, with the placeholder for
+ * missing values. In a mixed source, a group from rollup rows is labelled by
+ * its id and a group from live rows by its text.
+ */
+function labelSql(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL {
+  const def = DIMENSIONS[dimension];
+  const lookupValue = sql.raw(`${lookupAlias(dimension)}.${def.tableValue}`);
+  let value = lookupValue;
+  if (hasLiveText(dimension) && mode === 'live') {
+    value = sql`agg.${aggIdColumn(dimension)}`;
+  } else if (hasLiveText(dimension) && mode === 'mixed') {
+    value = sql`COALESCE(${lookupValue}, agg.${aggTextColumn(dimension)})`;
+  }
+  return sql`COALESCE(${canonicalValueSql(dimension, value)}, ${def.placeholder})`;
+}
+
+/**
+ * Rows whose API value of `dimension` is in `values`, or not in it when
+ * `exclude` is set. The placeholder matches usage with no value as well as a
+ * stored value equal to it, like the Snowflake rollup's COALESCE.
+ */
+function dimensionFilterSql(
+  dimension: BreakdownDimension,
+  values: readonly string[],
+  exclude: boolean,
+  mode: UsageReadMode
+): SQL {
+  const def = DIMENSIONS[dimension];
+  const column = idSql(dimension, mode);
+  const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
+  const matching = liveTextColumn(dimension, mode)
+    ? sql`${column} = ANY(${sql.param(raw)}::text[])`
+    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
+  const matchesMissing = values.includes(def.placeholder);
+  if (exclude) {
+    return matchesMissing
+      ? sql`(${column} IS NOT NULL AND NOT (${matching}))`
+      : sql`(${column} IS NULL OR NOT (${matching}))`;
+  }
+  return matchesMissing ? sql`(${column} IS NULL OR ${matching})` : matching;
+}
+
+const FILTERED_DIMENSIONS = [
+  ['feature', 'features', 'excludedFeatures'],
+  ['model', 'models', 'excludedModels'],
+  ['autoModel', 'autoModels', 'excludedAutoModels'],
+  ['mode', 'modes', 'excludedModes'],
+  ['provider', 'providers', 'excludedProviders'],
+  ['inferenceProvider', 'inferenceProviders', 'excludedInferenceProviders'],
+  ['project', 'projects', 'excludedProjects'],
+] as const satisfies readonly (readonly [
+  BreakdownDimension,
+  keyof UsageAnalyticsFilters,
+  keyof UsageAnalyticsFilters,
+])[];
+
+export function dimensionConditions(filters: UsageAnalyticsFilters, mode: UsageReadMode): SQL[] {
+  const conditions: SQL[] = [];
+  for (const [dimension, includeKey, excludeKey] of FILTERED_DIMENSIONS) {
+    const include = filters[includeKey];
+    const exclude = filters[excludeKey];
+    if (include && include.length > 0)
+      conditions.push(dimensionFilterSql(dimension, include, false, mode));
+    if (exclude && exclude.length > 0)
+      conditions.push(dimensionFilterSql(dimension, exclude, true, mode));
+  }
+  // Benchmark charges are a billing category, not a scope widening: this is
+  // ANDed with the scope and window, so it only narrows rows the caller may
+  // already see. The prefix carries no LIKE metacharacters.
+  if (filters.benchmarkProjects) {
+    const pattern = `${BENCHMARK_PROJECT_PREFIX} / %`;
+    conditions.push(
+      liveTextColumn('project', mode)
+        ? sql`u.project LIKE ${pattern}`
+        : sql`u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project LIKE ${pattern})`
+    );
+  }
+  return conditions;
+}
+
+// ---------------------------------------------------------------------------
+// Aggregation
+// ---------------------------------------------------------------------------
+
+function costColumn(costSource: CostSource): SQL {
+  switch (costSource) {
+    case 'cost':
+      return sql.raw('u.cost_microdollars');
+    case 'market':
+      return sql.raw('u.market_cost_microdollars');
+  }
+}
+
+/** Sums of the `usage_hourly` measures under the names the outer query reads. */
+export function measureSumsSql(costSource: CostSource): SQL {
+  return sql`
+    COALESCE(SUM(${costColumn(costSource)}), 0) AS cost,
+    COALESCE(SUM(u.request_count), 0) AS request_count,
+    COALESCE(SUM(u.error_count), 0) AS error_count,
+    COALESCE(SUM(u.cancelled_count), 0) AS cancelled_count,
+    COALESCE(SUM(u.input_tokens), 0) AS input_tokens,
+    COALESCE(SUM(u.output_tokens), 0) AS output_tokens,
+    COALESCE(SUM(u.cache_write_tokens), 0) AS cache_write_tokens,
+    COALESCE(SUM(u.cache_hit_tokens), 0) AS cache_hit_tokens,
+    COALESCE(SUM(u.latency_ms_sum), 0) AS latency_ms_sum,
+    COALESCE(SUM(u.latency_count), 0) AS latency_count,
+    COALESCE(SUM(u.generation_time_ms_sum), 0) AS generation_time_ms_sum,
+    COALESCE(SUM(u.generation_time_count), 0) AS generation_time_count`;
+}
+
+function ratioSql(numerator: SQL, denominator: SQL): SQL {
+  return sql`COALESCE((${numerator})::float8 / NULLIF(${denominator}, 0), 0)`;
+}
+
+/** A metric over the grouped `agg` rows. `total_tokens` is input plus output tokens. */
+export function metricSql(metric: Metric): SQL {
+  const sum = (column: string) => sql.raw(`COALESCE(SUM(agg.${column}), 0)`);
+  const tokens = sql.raw('COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0)');
+  switch (metric) {
+    case 'cost':
+      return sql`(${sum('cost')})::float8`;
+    case 'requests':
+      return sql`(${sum('request_count')})::float8`;
+    case 'tokens':
+      return sql`(${tokens})::float8`;
+    case 'inputTokens':
+      return sql`(${sum('input_tokens')})::float8`;
+    case 'outputTokens':
+      return sql`(${sum('output_tokens')})::float8`;
+    case 'errorRate':
+      return ratioSql(sum('error_count'), sum('request_count'));
+    case 'avgLatencyMs':
+      return ratioSql(sum('latency_ms_sum'), sum('latency_count'));
+    case 'avgGenerationTimeMs':
+      return ratioSql(sum('generation_time_ms_sum'), sum('generation_time_count'));
+    case 'costPerRequest':
+      return ratioSql(sum('cost'), sum('request_count'));
+    case 'tokensPerRequest':
+      return ratioSql(tokens, sum('request_count'));
+    case 'cacheHitRatio':
+      return ratioSql(
+        sum('cache_hit_tokens'),
+        sql.raw('COALESCE(SUM(agg.input_tokens + agg.cache_hit_tokens), 0)')
+      );
+    case 'outputInputRatio':
+      return ratioSql(sum('output_tokens'), sum('input_tokens'));
+  }
+}
+
+const TRUNC_UNIT: Record<Granularity, string> = {
+  hour: 'hour',
+  day: 'day',
+  // ISO weeks, starting on Monday, as in Snowflake.
+  week: 'week',
+  month: 'month',
+};
+
+/**
+ * A grouped read of a usage source: the `agg` CTE groups the source's rows by
+ * the bucket and the dimensions' ids, and the outer query labels the ids and
+ * regroups by label, because several ids can share one label (feature aliases,
+ * a placeholder and a missing value). Lookups then only touch grouped rows.
+ *
+ * `select` builds the outer select list after the bucket and dimension labels,
+ * which come first in that order, so `GROUP BY` can use their positions.
+ */
+export function groupedUsageSql({
+  source,
+  costSource,
+  granularity,
+  dimensions,
+  select,
+  orderBy,
+  limit,
+}: {
+  source: UsageSource;
+  costSource: CostSource;
+  granularity: Granularity | null;
+  dimensions: readonly BreakdownDimension[];
+  select: SQL;
+  orderBy: SQL;
+  limit?: number;
+}): SQL {
+  const innerColumns: SQL[] = [];
+  const outerColumns: SQL[] = [];
+  if (granularity) {
+    const unit = TRUNC_UNIT[granularity];
+    const format = granularity === 'hour' ? 'YYYY-MM-DD HH24:MI:SS' : 'YYYY-MM-DD';
+    innerColumns.push(sql.raw(`date_trunc('${unit}', u.hour, 'UTC') AS bucket`));
+    outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
+  }
+  for (const dimension of dimensions) {
+    innerColumns.push(...aggColumns(dimension, source.mode));
+    outerColumns.push(
+      sql`${labelSql(dimension, source.mode)} AS ${sql.identifier(`dim_${dimension}`)}`
+    );
+  }
+  const groupPositions = (count: number) =>
+    count === 0
+      ? sql``
+      : sql.raw(`GROUP BY ${Array.from({ length: count }, (_, i) => i + 1).join(', ')}`);
+
+  return sql`
+    WITH agg AS (
+      SELECT ${sql.join([...innerColumns, measureSumsSql(costSource)], sql`, `)}
+      FROM ${source.from}
+      ${groupPositions(innerColumns.length)}
+    )
+    SELECT ${sql.join([...outerColumns, select], sql`, `)}
+    FROM agg
+    ${sql.join(
+      dimensions.map(dimension => lookupJoin(dimension, source.mode)),
+      sql` `
+    )}
+    ${groupPositions(outerColumns.length)}
+    ORDER BY ${orderBy}
+    ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}
+  `;
+}

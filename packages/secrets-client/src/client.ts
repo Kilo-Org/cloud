@@ -1,0 +1,522 @@
+import {
+  BUNDLE_CACHE_SECONDS,
+  BUNDLE_MAX_STALE_SECONDS,
+  BUNDLE_REVALIDATE_AFTER_SECONDS,
+  BundleResultSchema,
+  type BundleRequest,
+  type BundleResult,
+  type OkBundle,
+} from '@kilocode/sts-contracts';
+import { SecretUnavailableError } from './errors';
+import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues } from './types';
+
+/** Sends one bundle request and returns the validated result; a transport error rejects. */
+export type BundleTransport = (request: BundleRequest) => Promise<BundleResult>;
+
+/**
+ * Raised by a transport when STS refused the identity but the source that issues identities did
+ * not confirm the refused token is dropped in time. The refusal is not permanent: the client
+ * keeps the bundle unservable for one backoff, answers a retryable failure, and then asks again
+ * with whatever identity the source answers.
+ */
+export class PendingIdentityDenialError extends Error {
+  constructor() {
+    super('STS refused the identity before its source confirmed the token was dropped');
+    this.name = 'PendingIdentityDenialError';
+  }
+}
+
+const CACHE_TTL_MS = BUNDLE_CACHE_SECONDS * 1000;
+const REVALIDATE_AFTER_MS = BUNDLE_REVALIDATE_AFTER_SECONDS * 1000;
+const MAX_STALE_MS = BUNDLE_MAX_STALE_SECONDS * 1000;
+/**
+ * An attempt that has not settled this long after it started counts as a failure, and the
+ * next attempt waits out the backoff. The attempt keeps running while the request that started
+ * it lives; a success it returns later still lands unless a newer attempt's success already did.
+ */
+export const ATTEMPT_TIMEOUT_MS = 5_000;
+/**
+ * The isolate's first-load window, from its first attempt. Readers with no bundle wait inside
+ * it, across failed attempts and backoff; it covers STS filling an empty bundle object.
+ */
+export const FIRST_LOAD_DEADLINE_MS = 25_000;
+/**
+ * How long a non-Durable-Object invocation (fetch, queue, scheduled) is kept alive through
+ * `waitUntil` for an unanswered call after its read returns: long enough for a slow STS answer to
+ * still land, short enough to bound a hung call. In a Durable Object the pending call itself
+ * holds the object in memory until STS answers, and STS bounds that with its answer deadline.
+ */
+export const KEEP_ALIVE_MS = 30_000;
+const BACKOFF_BASE_MS = 5_000;
+const BACKOFF_CAP_MS = 240_000;
+/** How long a pending identity denial keeps the bundle unservable before a read tries again. */
+export const PENDING_DENIAL_RETRY_MS = BACKOFF_BASE_MS;
+
+/**
+ * Delay before the attempt that follows the nth consecutive failure: 5 s doubling to 240 s,
+ * minus up to 25 % jitter so instances that failed together spread their retries.
+ */
+function backoffMs(failures: number): number {
+  const step = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (failures - 1));
+  return step - Math.random() * step * 0.25;
+}
+
+type NotModifiedResult = Extract<BundleResult, { status: 'not_modified' }>;
+type UnavailableResult = Extract<BundleResult, { status: 'unavailable' }>;
+
+type Outcome =
+  | { kind: 'ok'; result: OkBundle }
+  | { kind: 'not_modified'; result: NotModifiedResult }
+  | { kind: 'denied' }
+  | { kind: 'pending_denial'; error: SecretUnavailableError }
+  | { kind: 'unavailable'; result: UnavailableResult }
+  | { kind: 'transport_error'; cause: unknown };
+
+type CachedBundle = {
+  etag: string;
+  /** Local receipt time of the last response that confirmed these values; ages a fresh copy. */
+  receivedAt: number;
+  stale: boolean;
+  fetchedAt: string;
+  values: Record<string, string>;
+  missing: ReadonlySet<string>;
+};
+
+/**
+ * Plain data, shared by every request in the isolate. The promise of the call lives only in the
+ * request that started the attempt (`Owned`), because workerd ties a promise to the request
+ * that created it: once that request ends, its pending calls are cancelled and the
+ * continuations of its promises are dropped, even ones another request registered.
+ */
+type Attempt = {
+  id: number;
+  startedAt: number;
+  /** The bundle this attempt revalidates; null for a first load. */
+  base: CachedBundle | null;
+};
+
+/**
+ * An attempt this read started. Only this read awaits `settled` or hands it to `waitUntil`.
+ * `wake` is set while the read sleeps in `waitFor`, so an answer wakes it at once; the one
+ * continuation on the call is registered in `start`, never once per poll.
+ */
+type Owned = {
+  attempt: Attempt;
+  settled: Promise<void>;
+  pending: boolean;
+  wake: (() => void) | null;
+};
+
+/** The failures since the last success; `count` sets the backoff. */
+type Failure = { error: SecretUnavailableError; count: number; retryAt: number };
+
+/** `failure` is null for the first attempt since a success, which a reader past the cache lifetime waits for. */
+type Running = { state: 'running'; attempt: Attempt; failure: Failure | null };
+/**
+ * `attempt` is the one whose failure set the delay. A late `unavailable` answer from it extends
+ * `retryAt` with STS's `Retry-After`, without counting another failure.
+ */
+type BackingOff = { state: 'backing_off'; attempt: Attempt; failure: Failure };
+type Fetch = { state: 'idle' } | Running | BackingOff;
+
+type Cache =
+  | { phase: 'empty' }
+  | { phase: 'cold'; windowEndsAt: number; fetch: Running | BackingOff }
+  | { phase: 'ready'; bundle: CachedBundle; fetch: Fetch }
+  /** `retryAt`: a pending denial, unservable until then; absent: STS's final refusal. */
+  | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number };
+
+/**
+ * How often a read that waits for another request's attempt checks the shared cache. It cannot
+ * await that request's promise (see `Attempt`), so it looks again on its own timer.
+ */
+const POLL_MS = 25;
+
+export function createSecrets(transport: BundleTransport): Secrets {
+  let nextAttemptId = 1;
+  /**
+   * Id of the attempt whose answer the cache holds, a denial included. An older answer never
+   * replaces it; a newer answer, even a success after an older attempt's denial, does.
+   */
+  let authoritativeAttemptId = 0;
+  let cache: Cache = { phase: 'empty' };
+  /**
+   * Attempts still awaiting an answer, including timed-out ones whose success can still land.
+   * An attempt whose request was cancelled never counts down; a cold read then waits out the
+   * first-load window instead of failing early, which stays bounded.
+   */
+  let inFlight = 0;
+
+  function succeed(attempt: Attempt, bundle: CachedBundle): void {
+    if (attempt.id <= authoritativeAttemptId) return;
+    authoritativeAttemptId = attempt.id;
+    cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
+  }
+
+  function fail(
+    attempt: Attempt,
+    error: SecretUnavailableError,
+    at: number,
+    retryAfterMs: number
+  ): void {
+    if (cache.phase !== 'cold' && cache.phase !== 'ready') return;
+    const fetch = cache.fetch;
+    if (fetch.state === 'running') {
+      if (fetch.attempt !== attempt) return;
+      const count = (fetch.failure?.count ?? 0) + 1;
+      const failure = { error, count, retryAt: at + Math.max(backoffMs(count), retryAfterMs) };
+      const backingOff: BackingOff = { state: 'backing_off', attempt, failure };
+      if (cache.phase === 'cold') {
+        cache = { phase: 'cold', windowEndsAt: cache.windowEndsAt, fetch: backingOff };
+      } else {
+        cache = { phase: 'ready', bundle: cache.bundle, fetch: backingOff };
+      }
+      return;
+    }
+    if (fetch.state !== 'backing_off' || fetch.attempt !== attempt) return;
+    // A late answer from the attempt whose failure set the delay: STS's Retry-After can push the
+    // next attempt out, but it is not a new failure and a newer attempt stays untouched.
+    const retryAt = Math.max(fetch.failure.retryAt, at + retryAfterMs);
+    if (retryAt === fetch.failure.retryAt) return;
+    const extended: BackingOff = { ...fetch, failure: { ...fetch.failure, retryAt } };
+    if (cache.phase === 'cold') {
+      cache = { phase: 'cold', windowEndsAt: cache.windowEndsAt, fetch: extended };
+    } else {
+      cache = { phase: 'ready', bundle: cache.bundle, fetch: extended };
+    }
+  }
+
+  function timeOut(current: Running): void {
+    fail(
+      current.attempt,
+      new SecretUnavailableError('unavailable', {
+        cause: new Error(`STS did not answer within ${ATTEMPT_TIMEOUT_MS} ms`),
+      }),
+      current.attempt.startedAt + ATTEMPT_TIMEOUT_MS,
+      0
+    );
+  }
+
+  function apply(attempt: Attempt, outcome: Outcome): void {
+    const at = Date.now();
+    switch (outcome.kind) {
+      case 'ok':
+        succeed(attempt, toCachedBundle(outcome.result, at));
+        return;
+      case 'not_modified': {
+        const base = attempt.base;
+        if (base === null || outcome.result.etag !== base.etag) {
+          fail(
+            attempt,
+            new SecretUnavailableError('unavailable', {
+              cause: new Error('STS answered not_modified for an ETag this client did not send'),
+            }),
+            at,
+            0
+          );
+          return;
+        }
+        if (cache.phase === 'ready' && cache.bundle.etag !== base.etag) return;
+        succeed(attempt, {
+          ...base,
+          receivedAt: at,
+          stale: outcome.result.stale,
+          fetchedAt: outcome.result.fetchedAt,
+        });
+        return;
+      }
+      case 'denied':
+        // A denial newer than every answer the cache holds wins even when an older attempt's
+        // late success already landed; a denial older than the held answer is dropped. A success
+        // newer than this denial still replaces it.
+        if (attempt.id <= authoritativeAttemptId) return;
+        authoritativeAttemptId = attempt.id;
+        cache = { phase: 'denied', error: new SecretUnavailableError('denied') };
+        return;
+      case 'pending_denial':
+        // The identity source never confirmed the refused token was dropped, so the refusal may
+        // lift. Keep the bundle unservable for one backoff, then try again with a fresh identity.
+        if (attempt.id <= authoritativeAttemptId) return;
+        authoritativeAttemptId = attempt.id;
+        cache = {
+          phase: 'denied',
+          error: outcome.error,
+          retryAt: at + PENDING_DENIAL_RETRY_MS,
+        };
+        return;
+      case 'unavailable':
+        fail(
+          attempt,
+          new SecretUnavailableError('unavailable'),
+          at,
+          outcome.result.retryAfterSeconds * 1000
+        );
+        return;
+      case 'transport_error':
+        fail(attempt, new SecretUnavailableError('unavailable', { cause: outcome.cause }), at, 0);
+        return;
+    }
+  }
+
+  /** Starts an attempt that the calling read owns and records it in `owned`. */
+  function start(at: number, owned: Owned[]): Attempt {
+    const attempt: Attempt = {
+      id: nextAttemptId++,
+      startedAt: at,
+      base: cache.phase === 'ready' ? cache.bundle : null,
+    };
+    inFlight++;
+    const own: Owned = {
+      attempt,
+      settled: requestBundle(transport, attempt.base?.etag).then(outcome => {
+        inFlight--;
+        own.pending = false;
+        apply(attempt, outcome);
+        own.wake?.();
+      }),
+      pending: true,
+      wake: null,
+    };
+    owned.push(own);
+    return attempt;
+  }
+
+  /**
+   * Sleeps one poll interval, or less when `deadline` comes first, so the caller looks at the
+   * shared cache again; an answer to one of this read's own attempts wakes it sooner. It never
+   * waits on another request's promise, and its timer is cleared or has fired before it returns,
+   * so none outlives the read.
+   */
+  async function waitFor(owned: Owned[], deadline: number): Promise<void> {
+    const timer = Promise.withResolvers<void>();
+    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now())));
+    for (const own of owned) own.wake = timer.resolve;
+    await timer.promise;
+    clearTimeout(handle);
+    for (const own of owned) own.wake = null;
+  }
+
+  /**
+   * A stale bundle is aged from `fetchedAt`, which a `not_modified` confirmation does not reset;
+   * a fresh one is aged from when this client received it.
+   */
+  function pastStaleLimit(bundle: CachedBundle, at: number): boolean {
+    const since = bundle.stale ? Date.parse(bundle.fetchedAt) : bundle.receivedAt;
+    return at - since >= MAX_STALE_MS;
+  }
+
+  /** A bundle past the 24 hour limit never serves; a read must refresh it first. */
+  function usable(bundle: CachedBundle, at: number): CachedBundle {
+    if (pastStaleLimit(bundle, at)) {
+      throw new SecretUnavailableError('unavailable', {
+        cause: new Error('the held bundle is past the 24 hour stale limit'),
+      });
+    }
+    return bundle;
+  }
+
+  /**
+   * Every exit, return or throw, hands this read's unanswered attempts to its own `waitUntil`,
+   * each for at most `KEEP_ALIVE_MS`: a call whose request ends is cancelled, and STS may already
+   * have written the delivery it answers. Another request's attempt is never handed over. Every
+   * return goes through `usable`, so no stale bundle outlives the 24 hour limit.
+   */
+  async function currentBundle(ctx?: SecretsExecutionContext): Promise<CachedBundle> {
+    const owned: Owned[] = [];
+    try {
+      return usable(await readBundle(owned), Date.now());
+    } finally {
+      if (ctx !== undefined) {
+        for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
+      }
+    }
+  }
+
+  /** Settles with the call, or after `KEEP_ALIVE_MS` if it has not answered by then. */
+  function withinKeepAlive(settled: Promise<void>): Promise<void> {
+    const bound = Promise.withResolvers<void>();
+    const handle = setTimeout(bound.resolve, KEEP_ALIVE_MS);
+    return Promise.race([settled, bound.promise]).finally(() => clearTimeout(handle));
+  }
+
+  async function readBundle(owned: Owned[]): Promise<CachedBundle> {
+    const arrivedAt = Date.now();
+    for (;;) {
+      const at = Date.now();
+      switch (cache.phase) {
+        case 'denied':
+          if (cache.retryAt !== undefined && at >= cache.retryAt) {
+            // The backoff ended: the source may have dropped the refused token meanwhile. The
+            // bundle was dropped with the denial, so this is a first load with a fresh identity.
+            cache = {
+              phase: 'cold',
+              windowEndsAt: at + FIRST_LOAD_DEADLINE_MS,
+              fetch: { state: 'running', attempt: start(at, owned), failure: null },
+            };
+            continue;
+          }
+          throw cache.error;
+        case 'empty':
+          cache = {
+            phase: 'cold',
+            windowEndsAt: at + FIRST_LOAD_DEADLINE_MS,
+            fetch: { state: 'running', attempt: start(at, owned), failure: null },
+          };
+          continue;
+        case 'cold': {
+          // A reader waits at most until the first-load window ends, or 5 s for an attempt it
+          // finds running after that; outside the window a backoff makes it fail at once.
+          const giveUpAt = Math.max(cache.windowEndsAt, arrivedAt + ATTEMPT_TIMEOUT_MS);
+          const fetch = cache.fetch;
+          if (fetch.state === 'running') {
+            const timesOutAt = fetch.attempt.startedAt + ATTEMPT_TIMEOUT_MS;
+            if (at >= timesOutAt) {
+              timeOut(fetch);
+              continue;
+            }
+            if (at >= giveUpAt) {
+              throw new SecretUnavailableError('unavailable', {
+                cause: new Error('STS sent no bundle before this read gave up'),
+              });
+            }
+            await waitFor(owned, Math.min(timesOutAt, giveUpAt));
+            continue;
+          }
+          const { failure } = fetch;
+          if (at < failure.retryAt) {
+            if (at >= cache.windowEndsAt) throw failure.error;
+            if (failure.retryAt < cache.windowEndsAt) {
+              await waitFor(owned, failure.retryAt);
+              continue;
+            }
+            if (inFlight === 0) throw failure.error;
+            await waitFor(owned, cache.windowEndsAt);
+            continue;
+          }
+          if (at >= giveUpAt) throw failure.error;
+          cache = { ...cache, fetch: { state: 'running', attempt: start(at, owned), failure } };
+          continue;
+        }
+        case 'ready': {
+          const bundle = cache.bundle;
+          const age = at - bundle.receivedAt;
+          // A bundle that has just crossed the 24-hour limit refreshes once now: fast-pathing to
+          // `usable()` would refuse it until the next revalidation age came round. Once STS has
+          // answered a still-expired stale copy, its receipt is newer than the limit, so `crossed`
+          // stays false and later reads fail fast until the normal 240 s cadence.
+          const pastLimit = pastStaleLimit(bundle, at);
+          const crossed =
+            pastLimit &&
+            (!bundle.stale || bundle.receivedAt - Date.parse(bundle.fetchedAt) < MAX_STALE_MS);
+          if (!crossed && age < REVALIDATE_AFTER_MS) return bundle;
+          const fetch = cache.fetch;
+          switch (fetch.state) {
+            case 'idle':
+              cache = {
+                ...cache,
+                fetch: { state: 'running', attempt: start(at, owned), failure: null },
+              };
+              continue;
+            case 'backing_off':
+              if (at < fetch.failure.retryAt) return bundle;
+              cache = {
+                ...cache,
+                fetch: { state: 'running', attempt: start(at, owned), failure: fetch.failure },
+              };
+              continue;
+            case 'running': {
+              const timesOutAt = fetch.attempt.startedAt + ATTEMPT_TIMEOUT_MS;
+              if (at >= timesOutAt) {
+                timeOut(fetch);
+                continue;
+              }
+              if (pastLimit || (fetch.failure === null && age >= CACHE_TTL_MS)) {
+                await waitFor(owned, timesOutAt);
+                continue;
+              }
+              return bundle;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function value(bundle: CachedBundle, name: string): string {
+    if (Object.hasOwn(bundle.values, name)) return bundle.values[name];
+    throw new SecretUnavailableError(bundle.missing.has(name) ? 'missing' : 'not_granted', {
+      secretName: name,
+    });
+  }
+
+  return {
+    async get(name, ctx) {
+      const bundle = await currentBundle(ctx);
+      return value(bundle, name);
+    },
+    async getMany(names, ctx): Promise<SecretsValues> {
+      const bundle = await currentBundle(ctx);
+      const wanted = new Set(names);
+      const values = Object.fromEntries(
+        Object.entries(bundle.values).filter(([name]) => wanted.has(name))
+      );
+      return {
+        etag: bundle.etag,
+        fetchedAt: bundle.fetchedAt,
+        stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
+        values,
+        missing: new Set([...wanted].filter(name => bundle.missing.has(name))),
+      };
+    },
+    async snapshot(ctx): Promise<SecretsSnapshot> {
+      const bundle = await currentBundle(ctx);
+      return {
+        stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
+        fetchedAt: bundle.fetchedAt,
+        etag: bundle.etag,
+      };
+    },
+  };
+}
+
+function toCachedBundle(result: OkBundle, receivedAt: number): CachedBundle {
+  return {
+    etag: result.etag,
+    receivedAt,
+    stale: result.stale,
+    fetchedAt: result.fetchedAt,
+    values: Object.fromEntries(
+      Object.entries(result.secrets).map(([name, secret]) => [name, secret.value])
+    ),
+    missing: new Set(result.missing),
+  };
+}
+
+async function requestBundle(
+  transport: BundleTransport,
+  ifNoneMatch: string | undefined
+): Promise<Outcome> {
+  const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
+  let result: BundleResult;
+  try {
+    result = BundleResultSchema.parse(await transport(request));
+  } catch (cause) {
+    if (cause instanceof PendingIdentityDenialError) {
+      return {
+        kind: 'pending_denial',
+        error: new SecretUnavailableError('unavailable', { cause }),
+      };
+    }
+    return { kind: 'transport_error', cause };
+  }
+  switch (result.status) {
+    case 'ok':
+      return { kind: 'ok', result };
+    case 'not_modified':
+      return { kind: 'not_modified', result };
+    case 'denied':
+      return { kind: 'denied' };
+    case 'unavailable':
+      return { kind: 'unavailable', result };
+  }
+}

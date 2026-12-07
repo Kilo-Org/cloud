@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { MicrodollarUsageContext, MicrodollarUsageStats } from './processUsage.types';
-import type { UsageRecordRequest } from '@kilocode/usage-contracts';
+import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
 
 const nativeFetch = globalThis.fetch;
@@ -35,12 +35,15 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
 }));
 jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
   return { ...actual, enqueueUsage: jest.fn(actual.enqueueUsage) };
 });
+// The production publisher is pinned to STS; a held token keeps the real publication local.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-publish-token', () => ({
+  usagePublishToken: async () => ({ kind: 'token', token: 'synthetic-publish-token' }),
+}));
 jest.mock('./usage-record-client', () => ({ recordUsageInPrimaryRegion: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -68,7 +71,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: () => {},
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing', () => ({ calculateCustomCost_mUsd: () => undefined }));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   normalizeJa4: () => null,
   usageEventWireBody: jest.fn((event: unknown) => event),
@@ -107,7 +109,6 @@ const {
 const publisher = jest.requireMock<typeof UsagePublisher>('./usage-publisher');
 const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/config.server') as {
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 };
 const { db } = jest.requireMock<{
   db: { transaction: jest.Mock; query: { microdollar_usage: { findFirst: jest.Mock } } };
@@ -137,10 +138,8 @@ const stats: MicrodollarUsageStats = {
   responseContent: '',
   hasError: false,
   inference_provider: 'synthetic',
-  upstream_id: null,
   finish_reason: 'stop',
   latency: null,
-  moderation_latency: null,
   generation_time: null,
   streamed: false,
   cancelled: false,
@@ -166,13 +165,8 @@ const context: MicrodollarUsageContext = {
     http_x_vercel_ja4_digest: null,
     http_user_agent: null,
   },
-  promptInfo: {
-    system_prompt_prefix: 'synthetic-system',
-    system_prompt_length: 16,
-    user_prompt_prefix: 'synthetic-prompt',
-  },
+  promptInfo: { system_prompt_length: 16, system_prompt_kind: null },
   max_tokens: null,
-  has_middle_out_transform: null,
   isStreaming: false,
   prior_microdollar_usage: 100,
   posthog_distinct_id: 'synthetic-distinct',
@@ -257,7 +251,7 @@ beforeEach(() => {
   process.env.VERCEL_ENV = 'preview';
   bouncer.deliverBouncerUsageEventNow.mockResolvedValue(true);
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
   process.env.VERCEL_REGION = 'fra1';
   sent = [];
   autoTopUpUser = null;
@@ -319,6 +313,9 @@ afterEach(() => {
   delete process.env.VERCEL_REGION;
 });
 
+/** The production Usage Ingest origin/path the pinned STS publisher requires, character for character. */
+const PRODUCTION_USAGE_INGEST_URL = 'https://usage-ingest.engineering-e11.workers.dev/usage';
+
 function configureQueueEnvironment(overrides: Record<string, string | undefined> = {}) {
   for (const [key, value] of Object.entries({
     VERCEL_ENV: 'production',
@@ -330,8 +327,14 @@ function configureQueueEnvironment(overrides: Record<string, string | undefined>
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
+  // Production queues are pinned to STS, whose destination is fixed; other deployments keep
+  // testing the legacy secret against the configured test URL.
+  const production =
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+  config.USAGE_INGEST_URL = production
+    ? PRODUCTION_USAGE_INGEST_URL
+    : 'https://usage.example.test/usage';
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
 }
 
 const personalBouncer: NonNullable<MicrodollarUsageContext['bouncer']> = {
@@ -465,6 +468,46 @@ describe('production queued accounting eligibility', () => {
     }
   );
 
+  test.each([
+    ['fra1', 'sts_token_denied'],
+    ['sfo1', 'sts_token_unavailable'],
+  ] as const)(
+    'accounts directly from %s when STS launched no request (%s)',
+    async (region, reason) => {
+      configureQueueEnvironment({ VERCEL_REGION: region });
+      jest.mocked(publisher.enqueueUsage).mockResolvedValue({ kind: 'not_sent', reason });
+      const lifecycle = requestLifetime();
+      const result = await lifecycle.run(() =>
+        logMicrodollarUsage({ ...stats }, { ...personalContext })
+      );
+      lifecycle.close();
+      await lifecycle.drain();
+      expect(result?.status).toBe('recorded');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
+      expect(db.transaction).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
+      expect(lifecycle.errors).toEqual([]);
+    }
+  );
+
+  test.each(['sts_token_denied', 'sts_token_unavailable'])(
+    'does not account directly when a later STS token failed after a launched send (%s)',
+    async reason => {
+      configureQueueEnvironment();
+      // What the publisher answers once a request was launched (usage-publisher-sts.test.ts).
+      jest.mocked(publisher.enqueueUsage).mockResolvedValue({ kind: 'unavailable', reason });
+      const lifecycle = requestLifetime();
+      const result = await lifecycle.run(() =>
+        logMicrodollarUsage({ ...stats }, { ...personalContext })
+      );
+      lifecycle.close();
+      await lifecycle.drain();
+      expect(result).toBeNull();
+      expect(db.transaction).not.toHaveBeenCalled();
+      expect(writer).not.toHaveBeenCalled();
+    }
+  );
+
   test('internal writer does not enqueue even when queue transport is selected', async () => {
     configureQueueEnvironment();
     const lifecycle = requestLifetime();
@@ -573,9 +616,11 @@ describe('production queued transport details', () => {
     }
   );
 
-  test('selected production mode retries a real HTTP publication with the same finalized identity', async () => {
+  test('selected staging queue retries a real HTTP publication with the same finalized identity', async () => {
     jest.spyOn(Math, 'random').mockReturnValue(0);
-    configureQueueEnvironment();
+    // Staging is also the queue transport and keeps the legacy secret, so the real HTTP server
+    // below is a valid destination; Vercel production is pinned to the fixed STS origin.
+    configureQueueEnvironment({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
     const bodies: UsageRecordRequest[] = [];
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
@@ -674,8 +719,10 @@ describe('production queued transport details', () => {
   });
 
   test('writes every unconfigured-publisher row but reports at most once per interval', async () => {
-    configureQueueEnvironment();
-    config.USAGE_INGEST_PUBLISH_SECRET = '';
+    // Staging is the queue transport that still reads the legacy secret, so its absence is the
+    // unconfigured state; production is pinned to STS and no longer reads it.
+    configureQueueEnvironment({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
+    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
     const record = async () => {
       const lifetime = requestLifetime();
       const result = await lifetime.run(() =>
@@ -908,8 +955,6 @@ describe('gateway accounting integration', () => {
           reasoning_setting: 'medium',
           inference_region: 'eu',
           market_cost: 1234,
-          user_prompt_prefix: null,
-          system_prompt_prefix: null,
         },
         prior_microdollar_usage: 100,
         posthog_distinct_id: 'synthetic-distinct',
@@ -1014,7 +1059,6 @@ describe('gateway accounting integration', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0].core.id).toBe(record?.usageId);
       expect(sent[0].core.cost).toBe(0);
-      expect(sent[0].core.cache_discount).toBe(0);
       expect(sent[0].metadata.market_cost).toBe(1234);
       expect(sent[0].metadata.is_free).toBe(!byok);
       expect(sent[0].metadata.is_user_byok).toBe(byok);
@@ -1036,7 +1080,7 @@ describe('gateway accounting integration', () => {
       expect(record?.status).toBe('queued');
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({
-        core: { provider, cost: 0, cache_discount: 0 },
+        core: { provider, cost: 0 },
         metadata: { is_user_byok: true, is_free: false, market_cost: 1234 },
       });
       expect(writer).not.toHaveBeenCalled();
@@ -1140,6 +1184,12 @@ describe('queued usage accounting', () => {
           else process.env[key] = String(value);
         }
         const lifecycle = requestLifetime();
+        // Production queues publish over the pinned STS destination; other selections stay on the
+        // legacy secret path this suite stubs.
+        config.USAGE_INGEST_URL =
+          target === 'production' && vercel === 'production'
+            ? PRODUCTION_USAGE_INGEST_URL
+            : 'https://usage.example.test/usage';
         const result = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
         lifecycle.close();
         await lifecycle.drain();
@@ -1305,8 +1355,8 @@ describe('queued usage accounting', () => {
         expect(result).toMatchObject({ status: 'queued' });
         const payload = jest.mocked(publisher.enqueueUsage).mock.calls[0][0];
         expect(jest.mocked(fetch).mock.calls.map(([, init]) => init?.body)).toEqual([
-          JSON.stringify(payload),
-          JSON.stringify(payload),
+          JSON.stringify(toUsageRecordWireBody(payload)),
+          JSON.stringify(toUsageRecordWireBody(payload)),
         ]);
         expect(writer).not.toHaveBeenCalled();
         expect(db.transaction).not.toHaveBeenCalled();
@@ -1375,7 +1425,7 @@ describe('queued usage accounting', () => {
         }
         if (failure.startsWith('missing')) advancePublisherReportClock();
         if (failure === 'missing_url') config.USAGE_INGEST_URL = '';
-        else if (failure === 'missing_secret') config.USAGE_INGEST_PUBLISH_SECRET = '';
+        else if (failure === 'missing_secret') delete process.env.USAGE_INGEST_PUBLISH_SECRET;
         else if (failure === 'unexpected_rejection')
           jest
             .mocked(publisher.enqueueUsage)
@@ -1418,7 +1468,9 @@ describe('queued usage accounting', () => {
           : 0;
         expect(fetch).toHaveBeenCalledTimes(attempts);
         expect(sent).toEqual(
-          Array.from({ length: attempts }, () => JSON.parse(JSON.stringify(payload)))
+          Array.from({ length: attempts }, () =>
+            JSON.parse(JSON.stringify(toUsageRecordWireBody(payload)))
+          )
         );
         // Every completed HTTP attempt, and only those, writes one attempt diagnostic.
         expect(

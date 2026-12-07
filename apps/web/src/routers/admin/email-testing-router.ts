@@ -2,11 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import {
   subjects,
   creditsVars,
@@ -14,7 +10,10 @@ import {
   buildCreditsTopUpExpirySection,
   buildCreditsTopUpReceiptSection,
   buildCreditsTopUpServiceFeeSection,
+  buildMaintenanceAffectedServicesSection,
+  buildMaintenanceAdminMessageSection,
   RawHtml,
+  renderNonAutolinkedText,
   renderTemplate,
   type TemplateName,
 } from '@kilocode/web-shared/lib/email';
@@ -22,7 +21,7 @@ import { securityFindingTemplateVars } from '@/lib/security-notification-email-v
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import * as z from 'zod';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { recordAdminAction } from '@/lib/admin/admin-action-audit';
+import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { format } from 'date-fns';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { addCalendarYearUtc } from '@kilocode/web-shared/lib/paidCreditPolicy';
@@ -49,6 +48,16 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
   const organization_claw_url = `${NEXTAUTH_URL}/organizations/${orgId}/claw`;
   const integrations_url = `${NEXTAUTH_URL}/organizations/${orgId}/integrations`;
   const code_reviews_url = `${NEXTAUTH_URL}/organizations/${orgId}/code-reviews`;
+  const securityNoticeFixtureVars = {
+    email: 'user@example.com',
+    change_details: new RawHtml(
+      'Time: 2026-01-01 12:00 UTC<br />IP address: 203.0.113.7<br />Approximate location: San Francisco, US<br />Browser: Chrome on macOS'
+    ),
+    connected_accounts_link: new RawHtml(
+      `<a href="${NEXTAUTH_URL}/connected-accounts">${NEXTAUTH_URL}/connected-accounts</a>`
+    ),
+    profile_link: new RawHtml(`<a href="${NEXTAUTH_URL}/profile">${NEXTAUTH_URL}/profile</a>`),
+  };
 
   switch (template) {
     case 'autoRoutingPoolNotice':
@@ -93,12 +102,64 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
       };
     case 'newSignInMethod':
       return {
-        email: 'user@example.com',
+        ...securityNoticeFixtureVars,
         provider_name: 'GitHub',
         linked_identity: 'octocat (user@example.com)',
-        connected_accounts_link: new RawHtml(
-          `<a href="${NEXTAUTH_URL}/connected-accounts">${NEXTAUTH_URL}/connected-accounts</a>`
+        replaced_note: '',
+        sign_out_note: '',
+        not_you_steps: new RawHtml(
+          `remove this sign-in method at <a href="${NEXTAUTH_URL}/connected-accounts">${NEXTAUTH_URL}/connected-accounts</a>, reset your API token at <a href="${NEXTAUTH_URL}/profile">${NEXTAUTH_URL}/profile</a>, which signs out every browser, the app, and the CLI, and contact ${SUPPORT_EMAIL}.`
         ),
+      };
+    case 'signInMethodRemoved':
+      return { ...securityNoticeFixtureVars, provider_name: 'GitHub' };
+    case 'passkeyAdded':
+    case 'passkeyRemoved':
+      return { ...securityNoticeFixtureVars, passkey_name_note: ' (MacBook Pro)' };
+    case 'deviceSignInApproved':
+      return {
+        ...securityNoticeFixtureVars,
+        client_label: 'Kilo CLI',
+        requesting_device: 'Kilo CLI',
+        request_ip: '198.51.100.24',
+      };
+    case 'apiKeyReset':
+      return {
+        ...securityNoticeFixtureVars,
+        reset_effect:
+          'Every earlier token stopped working, and every browser, the app, and the CLI were signed out.',
+        actor_note: 'If this was you, no action is needed.',
+        not_you_lead: 'If this was not you:',
+      };
+    case 'browserSessionsRevoked':
+      return {
+        ...securityNoticeFixtureVars,
+        actor_note: 'If this was you, no action is needed.',
+        not_you_lead: 'If this was not you:',
+      };
+    case 'deviceSessionRevoked':
+      return { ...securityNoticeFixtureVars, revoked_device: 'Kilo CLI' };
+    case 'signInResetBySupport':
+      return {
+        ...securityNoticeFixtureVars,
+        change_details: new RawHtml('Time: 2026-01-01 12:00 UTC<br />Done by: Kilo support'),
+      };
+    case 'newSignIn':
+      return { ...securityNoticeFixtureVars, method_name: 'Google' };
+    case 'signInMethodChangeCode':
+      return {
+        code: '482913',
+        email: 'user@example.com',
+        change_action: 'add',
+        provider_name: 'GitHub',
+        expires_in: '10 minutes',
+      };
+    case 'passkeyEnrollmentCode':
+      return {
+        code: '482913',
+        email: 'user@example.com',
+        expires_in: '10 minutes',
+        connected_accounts_url: renderNonAutolinkedText(`${NEXTAUTH_URL}/connected-accounts`),
       };
     case 'balanceAlert':
       return { minimum_balance: '10', organization_url };
@@ -176,6 +237,27 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         ),
         version_change_section:
           'Upgrading from v1.2.3 (OpenClaw 0.9.0) to v1.2.4 (OpenClaw 0.9.1).',
+      };
+    case 'maintenanceNotice':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
+        affected_services_section: buildMaintenanceAffectedServicesSection([
+          'Web app',
+          'Cloud Agents',
+        ]),
+        admin_message_section: buildMaintenanceAdminMessageSection(
+          'Expect brief interruptions while we upgrade the database.\nThanks for your patience.'
+        ),
+      };
+    case 'maintenanceCancelled':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
       };
     case 'clawSuspendedTrial':
     case 'clawSuspendedSubscription':
@@ -373,6 +455,7 @@ export const emailTestingRouter = createTRPCRouter({
     }),
 
   sendTest: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['email_test.send'] } })
     .input(
       z.object({
         template: TemplateNameSchema,
@@ -380,18 +463,6 @@ export const emailTestingRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const verificationRecipient = getEmailVerificationRecipient(input.recipient);
-      if (verificationRecipient) {
-        const isSafeToSend = await verifyEmail(verificationRecipient);
-        if (!isSafeToSend) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message:
-              'Email blocked by NeverBounce verification. This address is invalid or disposable.',
-          });
-        }
-      }
-
       const vars = fixtureTemplateVars(input.template);
       const subject = subjects[input.template];
       const html = renderTemplate(input.template, {

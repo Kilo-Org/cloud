@@ -5,8 +5,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-03-10",
   "compatibility_flags": ["nodejs_compat"],
+  "logpush": true,
   "dev": { "port": 8806 },
-  "observability": { "enabled": true },
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
+  "observability": { "enabled": true, "traces": { "enabled": false } },
   "placement": { "mode": "smart" },
   "routes": [
     {
@@ -18,18 +21,21 @@
   "vars": {
     // Base URL for OIDC audience construction — the worker appends /push/user/<userId>
     "OIDC_AUDIENCE_BASE": "https://kiloclaw-gmail.kiloapps.io",
+    "WORKER_ENV": "production",
   },
   "services": [
     {
       "binding": "KILOCLAW",
       "service": "kiloclaw",
     },
-  ],
-  "secrets_store_secrets": [
+    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET.
     {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloudflare-gmail-push" },
     },
   ],
   "queues": {
@@ -40,4 +46,7 @@
     "bindings": [{ "name": "IDEMPOTENCY", "class_name": "GmailPushIdempotency" }],
   },
   "migrations": [{ "tag": "v1", "new_classes": ["GmailPushIdempotency"] }],
+  // Production only. Declared empty so Wrangler refuses any `--env` (dev, staging, preview)
+  // instead of rendering this production config, STS binding and custom domain under it.
+  "env": {},
 }

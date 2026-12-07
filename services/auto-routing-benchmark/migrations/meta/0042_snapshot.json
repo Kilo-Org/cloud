@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "07536ddb-aa77-418d-aa79-c1b16e821fe6",
+  "id": "e4d7aa64-b868-4440-8149-ebf69fdb7bd3",
   "prevId": "9f77d4f9-c3b7-44d4-8bb5-5c4604701435",
   "tables": {
     "benchmark_case_payers": {
@@ -286,6 +286,16 @@
             "updated_at"
           ],
           "isUnique": false
+        },
+        "IX_benchmark_case_runs_uncovered": {
+          "name": "IX_benchmark_case_runs_uncovered",
+          "columns": [
+            "engine_identity",
+            "model",
+            "variant"
+          ],
+          "isUnique": false,
+          "where": "\"benchmark_case_runs\".\"status\" IN ('queued', 'running') AND \"benchmark_case_runs\".\"platform_covered\" = 0"
         }
       },
       "foreignKeys": {},
@@ -933,13 +943,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "plan_fingerprint": {
-          "name": "plan_fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -961,6 +964,14 @@
           ],
           "isUnique": false,
           "where": "\"benchmark_runs\".\"status\" = 'running'"
+        },
+        "IX_benchmark_runs_router_started": {
+          "name": "IX_benchmark_runs_router_started",
+          "columns": [
+            "router",
+            "started_at"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -2269,6 +2280,17 @@
             "status"
           ],
           "isUnique": false
+        },
+        "IX_paid_benchmark_request_cases_pair": {
+          "name": "IX_paid_benchmark_request_cases_pair",
+          "columns": [
+            "request_id",
+            "model",
+            "variant",
+            "status",
+            "reason"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {
@@ -3112,6 +3134,33 @@
             "updated_at"
           ],
           "isUnique": false
+        },
+        "IX_paid_model_requests_assignment": {
+          "name": "IX_paid_model_requests_assignment",
+          "columns": [
+            "assignment_id"
+          ],
+          "isUnique": false,
+          "where": "\"paid_model_requests\".\"assignment_id\" IS NOT NULL"
+        },
+        "IX_paid_model_requests_admitted_owner": {
+          "name": "IX_paid_model_requests_admitted_owner",
+          "columns": [
+            "owner_type",
+            "owner_id",
+            "updated_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "\"paid_model_requests\".\"state\" = 'admitted'"
+        },
+        "IX_paid_model_requests_admitted_pool": {
+          "name": "IX_paid_model_requests_admitted_pool",
+          "columns": [
+            "pool_request_id"
+          ],
+          "isUnique": false,
+          "where": "\"paid_model_requests\".\"state\" = 'admitted' AND \"paid_model_requests\".\"platform_covered\" = 0"
         }
       },
       "foreignKeys": {},
@@ -4060,14 +4109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
-        },
-        "lease_reclaims": {
-          "name": "lease_reclaims",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
         }
       },
       "indexes": {
@@ -4079,11 +4120,10 @@
           ],
           "isUnique": false
         },
-        "IX_scheduler_chunks_run_id": {
-          "name": "IX_scheduler_chunks_run_id",
+        "IX_scheduler_chunks_run": {
+          "name": "IX_scheduler_chunks_run",
           "columns": [
-            "run_id",
-            "id"
+            "run_id"
           ],
           "isUnique": false
         },

@@ -95,27 +95,25 @@ export function CustomPricingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Custom Pricing</CardTitle>
+          <CardTitle>Free and Expensive Models</CardTitle>
           <CardDescription>
-            Replaces the inference cost Kilo bills for paid, non-BYOK requests to these models.
-            Prices are USD per million tokens; the first tier starts at context length 0 and only it
-            is shown in the catalog. A <code>null</code> cache price bills cache tokens at the
-            prompt price. <code>discountPercentage</code> only labels the model name.{' '}
-            <code>fallbackOnly</code> prices apply only when the upstream reports no cost and are
-            not shown in the catalog. Latest aliases (<code>~</code> model IDs) are billed at their
-            target model&apos;s custom pricing and cannot have entries of their own. Changes apply
+            Exact model IDs in <code>free_models</code> are treated as free, in addition to the
+            built-in free model ID rules such as a <code>:free</code> suffix. Kilo bills nothing for
+            them. Exact model IDs in <code>expensive_models</code> get a <code>($$$$)</code> marker
+            in their model list name unless they are free; their pricing is unchanged. Changes apply
             within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. The gateway applies no custom pricing.
+              No configuration stored. Only the built-in free model ID rules apply, and no model is
+              marked expensive.
             </p>
           )}
           <div className="border-input overflow-hidden rounded-md border">
             <Editor
-              height="560px"
+              height="320px"
               defaultLanguage="json"
               value={json}
               onChange={(value: string | undefined) => {

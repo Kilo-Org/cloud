@@ -4,7 +4,7 @@ import type { LinearAdapter } from '@chat-adapter/linear';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByOrganizationId } from '@/lib/integrations/linear-service';
-import { LINEAR_WEBHOOK_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
 
@@ -27,14 +27,14 @@ type LinearOAuthAppRevokedPayload = {
   organizationId: string;
 };
 
-function verifyLinearSignature(rawBody: string, request: Request): boolean {
+async function verifyLinearSignature(rawBody: string, request: Request): Promise<boolean> {
   const signature = request.headers.get(LINEAR_SIGNATURE_HEADER);
   if (!signature) return false;
 
-  const expectedHex = crypto
-    .createHmac('sha256', LINEAR_WEBHOOK_SECRET)
-    .update(rawBody)
-    .digest('hex');
+  const webhookSecret = await readServerSecret('LINEAR_WEBHOOK_SECRET');
+  if (!webhookSecret) return false;
+
+  const expectedHex = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
 
   const expectedBuf = Buffer.from(expectedHex);
   const signatureBuf = Buffer.from(signature);
@@ -119,7 +119,9 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
       throw error;
     }
 
-    if (!verifyLinearSignature(body, request)) {
+    const verified = await verifyLinearSignature(body, request).catch(() => null);
+    if (verified === null) return new Response('Service unavailable', { status: 503 });
+    if (!verified) {
       return new Response('Invalid signature', { status: 401 });
     }
 

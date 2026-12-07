@@ -12,6 +12,12 @@ import {
   type ProductionAutoMetrics,
   type ProductionTokenProfile,
 } from '@kilocode/auto-routing-contracts';
+import {
+  STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  productionWebInternalAuth,
+  webInternalCredential,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { getBenchmarkConfig } from './config';
 import {
   getRoutingCaseResultsForEntries,
@@ -28,6 +34,8 @@ import {
 } from './subscriptions';
 import { isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
 export const ACCURACY_NOISE_BAND_GRID = [0, 0.02, 0.05, 0.08, 0.1] as const;
@@ -268,16 +276,31 @@ export function optimizeThresholdPolicy(params: {
  * endpoint is unavailable, slow, or has no data, so the daily run keeps the
  * last computed values instead of inventing numbers or stalling the tick.
  */
-export async function fetchProductionAutoMetrics(env: Env): Promise<ProductionAutoMetrics | null> {
+export async function fetchProductionAutoMetrics(
+  env: Env & WebInternalAuthEnv & { STS_ENVIRONMENT?: string },
+  ctx?: SecretsExecutionContext
+): Promise<ProductionAutoMetrics | null> {
   try {
-    const secret = await env.INTERNAL_API_SECRET_PROD.get();
-    const response = await fetch(
-      `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`,
+    // The route reads a bearer either way: production pins an STS
+    // `web:auto-routing.production-profile.read` token; elsewhere `WEB_INTERNAL_AUTH` selects it
+    // or the internal secret.
+    const url = `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`;
+    const credential = await webInternalCredential(
+      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+      STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
       {
-        headers: { authorization: `Bearer ${secret}` },
-        signal: AbortSignal.timeout(10_000),
-      }
+        header: 'authorization',
+        secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
+        format: secret => `Bearer ${secret}`,
+      },
+      url
     );
+    if (credential.kind === 'unavailable') return null;
+    const response = await fetch(url, {
+      redirect: 'manual',
+      headers: { [credential.header]: credential.value },
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!response.ok) {
       console.warn(
         JSON.stringify({

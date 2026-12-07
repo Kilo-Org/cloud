@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { load } from 'js-yaml';
+
 import {
   CHANGELOG,
   INITIAL_MARKER,
@@ -57,13 +59,113 @@ function run(repo, args) {
   return spawnSync(process.execPath, [NOTES, ...args], { cwd: repo, encoding: 'utf8' });
 }
 
-test('the notes paths cover every package the store build bundles', () => {
+test('store builds use public config and release tags use the scoped App key', () => {
+  const workflow = load(
+    readFileSync(
+      new URL('../.github/workflows/extension-store-release.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const { release } = workflow.jobs;
+  assert.match(release.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(release.environment, 'release');
+  assert.equal(release.permissions['id-token'], 'write');
+  const mint = release.steps.find(step => step.id === 'release-token');
+  assert.equal(
+    release.steps.some(step => step.uses === './.github/actions/sts-bundle'),
+    false,
+    'release mints its token directly from STS instead of reading an App key bundle'
+  );
+  assert.equal(mint.if, "steps.tag.outputs.exists != 'true'");
+  assert.equal(mint.uses, './.github/actions/sts-github-app-token');
+  assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
+  // The STS App token reaches only the jobs that run no repository code: the
+  // release that tags and publishes, and the job that opens the bump PR. The
+  // token cannot cross jobs: the action masks it and the runner drops a masked
+  // job output, so open-pr mints its own.
+  const minting = Object.entries(workflow.jobs)
+    .filter(([, job]) => job.permissions?.['id-token'] !== undefined)
+    .map(([id]) => id)
+    .sort();
+  assert.deepEqual(minting, ['open-pr', 'release']);
+  assert.equal(workflow.jobs.release.outputs.pr_token, undefined);
+  assert.equal(workflow.jobs['bump-version'].outputs.pr_token, undefined);
+  const open = workflow.jobs['open-pr'];
+  assert.equal(open.environment, 'release');
+  assert.equal(open.permissions['id-token'], 'write');
+  assert.equal(open.permissions['pull-requests'], 'write');
+  assert.equal(
+    open.steps.some(step => step.uses === './.github/actions/sts-bundle'),
+    false
+  );
+  const prToken = open.steps.find(step => step.uses === './.github/actions/sts-github-app-token');
+  assert.ok(prToken, 'open-pr must mint its PR token from STS');
+  assert.equal(prToken.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(prToken.with.permissions.trim(), 'contents: read\npull_requests: write');
+  for (const step of open.steps) {
+    assert.doesNotMatch(step.run ?? '', /\b(?:pnpm|npm|npx|yarn|node)\b/, step.name);
+  }
+  const openPr = open.steps.find(step => /\bgh pr create\b/.test(step.run ?? ''));
+  assert.ok(openPr, 'open-pr must open the bump PR');
+  assert.equal(openPr.env.PR_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.match(openPr.run, /BRANCH="extension-version-bump-\$NEW"/);
+  assert.match(openPr.run, /gh pr create[\s\S]*?--head "\$BRANCH"/);
+  assert.match(openPr.run, /gh pr edit "\$PR_URL" --add-assignee iscekic --add-reviewer iscekic/);
+  assert.equal(
+    workflow.jobs['bump-version'].steps.some(step => /\bgh pr create\b/.test(step.run ?? '')),
+    false,
+    'bump-version pushes the branch; open-pr opens the PR'
+  );
+  // cloud main requires signed commits on every PR head, so no step may push a
+  // locally created commit: GitHub signs the commit it creates through the API.
+  const bumpCommit = workflow.jobs['bump-version'].steps.find(step =>
+    /createCommitOnBranch/.test(step.run ?? '')
+  );
+  assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
+  assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
+  assert.match(bumpCommit.run, /git rev-parse HEAD/);
+  for (const step of workflow.jobs['bump-version'].steps) {
+    assert.doesNotMatch(step.run ?? '', /\bgit (?:push|commit)\b/, step.name);
+  }
+  assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
+  const build = workflow.jobs['build-artifacts'];
+  assert.equal(build.env.VITE_POSTHOG_API_KEY, '${{ vars.VITE_POSTHOG_API_KEY }}');
+  assert.doesNotMatch(JSON.stringify(build), /secrets\.VITE_POSTHOG_API_KEY/);
+  const requireKey = build.steps.find(step => step.name === 'Require PostHog key for store builds');
+  for (const [key, status] of [
+    ['', 1],
+    ['not-a-project-key', 1],
+    ['phc_', 1],
+    ['phc_bad key', 1],
+    [`phc_${'a'.repeat(42)}`, 1],
+    [`phc_${'a'.repeat(42)}_`, 1],
+    [`phc_${'aA0'.repeat(14)}0`, 0],
+  ]) {
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', requireKey.run], {
+      env: { ...requireKey.env, VITE_POSTHOG_API_KEY: key },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, status);
+    const output = result.stdout + result.stderr;
+    if (status === 0) assert.equal(output, '');
+    else assert.match(output, /^::error::/);
+    if (key) assert.equal(output.includes(key), false);
+  }
+});
+
+test('notes cover the default executable packages, not source-only rebuild inputs', () => {
   const config = readFileSync(CONFIG, 'utf8');
-  const bundled = [...config.matchAll(/'packages\/([^/']+)\/src\/\*\*'/g)].map(
+  const sourcePaths = [...config.matchAll(/'packages\/([^/']+)\/src\/\*\*'/g)].map(
     match => `packages/${match[1]}/src/`
   );
-  assert.ok(bundled.length > 0, 'the sources allowlist names at least one package');
-  assert.deepEqual(NOTES_PATHS.filter(path => path.startsWith('packages/')).sort(), bundled.sort());
+  const sourceOnly = 'packages/uts-contracts/src/';
+  assert.ok(sourcePaths.includes(sourceOnly), 'the source archive preserves the opt-in contracts');
+  assert.deepEqual(
+    NOTES_PATHS.filter(path => path.startsWith('packages/')).sort(),
+    sourcePaths.filter(path => path !== sourceOnly).sort()
+  );
   assert.ok(NOTES_PATHS.includes('apps/extension/'), 'the extension itself is a release path');
 });
 
@@ -125,6 +227,11 @@ test('body links the pull requests the store build shipped', () => {
       { 'packages/cloud-agent-sdk/src/x.test.ts': 'export const test = 1;\n' },
       'test(cloud-agent-sdk): cover a dropped stream (#19)'
     );
+    commitFiles(
+      repo,
+      { 'packages/uts-contracts/src/clients.ts': 'export const client = 1;\n' },
+      'feat(uts-contracts): add an opt-in client (#20)'
+    );
 
     const result = run(repo, ['body', '--from', 'kilo-extension-release/1.0.0']);
     assert.equal(result.status, 0, result.stderr);
@@ -137,7 +244,7 @@ test('body links the pull requests the store build shipped', () => {
       '- feat(extension): add side panel button ([#12](https://github.com/Kilo-Org/cloud/pull/12))\n' +
         '- fix(cloud-agent-sdk): retry a dropped stream ([#13](https://github.com/Kilo-Org/cloud/pull/13))\n'
     );
-    for (const unshipped of ['(#17)', '(#18)', '(#19)']) {
+    for (const unshipped of ['(#17)', '(#18)', '(#19)', '(#20)']) {
       assert.ok(!result.stdout.includes(unshipped), `${unshipped} ships nothing`);
     }
   } finally {

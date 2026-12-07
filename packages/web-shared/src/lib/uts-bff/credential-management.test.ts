@@ -1,0 +1,308 @@
+import { createBotKeyString, createPatString } from '@kilocode/verify';
+import { SignJWT } from 'jose';
+import { randomUUID } from 'node:crypto';
+import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+import type { manageAccountCredential as ManageAccountCredential } from './credential-management';
+
+const mockAuth = jest.fn();
+const mockMint = jest.fn();
+const mockBrowserAuthority = jest.fn();
+const mockOrgMembership = jest.fn();
+const mockMembershipRole = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: mockAuth,
+}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  NEXTAUTH_URL: 'http://localhost:3000',
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
+  loadEffectiveMembershipRowsWithOrganization: mockOrgMembership,
+}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  effectiveMembershipRole: mockMembershipRole,
+}));
+jest.mock('./web-browser-authority', () => ({
+  readBrowserAuthority: mockBrowserAuthority,
+  browserReservationIsLive: () => false,
+}));
+jest.mock('./browser-session', () => ({
+  ...jest.requireActual('./browser-session'),
+  browserSessionSetup: () => ({
+    environment: 'development',
+    appOrigin: WEB,
+    issuer: UTS,
+    cookies: { session: 'kilo-uts-session' },
+    client: { mintAccountToken: mockMint },
+  }),
+}));
+
+const WEB = 'http://localhost:3000';
+const UTS = 'http://localhost:8800';
+const PAT_SCOPE = 'uts:pats.manage';
+const BOT_SCOPE = 'uts:bot-keys.manage';
+const INFERENCE = 'kilo-gateway:inference';
+const SUBJECT = 'synthetic-user';
+const SID = randomUUID();
+const ORG = randomUUID();
+const OTHER_ORG = randomUUID();
+const KEY = randomUUID();
+const HANDLE = 'A'.repeat(43);
+const PAT = createPatString();
+const BOT = createBotKeyString();
+const bot = { kind: 'bot', orgId: ORG } as const;
+const pat = { kind: 'pat' } as const;
+const list = { action: 'list' } as const;
+const create = { action: 'create' } as const;
+
+let manage: typeof ManageAccountCredential;
+const fixtureAuth = {
+  user: { id: SUBJECT, is_admin: true },
+  browserSessionFamily: 'uts',
+  webSessionId: SID,
+  webSessionPepper: null,
+};
+const fixtureGeneration = {
+  kind: 'current',
+  credential: `${HANDLE}.none`,
+  authority: { user_id: SUBJECT, family: 'uts', generation: randomUUID() },
+};
+const summary = {
+  id: KEY,
+  name: 'Synthetic key',
+  audience: 'kilo-gateway',
+  scope: INFERENCE,
+  org: null,
+  last_four: PAT.slice(-4),
+  created_at: '2026-11-30T12:00:00Z',
+  expires_at: '2026-12-01T12:00:00Z',
+};
+
+async function accountBearer(scope: string, org?: string, sub = SUBJECT) {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    iss: UTS,
+    aud: 'uts',
+    sub,
+    client_id: 'kilo-web',
+    sid: SID,
+    scope,
+    ...(org ? { org } : {}),
+    iat: now,
+    exp: now + 600,
+    env: 'development',
+    jti: randomUUID(),
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .sign(new Uint8Array(32));
+}
+
+function request(method = 'GET', body?: unknown, origin = WEB) {
+  return new Request(`${WEB}/api/account/pats`, {
+    method,
+    headers: {
+      origin,
+      'content-type': 'application/json',
+      [CREDENTIAL_SESSION_HEADER]: credentialSessionRef(fixtureGeneration.authority.generation),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+beforeAll(async () => {
+  // This module must load after its eagerly imported BFF and session mocks are installed.
+  ({ manageAccountCredential: manage } = await import('./credential-management'));
+});
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  mockAuth.mockResolvedValue(fixtureAuth);
+  mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
+  mockOrgMembership.mockResolvedValue([]);
+  jest.spyOn(globalThis, 'fetch');
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+it('requires same-origin writes and rejects unknown create fields', async () => {
+  expect(
+    (await manage(request('POST', { name: 'New' }, 'https://other.test'), pat, create)).status
+  ).toBe(403);
+  expect(mockAuth).not.toHaveBeenCalled();
+  expect(
+    (await manage(request('POST', { name: 'New', scope: 'kilo-api:profile.read' }), pat, create))
+      .status
+  ).toBe(400);
+  expect(mockMint).not.toHaveBeenCalled();
+});
+
+it('requires UTS browser authority, without crossing into a legacy session', async () => {
+  mockAuth.mockResolvedValueOnce({ user: fixtureAuth.user });
+  expect(await (await manage(request(), pat, list)).json()).toEqual({
+    error: 'uts_session_stale',
+  });
+  mockMint.mockResolvedValueOnce({
+    kind: 'ok',
+    value: await accountBearer(PAT_SCOPE, undefined, 'other-user'),
+  });
+  expect((await manage(request(), pat, list)).status).toBe(503);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('rejects every action from a card rendered before a replacement account signed in', async () => {
+  mockBrowserAuthority.mockResolvedValue({
+    ...fixtureGeneration,
+    authority: { user_id: 'different-account', family: 'uts', generation: randomUUID() },
+  });
+  const refusals = await Promise.all([
+    manage(request(), pat, list),
+    manage(request('POST', { name: 'Stale' }), pat, create),
+    manage(request('POST'), bot, { action: 'keep', id: KEY }),
+    manage(request('DELETE'), pat, { action: 'revoke', id: KEY }),
+  ]);
+  for (const response of refusals) {
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'uts_session_stale' });
+  }
+  expect(mockAuth).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('returns only the deliberate PAT create value, then lists and revokes without it in management mode', async () => {
+  const bearer = await accountBearer(PAT_SCOPE);
+  mockMint.mockResolvedValue({ kind: 'ok', value: bearer });
+  jest.mocked(fetch).mockResolvedValueOnce(
+    Response.json(
+      { ...summary, token: PAT },
+      {
+        status: 201,
+        headers: { 'Set-Cookie': `internal=${bearer}` },
+      }
+    )
+  );
+  const created = await manage(request('POST', { name: 'New', expires_in_days: 12 }), pat, create);
+  expect(created.status).toBe(201);
+  expect(created.headers.get('cache-control')).toBe('no-store');
+  expect(created.headers.has('set-cookie')).toBe(false);
+  expect(await created.json()).toEqual({ token: PAT });
+  expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: PAT_SCOPE });
+  expect(fetch).toHaveBeenCalledWith(
+    `${UTS}/account/pats`,
+    expect.objectContaining({
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: expect.objectContaining({ authorization: `Bearer ${bearer}` }),
+      body: JSON.stringify({ name: 'New', scope: INFERENCE, expires_in_days: 12 }),
+    })
+  );
+
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ pats: [{ ...summary, last_used_at: null }] }));
+  const listed = await manage(request(), pat, list);
+  expect(await listed.json()).toEqual({
+    keys: [
+      {
+        id: KEY,
+        name: summary.name,
+        scope: INFERENCE,
+        org: null,
+        last_four: summary.last_four,
+        expires_at: summary.expires_at,
+        last_used_at: null,
+      },
+    ],
+  });
+  jest.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 204 }));
+  expect((await manage(request('DELETE'), pat, { action: 'revoke', id: KEY })).status).toBe(204);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/pats/${KEY}`,
+    expect.objectContaining({ method: 'DELETE' })
+  );
+});
+
+it('cancels an unused issuer response without waiting for its body', async () => {
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+  const cancel = jest.fn();
+  const body = new ReadableStream<Uint8Array>({ cancel });
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(new Response(body, { status: 429, headers: { 'Retry-After': '30' } }));
+
+  const result = await manage(request(), pat, list);
+  expect(result.status).toBe(429);
+  expect(result.headers.get('retry-after')).toBe('30');
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it('does not disclose a login bearer even if a malformed issuer response puts it in the token field', async () => {
+  const bearer = await accountBearer(PAT_SCOPE);
+  mockMint.mockResolvedValue({ kind: 'ok', value: bearer });
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(
+      Response.json({ ...summary, last_four: bearer.slice(-4), token: bearer }, { status: 201 })
+    );
+  const result = await manage(request('POST', { name: 'New' }), pat, create);
+  expect(result.status).toBe(503);
+  expect(await result.text()).not.toContain(bearer);
+});
+
+it('does not disclose a created credential after the browser generation is retired', async () => {
+  mockBrowserAuthority
+    .mockResolvedValueOnce(fixtureGeneration)
+    .mockResolvedValueOnce({ kind: 'ended' });
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ ...summary, token: PAT }, { status: 201 }));
+  const result = await manage(request('POST', { name: 'New' }), pat, create);
+  expect(result.status).toBe(401);
+  expect(await result.text()).not.toContain(PAT);
+});
+
+it('requires an actual owner/admin of the selected organization; a platform role cannot stand in', async () => {
+  expect((await manage(request(), bot, list)).status).toBe(403);
+  expect(mockOrgMembership).toHaveBeenCalledWith(SUBJECT, ORG);
+  expect(mockMembershipRole).toHaveBeenCalledWith([], ['owner', 'admin']);
+  expect(mockMint).not.toHaveBeenCalled();
+  mockMembershipRole.mockReturnValue('owner');
+  mockMint.mockResolvedValueOnce({ kind: 'ok', value: await accountBearer(BOT_SCOPE, OTHER_ORG) });
+  expect((await manage(request(), bot, list)).status).toBe(503);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('keeps an organization key by id only under its scoped browser session and honours the Tier B gate', async () => {
+  mockMembershipRole.mockReturnValue('admin');
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+  const createdBot = {
+    ...summary,
+    org: ORG,
+    created_by: SUBJECT,
+    last_four: BOT.slice(-4),
+    token: BOT,
+  };
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json(createdBot, { status: 201 }));
+  expect(await (await manage(request('POST', { name: 'New' }), bot, create)).json()).toEqual({
+    token: BOT,
+  });
+  jest
+    .mocked(fetch)
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: 'insufficient_user_authentication', details: 'not sent' },
+        { status: 401 }
+      )
+    );
+  const result = await manage(request('POST'), bot, { action: 'keep', id: KEY });
+  expect(result.status).toBe(401);
+  expect(await result.json()).toEqual({ error: 'insufficient_user_authentication' });
+  expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: BOT_SCOPE, org: ORG });
+  expect(fetch).toHaveBeenLastCalledWith(
+    `${UTS}/account/orgs/${ORG}/bot-keys/${KEY}/keep`,
+    expect.objectContaining({ method: 'POST' })
+  );
+});

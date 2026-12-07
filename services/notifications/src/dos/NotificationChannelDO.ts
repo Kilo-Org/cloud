@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
@@ -17,26 +18,39 @@ import {
 } from '@kilocode/notifications';
 import { eq, inArray } from 'drizzle-orm';
 
+import { skipProviderPush } from '../lib/push-gate';
 import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
+import { deliverableRows, utsGrantLiveness } from '../lib/delivery-grants';
 import {
   foldPendingGlanceableRefreshDeadline,
   flushDueGlanceableRefreshesSafely,
+  reclaimUndeliverableGlanceableRefreshesSafely,
   refreshGlanceableSnapshot,
 } from '../lib/glanceable-refresh';
 import { expoPushExtrasForPushData } from '../lib/push-message-extras';
 import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
 import { recordNotificationHistory } from '../lib/notification-history';
+import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
+import { readNotificationsSecret } from '../secrets';
 
 type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
-// bookkeeping may be retried. Terminal stages make later attempts duplicates.
+// bookkeeping may be retried. Terminal stages make later attempts duplicates;
+// `push_disabled` records a dispatch the staging push gate stopped before Expo.
 type TerminalIdemRecord = {
-  stage: 'pending' | 'delivered' | 'suppressed' | 'suppressed_rate_limit' | 'no_tokens' | 'failed';
+  stage:
+    | 'pending'
+    | 'delivered'
+    | 'suppressed'
+    | 'suppressed_rate_limit'
+    | 'no_tokens'
+    | 'push_disabled'
+    | 'failed';
   ts: number;
 };
 
@@ -63,8 +77,21 @@ const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
 const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ACCEPTED_BOOKKEEPING_RETRY_DELAY_MS = 30_000;
+/** `storage.delete(keys)` throws above this many keys in one call. */
+const DELETE_BATCH_SIZE = 128;
+/** A retryable dispatch failure: UTS could not say whether a stamped token's grant is live. */
+const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 export class NotificationChannelDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure storage scan: it reads the `bucket:` prefix and returns the scan's
+    // result, writing no key and touching no alarm, so a replay answers the same
+    // list. Every other method here mutates badge state or dispatches a push.
+    retryable(this.prototype.listNonZeroBuckets);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   // In-flight claims by idempotency key. The DO serializes turns, but a turn
   // yields the isolate on every external `await` (presence RPC, Expo send), so a
   // concurrent replay of the same key can interleave: it would read the storage
@@ -80,13 +107,21 @@ export class NotificationChannelDO extends DurableObject<Env> {
     organizationId: string | null;
     approvalChanged?: boolean;
   }): Promise<void> {
+    // Staging push gate: a refresh exists only to reach devices, so a gated
+    // deployment writes no refresh state and reads no snapshot, database row
+    // or credential. The adapter gates below stay as a second line.
+    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const { userId, organizationId, approvalChanged } = params;
-    await refreshGlanceableSnapshot(
-      { userId, organizationId },
-      this.ctx.storage,
-      glanceableDeliveryDeps(this.env),
-      Date.now,
-      { approvalChanged }
+    // A thrown error leaves this Durable Object as an exported exception record:
+    // only the fixed label crosses, never a database message with its params.
+    await withDiagnosticStage('glanceable_refresh', () =>
+      refreshGlanceableSnapshot(
+        { userId, organizationId },
+        this.ctx.storage,
+        glanceableDeliveryDeps(this.env, this.ctx),
+        Date.now,
+        { approvalChanged }
+      )
     );
   }
 
@@ -122,25 +157,41 @@ export class NotificationChannelDO extends DurableObject<Env> {
       existing?.stage === 'suppressed' ||
       existing?.stage === 'suppressed_rate_limit' ||
       existing?.stage === 'no_tokens' ||
+      existing?.stage === 'push_disabled' ||
       existing?.stage === 'failed'
     ) {
       return { kind: 'duplicate' };
     }
     const isRetry = existing?.stage === 'pending';
 
+    // Staging push gate (`lib/push-gate.ts`), before presence, the rate limit
+    // and any database client: a gated deployment calls no presence service,
+    // reads no token and never reaches the local sink or Expo. An optional
+    // badge still applies exactly once, as below. Recorded as `push_disabled`
+    // and terminal like `no_tokens`, the outcome it reports, so a replay
+    // answers `duplicate`; never `failed`, so no caller retries it, and never
+    // `delivered`.
+    if (skipProviderPush(this.env, 'expo_push')) {
+      if (input.badge && !isRetry) await this.applyBadgeOnce(idemKey, input.badge);
+      const ts = Date.now();
+      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'push_disabled', ts });
+      await this.ensureCleanupAlarm(ts);
+      return { kind: 'no_tokens' };
+    }
+
     // 2. Presence
     if (input.presenceContext) {
       let inContext = false;
       try {
-        inContext = await this.env.EVENT_SERVICE.isUserInContext(
-          input.userId,
-          input.presenceContext
-        );
+        // An unbound presence service fails like a failed lookup: delivery continues.
+        const eventService = this.env.EVENT_SERVICE;
+        if (eventService === undefined) throw new Error('EVENT_SERVICE binding is missing');
+        inContext = await eventService.isUserInContext(input.userId, input.presenceContext);
       } catch (err) {
         console.warn('Presence lookup failed while dispatching push; continuing delivery', {
           presenceContext: input.presenceContext,
           badgeBucket: input.badge?.badgeBucket,
-          error: err instanceof Error ? err.message : String(err),
+          error: toDiagnosticError('presence_lookup', err).message,
         });
       }
       if (inContext) {
@@ -181,26 +232,34 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // 4. Badge math. On a retry the badge was already incremented during
     //    the prior attempt; re-applying the delta would double-count.
     if (input.badge && !isRetry) {
-      // Mark `pending` BEFORE the increment so any later failure path
-      // is gated on the marker and a retry skips the increment.
-      const ts = Date.now();
-      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'pending', ts });
-      // Also schedule cleanup at this point — if Expo keeps failing and
-      // no future push ever lands, `pending` would otherwise leak.
-      await this.ensureCleanupAlarm(ts);
-      await this.incrementBucket(input.badge.badgeBucket, input.badge.delta);
+      await this.applyBadgeOnce(idemKey, input.badge);
     }
 
     // 5. Tokens. Missing Expo tokens only means no OS push can be sent; the
     //    in-app badge state above is still authoritative for client hydration.
-    const tokens = await db
-      .select({
-        token: user_push_tokens.token,
-        app_version: user_push_tokens.app_version,
-        locale: user_push_tokens.locale,
-      })
-      .from(user_push_tokens)
-      .where(eq(user_push_tokens.user_id, input.userId));
+    //    A token a UTS delivery grant registered is sent to only while UTS
+    //    answers that grant live, checked on every attempt, retries included.
+    const tokenRows = await withDiagnosticStage('push_token_lookup', () =>
+      db
+        .select({
+          token: user_push_tokens.token,
+          app_version: user_push_tokens.app_version,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, input.userId))
+    );
+    const liveness = utsGrantLiveness(this.env, this.ctx);
+    const listed = await deliverableRows(
+      tokenRows.map(row => ({ ...row, userId: input.userId })),
+      liveness
+    );
+    const tokens = listed.rows;
+    // Whether any check skipped a stamped token only because UTS could not
+    // answer. A dispatch that then sends nothing stays retryable: no terminal
+    // marker, so a replay after UTS recovers can still send it.
+    let grantsUnknown = listed.unknown;
 
     // Preview mode + notification kind routing. Resolved before the sink
     // branch so the sink log can record them (both are non-content). Fail
@@ -233,6 +292,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (tokens.length === 0) {
+      if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
       await this.ensureCleanupAlarm(ts);
@@ -284,7 +344,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // 7. Send via Expo. Each token resolves its own locale and gets its own
     //    title/body pair; a user with two tokens can receive two locales in
     //    one dispatch.
-    const messages: ExpoPushMessage[] = tokens.map(({ token, app_version, locale }) => {
+    const builtMessages: ExpoPushMessage[] = tokens.map(({ token, app_version, locale }) => {
       // Null and unsupported tags fall back to English.
       const resolvedLocale = resolvePushLocale(locale);
 
@@ -378,26 +438,57 @@ export class NotificationChannelDO extends DurableObject<Env> {
       } satisfies ExpoPushMessage;
     });
 
-    const accessToken = await this.env.EXPO_ACCESS_TOKEN.get();
+    const accessToken = await readNotificationsSecret(
+      this.env,
+      'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+      this.ctx
+    );
     let briefingSuppression = await agentBriefingDispatchGate(db, input);
     if (briefingSuppression) return briefingSuppression;
+    // The send checks the grants again right before every submission, each
+    // chunk's first and every Expo retry: a grant ended since the token read
+    // above must not receive this push.
+    const grantOf = new Map(tokens.map(row => [row.token, row]));
+    // Whether any submission's admission ran, and whether any let a message
+    // through: one that ran and never did means every grant ended before sending.
+    const admission = { ran: false, admitted: false };
+    const admit = async (candidates: ExpoPushMessage[]) => {
+      const checked = await deliverableRows(
+        candidates.map(message => {
+          const row = grantOf.get(String(message.to));
+          // Every message was built from a token row; one that was not is never sent.
+          return {
+            message,
+            userId: input.userId,
+            utsSid: row === undefined ? 'unlisted' : row.utsSid,
+          };
+        }),
+        liveness
+      );
+      if (checked.unknown) grantsUnknown = true;
+      admission.ran = true;
+      if (checked.rows.length > 0) admission.admitted = true;
+      return checked.rows.map(row => row.message);
+    };
     let result: SendResult;
     try {
       if (input.push.data.type === 'agent_briefing') {
-        result = await sendPushNotifications(messages, accessToken, async () => {
-          briefingSuppression = await agentBriefingDispatchGate(db, input);
-          return briefingSuppression === null;
-        });
+        result = await sendPushNotifications(
+          builtMessages,
+          accessToken,
+          async () => {
+            briefingSuppression = await agentBriefingDispatchGate(db, input);
+            return briefingSuppression === null;
+          },
+          admit
+        );
       } else {
-        result = await sendPushNotifications(messages, accessToken);
+        result = await sendPushNotifications(builtMessages, accessToken, undefined, admit);
       }
     } catch (err) {
       // Leave any `pending` marker in place — retries will re-attempt the
       // send while skipping the badge increment.
-      return {
-        kind: 'failed',
-        error: err instanceof Error ? err.message : String(err),
-      };
+      return { kind: 'failed', error: toDiagnosticError('expo_send', err).message };
     }
 
     if (result.ticketTokenPairs.length > 0) {
@@ -430,7 +521,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
         await this.ensureCleanupAlarm(acceptedDelivery.ts);
       } catch (error) {
         console.warn('Failed to schedule accepted push cleanup before bookkeeping; continuing', {
-          error: error instanceof Error ? error.message : String(error),
+          error: toDiagnosticError('cleanup_alarm', error).message,
         });
       }
       const bookkeepingError = await this.completeAcceptedDelivery(idemKey, acceptedDelivery, db);
@@ -442,8 +533,14 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (result.staleTokens.length > 0) {
-      await db.delete(user_push_tokens).where(inArray(user_push_tokens.token, result.staleTokens));
+      await withDiagnosticStage('stale_push_token_cleanup', () =>
+        db.delete(user_push_tokens).where(inArray(user_push_tokens.token, result.staleTokens))
+      );
     }
+
+    // Nothing was accepted, so a replay cannot repeat a push; a token skipped
+    // only because UTS could not answer may still be sent by it.
+    if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
 
     if (result.ticketErrors.length > 0) {
       const isTerminalFailure = result.ticketErrors.every(ticketError => !ticketError.retryable);
@@ -469,6 +566,14 @@ export class NotificationChannelDO extends DurableObject<Env> {
 
     if (briefingSuppression) return briefingSuppression;
 
+    if (admission.ran && !admission.admitted) {
+      // UTS answered completely: every grant-stamped token's grant ended before its send.
+      const ts = Date.now();
+      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
+      await this.ensureCleanupAlarm(ts);
+      return { kind: 'no_tokens' };
+    }
+
     console.warn('Expo returned no classified ticket outcomes for attempted push dispatch', {
       tokenCount: tokens.length,
       hasBadge: input.badge !== null,
@@ -479,27 +584,44 @@ export class NotificationChannelDO extends DurableObject<Env> {
   private async completeAcceptedDelivery(
     idemKey: string,
     record: AcceptedDeliveryIdemRecord,
-    db = getWorkerDb(this.env.HYPERDRIVE.connectionString)
+    db?: ReturnType<typeof getWorkerDb>
   ): Promise<string | null> {
+    // An acceptance recorded before the staging push gate closed settles from
+    // Durable Object storage alone: its stale-token cleanup and receipt check
+    // would reach the database, the queue and then Expo, so neither runs and
+    // no database client is created. The open path resolves the client where
+    // the former default argument did, before the `try`.
+    const gated = skipProviderPush(this.env, 'accepted_bookkeeping');
+    const workerDb = gated ? null : (db ?? getWorkerDb(this.env.HYPERDRIVE.connectionString));
     try {
-      if (record.staleTokens.length > 0) {
-        await db
-          .delete(user_push_tokens)
-          .where(inArray(user_push_tokens.token, record.staleTokens));
-      }
+      if (workerDb !== null) {
+        if (record.staleTokens.length > 0) {
+          await withDiagnosticStage('stale_push_token_cleanup', () =>
+            workerDb
+              .delete(user_push_tokens)
+              .where(inArray(user_push_tokens.token, record.staleTokens))
+          );
+        }
 
-      const receiptMsg = {
-        ticketTokenPairs: record.ticketTokenPairs,
-      } satisfies ReceiptCheckMessage;
-      await this.env.RECEIPTS_QUEUE.send(receiptMsg, { delaySeconds: 900 });
+        const receiptMsg = {
+          ticketTokenPairs: record.ticketTokenPairs,
+        } satisfies ReceiptCheckMessage;
+        // An unbound queue fails the bookkeeping like a failed send, so it is repaired.
+        await withDiagnosticStage('receipt_enqueue', async () => {
+          const receipts = this.env.RECEIPTS_QUEUE;
+          if (receipts === undefined) throw new Error('RECEIPTS_QUEUE binding is missing');
+          await receipts.send(receiptMsg, { delaySeconds: 900 });
+        });
+      }
 
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: record.finalStage, ts });
       await this.ensureCleanupAlarm(ts);
       return null;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return `Accepted push bookkeeping failed: ${message}`;
+      // The fixed prefix is what `classifyDispatchError` reports; the rest is a
+      // bounded label, never the database or queue message.
+      return `Accepted push bookkeeping failed: ${toDiagnosticError('accepted_bookkeeping', error).message}`;
     }
   }
 
@@ -552,10 +674,19 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // safely: a failure inside it must not skip the idem/rate-limit GC below,
     // which is storage reclamation. The fold re-reads the pending deadlines, so
     // a failed flush still reschedules the trailing delivery.
-    const dueGlanceableRefreshAt = await flushDueGlanceableRefreshesSafely(
-      this.ctx.storage,
-      glanceableDeliveryDeps(this.env)
-    );
+    //
+    // Under the staging push gate nothing is flushed and no due time re-arms
+    // the alarm: a record still worth delivering stays for the push path once
+    // the gate reopens, an expired one is reclaimed, and the alarm comes back
+    // once, at the earliest remaining expiry. A gated refresh writes no new
+    // record, so there is nothing to fold in again at the end.
+    const glanceableGated = skipProviderPush(this.env, 'glanceable_refresh');
+    const glanceableAlarmAt = glanceableGated
+      ? await reclaimUndeliverableGlanceableRefreshesSafely(this.ctx.storage)
+      : await flushDueGlanceableRefreshesSafely(
+          this.ctx.storage,
+          glanceableDeliveryDeps(this.env, this.ctx)
+        );
     const idemEntries = await this.ctx.storage.list<IdemRecord>({ prefix: IDEM_PREFIX });
     const expiredIdem: string[] = [];
     let nextAlarmAt: number | undefined;
@@ -564,7 +695,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
         nextAlarmAt = deadline;
       }
     };
-    if (dueGlanceableRefreshAt !== null) requestAlarmAtOrBefore(dueGlanceableRefreshAt);
+    if (glanceableAlarmAt !== null) requestAlarmAtOrBefore(glanceableAlarmAt);
 
     for (const [key, rec] of idemEntries) {
       if (rec.stage === 'accepted') {
@@ -600,13 +731,31 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     const toDelete = [...expiredIdem, ...expiredRl];
-    if (toDelete.length > 0) await this.ctx.storage.delete(toDelete);
+    // KV `storage.delete(keys)` rejects more than DELETE_BATCH_SIZE keys, so a
+    // long-idle user with many expired records must be reclaimed in batches.
+    for (let i = 0; i < toDelete.length; i += DELETE_BATCH_SIZE) {
+      await this.ctx.storage.delete(toDelete.slice(i, i + DELETE_BATCH_SIZE));
+    }
     // A deferral can land during the awaits above. Fold the pending deadline in
     // again rather than trusting the flush's earlier capture, so the final
     // setAlarm cannot overwrite it and delay the trailing delivery.
-    const alarmAt = await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
+    const alarmAt = glanceableGated
+      ? nextAlarmAt
+      : await foldPendingGlanceableRefreshDeadline(this.ctx.storage, nextAlarmAt);
     if (alarmAt !== undefined) {
       await this.ctx.storage.setAlarm(alarmAt);
+      return;
+    }
+
+    // No deadline remains. Probe in the same storage-only chain as the
+    // deletes above, so a record a concurrent dispatch wrote during this
+    // sweep's external I/O is already visible and is never wiped. Only a
+    // storage with nothing left is reclaimed: badge counters keep every key,
+    // and a key keeps the alarm that dispatch scheduled for it.
+    const remaining = await this.ctx.storage.list({ limit: 1 });
+    if (remaining.size === 0) {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
     }
   }
 
@@ -662,6 +811,20 @@ export class NotificationChannelDO extends DurableObject<Env> {
     });
     await this.ensureCleanupAlarm(now);
     return { kind: 'allowed' };
+  }
+
+  // Mark `pending` BEFORE the increment so any later failure path is gated on
+  // the marker and a retry skips the increment. Also schedule cleanup at this
+  // point: if Expo keeps failing and no future push ever lands, `pending`
+  // would otherwise leak.
+  private async applyBadgeOnce(
+    idemKey: string,
+    badge: { badgeBucket: string; delta: number }
+  ): Promise<void> {
+    const ts = Date.now();
+    await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'pending', ts });
+    await this.ensureCleanupAlarm(ts);
+    await this.incrementBucket(badge.badgeBucket, badge.delta);
   }
 
   // Read-modify-write of a bucket counter. The DO is single-threaded, so

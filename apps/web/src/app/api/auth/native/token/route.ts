@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -28,7 +29,7 @@ import {
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -54,6 +55,7 @@ import {
   revokeDeviceSession,
   type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import {
   isNativeTokenAddressRateLimited,
   isNativeTokenUserRateLimited,
@@ -66,7 +68,14 @@ import {
 } from '@/lib/auth/pending-link';
 import { captureMessage } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
+import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import { nativeSignInDevice } from '@/lib/auth/sign-in-context';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  auditAuthRoute,
+  authAuditRequestFromHeaders,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
 
 const posthogClient = PostHogClient();
 
@@ -161,9 +170,33 @@ async function userRateLimitResponse(request: Request, kiloUserId: string) {
   return undefined;
 }
 
+/**
+ * Checks a sign-in whose credentials this response delivers for a new device
+ * on a new network. The check runs after the response and never fails it.
+ */
+function checkNativeSignIn(
+  request: Request,
+  user: User,
+  method: string,
+  admission: VerifyAdmissionOk
+) {
+  return scheduleNewSignInCheck({
+    user,
+    method,
+    device: nativeSignInDevice(admission),
+    headers: request.headers,
+  });
+}
+
+/**
+ * Refuses a provider identity whose account is blocked or not eligible. The
+ * account it names becomes the attempt's subject, so a refusal row carries
+ * that account and its email.
+ */
 async function checkExistingProviderAccount(
   provider: 'apple' | 'google',
-  providerAccountId: string
+  providerAccountId: string,
+  attempt: AuthAuditAttempt
 ) {
   const userId = await findUserIdByAuthProvider(provider, providerAccountId);
   if (!userId) {
@@ -173,6 +206,8 @@ async function checkExistingProviderAccount(
   if (!user) {
     throw new Error(`Auth provider references missing user ${userId}`);
   }
+  attempt.userId = user.id;
+  attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
@@ -181,19 +216,24 @@ async function checkExistingProviderAccount(
 }
 
 /**
- * Mint the long-lived credential returned to a sign-in that does not receive a
+ * Mint the 30-day credential returned to a sign-in that does not receive a
  * refresh pair. The response shape stays the same, and the credential carries
  * the device session resolved by the caller.
  */
-function legacyTokenResponse(params: {
+async function legacyTokenResponse(params: {
   user: User;
   deviceSessionId: string;
   created: boolean;
   pendingLink?: PendingLinkResult;
 }) {
   captureMessage('native_token_legacy_long_lived_count: 1');
-  const token = generateApiToken(params.user, { deviceSessionId: params.deviceSessionId });
-  return NextResponse.json(
+  const token = await generateApiToken(
+    params.user,
+    { deviceSessionId: params.deviceSessionId },
+    { expiresIn: TOKEN_EXPIRY.thirtyDays }
+  );
+  // The session is committed and the 30-day key signed before this response exists.
+  const response = NextResponse.json(
     {
       token,
       created: params.created,
@@ -201,6 +241,11 @@ function legacyTokenResponse(params: {
     },
     { status: 200 }
   );
+  const record = credentialIssuanceRecorder();
+  if (record) {
+    await record({ route: 'native_token', returnedRefresh: false });
+  }
+  return response;
 }
 
 const pendingLinkTokenSchema = z.string().trim().min(1).max(512).optional();
@@ -286,8 +331,14 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
   // any branch so an early refusal is counted too; every call is a no-op for
   // other clients. A thrown request is still recorded, as the 500 it surfaces.
   const telemetry = startNativeTokenTelemetry(request);
+  // One audit row per request, success or the refusal code the response carries.
+  const attempt: AuthAuditAttempt = { action: 'auth.sign_in', metadata: { client: 'native' } };
   try {
-    const response = await runNativeTokenExchange(request, telemetry);
+    const response = await auditAuthRoute(
+      authAuditRequestFromHeaders(request.headers, '/api/auth/native/token'),
+      attempt,
+      () => runNativeTokenExchange(request, telemetry, attempt)
+    );
     telemetry.emit(response.status);
     return response;
   } catch (error) {
@@ -298,8 +349,15 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
 
 async function runNativeTokenExchange(
   request: Request,
-  telemetry: NativeTokenTelemetry
+  telemetry: NativeTokenTelemetry,
+  attempt: AuthAuditAttempt
 ): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) {
+    telemetry.requestRejected('legacy_credential_issuance_retired');
+    return refusal;
+  }
+
   // A body that did not parse is a transport error; a body that parsed but did
   // not match the schema is a request error. They stay separate so neither is
   // reported as an admission stage.
@@ -316,6 +374,7 @@ async function runNativeTokenExchange(
   }
 
   const data = validation.data;
+  attempt.method = data.provider;
 
   // ── Step 0: Client-address rate limit ────────────────────────────────────
   // Counted before the admission gate so one address cannot spend the provider
@@ -387,6 +446,8 @@ async function runNativeTokenExchange(
     }
 
     const user = await findUserById(ticket.kilo_user_id);
+    attempt.userId = ticket.kilo_user_id;
+    attempt.email = user?.google_user_email ?? null;
     if (!user) {
       return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
     }
@@ -432,8 +493,10 @@ async function runNativeTokenExchange(
         // the session committed — the email branch's ordering, so the link is
         // claimed by the request that owns the ticket.
         const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
+        await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-        return NextResponse.json(
+        // The ticket redemption and the session pair committed before this response exists.
+        const response = NextResponse.json(
           {
             token: credentials.token,
             refreshToken: credentials.refreshToken,
@@ -443,6 +506,11 @@ async function runNativeTokenExchange(
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
       const session = await createDeviceSession({
@@ -455,8 +523,9 @@ async function runNativeTokenExchange(
       }
       sessionId = session;
       const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
+      await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user,
         deviceSessionId: sessionId,
         created: false,
@@ -482,11 +551,17 @@ async function runNativeTokenExchange(
       return NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 });
     }
 
+    // The presented address until an account is resolved.
+    attempt.email = verified.email;
     const eligibility = await checkDomainSignInEligibility(verified.email);
     if (!eligibility.ok) {
       return eligibilityResponse(eligibility);
     }
-    const existingAccountResponse = await checkExistingProviderAccount('apple', verified.sub);
+    const existingAccountResponse = await checkExistingProviderAccount(
+      'apple',
+      verified.sub,
+      attempt
+    );
     if (existingAccountResponse) {
       return existingAccountResponse;
     }
@@ -529,11 +604,17 @@ async function runNativeTokenExchange(
       return NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 });
     }
 
+    // The presented address until an account is resolved.
+    attempt.email = verified.email;
     const eligibility = await checkDomainSignInEligibility(verified.email);
     if (!eligibility.ok) {
       return eligibilityResponse(eligibility);
     }
-    const existingAccountResponse = await checkExistingProviderAccount('google', verified.sub);
+    const existingAccountResponse = await checkExistingProviderAccount(
+      'google',
+      verified.sub,
+      attempt
+    );
     if (existingAccountResponse) {
       return existingAccountResponse;
     }
@@ -556,6 +637,8 @@ async function runNativeTokenExchange(
     // a different address: it settles the alias, and the signup rules refuse it
     // when the normalized address is already taken.
     const existingUser = await findUserBySignInCodeEmail(data.email);
+    attempt.userId = existingUser?.id ?? null;
+    attempt.email = existingUser?.google_user_email ?? data.email;
     const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
 
     const reserveResult = await reserveSignInCode(data.email, data.code, data.challengeId);
@@ -606,6 +689,10 @@ async function runNativeTokenExchange(
         true,
         verifyNewAccountAdmission
       );
+      if (result.success) {
+        attempt.userId = result.user.id;
+        attempt.email = result.user.google_user_email;
+      }
       if (!result.success) {
         phase = 'release';
         return settlementFailureResponse(result, args);
@@ -714,9 +801,11 @@ async function runNativeTokenExchange(
         posthogClient.capture(result.deferredSignInEvent);
       }
       const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, result.user.id);
+      await checkNativeSignIn(request, result.user, 'email', admissionVerification);
 
       if (preparedCredentials) {
-        return NextResponse.json(
+        // The sign-in code is committed and the pair signed before this response exists.
+        const response = NextResponse.json(
           {
             token: preparedCredentials.token,
             refreshToken: preparedCredentials.refreshToken,
@@ -726,9 +815,14 @@ async function runNativeTokenExchange(
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user: result.user,
         deviceSessionId: preparedSessionId,
         created: result.isNew,
@@ -763,6 +857,10 @@ async function runNativeTokenExchange(
     true,
     verifyNewAccountAdmission
   );
+  if (result.success) {
+    attempt.userId = result.user.id;
+    attempt.email = result.user.google_user_email;
+  }
   if (!result.success) {
     return settlementFailureResponse(result, args);
   }
@@ -841,7 +939,9 @@ async function runNativeTokenExchange(
     const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, result.user.id);
 
     if (refreshCredentials) {
-      return NextResponse.json(
+      await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
+      // The attested session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: refreshCredentials.token,
           refreshToken: refreshCredentials.refreshToken,
@@ -851,6 +951,11 @@ async function runNativeTokenExchange(
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_token', returnedRefresh: true });
+      }
+      return response;
     }
 
     if (data.supportsRefresh) {
@@ -860,7 +965,9 @@ async function runNativeTokenExchange(
         user: result.user,
       });
       sessionId = credentials.sessionId;
-      return NextResponse.json(
+      await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
+      // The device session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: credentials.token,
           refreshToken: credentials.refreshToken,
@@ -870,13 +977,19 @@ async function runNativeTokenExchange(
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_token', returnedRefresh: true });
+      }
+      return response;
     }
 
     sessionId ??= await createDeviceSession({
       userId: result.user.id,
       userAgent: request.headers.get('user-agent') ?? undefined,
     });
-    return legacyTokenResponse({
+    await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
+    return await legacyTokenResponse({
       user: result.user,
       deviceSessionId: sessionId,
       created: result.isNew,

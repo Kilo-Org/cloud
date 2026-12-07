@@ -2,75 +2,188 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import SignInPage from './page';
 
-jest.mock('@/lib/auth/auth-page-wrapper', () => ({
-  getAuthPageProps: jest.fn(async (searchParams: Promise<Record<string, string>>) => {
-    const params = await searchParams;
-    return {
-      params,
-      error: undefined,
-      accountMismatch:
-        params.sso === 'true' && params.email === 'a@example.com'
-          ? { expectedEmail: 'a@example.com', signedInEmail: 'b@example.com' }
-          : undefined,
-    };
-  }),
+const mockRedirect = jest.fn((path: string) => {
+  throw new Error(`redirect:${path}`);
+});
+const mockHeaders = jest.fn();
+const mockGetUserFromAuth = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
 }));
+
+jest.mock('@/components/auth/SignInForm', () => ({
+  SignInForm: ({ title, error }: { title: string; error?: string }) =>
+    React.createElement(
+      'div',
+      null,
+      React.createElement('h1', null, title),
+      error === undefined ? null : React.createElement('p', null, `error:${error}`)
+    ),
+}));
+
+jest.mock('next/navigation', () => ({
+  redirect: (path: string) => mockRedirect(path),
+}));
+
+jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
 
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) =>
     React.createElement('main', null, children),
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({
-    title,
-    accountMismatch,
-  }: {
-    title: string;
-    accountMismatch?: { expectedEmail: string; signedInEmail: string };
-  }) =>
-    React.createElement(
-      React.Fragment,
-      null,
-      React.createElement('h1', null, title),
-      accountMismatch
-        ? React.createElement('span', {
-            'data-account-mismatch': `${accountMismatch.signedInEmail},${accountMismatch.expectedEmail}`,
-          })
-        : null
-    ),
-}));
+const START_PATH = '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in';
 
-describe('SignInPage titles', () => {
-  it.each([
-    ['normal email-first sign-in', {}, 'Welcome.'],
-    ['existing-provider selection', { email: 'user@example.com' }, 'Welcome.'],
-    ['unknown-account selection', { email: 'new@example.com' }, 'Welcome.'],
-    ['explicit sign-up', { signup: 'true' }, 'Create your account'],
-    ['enterprise SSO', { sso: 'true' }, 'Enterprise SSO'],
-  ])('uses %s title', async (_flow, searchParams, expectedTitle) => {
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve(searchParams) })
+beforeEach(() => {
+  mockHeaders.mockReset().mockResolvedValue(new Headers());
+  mockGetUserFromAuth.mockReset().mockResolvedValue({ user: null });
+  mockRedirect.mockClear();
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_BROWSER_SESSIONS: 'on',
+    VERCEL: undefined,
+    VERCEL_ENV: undefined,
+    VERCEL_TARGET_ENV: undefined,
+  });
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('SignInPage', () => {
+  it('starts the UTS sign-in with no prior Web session', async () => {
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      `redirect:${START_PATH}`
     );
-
-    expect(html).toContain(`<h1>${expectedTitle}</h1>`);
+    expect(mockRedirect).toHaveBeenCalledWith(START_PATH);
   });
 
-  it('forwards an SSO account mismatch to the sign-in form', async () => {
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({ sso: 'true', email: 'a@example.com' }) })
+  it('carries a validated callback path into the after-sign-in route', async () => {
+    await expect(
+      SignInPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile'
     );
-
-    expect(html).toContain('data-account-mismatch="b@example.com,a@example.com"');
   });
 
-  it('forwards no mismatch for a matching SSO request', async () => {
+  it('keeps an integration connect destination that the UTS return path itself refuses', async () => {
+    await expect(
+      SignInPage({
+        searchParams: Promise.resolve({ callbackPath: '/api/integrations/slack/connect' }),
+      })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapi%252Fintegrations%252Fslack%252Fconnect'
+    );
+  });
+
+  it('shows a UTS error with a retry instead of a legacy form', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'access_denied' }) })
+    );
+    expect(html).toContain('The sign-in did not finish.');
+    expect(html).toContain('Start the sign-in again');
+    expect(html).toContain(`href="${START_PATH}"`);
+  });
+
+  it.each(['cross-site', 'same-site'])(
+    'offers an app-origin Continue action to a %s arrival',
+    async fetchSite => {
+      mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': fetchSite }));
+      const html = renderToStaticMarkup(
+        await SignInPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+      );
+      expect(html).toContain('Sign in to Kilo.');
+      expect(html).toContain(
+        'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile"'
+      );
+      expect(mockRedirect).not.toHaveBeenCalled();
+    }
+  );
+
+  it('starts a UTS sign-up for ?signup=true', async () => {
+    await expect(SignInPage({ searchParams: Promise.resolve({ signup: 'true' }) })).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsignup%3Dtrue&mode=signup'
+    );
+  });
+
+  it('keeps attribution in the sign-up callback', async () => {
+    await expect(
+      SignInPage({
+        searchParams: Promise.resolve({
+          signup: 'true',
+          callbackPath: '/profile',
+          source: 'marketing',
+          utm_source: 'blog',
+        }),
+      })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsource%3Dmarketing%26utm_source%3Dblog%26callbackPath%3D%252Fprofile%26signup%3Dtrue&mode=signup'
+    );
+  });
+
+  it('keeps the specific error guidance in a sign-up error bounce', async () => {
     const html = renderToStaticMarkup(
       await SignInPage({
-        searchParams: Promise.resolve({ sso: 'true', email: 'b@example.com' }),
+        searchParams: Promise.resolve({
+          signup: 'true',
+          error: 'SIGNUP-STEP-UP',
+          methods: 'google',
+          callbackPath: '/profile',
+        }),
       })
     );
+    expect(html).toContain('Finish Creating Your Account');
+    expect(html).toContain('continue with Google');
+    expect(html).toContain(
+      'href="/users/sign_up?signup=true&amp;methods=google&amp;callbackPath=%2Fprofile"'
+    );
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
 
-    expect(html).not.toContain('data-account-mismatch');
+  it('keeps the NextAuth create form and its inline error on the rollback surface', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signup: 'true', error: 'DIFFERENT-OAUTH' }),
+      })
+    );
+    expect(html).toContain('<h1>Create your account</h1>');
+    expect(html).toContain('error:DIFFERENT-OAUTH');
+    expect(html).not.toContain('Your account is unchanged');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('serves the NextAuth create form for ?signup=true where UTS browser sessions are off', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signup: 'true', callbackPath: '/profile' }),
+      })
+    );
+    expect(html).toContain('<h1>Create your account</h1>');
+    expect(html).not.toContain('/api/auth/uts/start');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
+    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
+    [
+      'a preview deployment serves no UTS sign-in',
+      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
+    ],
+  ])('serves the NextAuth sign-in form, never a UTS start, when %s', async (_case, env) => {
+    Object.assign(process.env, env);
+    for (const searchParams of [{}, { callbackPath: '/profile' }, { error: 'OAuthCallback' }]) {
+      const html = renderToStaticMarkup(
+        await SignInPage({ searchParams: Promise.resolve(searchParams) })
+      );
+      expect(html).toContain('<h1>Welcome.</h1>');
+      expect(html).not.toContain('/api/auth/uts/start');
+    }
+    const sso = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ sso: 'true' }) })
+    );
+    expect(sso).toContain('<h1>Enterprise SSO</h1>');
+    expect(mockRedirect).not.toHaveBeenCalled();
   });
 });

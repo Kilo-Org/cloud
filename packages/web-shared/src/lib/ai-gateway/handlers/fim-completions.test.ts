@@ -34,10 +34,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INCEPTION_API_KEY: 'system-inception-key',
-  MISTRAL_API_KEY: 'system-mistral-key',
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
   emitGatewayApiMetrics: jest.fn(),
@@ -65,14 +61,19 @@ jest.mock(
     }),
   })
 );
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue('OK'),
     del: jest.fn().mockResolvedValue(0),
     getdel: jest.fn().mockResolvedValue(null),
-  },
-}));
+  };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/debugUtils', () => ({
   debugSaveProxyRequest: jest.fn(),
   debugSaveProxyResponseStream: jest.fn(),
@@ -110,7 +111,7 @@ const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
 
 function makeRequest(
-  model = 'inception/mercury-edit-2',
+  model = 'mistralai/codestral-2508',
   stream = false,
   extraHeaders: Record<string, string> = {}
 ) {
@@ -152,15 +153,15 @@ function setOrganizationAuth({
     settings,
     plan: 'teams',
   });
-  mockedGetBYOKforOrganization.mockResolvedValue(null);
-  mockedGetBYOKforUser.mockResolvedValue(null);
+  mockedGetBYOKforOrganization.mockResolvedValue({ kind: 'credentials', credentials: [] });
+  mockedGetBYOKforUser.mockResolvedValue({ kind: 'credentials', credentials: [] });
 }
 
 function makeUpstreamResponse() {
   return new Response(
     JSON.stringify({
       id: 'fim-test',
-      model: 'mercury-edit-2',
+      model: 'codestral-2508',
       usage: {
         prompt_tokens: 1_000,
         completion_tokens: 100,
@@ -186,9 +187,10 @@ async function flushAfter() {
 describe('POST /api/fim/completions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.replaceProperty(process, 'env', { ...process.env, MISTRAL_API_KEY: 'system-mistral-key' });
     globalThis.fetch = mockedFetch;
     mockedLogMicrodollarUsage.mockResolvedValue(null);
-    jest.mocked(isFreeModel).mockReturnValue(false);
+    jest.mocked(isFreeModel).mockResolvedValue(false);
     mockedDecide.mockResolvedValue(null);
     mockedReleaseDecideLease.mockResolvedValue(undefined);
     mockedResolveOrganizationMemberModelDecision.mockResolvedValue({
@@ -206,7 +208,7 @@ describe('POST /api/fim/completions', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('bills the Inception model when using the system key', async () => {
+  it('bills the Codestral model when using the system key', async () => {
     setOrganizationAuth();
     const upstreamResponse = makeUpstreamResponse();
     const cloneSpy = jest.spyOn(upstreamResponse, 'clone');
@@ -214,7 +216,9 @@ describe('POST /api/fim/completions', () => {
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
     const response = await handleFimCompletionsRequest(
-      makeRequest('inception/mercury-edit-2', false, { 'x-kilocode-mode': 'code' }) as never
+      makeRequest('mistralai/codestral-2508', false, {
+        'x-kilocode-mode': 'code',
+      }) as never
     );
 
     expect(response.status).toBe(200);
@@ -222,9 +226,9 @@ describe('POST /api/fim/completions', () => {
     const [url, init] = mockedFetch.mock.calls[0];
     expect(init).toBeDefined();
     const headers = new Headers(init?.headers);
-    expect(url).toBe('https://api.inceptionlabs.ai/v1/fim/completions');
-    expect(JSON.parse(init?.body as string).model).toBe('mercury-edit-2');
-    expect(headers.get('authorization')).toBe('Bearer system-inception-key');
+    expect(url).toBe('https://api.mistral.ai/v1/fim/completions');
+    expect(JSON.parse(init?.body as string).model).toBe('codestral-2508');
+    expect(headers.get('authorization')).toBe('Bearer system-mistral-key');
     expect(headers.get('content-type')).toBe('application/json');
     for (const [name, value] of Object.entries(ATTRIBUTION_HEADERS)) {
       expect(headers.get(name)).toBe(value);
@@ -232,8 +236,8 @@ describe('POST /api/fim/completions', () => {
 
     await flushAfter();
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats.cost_mUsd).toBe(325);
-    expect(stats.market_cost).toBe(325);
+    expect(stats.cost_mUsd).toBe(390);
+    expect(stats.market_cost).toBe(390);
 
     expect(jest.mocked(emitApiMetricsForResponse)).toHaveBeenCalledWith(
       {
@@ -242,9 +246,9 @@ describe('POST /api/fim/completions', () => {
         isAnonymous: false,
         isStreaming: false,
         userByok: false,
-        provider: 'inception',
-        requestedModel: 'inception/mercury-edit-2',
-        resolvedModel: 'inception/mercury-edit-2',
+        provider: 'mistral',
+        requestedModel: 'mistralai/codestral-2508',
+        resolvedModel: 'mistralai/codestral-2508',
         toolsAvailable: [],
         toolsUsed: [],
         ttfbMs: expect.any(Number),
@@ -265,7 +269,9 @@ describe('POST /api/fim/completions', () => {
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
     const response = await handleFimCompletionsRequest(
-      makeRequest('inception/mercury-edit-2', false, { 'x-kilocode-mode': 'code' }) as never
+      makeRequest('mistralai/codestral-2508', false, {
+        'x-kilocode-mode': 'code',
+      }) as never
     );
 
     expect(response.status).toBe(500);
@@ -323,8 +329,8 @@ describe('POST /api/fim/completions', () => {
         }
         const response = await pending;
 
-        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(600_000);
-        expect(AbortSignal.timeout).toHaveBeenCalledWith(600_000);
+        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(1_600_000);
+        expect(AbortSignal.timeout).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(status);
         await expect(response.json()).resolves.toMatchObject({
           error_type: errorType,
@@ -380,7 +386,7 @@ describe('POST /api/fim/completions', () => {
     });
   });
 
-  it('rejects an exhausted balance for the Inception model', async () => {
+  it('rejects an exhausted balance for the Codestral model', async () => {
     setOrganizationAuth({ balance: 0 });
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -410,11 +416,14 @@ describe('POST /api/fim/completions', () => {
     }
   );
 
-  it.each([null, [], [{ providerId: 'mistral', decryptedAPIKey: 'unused-key' }]])(
+  it.each([[[]], [[{ providerId: 'openai', decryptedAPIKey: 'unused-key' }]]])(
     'masks a platform-funded 402 with BYOK entries %j and preserves upstream accounting',
     async byokEntries => {
       setOrganizationAuth();
-      mockedGetBYOKforOrganization.mockResolvedValue(byokEntries as never);
+      mockedGetBYOKforOrganization.mockResolvedValue({
+        kind: 'credentials',
+        credentials: byokEntries as never,
+      });
       mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -426,8 +435,10 @@ describe('POST /api/fim/completions', () => {
       });
       await flushAfter();
       expect(captureMessage).toHaveBeenCalledWith(
-        'inception returned 402 Payment Required',
-        expect.objectContaining({ extra: expect.objectContaining({ status: 402 }) })
+        'mistral returned 402 Payment Required',
+        expect.objectContaining({
+          extra: expect.objectContaining({ status: 402 }),
+        })
       );
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
         expect.objectContaining({ status_code: 402, hasError: true, cost_mUsd: 0 }),
@@ -442,14 +453,14 @@ describe('POST /api/fim/completions', () => {
   );
 
   it.each([
-    ['inception/mercury-edit-2', 'inception'],
     ['mistralai/codestral-2508', 'codestral'],
     ['mistralai/codestral-2508', 'mistral'],
   ])('passes a BYOK 402 through for %s using %s without Sentry', async (model, providerId) => {
     setOrganizationAuth();
-    mockedGetBYOKforOrganization.mockResolvedValue([
-      { providerId, decryptedAPIKey: 'user-supplied-key' },
-    ] as never);
+    mockedGetBYOKforOrganization.mockResolvedValue({
+      kind: 'credentials',
+      credentials: [{ providerId, decryptedAPIKey: 'user-supplied-key' }] as never,
+    });
     mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -461,9 +472,7 @@ describe('POST /api/fim/completions', () => {
     expect(url).toBe(
       providerId === 'codestral'
         ? 'https://codestral.mistral.ai/v1/fim/completions'
-        : providerId === 'mistral'
-          ? 'https://api.mistral.ai/v1/fim/completions'
-          : 'https://api.inceptionlabs.ai/v1/fim/completions'
+        : 'https://api.mistral.ai/v1/fim/completions'
     );
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer user-supplied-key');
     await flushAfter();
@@ -482,10 +491,13 @@ describe('POST /api/fim/completions', () => {
     'serves a codestral model with the first-ranked %s key over the %s key',
     async (firstProviderId, secondProviderId, expectedUrl) => {
       setOrganizationAuth();
-      mockedGetBYOKforOrganization.mockResolvedValue([
-        { providerId: firstProviderId, decryptedAPIKey: `${firstProviderId}-key` },
-        { providerId: secondProviderId, decryptedAPIKey: `${secondProviderId}-key` },
-      ] as never);
+      mockedGetBYOKforOrganization.mockResolvedValue({
+        kind: 'credentials',
+        credentials: [
+          { providerId: firstProviderId, decryptedAPIKey: `${firstProviderId}-key` },
+          { providerId: secondProviderId, decryptedAPIKey: `${secondProviderId}-key` },
+        ] as never,
+      });
       mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -500,23 +512,11 @@ describe('POST /api/fim/completions', () => {
     }
   );
 
-  it('rejects an exhausted balance for other FIM models', async () => {
-    setOrganizationAuth({ balance: 0 });
-
-    const { handleFimCompletionsRequest } = await import('./fim-completions');
-    const response = await handleFimCompletionsRequest(
-      makeRequest('mistralai/codestral-2508') as never
-    );
-
-    expect(response.status).toBe(402);
-    expect(mockedFetch).not.toHaveBeenCalled();
-  });
-
   it.each([
     'codestral-2508',
     'mistralai/codestral-2508:free',
     'mistralai/codestral-latest',
-    'inception/mercury-edit-latest',
+    'inception/mercury-edit-2',
   ])('rejects unknown FIM model or alias %s', async model => {
     setOrganizationAuth();
 
@@ -530,11 +530,12 @@ describe('POST /api/fim/completions', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
-  it('allows Inception BYOK with an exhausted balance', async () => {
+  it('allows Mistral BYOK with an exhausted balance', async () => {
     setOrganizationAuth({ balance: 0 });
-    mockedGetBYOKforOrganization.mockResolvedValue([
-      { providerId: 'inception', decryptedAPIKey: 'user-inception-key' },
-    ] as never);
+    mockedGetBYOKforOrganization.mockResolvedValue({
+      kind: 'credentials',
+      credentials: [{ providerId: 'mistral', decryptedAPIKey: 'user-mistral-key' }] as never,
+    });
     mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -544,44 +545,69 @@ describe('POST /api/fim/completions', () => {
     const [, init] = mockedFetch.mock.calls[0];
     expect(init).toBeDefined();
     const headers = new Headers(init?.headers);
-    expect(headers.get('authorization')).toBe('Bearer user-inception-key');
+    expect(headers.get('authorization')).toBe('Bearer user-mistral-key');
     await flushAfter();
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
     expect(stats.cost_mUsd).toBe(0);
-    expect(stats.market_cost).toBe(325);
+    expect(stats.market_cost).toBe(390);
   });
 
-  it.each(['inception/mercury-edit-2', 'mistralai/codestral-2508'])(
-    'forwards %s to its provider',
-    async model => {
-      setOrganizationAuth({ settings: { data_collection: 'deny' } satisfies OrganizationSettings });
-      mockedFetch.mockResolvedValue(makeUpstreamResponse());
+  it.each([
+    ['organization', 'org-123'],
+    ['user', undefined],
+  ] as const)(
+    'fails with 503 instead of using Kilo credits when the %s BYOK key is unreadable',
+    async (_owner, organizationId) => {
+      setOrganizationAuth();
+      if (!organizationId) {
+        mockedGetUserFromAuth.mockResolvedValue({
+          user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+          authFailedResponse: null,
+          organizationId: undefined,
+        });
+      }
+      mockedGetBYOKforOrganization.mockResolvedValue({ kind: 'unreadable' });
+      mockedGetBYOKforUser.mockResolvedValue({ kind: 'unreadable' });
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
-      const response = await handleFimCompletionsRequest(makeRequest(model) as never);
+      const response = await handleFimCompletionsRequest(makeRequest() as never);
 
-      expect(response.status).toBe(200);
-      expect(mockedFetch).toHaveBeenCalledTimes(1);
-      const [url, init] = mockedFetch.mock.calls[0];
-      expect(url).toBe(
-        model.startsWith('inception/')
-          ? 'https://api.inceptionlabs.ai/v1/fim/completions'
-          : 'https://api.mistral.ai/v1/fim/completions'
-      );
-      const upstreamBody = JSON.parse(init?.body as string);
-      expect(upstreamBody.prompt).toBe('const value =');
-      expect(upstreamBody.suffix).toBe(';');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(await response.json()).toMatchObject({
+        error_type: ProxyErrorType.temporarily_unavailable,
+      });
+      expect(mockedFetch).not.toHaveBeenCalled();
     }
   );
+
+  it('forwards the Codestral model to Mistral', async () => {
+    setOrganizationAuth({
+      settings: { data_collection: 'deny' } satisfies OrganizationSettings,
+    });
+    mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(makeRequest() as never);
+
+    expect(response.status).toBe(200);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockedFetch.mock.calls[0];
+    expect(url).toBe('https://api.mistral.ai/v1/fim/completions');
+    const upstreamBody = JSON.parse(init?.body as string);
+    expect(upstreamBody.prompt).toBe('const value =');
+    expect(upstreamBody.suffix).toBe(';');
+  });
 
   it('forwards a BYOK request to its provider', async () => {
     setOrganizationAuth({
       balance: 0,
       settings: { data_collection: 'deny' } satisfies OrganizationSettings,
     });
-    mockedGetBYOKforOrganization.mockResolvedValue([
-      { providerId: 'inception', decryptedAPIKey: 'org-inception-key' },
-    ] as never);
+    mockedGetBYOKforOrganization.mockResolvedValue({
+      kind: 'credentials',
+      credentials: [{ providerId: 'mistral', decryptedAPIKey: 'org-mistral-key' }] as never,
+    });
     mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -590,13 +616,13 @@ describe('POST /api/fim/completions', () => {
     expect(response.status).toBe(200);
     const [, init] = mockedFetch.mock.calls[0];
     const headers = new Headers(init?.headers);
-    expect(headers.get('authorization')).toBe('Bearer org-inception-key');
+    expect(headers.get('authorization')).toBe('Bearer org-mistral-key');
   });
 
-  it('asks Inception to report usage in a stream and bills it', async () => {
+  it('asks Mistral to report usage in a stream and bills it', async () => {
     setOrganizationAuth();
     const chunk = (fields: object) =>
-      `data: ${JSON.stringify({ id: 'cmpl-1', model: 'mercury-edit-2', created: 1, ...fields })}\n\n`;
+      `data: ${JSON.stringify({ id: 'cmpl-1', model: 'codestral-2508', created: 1, ...fields })}\n\n`;
     mockedFetch.mockResolvedValue(
       new Response(
         chunk({ choices: [{ index: 0, text: ' compl', finish_reason: null }] }) +
@@ -622,21 +648,19 @@ describe('POST /api/fim/completions', () => {
       responseContent: ' completion',
       inputTokens: 1_000,
       outputTokens: 100,
-      cost_mUsd: 325,
+      cost_mUsd: 390,
     });
   });
 
   it.each([
-    ['inception/mercury-edit-2', true, { include_usage: true }],
-    ['mistralai/codestral-2508', true, { include_usage: true }],
-    ['inception/mercury-edit-2', false, undefined],
-    ['mistralai/codestral-2508', false, undefined],
-  ])('sets stream_options for %s with stream %s', async (model, stream, expected) => {
+    [true, { include_usage: true }],
+    [false, undefined],
+  ])('sets stream_options for stream %s', async (stream, expected) => {
     setOrganizationAuth();
     mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
-    await handleFimCompletionsRequest(makeRequest(model, stream) as never);
+    await handleFimCompletionsRequest(makeRequest(undefined, stream) as never);
 
     const [, init] = mockedFetch.mock.calls[0];
     expect(JSON.parse(init?.body as string).stream_options).toEqual(expected);

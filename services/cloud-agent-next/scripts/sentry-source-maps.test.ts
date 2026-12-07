@@ -101,7 +101,7 @@ describe('Cloud Agent Sentry build artifacts', () => {
         'sourcemaps',
         'upload',
         '--org',
-        'kilo-code',
+        'anaconda-nq',
         '--project',
         'kilo-cloud-agent',
         '--strict',
@@ -283,6 +283,7 @@ describe('Cloud Agent Sentry build artifacts', () => {
       entry,
       `
 import { createWrapperSentryReporter } from ${JSON.stringify(resolve('wrapper/src/sentry.ts'))};
+import { Kilo2HttpError } from ${JSON.stringify(resolve('wrapper/src/control-plane/kilo2-api.ts'))};
 globalThis.SENTRY_RELEASE = { id: ${JSON.stringify(release)} };
 const events = [];
 const reporter = await createWrapperSentryReporter({
@@ -299,6 +300,16 @@ const reporter = await createWrapperSentryReporter({
   }),
 });
 reporter.capture(new TypeError('private-source-map-message'), { operation: 'startup', allocationId: 'allocation_smoke' });
+class CloudAgentFixtureError extends Error {
+  constructor() {
+    super('private-source-map-message');
+    this.name = 'CloudAgentFixtureError';
+  }
+}
+reporter.capture(new CloudAgentFixtureError(), { operation: 'unhandled_rejection', allocationId: 'allocation_smoke' });
+const unnamedError = new Kilo2HttpError(500, 'private-source-map-message');
+if (Object.hasOwn(unnamedError, 'name')) throw new Error('Expected an error without an own name');
+reporter.capture(unnamedError, { operation: 'uncaught_exception' });
 await reporter.flush();
 console.log(JSON.stringify(events));
 `
@@ -322,8 +333,8 @@ console.log(JSON.stringify(events));
     const events: ErrorEvent[] = JSON.parse(
       execFileSync('bun', [shippedFile], { encoding: 'utf8' })
     );
-    expect(events).toHaveLength(1);
-    const event = events[0];
+    expect(events).toHaveLength(3);
+    const event = events.find(event => event.contexts?.cloud_agent?.operation === 'startup');
     if (!event) throw new Error('Missing compiled SDK event');
     expect(event.release).toBe(release);
     expect(event.debug_meta?.images).toContainEqual({
@@ -360,7 +371,35 @@ console.log(JSON.stringify(events));
       component: 'wrapper',
       operation: 'startup',
       allocationId: 'allocation_smoke',
+      errorClass: 'TypeError',
     });
+
+    const named = events.find(
+      event => event.contexts?.cloud_agent?.operation === 'unhandled_rejection'
+    );
+    expect(named?.contexts?.cloud_agent).toEqual({
+      component: 'wrapper',
+      operation: 'unhandled_rejection',
+      allocationId: 'allocation_smoke',
+      errorClass: 'CloudAgentFixtureError',
+    });
+    expect(named?.fingerprint).toEqual([
+      '{{ default }}',
+      'CloudAgentFixtureError',
+      'operation:unhandled_rejection',
+    ]);
+    expect(JSON.stringify(named)).not.toContain('private-source-map-message');
+
+    const unnamed = events.find(
+      event => event.contexts?.cloud_agent?.operation === 'uncaught_exception'
+    );
+    expect(unnamed?.tags?.errorClass).toBe('Kilo2HttpError');
+    expect(unnamed?.fingerprint).toEqual([
+      '{{ default }}',
+      'Kilo2HttpError',
+      'operation:uncaught_exception',
+    ]);
+    expect(JSON.stringify(unnamed)).not.toContain('private-source-map-message');
   }, 15_000);
 
   it('keeps the containers image runtime-free and keeps auth tokens out of image definitions', async () => {
@@ -372,16 +411,19 @@ console.log(JSON.stringify(events));
       expect(dockerfile).toContain(`ARG BUN_VERSION="${RUNTIME_DISTRIBUTION.bun}"`);
     }
     const workflow = await readFile(resolve('../../.github/workflows/deploy-workers.yml'), 'utf8');
-    expect(workflow.match(/name: Upload Cloud Agent Sentry source maps/g)).toHaveLength(3);
-    expect(
-      workflow.match(/SENTRY_AUTH_TOKEN: \$\{\{ secrets\.SENTRY_AUTH_TOKEN \}\}/g)
-    ).toHaveLength(3);
+    // Every deploy path carries the same Cloud Agent wiring: the manual and matrix
+    // STS jobs, plus the STS-only ordered job. Each stages its maps for the isolated
+    // STS uploader and keeps no legacy secret upload.
+    expect(workflow.match(/name: Stage Cloud Agent Sentry source maps/g)).toHaveLength(3);
+    expect(workflow.match(/name: Hand over Cloud Agent Sentry source maps/g)).toHaveLength(3);
+    expect(workflow).not.toContain('Upload Cloud Agent Sentry source maps');
+    expect(workflow).not.toContain('SENTRY_AUTH_TOKEN');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_ORG');
     expect(workflow).not.toContain('CLOUD_AGENT_SENTRY_PROJECT');
     expect(workflow.match(/steps\.runtime\.outputs\.command/g)).toHaveLength(10);
     expect(
       workflow.match(/dist\/worker\/index\.js --no-bundle --upload-source-maps/g)
     ).toHaveLength(6);
-    expect(workflow.match(/name: Deploy to Cloudflare Workers \(retry\)/g)).toHaveLength(3);
+    expect(workflow.match(/name: Deploy to Cloudflare Workers \(retry\)/g)).toHaveLength(4);
   });
 });

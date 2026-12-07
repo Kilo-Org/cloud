@@ -1,4 +1,3 @@
-import type { CustomPricingConfig } from '@kilocode/db/schema-types';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
@@ -16,10 +15,10 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
-import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
+import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
+import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
 import type { createParser } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
@@ -49,9 +48,7 @@ export type RewriteResponseParams = {
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
   'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'custom_llm_pricing'
-> & {
-  custom_pricing_config: CustomPricingConfig;
-};
+>;
 
 export type ResponseUsage = {
   cost?: number;
@@ -80,15 +77,6 @@ export type ResponseMetadata = {
   provider_metadata?: VercelProviderMetaData;
   providerMetadata?: VercelProviderMetaData;
 };
-
-function isModelRewriteExempt(model: string): boolean {
-  return (
-    model.startsWith('~') ||
-    model.startsWith('openrouter/') ||
-    model === 'typesafe/jev-router' ||
-    model === 'nvidia/switchyard'
-  );
-}
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
   if (value.model !== undefined && !isModelRewriteExempt(context.requested_model)) {
@@ -451,10 +439,7 @@ function rewriteUsageCost(
   vercelCosts: ReturnType<typeof computeVercelCostFields> | undefined
 ) {
   usage.cost = costs.cost_mUsd / 1_000_000;
-  usage.is_byok =
-    context.user_byok ||
-    context.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-    context.provider === CLAUDE_BILLING_PROVIDER_ID;
+  usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
   if (
     usage.cost_details?.upstream_inference_cost == null &&
     gateway &&
@@ -500,7 +485,7 @@ export function rewriteUsageFromTokens({
     ...tokens,
     is_byok: usage.is_byok ?? null,
   };
-  applyUsagePricing(costs, context, context.custom_pricing_config);
+  applyUsagePricing(costs, context);
   rewriteUsageCost(usage, costs, context, gateway, vercelCosts);
   return costs;
 }

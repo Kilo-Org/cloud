@@ -114,7 +114,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: () => 'test-token',
 }));
 
@@ -142,6 +142,28 @@ jest.mock('@/lib/session-associated-pr', () => {
 });
 
 import { listActiveSessions } from './active-sessions-list';
+import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+
+/**
+ * The answer-budget expiry logged by the module under test, parsed from the one
+ * JSON line it writes. Reads the mock's calls so a test can assert both the
+ * format Axiom indexes and the phase it names. Exactly one line must match: a
+ * second line for one expiry would inflate the Axiom count that replaces the
+ * Sentry event, so a duplicate fails here.
+ */
+function loggedBudgetEvent(warn: jest.SpyInstance): unknown {
+  const lines = warn.mock.calls
+    .map(call => call[0])
+    .filter(
+      (value): value is string =>
+        typeof value === 'string' && value.includes('active_sessions_list_budget_exhausted')
+    );
+  const [line] = lines;
+  if (line === undefined || lines.length > 1) {
+    throw new Error(`the answer-budget expiry logged ${lines.length} events, expected exactly one`);
+  }
+  return JSON.parse(line);
+}
 
 /**
  * Resolves once the answer settles, and says whether it had by then. A phase
@@ -291,6 +313,11 @@ describe('listActiveSessions budgets', () => {
 
       await jest.advanceTimersByTimeAsync(1);
       await assertion;
+      expect(warn).toHaveBeenCalledWith({
+        event: 'active_sessions_list_timeout',
+        stage: 'response_body',
+        budget: 'session_ingest_active_sessions_read',
+      });
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
@@ -343,17 +370,65 @@ describe('listActiveSessions budgets', () => {
         organizationId: '123e4567-e89b-42d3-a456-426614174000',
         includeCloudAgentSessions: false,
       });
-      const assertion = expect(pending).rejects.toMatchObject({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Active sessions took too long to resolve',
-      });
+      const rejection = pending.catch((error: unknown) => error);
       const { settled } = trackSettled(pending);
 
       await jest.advanceTimersByTimeAsync(ANSWER_BUDGET_MS - 1);
       expect(settled()).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1);
-      await assertion;
+      const error = await rejection;
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Active sessions took too long to resolve',
+      });
+      // The cause is what Sentry matches to suppress the event. A hand-made
+      // error in the Sentry test would keep passing if this name drifted, so
+      // the real thrown error is checked here.
+      expect(isAnswerBudgetError(error)).toBe(true);
+      // The countable record of the retryable expiry names which read spent
+      // the budget. Sentry drops this class through the shared answer-budget
+      // contract, so this line is its only count.
+      expect(loggedBudgetEvent(warn)).toEqual({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: 'enrichment',
+        budget: 'active_sessions_list',
+      });
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('names the cloud-candidate phase when that read spends the answer budget', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // The enrichment read answers at once; the cloud read never does, so the
+      // expiry belongs to the second phase the filtered caller needs.
+      selectMock
+        .mockReturnValueOnce(fakeQuery([enrichmentRow()]))
+        .mockImplementation(() => fakeQuery('stall'));
+
+      const pending = listActiveSessions({
+        userId: 'user-1',
+        organizationId: ORGANIZATION_ID,
+        includeCloudAgentSessions: true,
+      });
+      const rejection = pending.catch((error: unknown) => error);
+
+      await jest.advanceTimersByTimeAsync(ANSWER_BUDGET_MS);
+      const error = await rejection;
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Active sessions took too long to resolve',
+      });
+      expect(isAnswerBudgetError(error)).toBe(true);
+      expect(loggedBudgetEvent(warn)).toEqual({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: 'cloud_candidates',
+        budget: 'active_sessions_list',
+      });
     } finally {
       warn.mockRestore();
       jest.useRealTimers();

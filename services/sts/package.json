@@ -1,0 +1,35 @@
+{
+  "name": "cloudflare-sts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "predeploy": "vitest run --config vitest.node.config.ts test/repo/policy-files.test.ts",
+    "test": "pnpm run test:workers && pnpm run test:node",
+    "test:workers": "vitest run",
+    "test:node": "vitest run --config vitest.node.config.ts",
+    "typecheck": "tsgo --noEmit && tsgo --noEmit -p proof/vercel-exchange/tsconfig.json",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/sts/src services/sts/test services/sts/proof"
+  },
+  "dependencies": {
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/worker-utils": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "jose": "catalog:",
+    "pg": "8.23.1",
+    "yaml": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "@types/pg": "8.23.1",
+    "@typescript/native-preview": "catalog:",
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:vitest5",
+    "wrangler": "catalog:"
+  }
+}

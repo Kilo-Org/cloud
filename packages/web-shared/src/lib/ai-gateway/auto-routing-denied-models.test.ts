@@ -10,10 +10,21 @@ import {
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
+  getModelInferenceUserByokProviders,
   getOrganizationByokProviderIds,
+  getStoredByokKeys,
   hasInferenceProviderUserByokForModel,
+  type ByokKeyState,
+  type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { getDirectByokCatalogModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
@@ -42,11 +53,24 @@ jest.mock(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/byok'),
   getOrganizationByokProviderIds: jest.fn(async () => []),
+  getStoredByokKeys: jest.fn(),
   hasInferenceProviderUserByokForModel: jest.fn(async () => false),
+  getModelInferenceUserByokProviders: jest.fn(async () => []),
+  getModelGatewayUserByokProviders: jest.fn(async () => []),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'),
   getDirectByokCatalogModelIds: jest.fn(async () => new Set()),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
+  gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
+  isNonTrialEnterpriseOrganization: jest.fn(async () => false),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/organization-features'),
+  getRuntimeOrganizationFeatures: jest.fn(),
 }));
 jest.mock(
   '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
@@ -162,6 +186,8 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     });
 
     beforeEach(() => {
+      // A non-trial enterprise may route Claude to Anthropic on Kilo's accounts.
+      jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
       jest.mocked(getCachedRoutingTable).mockReset();
       jest.mocked(getCachedRoutingTable).mockImplementation(
         async router =>
@@ -203,6 +229,8 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
   ] as const;
 
   beforeEach(() => {
+    // A non-trial enterprise may route Claude to Anthropic on Kilo's accounts.
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
     jest.mocked(getOrganizationByokProviderIds).mockClear().mockResolvedValue(['openai']);
     jest
       .mocked(getDirectByokCatalogModelIds)
@@ -210,7 +238,9 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
       .mockImplementation(async (_owner, isServingAllowed) => {
         const served = new Set<string>();
         for (const [modelId, providerId] of catalogServingProviders) {
-          if (await isServingAllowed?.(modelId, providerId)) served.add(modelId);
+          if (await isServingAllowed?.(modelId, { kind: 'provider', providerSlug: providerId })) {
+            served.add(modelId);
+          }
         }
         return served;
       });
@@ -302,6 +332,115 @@ describe('deniedAutoRoutingCandidates with organization inference provider keys'
 
     expect(denied).toEqual(['moonshotai/kimi-k2.6']);
     expect(hasInferenceProviderUserByokForModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('deniedAutoRoutingCandidates with providers Kilo does not route to', () => {
+  const GPT = 'openai/gpt-5';
+  const CLAUDE = 'anthropic/claude-sonnet-4.6';
+  const ceilingPolicy = (organizationProviderCeiling: string[]) =>
+    policy({ memberGrant: { mode: 'organization_baseline' }, organizationProviderCeiling });
+
+  function useOrganizationKeys(...providerIds: string[]) {
+    jest.mocked(getStoredByokKeys as unknown as () => Promise<StoredByokKeys>).mockResolvedValue({
+      keys: providerIds.map(
+        providerId => ({ providerId, serveCatalogModels: false, isEnabled: true }) as ByokKeyState
+      ),
+      decrypt: async () => Promise.reject(new Error('not used')),
+    });
+  }
+
+  beforeEach(() => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockReset().mockResolvedValue(false);
+    jest.mocked(getOrganizationByokProviderIds).mockResolvedValue([]);
+    jest.mocked(hasInferenceProviderUserByokForModel).mockReset().mockResolvedValue(false);
+    jest.mocked(getStoredByokKeys).mockReset();
+    useOrganizationKeys();
+    jest
+      .mocked(getModelInferenceUserByokProviders)
+      .mockImplementation(async modelId =>
+        modelId === GPT ? ['openai', 'bedrock'] : ['anthropic', 'bedrock']
+      );
+    jest
+      .mocked(getProviderSlugsForModel)
+      .mockImplementation(async modelId =>
+        modelId === GPT
+          ? new Set(['openai', 'azure', 'amazon-bedrock'])
+          : new Set(['anthropic', 'amazon-bedrock', 'google-vertex'])
+      );
+  });
+
+  afterEach(() => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockReset().mockResolvedValue(false);
+    jest.mocked(hasInferenceProviderUserByokForModel).mockReset().mockResolvedValue(false);
+    jest.mocked(getModelInferenceUserByokProviders).mockReset().mockResolvedValue([]);
+    jest.mocked(getStoredByokKeys).mockReset();
+  });
+
+  it('denies an OpenAI model that the provider allow-list admits only through Amazon Bedrock', async () => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock']), [GPT])
+    ).resolves.toEqual([GPT]);
+    // Amazon Bedrock never serves OpenAI models on Kilo's accounts, whatever the plan.
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
+  });
+
+  it('admits that model when the organization’s own Amazon Bedrock key serves it', async () => {
+    useOrganizationKeys('bedrock');
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock']), [GPT])
+    ).resolves.toEqual([]);
+    expect(jest.mocked(getStoredByokKeys).mock.calls).toEqual([
+      [readDb, { type: 'organization', id: 'org-1' }],
+    ]);
+  });
+
+  it('keeps denying it when the organization’s key is for a provider the allow-list excludes', async () => {
+    useOrganizationKeys('openai');
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock']), [GPT])
+    ).resolves.toEqual([GPT]);
+  });
+
+  it('admits Claude allowed only through Anthropic when the organization’s Anthropic key serves it', async () => {
+    useOrganizationKeys('anthropic');
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic']), [CLAUDE])
+    ).resolves.toEqual([]);
+  });
+
+  it('admits an OpenAI model that another allowed provider serves', async () => {
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['amazon-bedrock', 'azure']), [GPT])
+    ).resolves.toEqual([]);
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
+  });
+
+  it('denies Claude allowed only through Anthropic for an organization that is not a non-trial enterprise', async () => {
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic']), [CLAUDE, GPT])
+    ).resolves.toEqual([CLAUDE, GPT]);
+    expect(jest.mocked(isNonTrialEnterpriseOrganization).mock.calls).toEqual([['org-1', readDb]]);
+  });
+
+  it('admits Claude allowed only through Anthropic for a non-trial enterprise', async () => {
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
+
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic']), [CLAUDE])
+    ).resolves.toEqual([]);
+  });
+
+  it('does not read the enterprise status when another allowed provider serves Claude', async () => {
+    await expect(
+      deniedAutoRoutingCandidates(ceilingPolicy(['anthropic', 'google-vertex']), [CLAUDE])
+    ).resolves.toEqual([]);
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
   });
 });
 
@@ -469,6 +608,259 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
       })
     ).resolves.toEqual([]);
     expect(getDataCollectionRequiredModelIds).not.toHaveBeenCalled();
+  });
+});
+
+describe('deniedAutoRoutingModelIdsForMember with organization gateway settings', () => {
+  const regionDenied = ['openai/gpt-5'];
+  const modelIds = ['anthropic/claude', 'openai/gpt-5', 'kilo-auto/frontier'];
+
+  async function setUp({
+    settings,
+    teams = false,
+    featureEnabled = true,
+  }: {
+    settings: object;
+    teams?: boolean;
+    featureEnabled?: boolean;
+  }) {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `inference-region-${user.id}`,
+      user.id,
+      0,
+      settings,
+      teams
+    );
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue({
+      ...DEFAULT_ORGANIZATION_FEATURES,
+      gateway_settings: featureEnabled ? [organization.id] : [],
+    });
+    return { userId: user.id, organizationId: organization.id };
+  }
+
+  beforeEach(() => {
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy());
+    jest.mocked(getStoredByokKeys).mockReset();
+    jest.mocked(isNonTrialEnterpriseOrganization).mockClear();
+    jest.mocked(gatewaySettingsIneligibleCandidates).mockReset();
+    jest
+      .mocked(gatewaySettingsIneligibleCandidates)
+      .mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(id => regionDenied.includes(id))
+      );
+  });
+
+  function lastRouting() {
+    const routing = jest.mocked(gatewaySettingsIneligibleCandidates).mock.lastCall?.[0];
+    if (!routing) throw new Error('the region check did not run');
+    return routing;
+  }
+
+  it('denies candidates outside the region of an enterprise organization with the feature', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    const memberPolicy = policy({ policyRevision: 7 });
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(memberPolicy);
+
+    await expect(deniedAutoRoutingModelIdsForMember({ ...member, modelIds })).resolves.toEqual(
+      regionDenied
+    );
+    expect(gatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(
+      expect.objectContaining({ region: 'eu' }),
+      ['anthropic/claude', 'openai/gpt-5']
+    );
+    expect(lastRouting().policy).toBe(memberPolicy);
+    expect(lastRouting().caller).toEqual({
+      userId: member.userId,
+      organizationId: member.organizationId,
+    });
+  });
+
+  it('routes the candidates under the member’s policy and the organization’s settings, with no request', async () => {
+    const settings = { data_region: 'eu', data_collection: 'deny' } as const;
+    const member = await setUp({ settings });
+    jest
+      .mocked(resolveOrganizationMemberModelPolicy)
+      .mockResolvedValue(policy({ dataCollection: 'deny' }));
+
+    await deniedAutoRoutingModelIdsForMember({ ...member, modelIds });
+
+    expect(lastRouting()).toMatchObject({
+      region: 'eu',
+      // The CLI names its candidates before the request exists.
+      apiKind: null,
+      requestProvider: undefined,
+      settings,
+      effectivePrivacy: getEffectiveProviderPrivacy(undefined, 'deny'),
+    });
+  });
+
+  it('reads the member’s organization keys once, and only when the region check asks', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    const stored = { keys: [], decrypt: jest.fn() } as unknown as StoredByokKeys;
+    jest
+      .mocked(getStoredByokKeys as unknown as () => Promise<StoredByokKeys>)
+      .mockResolvedValue(stored);
+
+    await deniedAutoRoutingModelIdsForMember({ ...member, modelIds });
+    const { loadStoredByokKeys } = lastRouting();
+
+    expect(getStoredByokKeys).not.toHaveBeenCalled();
+    expect(await loadStoredByokKeys?.()).toBe(stored);
+    expect(await loadStoredByokKeys?.()).toBe(stored);
+    expect(jest.mocked(getStoredByokKeys).mock.calls).toEqual([
+      [readDb, { type: 'organization', id: member.organizationId }],
+    ]);
+  });
+
+  it('checks the non-trial enterprise status once, only when the region check asks', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    jest.mocked(isNonTrialEnterpriseOrganization).mockResolvedValue(true);
+
+    await deniedAutoRoutingModelIdsForMember({ ...member, modelIds });
+    const { isNonTrialEnterprise } = lastRouting();
+
+    expect(isNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
+    await expect(isNonTrialEnterprise()).resolves.toBe(true);
+    await expect(isNonTrialEnterprise()).resolves.toBe(true);
+    expect(jest.mocked(isNonTrialEnterpriseOrganization).mock.calls).toEqual([
+      [member.organizationId, readDb],
+    ]);
+  });
+
+  it('does not region-deny a latest alias, whose pin is in the region and live target is not', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    jest
+      .mocked(gatewaySettingsIneligibleCandidates)
+      .mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(id => id !== 'vendor/pin')
+      );
+
+    await expect(
+      deniedAutoRoutingModelIdsForMember({
+        ...member,
+        modelIds: ['~vendor/latest', 'vendor/pin', 'vendor/live'],
+      })
+    ).resolves.toEqual(['vendor/live']);
+    expect(gatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(expect.anything(), [
+      'vendor/pin',
+      'vendor/live',
+    ]);
+  });
+
+  it('merges region denials with the group policy denials without duplicates', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(
+      policy({
+        memberGrant: {
+          mode: 'selected',
+          includeOrganizationBaseline: false,
+          modelAllowList: new Set(['anthropic/claude']),
+          providerAllowList: new Set<string>(),
+        },
+      })
+    );
+
+    await expect(deniedAutoRoutingModelIdsForMember({ ...member, modelIds })).resolves.toEqual(
+      regionDenied
+    );
+  });
+
+  describe('with OpenRouter off and no region', () => {
+    it('denies the candidates Kilo’s route cannot serve, with no region', async () => {
+      const member = await setUp({ settings: { disable_openrouter: true } });
+
+      await expect(deniedAutoRoutingModelIdsForMember({ ...member, modelIds })).resolves.toEqual(
+        regionDenied
+      );
+      expect(gatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(
+        expect.objectContaining({ region: null, apiKind: null }),
+        ['anthropic/claude', 'openai/gpt-5']
+      );
+      expect(lastRouting().caller).toEqual({
+        userId: member.userId,
+        organizationId: member.organizationId,
+      });
+    });
+
+    it('reads the organization’s keys once, on demand, as for a region', async () => {
+      const member = await setUp({ settings: { disable_openrouter: true } });
+      const storedKeys = { keys: [], decrypt: jest.fn() } as unknown as StoredByokKeys;
+      jest
+        .mocked(getStoredByokKeys as unknown as () => Promise<StoredByokKeys>)
+        .mockResolvedValue(storedKeys);
+
+      await deniedAutoRoutingModelIdsForMember({ ...member, modelIds });
+      const { loadStoredByokKeys } = lastRouting();
+
+      expect(getStoredByokKeys).not.toHaveBeenCalled();
+      expect(await loadStoredByokKeys?.()).toBe(storedKeys);
+      expect(await loadStoredByokKeys?.()).toBe(storedKeys);
+      expect(jest.mocked(getStoredByokKeys).mock.calls).toEqual([
+        [readDb, { type: 'organization', id: member.organizationId }],
+      ]);
+    });
+
+    it('does not deny a latest alias', async () => {
+      const member = await setUp({ settings: { disable_openrouter: true } });
+
+      await deniedAutoRoutingModelIdsForMember({
+        ...member,
+        modelIds: ['~vendor/latest', 'vendor/pin'],
+      });
+
+      expect(gatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(expect.anything(), [
+        'vendor/pin',
+      ]);
+    });
+
+    it('names the region when the settings set one as well', async () => {
+      const member = await setUp({ settings: { disable_openrouter: true, data_region: 'au' } });
+
+      await deniedAutoRoutingModelIdsForMember({ ...member, modelIds });
+
+      expect(lastRouting().region).toBe('au');
+    });
+  });
+
+  it.each([
+    ['the organization has no data region and leaves OpenRouter on', { settings: {} }],
+    [
+      'the organization explicitly leaves OpenRouter on',
+      { settings: { disable_openrouter: false } },
+    ],
+    [
+      'the gateway settings feature is off',
+      { settings: { data_region: 'eu' }, featureEnabled: false },
+    ],
+    [
+      'the gateway settings feature is off and OpenRouter is disabled',
+      { settings: { disable_openrouter: true }, featureEnabled: false },
+    ],
+    [
+      'the organization is not on the enterprise plan',
+      { settings: { data_region: 'eu' }, teams: true },
+    ],
+    [
+      'the organization is not on the enterprise plan and OpenRouter is disabled',
+      { settings: { disable_openrouter: true }, teams: true },
+    ],
+  ])('adds no gateway settings denial when %s', async (_name, options) => {
+    const member = await setUp(options);
+
+    await expect(deniedAutoRoutingModelIdsForMember({ ...member, modelIds })).resolves.toEqual([]);
+    expect(gatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('adds no gateway settings denial for an unknown organization', async () => {
+    await expect(
+      deniedAutoRoutingModelIdsForMember({
+        userId: 'user-1',
+        organizationId: '33333333-3333-4333-8333-333333333333',
+        modelIds,
+      })
+    ).resolves.toEqual([]);
+    expect(gatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
   });
 });
 

@@ -47,7 +47,7 @@ jest.mock('@/lib/user', () => ({
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: jest.fn(),
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
@@ -206,6 +206,30 @@ describe('REST timing on the native auth and min-version routes', () => {
     });
 
     expect(rejected).toBe(true);
+  });
+
+  test.each([
+    ['/api/auth/native/token', tokenPost],
+    ['/api/auth/native/refresh', refreshPost],
+    ['/api/auth/native/exchange', exchangePost],
+  ])('%s refuses retired issuance without reading the proof', async (route, handler) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      RETIRE_LEGACY_DEVICE_ISSUANCE: 'on',
+    });
+    try {
+      const request = new Request(`http://localhost:3000${route}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer unused-test-proof' },
+        body: '{',
+      });
+      const response = await handler(request);
+      expect(response.status).toBe(410);
+      expect(await response.text()).toBe('{"error":"LEGACY_CREDENTIAL_ISSUANCE_RETIRED"}');
+      expect(request.bodyUsed).toBe(false);
+    } finally {
+      env.restore();
+    }
   });
 
   test('POST /api/auth/native/exchange emits one api_timing line', async () => {

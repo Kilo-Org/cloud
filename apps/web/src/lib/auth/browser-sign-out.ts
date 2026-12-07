@@ -1,0 +1,228 @@
+'use client';
+
+import { createContext, useCallback, useContext, useRef } from 'react';
+import { signOut } from 'next-auth/react';
+import { toast } from 'sonner';
+import { z } from 'zod';
+
+/**
+ * The session family of this deployment's browser pages, as the root layout decides it from
+ * `UTS_BROWSER_SESSIONS`: `nextauth`, NextAuth's own client as before; `uts`, the session the
+ * server decides for either family, which never renews a NextAuth cookie.
+ */
+export type BrowserSessionMode = 'nextauth' | 'uts' | 'unresolved';
+
+export const BrowserSessionModeContext = createContext<BrowserSessionMode>('nextauth');
+
+export function useBrowserSessionMode(): BrowserSessionMode {
+  return useContext(BrowserSessionModeContext);
+}
+
+/**
+ * Whether `UTS_BROWSER_SESSIONS` selects the UTS browser sign-in here, as the root layout decides
+ * it: a sign-in form starts the UTS authorization; otherwise it signs in with NextAuth as before.
+ */
+export const UtsSignInContext = createContext(false);
+
+/** This browser's sign-out is not confirmed: every cookie stays, so repeating it reaches UTS. */
+export class SignOutUnfinishedError extends Error {
+  constructor(
+    readonly retryAfterSeconds: number | null,
+    readonly resume?: () => Promise<void>
+  ) {
+    super('The sign-out did not finish; try again');
+    this.name = 'SignOutUnfinishedError';
+  }
+}
+
+export type BrowserSignOutOptions = {
+  callbackUrl: string;
+  /** End every browser session of the original account. */
+  revokeAllBrowsers?: boolean;
+};
+
+/**
+ * What a control needs beyond the sign-out itself: where its pending state starts, and where it
+ * ends without a confirmation. `signOutBrowser` ignores both.
+ */
+export type BrowserSignOutAttemptOptions = BrowserSignOutOptions & {
+  /** Called once an attempt is admitted, before its first request. */
+  onStart?: () => void;
+  /** Called when an admitted attempt stops without a confirmed sign-out. */
+  onUnfinished?: () => void;
+};
+
+const REVOKE_PATH = '/api/auth/revoke-web-session';
+const END_PATH = '/api/auth/uts/end';
+
+/**
+ * The cross-tab channel of NextAuth's own client (`next-auth/client/_utils.js` `BroadcastChannel`,
+ * pinned 4.24.15): a `localStorage` write that the browser delivers to this origin's other tabs as
+ * a `storage` event, never to the tab that wrote it. NextAuth's `signOut` posts this sign-out
+ * message, so peers of either mode hear a sign-out from either mode. It carries no identity.
+ */
+const PEER_NOTICE_KEY = 'nextauth.message';
+const PeerSignOutNoticeSchema = z.object({
+  event: z.literal('session'),
+  data: z.object({ trigger: z.literal('signout') }),
+});
+
+/** Whether a `storage` event is a sign-out another tab of this origin announced. */
+export function isPeerSignOutNotice(key: string | null, newValue: string | null): boolean {
+  if (key !== PEER_NOTICE_KEY || newValue === null) return false;
+  try {
+    return PeerSignOutNoticeSchema.safeParse(JSON.parse(newValue)).success;
+  } catch {
+    return false;
+  }
+}
+
+function notifyPeerTabsOfSignOut(): void {
+  try {
+    // The millisecond time makes every sign-out a new value, so the browser raises the event.
+    window.localStorage.setItem(
+      PEER_NOTICE_KEY,
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: Date.now() })
+    );
+  } catch {
+    // Storage the browser refuses leaves peers to their next check; this sign-out is still done.
+  }
+}
+
+/** The whole seconds of a response's `Retry-After`, or null when it names none. */
+export function retryAfterSeconds(response: Response): number | null {
+  const value = response.headers.get('retry-after');
+  return value !== null && /^\d{1,7}$/.test(value) ? Number(value) : null;
+}
+
+const endedEndSchema = z.strictObject({ status: z.literal('ended') });
+const preparedEndSchema = z.strictObject({
+  status: z.literal('prepared'),
+  receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+
+function postEnd(
+  body: { action: 'prepare'; revokeAllBrowsers: boolean } | { action: 'commit'; receipt: string }
+) {
+  return fetch(END_PATH, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<void> {
+  const resume = () => finishBrowserEnd(receipt, callbackUrl);
+  const response = await postEnd({ action: 'commit', receipt }).catch(() => null);
+  if (response === null) throw new SignOutUnfinishedError(null, resume);
+  if (!response.ok) {
+    throw new SignOutUnfinishedError(
+      retryAfterSeconds(response),
+      response.status === 503 ? resume : undefined
+    );
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (response.status !== 200 || !endedEndSchema.safeParse(body).success) {
+    throw new SignOutUnfinishedError(null, resume);
+  }
+  finishConfirmedSignOut(callbackUrl);
+}
+
+function finishConfirmedSignOut(callbackUrl: string): void {
+  notifyPeerTabsOfSignOut();
+  window.location.assign(callbackUrl);
+}
+
+/**
+ * Signs this browser out, then loads `callbackUrl`.
+ *
+ * `nextauth`: exactly the NextAuth sign-out of before, after the revocation when asked for, which
+ * the sign-out follows even when it fails.
+ *
+ * `uts`: a cookie-free prepare pins the original browser authority. Commit and retry present
+ * only that receipt; they never choose another account from the browser's newer cookies.
+ */
+export async function signOutBrowser(
+  mode: BrowserSessionMode,
+  { callbackUrl, revokeAllBrowsers = false }: BrowserSignOutOptions
+): Promise<void> {
+  if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
+  if (mode === 'nextauth') {
+    if (!revokeAllBrowsers) {
+      await signOut({ callbackUrl });
+      return;
+    }
+    let scoped = false;
+    try {
+      scoped = (await fetch(REVOKE_PATH, { method: 'POST' })).status === 409;
+    } finally {
+      if (!scoped) await signOut({ callbackUrl });
+    }
+    if (scoped) throw new SignOutUnfinishedError(null);
+    return;
+  }
+  const response = await postEnd({ action: 'prepare', revokeAllBrowsers }).catch(() => null);
+  if (response === null) throw new SignOutUnfinishedError(null);
+  if (!response.ok) throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  const body: unknown = await response.json().catch(() => null);
+  if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+    finishConfirmedSignOut(callbackUrl);
+    return;
+  }
+  const prepared = preparedEndSchema.safeParse(body);
+  if (!prepared.success) throw new SignOutUnfinishedError(null);
+  await finishBrowserEnd(prepared.data.receipt, callbackUrl);
+}
+
+/**
+ * `signOutBrowser` in this deployment's mode. Resolves true once the browser is on its way to
+ * `callbackUrl`, and false when the sign-out did not finish, after a toast that says the sign-out
+ * is not confirmed and offers to try again. It claims neither state: a half-finished sign-out may
+ * already have revoked the session this browser holds while UTS has not confirmed its end. A
+ * NextAuth sign-out never resolves false.
+ *
+ * Each instance admits one UTS sign-out at a time. An attempt made while one is in flight resolves
+ * false before its first request, without a toast: the sign-out is neither confirmed by it nor
+ * started by it, so no caller may read that false as a second end, peer notice or navigation. A
+ * finished sign-out keeps its admission until the page leaves.
+ */
+export function useBrowserSignOut(): (options: BrowserSignOutAttemptOptions) => Promise<boolean> {
+  const mode = useBrowserSessionMode();
+  // A UTS sign-out ends a server session and tells peers, so a second control in this instance
+  // must not start another one. Recorded before the first await; React state would flush too late.
+  const utsSignOutInFlight = useRef(false);
+  return useCallback(
+    async function attempt(
+      options: BrowserSignOutAttemptOptions,
+      resume?: () => Promise<void>
+    ): Promise<boolean> {
+      if (mode === 'uts') {
+        if (utsSignOutInFlight.current) return false;
+        utsSignOutInFlight.current = true;
+      }
+      try {
+        options.onStart?.();
+        if (resume === undefined) await signOutBrowser(mode, options);
+        else await resume();
+        return true;
+      } catch (error) {
+        // A real stop frees the shared control and the toast's retry to start once more.
+        if (mode === 'uts') utsSignOutInFlight.current = false;
+        options.onUnfinished?.();
+        if (!(error instanceof SignOutUnfinishedError)) throw error;
+        const retry = error.resume;
+        toast.error(
+          "Sign-out isn't confirmed yet.",
+          retry === undefined
+            ? undefined
+            : {
+                action: { label: 'Try again', onClick: () => void attempt(options, retry) },
+              }
+        );
+        return false;
+      }
+    },
+    [mode]
+  );
+}

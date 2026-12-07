@@ -13,6 +13,15 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { platform_integrations } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
+import { mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -22,7 +31,7 @@ import {
 } from '@kilocode/app-shared/provider-review';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateInternalServiceToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
 import {
   getBitbucketWorkspaceAccessTokenStatus,
   readCachedBitbucketWorkspaceAccessTokenRepositories,
@@ -215,6 +224,46 @@ export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
+const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+
+/**
+ * The grant stored on the exact live workspace integration for the member who connected it.
+ * The caller cannot select a different grant subject or use consent from another workspace.
+ */
+async function readWorkspaceGrant(input: {
+  userId: string;
+  organizationId: string;
+  integrationId: string;
+  expectedWorkspace: BitbucketWorkspace;
+}): Promise<string | undefined> {
+  const [row] = await db
+    .select({
+      metadata: platform_integrations.metadata,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, input.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        // The grant's recorded consent subject admits a manager who replaced the connector's token.
+        or(
+          eq(platform_integrations.created_by_user_id, input.userId),
+          sql`${platform_integrations.metadata}->>'workflowGrantSubjectId' = ${input.userId}`
+        ),
+        eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
+        eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.auth_invalid_at),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        )
+      )
+    )
+    .limit(1);
+  return BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data?.workflowGrantId;
+}
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
   z
@@ -301,19 +350,34 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 }): Promise<BitbucketWorkspaceAccessTokenReleaseResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
 
-  let serviceToken: string;
-  try {
-    serviceToken = generateInternalServiceToken(input.userId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
-      organizationId: input.organizationId,
-    });
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
+  const body = JSON.stringify({
+    integrationId: input.integrationId,
+    workspaceUuid: input.expectedWorkspace.uuid,
+    workspaceSlug: input.expectedWorkspace.slug,
+  });
 
   let response: Response;
   try {
+    // Missing or refused consent ends the release without falling back.
+    const grantId = await readWorkspaceGrant(input);
+    if (!grantId) return { status: 'reconnect_required' };
+    const minted = await mintGitForgeToken({
+      grantId,
+      scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+      userId: input.userId,
+      org: input.organizationId,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (minted.kind === 'refused') return { status: 'reconnect_required' };
+    if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
+    const utsBearer: string = minted.token;
+    const { headers } = await gitTokenServiceAuth(
+      BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
+      input.userId,
+      input.organizationId,
+      body,
+      utsBearer
+    );
     response = await fetch(
       `${GIT_TOKEN_SERVICE_API_URL}${BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH}`,
       {
@@ -321,13 +385,9 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${serviceToken}`,
+          ...headers,
         },
-        body: JSON.stringify({
-          integrationId: input.integrationId,
-          workspaceUuid: input.expectedWorkspace.uuid,
-          workspaceSlug: input.expectedWorkspace.slug,
-        }),
+        body,
         redirect: 'error',
         signal: AbortSignal.timeout(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS),
       }

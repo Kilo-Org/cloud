@@ -1,6 +1,11 @@
+import { toast } from 'sonner-native';
+
+import { i18n } from '@/i18n';
 import { WEB_BASE_URL } from '@/lib/config';
-import { openProducedUrl } from '@/lib/external-link';
-import { trpcClient } from '@/lib/trpc';
+import {
+  openAuthorizationAndWaitForReturn,
+  reportLateLaunchFailure,
+} from '@/lib/pr-review/connect-gate-platform';
 
 /**
  * The pages the app hands off to the web app shell. Each one either needs a
@@ -24,33 +29,54 @@ function appShellBase(): string {
 }
 
 /**
- * The full shell URL for a target: mints a one-time hand-off token for the
- * signed-in account and returns the URL to open. The server decides the shell
- * path, and the token is single use and short lived, so a URL that leaks after
- * the browser opened it is worthless.
+ * The shell start URL for a target. It carries no credential: the system
+ * browser opens it with its own Kilo web session, the server checks the target
+ * and the organization membership there, and a signed-out browser is sent to
+ * sign in first. Opening it again is a fresh start, so a retry never replays a
+ * spent hand-off.
  */
-export async function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
-  const { path } = await trpcClient.appShell.mintHandoff.mutate(target);
-  return `${appShellBase()}${path}`;
+export function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
+  const params = new URLSearchParams({ page: target.page });
+  if ('platform' in target) {
+    params.set('platform', target.platform);
+  }
+  if ('organizationId' in target && target.organizationId) {
+    params.set('organizationId', target.organizationId);
+  }
+  return Promise.resolve(`${appShellBase()}/app-shell/handoff/start?${params.toString()}`);
 }
 
 /**
- * Mints the hand-off and opens it in the in-app browser. A failed mint reports
- * the same copy as a failed open, and its "Try again" mints a fresh token
- * instead of replaying the spent one.
+ * Opens the target's shell start URL in the system browser and resolves once
+ * the reader is back in the app. A failed open is toasted; with
+ * `retryOnError`, "Try again" opens the start URL again.
  */
 export async function openAppShellHandoff(
   target: AppShellTarget,
-  options: { label?: string; retryOnError?: boolean } = {}
+  {
+    label = i18n.t('common.link'),
+    retryOnError = false,
+  }: { label?: string; retryOnError?: boolean } = {}
 ): Promise<void> {
-  await openProducedUrl(() => appShellHandoffUrl(target), options);
-}
-
-/** The in-shell sign-in page for the device-auth flow, which runs signed out. */
-export function appShellSignInUrl(options: { email?: string; callbackPath: string }): string {
-  const params = new URLSearchParams({ callbackPath: options.callbackPath });
-  if (options.email) {
-    params.set('email', options.email);
+  const couldNotOpen = () => {
+    const message = i18n.t('common.couldNotOpen', { label });
+    if (!retryOnError) {
+      toast.error(message);
+      return;
+    }
+    toast.error(message, {
+      action: {
+        label: i18n.t('common.tryAgain'),
+        onClick: () => {
+          void openAppShellHandoff(target, { label, retryOnError });
+        },
+      },
+    });
+  };
+  try {
+    const wait = await openAuthorizationAndWaitForReturn(await appShellHandoffUrl(target));
+    reportLateLaunchFailure(wait, { onFailure: couldNotOpen });
+  } catch {
+    couldNotOpen();
   }
-  return `${appShellBase()}/app-shell/sign-in?${params.toString()}`;
 }

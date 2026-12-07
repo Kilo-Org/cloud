@@ -8,7 +8,14 @@ import {
   getPublicCustomLlmInferenceProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { hasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
-import { getDirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import {
+  getBespokeByokPrivateProviders,
+  getDirectByokModel,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import type { DirectByokProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { getEnabledByokProviders } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -25,6 +32,11 @@ export type ModelRestrictions = {
   requireModelInCurrentSnapshot: boolean;
   providerAllowList?: string[];
   modelDenyList: string[];
+  /**
+   * Normalized model ids the restrictions admit (`getEnforcedModelAllowList`). When set, it alone
+   * decides which models model policy admits, and `modelDenyList` is not consulted.
+   */
+  modelAllowList?: ReadonlySet<string>;
   /** Without a grantee no custom LLM is exempt from these restrictions. */
   customLlmGrantee?: CustomLlmGrantee;
 };
@@ -37,7 +49,23 @@ export type ModelRestrictions = {
 export type ProviderLookup = (modelId: string) => Promise<ReadonlySet<string>>;
 
 /**
- * Whether `modelId` bypasses organization model and provider policy. Three
+ * The grantee organization's enabled private providers outside catalog mode, which serve their models
+ * under the private provider model ids. A catalog-mode private provider serves only catalog ids, which the policy
+ * covers.
+ */
+async function getBespokePrivateProviders(
+  customLlmGrantee: CustomLlmGrantee | undefined
+): Promise<DirectByokProvider[]> {
+  if (!customLlmGrantee) return [];
+  const keys = await getEnabledByokProviders(readDb, {
+    type: 'organization',
+    id: customLlmGrantee.organizationId,
+  });
+  return getBespokeByokPrivateProviders(keys);
+}
+
+/**
+ * Whether `modelId` bypasses organization model and provider policy. Four
  * classes do:
  *
  * - A custom LLM is exempt only for a grantee it is granted to: a Kilo admin
@@ -47,6 +75,8 @@ export type ProviderLookup = (modelId: string) => Promise<ReadonlySet<string>>;
  * - Every direct-BYOK model is exempt. The owner's own credential pays for the
  *   request; a bespoke id bypasses the route access check, and a catalog-mode key
  *   is decided per key provider by `isModelAllowedForProviderKey`.
+ * - A private provider model is exempt only for the organization whose enabled
+ *   private provider lists it.
  */
 export async function isModelRestrictionExempt(
   modelId: string,
@@ -67,7 +97,12 @@ export async function isModelRestrictionExempt(
       )
     );
   }
-  const directByokModel = await getDirectByokModel(requestedModelId);
+  const directByokModel = await getDirectByokModel(
+    requestedModelId,
+    isByokPrivateModelId(requestedModelId)
+      ? await getBespokePrivateProviders(customLlmGrantee)
+      : undefined
+  );
   return directByokModel !== null;
 }
 
@@ -114,19 +149,44 @@ export function createAllowPredicateFromProviderAllowList(
   requireModelInCurrentSnapshot = false,
   customLlmGrantee?: CustomLlmGrantee
 ): ProviderAwareAllowPredicate {
-  const modelDenySet = new Set(modelDenyList?.map(normalizeModelId));
-  const providerAllowSet = providerAllowList
-    ? new Set(normalizeInferenceProviderIds(providerAllowList))
+  return createAllowPredicateFromRestrictions(
+    {
+      requireModelInCurrentSnapshot,
+      providerAllowList,
+      modelDenyList: modelDenyList ?? [],
+      customLlmGrantee,
+    },
+    providerLookup
+  );
+}
+
+export function createAllowPredicateFromRestrictions(
+  restrictions: ModelRestrictions,
+  providerLookup: ProviderLookup = getProviderSlugsForModel
+): ProviderAwareAllowPredicate {
+  const { requireModelInCurrentSnapshot, modelAllowList, customLlmGrantee } = restrictions;
+  const modelDenySet = new Set(restrictions.modelDenyList.map(normalizeModelId));
+  const providerAllowSet = restrictions.providerAllowList
+    ? new Set(normalizeInferenceProviderIds(restrictions.providerAllowList))
     : undefined;
   return async (modelId: string): Promise<boolean> => {
     const normalizedModelId = normalizeModelId(modelId);
-    if (!requireModelInCurrentSnapshot && !providerAllowSet && modelDenySet.size === 0) return true;
+    if (
+      !requireModelInCurrentSnapshot &&
+      !providerAllowSet &&
+      modelDenySet.size === 0 &&
+      !modelAllowList
+    ) {
+      return true;
+    }
     if (await isModelRestrictionExempt(modelId, customLlmGrantee)) return true;
-    if (modelDenySet.has(normalizedModelId)) {
+    if (
+      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet.has(normalizedModelId)
+    ) {
       return false;
     }
-    // Providers resolve only after the exemption and the deny list decide, so
-    // neither pays for a lookup. The organization-ceiling branch of
+    // Providers resolve only after the exemption and the model lists decide, so
+    // none of them pays for a lookup. The organization-ceiling branch of
     // `getEffectiveModelDecision` performs the same lookup (pinned providers
     // first, then the snapshot) and calls the same rule, so both engines resolve
     // providers here rather than one eagerly and one lazily.
@@ -140,17 +200,4 @@ export function createAllowPredicateFromProviderAllowList(
     // definition. The shared route rule therefore compares exact strings.
     return getEligibleProviderRoutes(providerSlugs, providerAllowSet).size > 0;
   };
-}
-
-export function createAllowPredicateFromRestrictions(
-  restrictions: ModelRestrictions,
-  providerLookup: ProviderLookup = getProviderSlugsForModel
-): ProviderAwareAllowPredicate {
-  return createAllowPredicateFromProviderAllowList(
-    restrictions.modelDenyList,
-    restrictions.providerAllowList,
-    providerLookup,
-    restrictions.requireModelInCurrentSnapshot,
-    restrictions.customLlmGrantee
-  );
 }

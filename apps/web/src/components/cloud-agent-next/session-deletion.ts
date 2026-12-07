@@ -134,6 +134,7 @@ export function isSettledDeletionFailure(error: unknown): boolean {
   const code = getTrpcErrorCode(error);
   return (
     code === 'UNAUTHORIZED' ||
+    code === 'NOT_FOUND' ||
     code === 'FORBIDDEN' ||
     code === 'CONFLICT' ||
     code === 'PRECONDITION_FAILED' ||
@@ -360,15 +361,6 @@ async function performSessionDeletion(
     });
   } catch (error) {
     dependencies.setSessionPending(target.sessionId, false);
-    if (isDeletionNotFoundError(error)) {
-      await finishDeletion(dependencies, {
-        scope: 'session',
-        deletedSessionIds: [target.sessionId],
-        worktreeId: target.worktreeId,
-        cleanup: 'pending',
-      });
-      return true;
-    }
     if (isWorkspaceRequiresRootSessionError(error) && target.worktreeId) {
       dependencies.dropOperationKey(target.sessionId);
       return deleteWorkspace(target, dependencies);

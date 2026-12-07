@@ -4,13 +4,19 @@ import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { MAX_ENKRYPT_USAGE_BYTES } from './publish-enkrypt-usage';
+import { stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-enkrypt-publisher';
-const writerSecret = 'local-enkrypt-writer';
 
 it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer to the Enkrypt writer and ACKs', async () => {
-  const calls: { path: string | undefined; body: unknown; source: unknown }[] = [];
+  const calls: {
+    path: string | undefined;
+    body: unknown;
+    source: unknown;
+    authorization: string | undefined;
+    legacy: unknown;
+  }[] = [];
   const writer = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -18,6 +24,8 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
       path: request.url,
       body: JSON.parse(body),
       source: request.headers['x-usage-write-source'],
+      authorization: request.headers.authorization,
+      legacy: request.headers['x-internal-api-key'],
     });
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ status: 'recorded', usageId: enkryptRecord.id }));
@@ -36,12 +44,11 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
           configPath: new URL('../wrangler.jsonc', import.meta.url),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
+            STS_ENVIRONMENT: 'staging',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: publishSecret,
-            USAGE_WRITER_SECRET: writerSecret,
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
+        stsStandIn(),
       ],
     });
     harness = server;
@@ -87,14 +94,19 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
     });
     await setTimeout(250);
     expect(calls).toEqual([
-      { path: '/api/internal/enkrypt-usage/record', body: enkryptRecord, source: 'queue' },
+      {
+        path: '/api/internal/enkrypt-usage/record',
+        body: enkryptRecord,
+        source: 'queue',
+        authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
+        legacy: undefined,
+      },
     ]);
     expect(outcomes()).toHaveLength(1);
 
     const logged = JSON.stringify(server.getLogs());
     for (const sensitive of [
       publishSecret,
-      writerSecret,
       enkryptRecord.kiloUserId,
       enkryptRecord.sessionId,
       enkryptRecord.organizationId,

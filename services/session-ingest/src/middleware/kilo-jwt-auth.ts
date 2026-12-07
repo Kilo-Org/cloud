@@ -1,40 +1,300 @@
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
-import { extractBearerToken, getCachedSecret } from '@kilocode/worker-utils';
+import { extractBearerToken } from '@kilocode/worker-utils';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import {
+  findKiloUserPepper,
+  verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
+  type KiloBearerRefusal,
+} from '@kilocode/worker-utils/kilo-token-auth';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { decodeJwt } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
+import { z } from 'zod';
+import { userBearerFamily } from '@kilocode/worker-uts-auth';
+import {
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
+  SESSION_INGEST_RUNTIME_WRITE_SCOPE,
+  SessionIngestRootSessionIdSchema,
+  signerOfTokenKid,
+} from '@kilocode/uts-contracts';
+import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
+import { readSessionIngestSecret } from '../secrets';
+import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import { liveRosterEnabled } from '../services/live-roster';
+import type { CliRelayGrant } from '../dos/cli-relay-grant';
+import {
+  checkUtsSession,
+  developmentUserGate,
+  userBearerEnv,
+  userGate,
+  type SessionIngestUserRoute,
+  type SessionIngestUtsRoute,
+} from '../uts-user-gate';
+import {
+  isActiveSessionsRead,
+  observeActiveSessionsAuthRefusal,
+} from '../active-sessions-auth-observation';
+import { webRouteCredentialMetadata } from '../web-route-auth';
+import type { RuntimeIngestSession } from '../runtime-ingest';
+
+/** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
+export type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
 
 export type KiloJwtAuthVariables = {
   user_id: string;
+  device_session_id?: string;
   deletionAudience?: boolean;
+  utsRoute?: SessionIngestUtsRoute;
+  userBearer?: 'uts';
+  webSubscriptionOnly?: true;
+  /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
+  utsSession?: { sid: string; issuedAt: number; expiresAt: number };
+  /** The grant a redeemed relay ticket names, after the redemption re-check. */
+  ticketSession?: TicketSession & { confirmedAt: number };
+  utsUploadOrganizationId?: string | null;
+  /** The verified tenant of an `active-sessions.read` token: `null` is personal. */
+  utsOrganizationId?: string | null;
+  /** The legacy bearer verified as a server-minted internal-service assertion. */
+  internalAssertion?: boolean;
+  /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
+  runtimeSession?: RuntimeIngestSession;
+
+  cliRelayGrant?: CliRelayGrant;
 };
 
+type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
+
+/**
+ * One decision for rename discovery and admission. `off` keeps the legacy behavior; `ready` is a
+ * fully configured scoped arm; `refuse` is an opted-in arm the Worker cannot serve (invalid user
+ * mode, or an STS receiver mode that cannot verify the workload proof), which must never fall
+ * back to the legacy path.
+ */
+export function renameArm(env: Env): 'ready' | 'refuse' {
+  // The receiver must verify the route's STS workload proof; a dual receiver additionally keeps
+  // the shared-secret arm for senders that have not migrated, while the strict one admits only
+  // STS. Both can serve the scoped arm.
+  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, {
+    production: env.STS_ENVIRONMENT === 'production',
+  });
+  if (sts === null || !sts.sts) return 'refuse';
+  // The same validated STS configuration that admission uses: mode, environment and canonical
+  // origin. A receiver that would answer `server_misconfigured` is not advertised as ready.
+  if (webRouteCredentialMetadata(env) === null) return 'refuse';
+  return 'ready';
+}
+
+export function checkCliRelayGrant(
+  env: Env,
+  sub: string,
+  grant: CliRelayGrant,
+  waitUntil: (p: Promise<unknown>) => void
+) {
+  return userGate.checkTokenRecord(
+    { sub, sid: grant.sid, kid: grant.kid, issuedAt: grant.issuedAt },
+    userBearerEnv(env),
+    waitUntil
+  );
+}
+
+export async function userBearerMetadata(env: Env): Promise<Response | null> {
+  const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
+  const response = gate.metadata(userBearerEnv(env));
+  if (!response.ok) return null;
+  const metadata = z
+    .looseObject({ scopes_supported: z.array(z.string()) })
+    .parse(await response.json());
+  // Advertise each mutation scope exactly when its own route accepts the scoped bearer.
+  const rosterEnabled = liveRosterEnabled(env);
+  metadata.scopes_supported = metadata.scopes_supported.filter(scope => {
+    if (scope === SESSION_INGEST_RENAME_NOTIFY_SCOPE) return renameArm(env) === 'ready';
+    if (
+      scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
+      scope === SESSION_INGEST_LIVE_COMMAND_SCOPE ||
+      scope === 'session-ingest:live.register'
+    )
+      return rosterEnabled;
+    return true;
+  });
+  return Response.json(metadata, { headers: response.headers });
+}
+
+/**
+ * The tenant-scoped live roster route. One route accepts a personal token (no
+ * `org` claim) or an organization-bound token; when the request names an
+ * organization, the token's own organization must equal it.
+ */
+export function selectUtsActiveSessionsRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    if (c.req.raw.method === 'GET') c.set('utsRoute', 'active-sessions');
+    return next();
+  });
+}
+
+export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
+  const method =
+    route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    if (route === 'renameNotify') {
+      if (renameArm(c.env) !== 'ready' || c.req.raw.method !== method) return next();
+      // Only a UTS-family bearer is claimed here; the grandfathered callers keep the legacy
+      // path, whose handler applies the personal cutover policy.
+      if (!isUtsFamily(extractBearerToken(c.req.header('Authorization')))) return next();
+      c.set('utsRoute', route);
+      return next();
+    }
+    if (c.req.raw.method === method) c.set('utsRoute', route);
+    return next();
+  });
+}
+
+/**
+ * Opts the four runtime routes (`src/runtime-ingest.ts`) into the runtime gate route when a UTS
+ * bearer names the runtime scope. The unverified scope only picks the route; the gate verifies the
+ * token against that route's scope and workload, so a bearer that lies about its scope is refused.
+ * Registered after `selectUtsUserRoute`, it replaces that choice for a runtime token only.
+ */
+export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    // Hono matches HEAD on a GET route; only the route's own method selects the runtime route.
+    if (c.req.raw.method !== method || c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on') {
+      return next();
+    }
+    const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
+    if (unverifiedScope(token) === SESSION_INGEST_RUNTIME_WRITE_SCOPE) {
+      c.set('utsRoute', 'runtime');
+    }
+    return next();
+  });
+}
+
+/**
+ * Select the exact verifier route for CLI upgrades. The unverified scope can only select
+ * the separate development fixture route, which still verifies its own scope and environment.
+ */
+export function selectUtsCliRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    if (c.req.raw.method !== 'GET' || c.req.header('Upgrade') !== 'websocket') return next();
+    const token = extractBearerToken(c.req.header('Authorization')) ?? c.req.query('token');
+    const fixture =
+      c.env.WORKER_ENV === 'development' &&
+      unverifiedScope(token) === SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE;
+    c.set('utsRoute', fixture ? 'dev-cli' : 'connect');
+    return next();
+  });
+}
+
+/** The unverified `scope` of a UTS-shaped bearer, read only to pick the verifier route. */
+function unverifiedScope(token: string | undefined): string | null {
+  if (!token || !isUtsFamily(token)) return null;
+  try {
+    const claims = decodeJwt(token);
+    return typeof claims.scope === 'string' ? claims.scope : null;
+  } catch {
+    return null;
+  }
+}
+
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
+const SESSION_RENAME_NOTIFY_PATH = /^\/api\/session\/[^/]+\/rename-notify$/;
+const CLI_WEBSOCKET_PATH = '/api/user/cli';
+const WEB_WEBSOCKET_PATH = '/api/user/web';
+const RELAY_TICKET_MINT_PATHS: readonly string[] = [
+  '/api/user/web-ticket',
+  '/api/user/web-subscription-ticket',
+];
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
 }
 
-export const kiloJwtAuthMiddleware = createMiddleware<{
-  Bindings: Env;
-  Variables: KiloJwtAuthVariables;
-}>(async (c, next) => {
-  // One-use web ticket path. The /api/user/web websocket upgrade consumes an
-  // opaque ticket minted by POST /api/user/web-ticket. This branch runs before
-  // the JWT path so a missing ticket is not mistaken for a missing JWT, and so
-  // the Authorization header / ?token= query are never read on this path.
-  if (c.req.header('Upgrade') === 'websocket' && c.req.path === '/api/user/web') {
+// The CLI client (kilocode packages/opencode/src/kilo-sessions/remote-ws.ts)
+// treats close codes 4401, 4403 and 4409 as permanent, but an HTTP status before
+// the upgrade only reaches it as an abnormal close (1006), which it retries
+// forever with backoff capped at 60 s. A websocket that fails authentication is
+// therefore accepted and immediately closed with 4401 so a stale token stops
+// retrying.
+function rejectCliWebsocket(reason: 'missing-token' | 'invalid-token'): Response {
+  console.warn('cli websocket rejected', { reason });
+  const pair = new WebSocketPair();
+  pair[1].accept();
+  pair[1].close(4401, 'unauthorized');
+  return new Response(null, { status: 101, webSocket: pair[0] });
+}
+
+function refuseUtsBearer(): Response {
+  return Response.json(
+    { success: false, error: 'Invalid or expired token' },
+    { status: 401, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+// STS and UTS share the EdDSA access-token header. Only invalidation has to
+// distinguish them here; the unverified key namespace can only cause refusal.
+function namesUtsCredential(token: string): boolean {
+  if (token.startsWith(PAT_PREFIX)) return true;
+  try {
+    const { kid } = decodeProtectedHeader(token);
+    return typeof kid === 'string' && signerOfTokenKid(kid) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export const rejectUtsBearerOnInvalidation = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const token = extractBearerToken(c.req.header('Authorization'));
+  return token && namesUtsCredential(token) ? refuseUtsBearer() : next();
+});
+
+function isUtsFamily(token: string | null | undefined): boolean {
+  return !!token && userBearerFamily(token) === 'uts';
+}
+
+export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  if (c.get('utsRoute') !== undefined) return next();
+
+  const upgrade = c.req.header('Upgrade') === 'websocket';
+  const headerToken = extractBearerToken(c.req.header('Authorization'));
+  if (!isUtsFamily(headerToken)) {
+    const queryHasUtsBearer =
+      upgrade &&
+      (c.req.path === WEB_WEBSOCKET_PATH
+        ? c.req.queries('token')?.some(isUtsFamily)
+        : headerToken === null && isUtsFamily(c.req.query('token')));
+    if (!queryHasUtsBearer) return next();
+  }
+
+  if (upgrade && c.req.raw.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH) {
+    return rejectCliWebsocket('invalid-token');
+  }
+  const response = refuseUtsBearer();
+  return isActiveSessionsRead(c.req.method, c.req.path)
+    ? observeActiveSessionsAuthRefusal(response, 'unscoped_uts_bearer')
+    : response;
+});
+
+export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const activeRead = isActiveSessionsRead(c.req.method, c.req.path);
+  // The account relay WebSocket consumes a one-use ticket, not a bearer.
+  const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
+  const cliWebsocketUpgrade =
+    websocketUpgrade && c.req.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH;
+  if (websocketUpgrade && c.req.method === 'GET' && c.req.path === WEB_WEBSOCKET_PATH) {
     const ticket = c.req.query('ticket');
     if (!ticket) {
       return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
@@ -42,75 +302,322 @@ export const kiloJwtAuthMiddleware = createMiddleware<{
 
     const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, ticket);
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
-    if (!consumed) {
+    if (
+      !resolved ||
+      !consumed ||
+      (consumed.session &&
+        (consumed.session.sub !== consumed.userId ||
+          consumed.session.expiresAt * 1000 <= Date.now()))
+    ) {
       return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
     }
 
+    // A ticket minted for a UTS `live.connect` grant is one-use and short-lived, but the grant
+    // may be revoked in the seconds between mint and redemption. Recheck it against the live
+    // feed before the socket exists; an unverifiable feed is retryable, never admitted.
+    if (consumed.session) {
+      const ctx = requestContext(c);
+      const check = await checkUtsSession(
+        c.env,
+        {
+          sub: consumed.session.sub,
+          sid: consumed.session.sid,
+          issuedAt: consumed.session.issuedAt,
+        },
+        promise => ctx?.waitUntil(promise),
+        'refresh'
+      );
+      if (!check.ok) {
+        console.warn({ event: 'session_ingest_relay_ticket_refused', reason: check.reason });
+        if (check.status === 503) {
+          return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+            'cache-control': 'no-store',
+            'retry-after': String(check.retryAfterSeconds ?? 5),
+          });
+        }
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      if (check.feedHeadAt === undefined) {
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+        });
+      }
+      c.set('ticketSession', { ...consumed.session, confirmedAt: check.feedHeadAt });
+    }
+
+    if (consumed.deviceSessionId) {
+      let active: boolean;
+      try {
+        active = await findActiveDeviceSession(
+          c.env.HYPERDRIVE.connectionString,
+          consumed.deviceSessionId,
+          consumed.userId
+        );
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      }
+      if (!active) {
+        console.warn(
+          JSON.stringify({
+            event: 'device_session_revoked',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      c.set('device_session_id', consumed.deviceSessionId);
+    }
     c.set('user_id', consumed.userId);
+    if (resolved.subscriptionOnly) c.set('webSubscriptionOnly', true);
     return next();
   }
 
   let token = extractBearerToken(c.req.header('Authorization'));
-  if (!token && c.req.header('Upgrade') === 'websocket') {
+  const route = c.get('utsRoute');
+  // Local fixtures and older clients can still use the query bearer.
+  if (token === null && cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
+    token = c.req.query('token') ?? null;
+  }
+  if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
+    const ctx = requestContext(c);
+    const bearerEnv = userBearerEnv(c.env);
+    const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    // Only this route reads a named organization; the library refuses a
+    // request organization on any other route.
+    const requestOrg =
+      route === 'active-sessions' ? (c.req.query('organizationId') ?? undefined) : undefined;
+    const decision =
+      route === 'dev-cli' || c.env.WORKER_ENV === 'development'
+        ? await developmentUserGate.decide(token, bearerEnv, route, waitUntil, requestOrg)
+        : await userGate.decide(token, bearerEnv, route, waitUntil, requestOrg);
+    if (decision.kind === 'refused') {
+      console.warn({ event: 'session_ingest_user_bearer_refused', route, reason: decision.reason });
+      if (
+        websocketUpgrade &&
+        c.req.path === CLI_WEBSOCKET_PATH &&
+        (decision.response.status === 401 || decision.response.status === 403)
+      ) {
+        return rejectCliWebsocket('invalid-token');
+      }
+      return decision.response;
+    }
+    if (decision.kind === 'uts') {
+      // A rename relay must come from the user's own browser session, never a
+      // delegated request token or a bot key minted for another principal.
+      if (
+        route === 'renameNotify' &&
+        (decision.claims.req !== undefined || decision.claims.bot_user !== undefined)
+      ) {
+        return refuseUtsBearer();
+      }
+      // A browser session names a person. Request- and bot-bound tokens are never
+      // the caller of a destructive personal mutation.
+      if (
+        route === 'delete' &&
+        (decision.claims.req !== undefined || decision.claims.bot_user !== undefined)
+      ) {
+        return refuseUtsBearer();
+      }
+
+      if (route === 'connect') {
+        if (cliWebsocketUpgrade && decision.caller.clientId !== 'kilo-cli') {
+          return rejectCliWebsocket('invalid-token');
+        }
+        if (!cliWebsocketUpgrade && decision.caller.clientId !== 'kilo-web') {
+          return c.json({ success: false, error: 'Invalid token scope' }, 403, {
+            'cache-control': 'no-store',
+          });
+        }
+      }
+
+      const userId = decision.caller.userId;
+      let account;
+      try {
+        account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+      } catch {
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+          'retry-after': '5',
+        });
+      }
+      if (!account || account.blocked) {
+        if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
+        return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+          'cache-control': 'no-store',
+        });
+      }
+      c.set('user_id', userId);
+      c.set('userBearer', 'uts');
+      const sid = decision.claims.sid;
+      if (
+        (route === 'connect' || route === 'live-command') &&
+        !cliWebsocketUpgrade &&
+        typeof sid === 'string'
+      ) {
+        c.set('utsSession', {
+          sid,
+          issuedAt: decision.claims.iat,
+          expiresAt: decision.claims.exp,
+        });
+      }
+      if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
+      if (route === 'active-sessions' || route === 'live-command') {
+        c.set('utsOrganizationId', decision.caller.org);
+      }
+      if (route === 'runtime') {
+        // The gate verified the signature, scope and workload; the root session is this token's
+        // own claim, which UTS signed only for a parent lease bound to it.
+        const root = SessionIngestRootSessionIdSchema.safeParse(decision.claims.root_session_id);
+        if (!root.success) {
+          return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+            'cache-control': 'no-store',
+          });
+        }
+        c.set('runtimeSession', { rootSessionId: root.data, organizationId: decision.caller.org });
+        c.set('utsUploadOrganizationId', decision.caller.org);
+      }
+      if (cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
+        const kid = token === null ? undefined : decodeProtectedHeader(token).kid;
+        if (kid === undefined) return rejectCliWebsocket('invalid-token');
+        c.set('cliRelayGrant', {
+          sid: decision.caller.sessionId,
+          kid,
+          issuedAt: decision.claims.iat,
+          expiresAt: decision.claims.exp * 1000,
+          personal: route === 'connect',
+        });
+      }
+      return next();
+    }
+    // A selected mutation arm accepts only the scoped UTS user bearer; a legacy user
+    // assertion never satisfies it, whatever else authenticated the request.
+    if (route === 'renameNotify') return refuseUtsBearer();
+  }
+  // The rename route never falls back: an opted-in arm the Worker cannot serve refuses, and a
+  // UTS-only user receiver closes the legacy path even while the scoped selector is off.
+  const renamePost = c.req.raw.method === 'POST' && SESSION_RENAME_NOTIFY_PATH.test(c.req.path);
+  if (renamePost && route === undefined && renameArm(c.env) === 'refuse' && isUtsFamily(token)) {
+    return refuseUtsBearer();
+  }
+  if (!token && websocketUpgrade) {
     token = c.req.query('token') ?? null;
   }
 
   if (!token) {
-    return c.json({ success: false, error: 'Missing or malformed Authorization header' }, 401);
+    if (cliWebsocketUpgrade) return rejectCliWebsocket('missing-token');
+    const response = c.json(
+      { success: false, error: 'Missing or malformed Authorization header' },
+      401
+    );
+    return activeRead ? observeActiveSessionsAuthRefusal(response, 'missing_token') : response;
   }
+
+  const ctx = requestContext(c);
 
   let auth;
   let deletionAudience = false;
+  const activeReadRefusal: { reason?: KiloBearerRefusal } = {};
+  let nextAuthSecret: string;
   try {
-    const deletionAuth = await verifyKiloBearerAgainstCurrentPepper({
+    nextAuthSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    if (!nextAuthSecret) throw new Error('NEXTAUTH_SECRET is not configured');
+    const deletionAuth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
       token,
-      nextAuthSecret: c.env.NEXTAUTH_SECRET_PROD,
+      nextAuthSecret,
       connectionString: c.env.HYPERDRIVE.connectionString,
       audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
       allowBlocked: true,
     });
     if (deletionAuth) {
       if (!isSessionLeafDelete(c.req.method, c.req.path)) {
-        return c.json(
+        const response = c.json(
           { success: false, error: 'Deletion token cannot be used for this request' },
           403
         );
+        return activeRead
+          ? observeActiveSessionsAuthRefusal(response, 'deletion_credential_not_allowed')
+          : response;
       }
       auth = deletionAuth;
       deletionAudience = true;
     } else {
-      auth = await verifyKiloBearerAgainstCurrentPepper({
+      auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
-        nextAuthSecret: c.env.NEXTAUTH_SECRET_PROD,
+        nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
+        getActiveDeviceSession: async (...args) => {
+          try {
+            return await findActiveDeviceSession(...args);
+          } catch {
+            console.error(
+              JSON.stringify({
+                event: 'device_session_check_failed',
+                receiver: 'session-ingest',
+                stage: 'legacy_auth',
+              })
+            );
+            throw new Error('Device session check failed');
+          }
+        },
+        onRefusal: reason => {
+          if (activeRead) activeReadRefusal.reason = reason;
+          if (reason === 'device_session_revoked') {
+            console.warn(
+              JSON.stringify({ event: reason, receiver: 'session-ingest', stage: 'legacy_auth' })
+            );
+          }
+        },
       });
     }
   } catch (error) {
     // Secret-store or database failure. Stay retryable: a 401 here would tell
     // the client its credential is bad and stop it from retrying.
+    const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    if (activeRead) return observeActiveSessionsAuthRefusal(response, 'verification_unavailable');
     console.error('Auth infrastructure failure', {
       operation: 'kilo-bearer-verify',
       errorClass: error instanceof Error ? error.name : typeof error,
       errorMessage: error instanceof Error ? error.message : String(error),
     });
-    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    return response;
   }
 
   if (!auth) {
-    return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
+    const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    return activeRead
+      ? observeActiveSessionsAuthRefusal(response, activeReadRefusal.reason ?? 'bearer_refused')
+      : response;
   }
 
+  const claims = decodeJwt(token);
+  if (
+    c.req.method === 'DELETE' &&
+    /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
+    (claims.apiTokenPepper !== undefined ||
+      auth.botId !== undefined ||
+      claims.runtimeAuthorization !== undefined)
+  ) {
+    return c.json({ success: false, error: 'Managed deletion requires a service assertion' }, 403);
+  }
   const runtimeAuthorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
-    decodeJwt(token).runtimeAuthorization
+    claims.runtimeAuthorization
   );
   if (runtimeAuthorization.success) {
     let attested: boolean;
     try {
-      const secret = await getCachedSecret(c.env.NEXTAUTH_SECRET_PROD, 'NEXTAUTH_SECRET');
       attested = await verifyRuntimeProxyAttestation({
         value: c.req.header(RUNTIME_PROXY_ATTESTATION_HEADER),
-        secret,
+        secret: nextAuthSecret,
         audience: SESSION_INGEST_AUDIENCE,
         userId: auth.userId,
         authorizationId: runtimeAuthorization.data.id,
@@ -118,19 +625,47 @@ export const kiloJwtAuthMiddleware = createMiddleware<{
         bearer: token,
       });
     } catch (error) {
+      const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      if (activeRead)
+        return observeActiveSessionsAuthRefusal(response, 'runtime_attestation_unavailable');
       console.error('Auth infrastructure failure', {
         operation: 'runtime-proxy-attestation-verify',
         errorClass: error instanceof Error ? error.name : typeof error,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
-      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      return response;
     }
     if (!attested) {
-      return c.json({ success: false, error: 'Invalid runtime proxy attestation' }, 401);
+      const response = c.json({ success: false, error: 'Invalid runtime proxy attestation' }, 401);
+      return activeRead
+        ? observeActiveSessionsAuthRefusal(response, 'runtime_attestation_invalid')
+        : response;
     }
   }
 
+  // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the
+  // relay ticket mints read it, so the ticket records the grant and its redemption and socket
+  // recheck revocation exactly as for a `live.connect` ticket.
+  if (
+    !deletionAudience &&
+    RELAY_TICKET_MINT_PATHS.includes(c.req.path) &&
+    c.req.method === 'POST'
+  ) {
+    const claims = decodeJwt(token);
+    const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
+    if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
+      c.set('utsSession', relayGrant.data);
+    } else if (claims.relayGrant !== undefined) {
+      return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    }
+  }
   c.set('user_id', auth.userId);
+  if (auth.deviceSessionId !== undefined) {
+    c.set('device_session_id', auth.deviceSessionId);
+  }
   c.set('deletionAudience', deletionAudience);
+  // The token is verified here, so its purpose claim is authentic. Only a server-minted
+  // internal assertion may use the grandfathered personal rename path after cutover.
+  c.set('internalAssertion', decodeJwt(token).tokenPurpose === 'internal-service');
   return next();
 });

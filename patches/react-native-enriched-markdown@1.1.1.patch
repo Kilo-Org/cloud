@@ -432,3 +432,18 @@ index 423ab10..76cc60d 100644
        layout.getLineTop(startLine) + textView.paddingTop,
        maxRight,
        layout.getLineBottom(endLine) + textView.paddingTop,
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt b/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
+index 1100ee40de4f..bea1ca971c65 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/segments/TableContainerView.kt
+@@ -252,7 +252,9 @@
+         isClickable = false
+         isLongClickable = false
+         isFocusable = true
+-        isScreenReaderFocusable = true
++        // View.setScreenReaderFocusable is API 28+; ViewCompat uses the support
++        // accessibility delegate below that instead of throwing NoSuchMethodError.
++        ViewCompat.setScreenReaderFocusable(this, true)
+         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+         contentDescription = description
+         if (isHeaderRow) ViewCompat.setAccessibilityHeading(this, true)

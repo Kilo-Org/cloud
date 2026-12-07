@@ -1,4 +1,5 @@
 import { readProfileBundle } from '../../session-profile.js';
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { commandsPayloadSchema } from '../../session/ingest-handlers/commands-available.js';
 import { z } from 'zod';
 import type { SessionAttachPayload } from '../../shared/sandbox-control-protocol.js';
@@ -49,6 +50,24 @@ import {
 } from '../../shared/profile-permission-policy.js';
 import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rules.js';
 import type { ControlPlaneSessionRegistration } from './session-do.js';
+import type { RegistrationRejectionReason } from './registration-rejection.js';
+
+class RegistrationBuilderValidationError extends Error {}
+
+class RegistrationBuilderConfigurationError extends Error {}
+
+export function registrationBuilderRejectionReason(error: unknown): RegistrationRejectionReason {
+  if (error instanceof SessionCredentialUpgradeRequiredError) return 'credential_upgrade_required';
+  if (error instanceof RegistrationBuilderConfigurationError) return 'builder_configuration_failed';
+  if (
+    error instanceof RegistrationBuilderValidationError ||
+    error instanceof McpAttachValidationError ||
+    error instanceof z.ZodError
+  ) {
+    return 'builder_validation_failed';
+  }
+  return 'unknown';
+}
 
 /**
  * Worker-facing creation input (spec §5, plan B4). The Worker owns sandbox
@@ -161,7 +180,7 @@ function materializeAttachPayload(
     return { payload: { ...attach, directory: workspace.directory }, roots: workspace.roots };
   } catch (error) {
     if (error instanceof McpConfigurationError) {
-      throw new McpAttachValidationError(
+      throw new RegistrationBuilderConfigurationError(
         mcpValidationMessage(mcpConfigurationFailureReason(error))
       );
     }
@@ -185,67 +204,86 @@ export function buildControlPlaneSessionRegistration(
   runtimeConfiguration?: {
     containmentEnabled: boolean;
     workerUrl: string | undefined;
+    utsRuntime?: boolean;
   }
 ): ControlPlaneSessionRegistration {
   const kiloSessionId = metadata.auth.kiloSessionId;
   if (kiloSessionId === undefined || kiloSessionId.length === 0) {
-    throw new Error('Session metadata requires a kiloSessionId');
+    throw new RegistrationBuilderValidationError('Session metadata requires a kiloSessionId');
   }
   const sandboxId = metadata.workspace?.sandboxId;
   if (sandboxId === undefined || sandboxId.length === 0) {
-    throw new Error('Session metadata requires a sandboxId');
+    throw new RegistrationBuilderValidationError('Session metadata requires a sandboxId');
   }
   // N2: one owner for the provider. Metadata is authoritative; the selection
   // must agree with it, and its configuration/billing must agree with the
   // selection, so no field can silently contradict another.
   const sandboxProvider = metadata.workspace?.sandboxProvider;
   if (sandboxProvider === undefined) {
-    throw new Error('Session metadata requires a sandboxProvider');
+    throw new RegistrationBuilderValidationError('Session metadata requires a sandboxProvider');
   }
   if (sandboxSelection.provider !== sandboxProvider) {
-    throw new Error('Sandbox selection provider does not match session metadata');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection provider does not match session metadata'
+    );
   }
   if (
     (sandboxSelection.egressMode ?? 'unrestricted') !==
     (metadata.workspace?.egressMode ?? 'unrestricted')
   ) {
-    throw new Error('Sandbox selection egress mode does not match session metadata');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection egress mode does not match session metadata'
+    );
   }
   if (
     JSON.stringify(sandboxSelection.egressAllowlist ?? []) !==
     JSON.stringify(metadata.workspace?.egressAllowlist ?? [])
   ) {
-    throw new Error('Sandbox selection egress allowlist does not match session metadata');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection egress allowlist does not match session metadata'
+    );
   }
   if ((sandboxSelection.egressAudit ?? false) !== (metadata.workspace?.egressAudit ?? false)) {
-    throw new Error('Sandbox selection egress audit does not match session metadata');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection egress audit does not match session metadata'
+    );
   }
   if (
     sandboxSelection.configuration !== undefined &&
     sandboxSelection.configuration.provider !== sandboxSelection.provider
   ) {
-    throw new Error('Sandbox selection configuration does not match its provider');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection configuration does not match its provider'
+    );
   }
   if (sandboxSelection.billing !== undefined && sandboxSelection.billing.sandboxId !== sandboxId) {
-    throw new Error('Sandbox selection billing does not match the session sandbox');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection billing does not match the session sandbox'
+    );
   }
   const sandboxKind = metadata.workspace?.sandboxKind;
   if (
     sandboxSelection.sandboxKind !== sandboxKind ||
     (sandboxSelection.billing !== undefined && sandboxSelection.billing.sandboxKind !== sandboxKind)
   ) {
-    throw new Error('Sandbox selection kind does not match session metadata');
+    throw new RegistrationBuilderValidationError(
+      'Sandbox selection kind does not match session metadata'
+    );
   }
   const containment = getWorktreeCredentialContainment();
   if (!hasModernRuntimeAuthorization(metadata)) {
-    throw new SessionCredentialUpgradeRequiredError();
+    if (!runtimeConfiguration?.utsRuntime) {
+      throw new SessionCredentialUpgradeRequiredError();
+    }
   }
   if (
     runtimeConfiguration &&
     (!runtimeConfiguration.workerUrl ||
       !runtimeCredentialProxyFacadeBaseUrl(runtimeConfiguration.workerUrl))
   ) {
-    throw new Error('Runtime credential proxy configuration is unavailable');
+    throw new RegistrationBuilderConfigurationError(
+      'Runtime credential proxy configuration is unavailable'
+    );
   }
   const { payload, roots } = materializeAttachPayload(metadata, mcpPrivateKey);
   if (payload.mcp !== undefined) {
@@ -259,9 +297,8 @@ export function buildControlPlaneSessionRegistration(
   const readOnlyBitbucketReview = isReadOnlyBitbucketReview(metadata);
   const encryptedSecrets = readOnlyBitbucketReview ? undefined : metadata.profile?.encryptedSecrets;
   const networkSecrets = readOnlyBitbucketReview ? undefined : metadata.profile?.networkSecrets;
-  if (Object.keys(networkSecrets ?? {}).length > 0 && sandboxProvider !== 'cloudflare-containers') {
-    throw new Error('Network secrets require a Cloudflare sandbox');
-  }
+  const secretError = networkSecretProviderError(sandboxProvider, networkSecrets);
+  if (secretError) throw new RegistrationBuilderValidationError(secretError);
   const hasEncryptedSecrets =
     encryptedSecrets !== undefined && Object.keys(encryptedSecrets).length > 0;
   const profile = readProfileBundle(metadata);
@@ -303,7 +340,7 @@ export function buildControlPlaneSessionRegistration(
     bitbucketReviewId
   );
   if (payload.directory === undefined)
-    throw new Error('Session attach payload requires a directory');
+    throw new RegistrationBuilderValidationError('Session attach payload requires a directory');
   const guardPermissions = commandGuard
     ? getCommandGuardPermissions(commandGuard, payload.directory, bitbucketReviewId)
     : undefined;
@@ -349,6 +386,7 @@ export function buildControlPlaneSessionRegistration(
       { sessionId: metadata.identity.sessionId, kiloSessionId },
       Object.keys(permission).length > 0 ||
         hasModernRuntimeAuthorization(metadata) ||
+        runtimeConfiguration?.utsRuntime === true ||
         hasEncryptedSecrets ||
         Object.keys(payload.env ?? {}).some(key => key !== 'KILOCODE_TOKEN') ||
         Object.keys(runtimeProfile).length > 0
@@ -373,8 +411,13 @@ export function buildControlPlaneSessionRegistration(
   // read-only Bitbucket review, so the encrypted snapshot is gated on it too.
   const encryptedMcpServers = payload.mcp === undefined ? undefined : metadata.profile?.mcpServers;
   const credentials: ControlPlaneCredentialSource = {
-    ...credentialSourceFromMetadata(metadata),
+    ...credentialSourceFromMetadata(
+      runtimeConfiguration?.utsRuntime
+        ? { ...metadata, auth: { ...metadata.auth, runtimeCredentialKind: 'uts-inference' } }
+        : metadata
+    ),
     scopeId: metadata.workspace?.worktreeId ?? metadata.identity.sessionId,
+    ...(metadata.allowSubagentSessions === true ? { allowSubagentSessions: true } : {}),
     ...(encryptedMcpServers === undefined ? {} : { mcpServers: encryptedMcpServers }),
     ...(encryptedSecrets === undefined ? {} : { encryptedSecrets }),
     ...(networkSecrets === undefined ? {} : { networkSecrets }),

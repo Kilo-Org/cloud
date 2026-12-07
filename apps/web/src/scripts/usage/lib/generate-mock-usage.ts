@@ -11,10 +11,12 @@
  *   - Days 8-90: multiple records per day per user
  *   - Months 4-13: sparser — a few days per month per user
  *
- * Inserts into microdollar_usage only. Usage Analytics reads from Snowflake
- * (DBT_BACKEND_SANDBOX for local dev); no rollup step is needed.
+ * Inserts into microdollar_usage only. Usage Analytics reads `usage_hourly`,
+ * which the usage-hourly-rollup cron builds from it; only hours not yet recorded
+ * in `usage_hourly_hours` get built.
  */
 import { randomUUID } from 'node:crypto';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   microdollar_usage,
@@ -24,8 +26,8 @@ import {
   editor_name as editorNameTable,
   api_kind as apiKindTable,
   auto_model as autoModelTable,
-  type MicrodollarUsage,
 } from '@kilocode/db/schema';
+import type { CoreUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { eq, sql } from 'drizzle-orm';
 import {
   MOCK_MODELS,
@@ -239,7 +241,7 @@ function pickModel(featureValue: string): ModelSpec {
 }
 
 type RecordPair = {
-  core: MicrodollarUsage;
+  core: CoreUsage;
   metadata: typeof microdollar_usage_metadata.$inferInsert;
 };
 
@@ -281,10 +283,10 @@ function generateOneRecord(
   const autoModelValue =
     Math.random() < 0.2 ? MOCK_AUTO_MODELS[randomInt(0, MOCK_AUTO_MODELS.length - 1)] : null;
 
-  const id = randomUUID();
+  const id = createUsageId();
   const createdAtIso = createdAt.toISOString();
 
-  const core: MicrodollarUsage = {
+  const core: CoreUsage = {
     id,
     kilo_user_id: kiloUserId,
     organization_id: organizationId,
@@ -297,9 +299,7 @@ function generateOneRecord(
     created_at: createdAtIso,
     model: model.id,
     requested_model: model.id,
-    cache_discount: null,
     has_error: hasError,
-    abuse_classification: 0,
     inference_provider: model.provider,
     project_id: projectId,
   };
@@ -310,11 +310,8 @@ function generateOneRecord(
     created_at: createdAtIso,
     system_prompt_length: randomInt(100, 5_000),
     max_tokens: randomInt(1_000, 8_000),
-    has_middle_out_transform: false,
     status_code: hasError ? 500 : 200,
-    upstream_id: `mock-up-${id.slice(0, 8)}`,
     latency: Math.random() * 5_000,
-    moderation_latency: Math.random() * 100,
     generation_time: Math.random() * 3_000,
     is_byok: isByok,
     is_user_byok: isUserByok,
@@ -365,7 +362,7 @@ function pickActiveUsers(userIds: string[], fraction: number): string[] {
   return shuffled.slice(0, count);
 }
 
-async function insertCoreChunked(rows: MicrodollarUsage[]): Promise<void> {
+async function insertCoreChunked(rows: CoreUsage[]): Promise<void> {
   for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
     await db.insert(microdollar_usage).values(rows.slice(i, i + INSERT_CHUNK_SIZE));
   }
@@ -406,7 +403,7 @@ export async function generateAndInsertMockUsage(
   const heavyCount = Math.max(1, Math.ceil(scope.kiloUserIds.length * 0.3));
   const heavyUserIds = new Set(scope.kiloUserIds.slice(0, heavyCount));
 
-  const coreRecords: MicrodollarUsage[] = [];
+  const coreRecords: CoreUsage[] = [];
   const metadataRecords: (typeof microdollar_usage_metadata.$inferInsert)[] = [];
   let totalCost = 0;
   const nowMs = Date.now();

@@ -3,10 +3,16 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage_view } from '@kilocode/db/schema';
-import { eq, desc, and, gt, gte, sql } from 'drizzle-orm';
+import { eq, desc, and, gte, sql, getViewSelectedFields } from 'drizzle-orm';
 import type { HeuristicAnalysisResponse } from '../types';
-import { ABUSE_CLASSIFICATION } from '@kilocode/usage-contracts';
 import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
+
+// A later migration drops these view columns, so this route must not select them.
+const {
+  cache_discount: _cacheDiscount,
+  abuse_classification: _abuseClassification,
+  ...selectedUsageColumns
+} = getViewSelectedFields(microdollar_usage_view);
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
@@ -16,7 +22,6 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   const userId = searchParams.get('userId');
   const page = Math.max(1, parseInt(searchParams.get('page') || '1'));
   const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '100')));
-  const onlyAbuse = searchParams.get('onlyAbuse') === 'true';
   const timeWindow = parseTimeWindow(searchParams.get('since'));
   const interval = timeWindowToInterval(timeWindow);
 
@@ -25,11 +30,6 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   }
 
   const conditions = [eq(microdollar_usage_view.kilo_user_id, userId)];
-  if (onlyAbuse) {
-    conditions.push(
-      gt(microdollar_usage_view.abuse_classification, ABUSE_CLASSIFICATION.NOT_CLASSIFIED)
-    );
-  }
   if (interval) {
     conditions.push(
       gte(microdollar_usage_view.created_at, sql`NOW() - ${sql.raw(`INTERVAL '${interval}'`)}`)
@@ -40,7 +40,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   // Fetch limit + 1 to detect whether another page exists, avoiding an
   // unbounded COUNT(*) over the user's full history.
   const rawData = await db
-    .select()
+    .select(selectedUsageColumns)
     .from(microdollar_usage_view)
     .where(whereCondition)
     .orderBy(desc(microdollar_usage_view.created_at))

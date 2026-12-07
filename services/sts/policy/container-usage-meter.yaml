@@ -1,0 +1,12 @@
+# The container-usage-meter Worker reads the personal Cloud Agent payer allowlist and mints the
+# web:compute-balance-alert.send token over the STS binding. The legacy alert secret stays local.
+workload: container-usage-meter
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: [CONTAINER_BILLING_CLOUD_AGENT_USER_IDS]
+audiences:
+  - web
+scopes:
+  - web:compute-balance-alert.send

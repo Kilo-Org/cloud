@@ -18,7 +18,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/bitbucket/adapter', () => ({
   exchangeBitbucketOAuthCode: jest.fn(),
@@ -68,9 +68,10 @@ const WORKSPACE = {
   name: 'Workspace One',
 };
 
-function makeRequest(state: string) {
+function makeRequest(state: string, headers?: HeadersInit) {
   return new NextRequest(
-    `http://localhost:3000/api/integrations/bitbucket/callback?code=authorization-code&state=${encodeURIComponent(state)}`
+    `http://localhost:3000/api/integrations/bitbucket/callback?code=authorization-code&state=${encodeURIComponent(state)}`,
+    headers === undefined ? undefined : { headers }
   );
 }
 
@@ -109,7 +110,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
       status: 'connected',
       integrationId: 'integration-id',
     });
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 
@@ -132,7 +133,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
       status: 'connected',
       integrationId: 'integration-id',
     });
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 
@@ -142,6 +143,70 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     expect(mockedStoreBitbucketIntegration).toHaveBeenCalledWith(
       expect.objectContaining({ availableWorkspaces: [WORKSPACE] })
     );
+    expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith({
+      owner: { type: 'user', id: USER_ID },
+      kiloUserId: USER_ID,
+      integrationId: 'integration-id',
+    });
+  });
+
+  test('captures the verified scoped UTS browser authority for the cache prime', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      scopedUtsBrowserSession: true,
+      webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+      webSessionPepper: 'pepper',
+    } as never);
+    mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
+    mockedStoreBitbucketIntegration.mockResolvedValue({
+      status: 'connected',
+      integrationId: 'integration-id',
+    });
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'bitbucket',
+    });
+
+    const request = makeRequest(state, { cookie: 'kilo-web-authority-abc=secret' });
+    await callBitbucketCallbackImplementation(request);
+
+    expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: { type: 'org', id: ORGANIZATION_ID },
+        kiloUserId: USER_ID,
+        integrationId: 'integration-id',
+        mint: expect.objectContaining({
+          userId: USER_ID,
+          scopedUtsBrowserSession: true,
+          webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+          webSessionPepper: 'pepper',
+        }),
+      })
+    );
+    const scheduled = mockedScheduleBitbucketRepositoryCachePrime.mock.calls[0]?.[0];
+    expect(scheduled?.mint?.headersList?.get('cookie')).toBe('kilo-web-authority-abc=secret');
+  });
+
+  test('does not schedule a UTS prime from a transition-cookie session', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      // Web can authenticate a direct UTS-family cookie without the verified scoped bit.
+      browserSessionFamily: 'uts',
+      webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+      webSessionPepper: 'pepper',
+    } as never);
+    mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
+    mockedStoreBitbucketIntegration.mockResolvedValue({
+      status: 'connected',
+      integrationId: 'integration-id',
+    });
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'bitbucket',
+    });
+
+    await callBitbucketCallbackImplementation(makeRequest(state));
+
     expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith({
       owner: { type: 'user', id: USER_ID },
       kiloUserId: USER_ID,
@@ -160,7 +225,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
       status: 'workspace_selection_required',
       integrationId: 'integration-id',
     });
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 
@@ -174,7 +239,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
 
   test('does not replace an integration when no workspaces are available', async () => {
     mockedFetchBitbucketWorkspaces.mockResolvedValue([]);
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 
@@ -189,7 +254,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     mockedStoreBitbucketIntegration.mockRejectedValue(
       new BitbucketIntegrationAuthorizationError('authorization revoked')
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 
@@ -207,7 +272,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     mockedStoreBitbucketIntegration.mockRejectedValue(
       new BitbucketIntegrationConnectionConflictError()
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 

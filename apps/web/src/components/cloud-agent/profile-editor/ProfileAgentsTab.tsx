@@ -1,7 +1,7 @@
 /** Agents tab for the profile editor (modern replacement for "custom modes"). */
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Bot, Pencil, ChevronDown, Info } from 'lucide-react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
@@ -272,6 +272,7 @@ function AgentForm({
   onDone: () => void;
 }) {
   const { createAgent, updateAgent } = useProfileMutations({ organizationId });
+  const formId = useId();
   const [state, setState] = useState<FormState>(() => buildInitialState(agent));
   const [saving, setSaving] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -385,14 +386,14 @@ function AgentForm({
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="grid gap-2">
           <FieldLabel
-            htmlFor="agent-slug"
+            htmlFor={`${formId}-slug`}
             required
             hint="Short identifier used to select this agent (e.g. `my-reviewer`). Lowercase letters, digits, and dashes; must start with a letter. Cannot match a built-in slug."
           >
             Slug
           </FieldLabel>
           <Input
-            id="agent-slug"
+            id={`${formId}-slug`}
             value={state.slug}
             onChange={e =>
               setState({
@@ -407,14 +408,14 @@ function AgentForm({
         </div>
         <div className="grid gap-2">
           <FieldLabel
-            htmlFor="agent-name"
+            htmlFor={`${formId}-name`}
             required
             hint="Human-readable name shown in the agent picker."
           >
             Display name
           </FieldLabel>
           <Input
-            id="agent-name"
+            id={`${formId}-name`}
             value={state.name}
             onChange={e => setState({ ...state, name: e.target.value })}
             placeholder="My Agent"
@@ -424,13 +425,13 @@ function AgentForm({
 
       <div className="grid gap-2">
         <FieldLabel
-          htmlFor="agent-prompt"
+          htmlFor={`${formId}-prompt`}
           hint="Prepended to the system prompt whenever this agent runs. Leave empty to use the built-in prompt for the selected visibility."
         >
           System prompt
         </FieldLabel>
         <Textarea
-          id="agent-prompt"
+          id={`${formId}-prompt`}
           value={state.prompt}
           onChange={e => setState({ ...state, prompt: e.target.value })}
           placeholder="You are a ..."
@@ -441,13 +442,13 @@ function AgentForm({
 
       <div className="grid gap-2">
         <FieldLabel
-          htmlFor="agent-description"
+          htmlFor={`${formId}-description`}
           hint="Short blurb shown under the agent name in pickers and autocomplete."
         >
           Description
         </FieldLabel>
         <Input
-          id="agent-description"
+          id={`${formId}-description`}
           value={state.description}
           onChange={e => setState({ ...state, description: e.target.value })}
           placeholder="Shown under the name in the picker"
@@ -526,7 +527,7 @@ function AgentForm({
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
                 <FieldLabel
-                  htmlFor="agent-visibility"
+                  htmlFor={`${formId}-visibility`}
                   hint="Primary: selectable from the picker. Subagent: only callable from another agent via the task tool. All: both."
                 >
                   Visibility
@@ -537,7 +538,7 @@ function AgentForm({
                     setState({ ...state, visibility: v as FormState['visibility'] })
                   }
                 >
-                  <SelectTrigger id="agent-visibility">
+                  <SelectTrigger id={`${formId}-visibility`}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -549,13 +550,13 @@ function AgentForm({
               </div>
               <div className="grid gap-2">
                 <FieldLabel
-                  htmlFor="agent-steps"
+                  htmlFor={`${formId}-steps`}
                   hint="Maximum number of tool-use steps before the agent is forced to stop. Inherits the session limit if unset."
                 >
                   Max steps
                 </FieldLabel>
                 <Input
-                  id="agent-steps"
+                  id={`${formId}-steps`}
                   value={state.steps}
                   onChange={e => setState({ ...state, steps: e.target.value })}
                   placeholder="e.g. 50"
@@ -567,13 +568,13 @@ function AgentForm({
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
                 <FieldLabel
-                  htmlFor="agent-temperature"
+                  htmlFor={`${formId}-temperature`}
                   hint="Sampling temperature. Lower = more deterministic, higher = more creative. Typical range 0–1."
                 >
                   Temperature
                 </FieldLabel>
                 <Input
-                  id="agent-temperature"
+                  id={`${formId}-temperature`}
                   value={state.temperature}
                   onChange={e => setState({ ...state, temperature: e.target.value })}
                   placeholder="e.g. 0.2"
@@ -582,13 +583,13 @@ function AgentForm({
               </div>
               <div className="grid gap-2">
                 <FieldLabel
-                  htmlFor="agent-top-p"
+                  htmlFor={`${formId}-top-p`}
                   hint="Nucleus sampling cutoff. Only tokens within the top `p` probability mass are considered."
                 >
                   Top P
                 </FieldLabel>
                 <Input
-                  id="agent-top-p"
+                  id={`${formId}-top-p`}
                   value={state.topP}
                   onChange={e => setState({ ...state, topP: e.target.value })}
                   placeholder="e.g. 0.95"

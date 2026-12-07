@@ -3,13 +3,9 @@ import { withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { TRPCContext } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
-import type {
-  AdoptWorktreeBaseResponse,
-  WorktreeBranchOperationInput,
-} from '../../session/worktree-branch-operation.js';
+import type { WorktreeBranchOperationInput } from '../../session/worktree-branch-operation.js';
 import type { WorktreeBranchOperationResult } from '../../shared/worktree-git-operations.js';
-import { protectedProcedure } from '../auth.js';
+import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import {
   AdoptWorktreeBaseInput,
   AdoptWorktreeBaseOutput,
@@ -20,8 +16,8 @@ import {
 
 /**
  * Sync and Restack are session-addressed mutations. A transport failure may
- * follow a completed force-push, so these handlers never call `withDORetry`
- * and never retry: the caller gets an explicit "outcome unknown" failure.
+ * follow a completed force-push, so these handlers never retry: the caller
+ * gets an explicit "outcome unknown" failure.
  */
 export function createSessionWorktreeGitHandlers() {
   const run = async (
@@ -34,6 +30,7 @@ export function createSessionWorktreeGitHandlers() {
       env: ctx.env,
       kiloUserId: ctx.userId,
       cloudAgentSessionId,
+      expectedOrganizationId: ctx.cloudAgentAuthority?.organizationId,
     });
     const stub = getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId);
     let response;
@@ -61,7 +58,7 @@ export function createSessionWorktreeGitHandlers() {
   };
 
   return {
-    syncWorktreeBranch: protectedProcedure
+    syncWorktreeBranch: cloudAgentManagedProcedure
       .input(SyncWorktreeBranchInput)
       .output(WorktreeBranchOperationOutput)
       .mutation(({ input, ctx }) =>
@@ -73,7 +70,7 @@ export function createSessionWorktreeGitHandlers() {
         )
       ),
 
-    restackWorktreeBranch: protectedProcedure
+    restackWorktreeBranch: cloudAgentManagedProcedure
       .input(RestackWorktreeBranchInput)
       .output(WorktreeBranchOperationOutput)
       .mutation(({ input, ctx }) =>
@@ -102,16 +99,11 @@ export function createSessionWorktreeGitHandlers() {
             cloudAgentSessionId: input.cloudAgentSessionId,
           });
           const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
-          const response = await withDORetry<typeof stub, AdoptWorktreeBaseResponse>(
-            () => stub,
-            current =>
-              current.adoptWorktreeBase({
-                expectedWorktreeId: input.expectedWorktreeId,
-                baseBranch: input.baseBranch,
-                baseSha: input.baseSha,
-              }),
-            'adoptWorktreeBase'
-          );
+          const response = await stub.adoptWorktreeBase({
+            expectedWorktreeId: input.expectedWorktreeId,
+            baseBranch: input.baseBranch,
+            baseSha: input.baseSha,
+          });
           if (!response.ok) {
             throw new TRPCError({
               code: response.code === 'worktree_mismatch' ? 'BAD_REQUEST' : 'INTERNAL_SERVER_ERROR',

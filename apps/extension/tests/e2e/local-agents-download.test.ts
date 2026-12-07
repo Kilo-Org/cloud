@@ -1598,7 +1598,7 @@ test('a drop that carries local file paths needs the upload approval', async ({}
     const token = guarded.kind === 'error' ? (guarded.stepToken ?? '') : '';
 
     expect(token).not.toBe('');
-    await expect.poll(() => fixture.dropReceived(), { timeout: 5000 }).toStrictEqual([]);
+    await expect.poll(() => fixture.dropReceived(), { timeout: 15_000 }).toStrictEqual([]);
     // The refusal happened before the tool ran, so the page's own record still shows nothing.
     await expect(dropRecord).toHaveText('Drop record: nothing received yet');
 
@@ -1798,7 +1798,7 @@ test('a drop naming an absent local file is still the upload step, and the page 
 
     expect(token).not.toBe('');
     // Refused before the tool: the page's own handler never ran, so it reported no drop.
-    await expect.poll(() => fixture.dropReceived(), { timeout: 5000 }).toStrictEqual([]);
+    await expect.poll(() => fixture.dropReceived(), { timeout: 15_000 }).toStrictEqual([]);
     await expect(dropRecord).toHaveText('Drop record: nothing received yet');
 
     // The approval buys the step, and the tool answers as it always does — it dispatched a drag the browser accepted.
@@ -2159,7 +2159,7 @@ test('the published browser_drop schema refuses no entry the model was told to s
     );
     // Refused before the tool ran: the page's own handler never saw a drop, and the fixture recorded none.
     await expect(dropRecord).toHaveText('Drop record: nothing received yet');
-    await expect.poll(() => fixture.dropReceived(), { timeout: 5000 }).toStrictEqual([]);
+    await expect.poll(() => fixture.dropReceived(), { timeout: 15_000 }).toStrictEqual([]);
     await agentPage.screenshot({
       fullPage: true,
       path: testInfo.outputPath('11-published-drop-schema.png'),

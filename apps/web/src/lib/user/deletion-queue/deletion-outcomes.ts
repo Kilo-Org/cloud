@@ -16,6 +16,7 @@ import {
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
@@ -42,7 +43,7 @@ import type {
 } from '@/lib/user/deletion-queue/deletion-types';
 import { SUCCESSFUL_TASK_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
 
-function requestAuditHmac(request: UserDeletionRequest): string {
+function requestAuditHmac(request: UserDeletionRequest): Promise<string> {
   return deletionRequestAuditHmac({
     targetEmailHmac: request.target_email_hmac,
     pylonTicketRef: request.pylon_ticket_ref,
@@ -108,13 +109,16 @@ async function persistAnonymizeSuccessTx(params: {
   outcome: DeletionHandlerOutcome;
   handlerDeadlineAt?: number;
 }): Promise<PersistTaskOutcomeResult> {
-  return db.transaction(async tx => {
+  const persist = async (
+    tx: DrizzleTransaction,
+    fenceWaitExpired = false
+  ): Promise<PersistTaskOutcomeResult> => {
     const locked = await lockClaimedStep(tx, params);
     if (locked.kind !== 'running') return locked;
 
     const remainingMs = (params.handlerDeadlineAt ?? Date.now()) - Date.now();
     const timeoutMs = remainingMs - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS;
-    if (timeoutMs < USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS) {
+    if (fenceWaitExpired || timeoutMs < USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS) {
       const outcome: DeletionHandlerOutcome = { kind: 'continue' };
       await persistTaskDispositionTx(tx, {
         request: locked.request,
@@ -194,7 +198,7 @@ async function persistAnonymizeSuccessTx(params: {
     await writeDeletionAudit(tx, {
       requestId: params.requestId,
       eventType: UserDeletionAuditEventType.Anonymized,
-      targetEmailHmac: requestAuditHmac(locked.request),
+      targetEmailHmac: await requestAuditHmac(locked.request),
       subjectKey: 'request',
     });
     await persistTaskDispositionTx(tx, {
@@ -208,7 +212,26 @@ async function persistAnonymizeSuccessTx(params: {
       effectiveOutcome: params.outcome,
       anonymizedUserId: userId,
     };
-  });
+  };
+  const abortWaitAfterMs =
+    (params.handlerDeadlineAt ?? Date.now()) -
+    Date.now() -
+    USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS -
+    USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS;
+  if (abortWaitAfterMs <= 0) return db.transaction(tx => persist(tx, true));
+
+  const signal = AbortSignal.timeout(abortWaitAfterMs);
+  try {
+    return await withWebAuthorityWriter(persist, { signal });
+  } catch (error) {
+    if (
+      !signal.aborted ||
+      (error !== signal.reason && !(error instanceof Error && error.cause === signal.reason))
+    ) {
+      throw error;
+    }
+    return db.transaction(tx => persist(tx, true));
+  }
 }
 
 async function lockClaimedStep(
@@ -317,7 +340,7 @@ async function persistTaskDispositionTx(
           stepId: step.id,
           requestId: request.id,
           stepKey,
-          hmac: requestAuditHmac(request),
+          hmac: await requestAuditHmac(request),
           errorCode: outcome.errorCode,
           windowAttempt: nextWindow,
           lifetimeAttempt: nextLifetime,
@@ -362,7 +385,7 @@ async function persistTaskDispositionTx(
           stepId: step.id,
           requestId: request.id,
           stepKey,
-          hmac: requestAuditHmac(request),
+          hmac: await requestAuditHmac(request),
           errorCode: 'rate_limited_24h',
           windowAttempt: step.window_attempt_count,
           lifetimeAttempt: step.lifetime_attempt_count,
@@ -403,7 +426,7 @@ async function persistTaskDispositionTx(
         stepId: step.id,
         requestId: request.id,
         stepKey,
-        hmac: requestAuditHmac(request),
+        hmac: await requestAuditHmac(request),
         errorCode: outcome.errorCode,
         resourceHmac: outcome.resourceHmac,
         windowAttempt: step.window_attempt_count,
@@ -424,7 +447,7 @@ async function persistTaskDispositionTx(
       await writeDeletionAudit(tx, {
         requestId: request.id,
         eventType: UserDeletionAuditEventType.TaskDisposition,
-        targetEmailHmac: requestAuditHmac(request),
+        targetEmailHmac: await requestAuditHmac(request),
         subjectKey: `${stepKey}:manual_action_required`,
         details: {
           step_key: stepKey,
@@ -460,7 +483,7 @@ async function persistTaskDispositionTx(
       await writeDeletionAudit(tx, {
         requestId: request.id,
         eventType: UserDeletionAuditEventType.TaskDisposition,
-        targetEmailHmac: requestAuditHmac(request),
+        targetEmailHmac: await requestAuditHmac(request),
         subjectKey: `${stepKey}:${outcome.kind}`,
         details: { step_key: stepKey, disposition: outcome.kind },
       });
@@ -540,7 +563,7 @@ export async function retryAttentionTask(params: {
       requestId: params.requestId,
       eventType: UserDeletionAuditEventType.ManualRetry,
       actorKiloUserId: params.actorKiloUserId,
-      targetEmailHmac: requestAuditHmac(request),
+      targetEmailHmac: await requestAuditHmac(request),
       subjectKey: `${params.stepKey}:${crypto.randomUUID()}`,
       details: { step_key: params.stepKey, code: 'manual_retry' },
     });
@@ -586,7 +609,7 @@ export async function retryBlockedPreflight(params: {
       requestId: params.requestId,
       eventType: UserDeletionAuditEventType.ManualRetry,
       actorKiloUserId: params.actorKiloUserId,
-      targetEmailHmac: requestAuditHmac(request),
+      targetEmailHmac: await requestAuditHmac(request),
       subjectKey: `preflight:${crypto.randomUUID()}`,
       details: { code: 'preflight_retry' },
     });
@@ -600,13 +623,18 @@ export async function retryBlockedPreflight(params: {
 }
 
 export type PersistPreflightOutcomeResult =
-  | { kind: 'applied'; outcome: DeletionPreflightOutcome }
+  | {
+      kind: 'applied';
+      outcome: DeletionPreflightOutcome;
+      accessDisabledUserId?: string;
+    }
   | { kind: 'skipped'; reason: 'not_found' | 'not_pending' | 'already_blocked' };
 
 export async function persistPreflightOutcomeTx(
   tx: DrizzleTransaction,
   request: UserDeletionRequest,
-  outcome: DeletionPreflightOutcome
+  outcome: DeletionPreflightOutcome,
+  preparedAccess: { subject: string; nowIso: string } | null = null
 ): Promise<PersistPreflightOutcomeResult> {
   if (outcome.kind === 'skipped') {
     return { kind: 'skipped', reason: outcome.reason };
@@ -624,7 +652,7 @@ export async function persistPreflightOutcomeTx(
       requestId: request.id,
       eventType: UserDeletionAuditEventType.PreflightDisposition,
       actorKiloUserId: request.requested_by_kilo_user_id,
-      targetEmailHmac: requestAuditHmac(request),
+      targetEmailHmac: await requestAuditHmac(request),
       subjectKey: `preflight:${outcome.errorCode}:${crypto.randomUUID()}`,
       details: { disposition: 'needs_attention', code: outcome.errorCode },
     });
@@ -638,10 +666,13 @@ export async function persistPreflightOutcomeTx(
 
   const adoptedUserId = outcome.adoptedUserId;
   if (adoptedUserId) {
+    if (preparedAccess && preparedAccess.subject !== adoptedUserId)
+      throw new Error('Deletion authority target changed');
     await disableUserAccessForDeletion(tx, {
       userId: adoptedUserId,
       requestedByKiloUserId: request.requested_by_kilo_user_id,
-      nowIso: new Date().toISOString(),
+      nowIso: preparedAccess?.nowIso ?? new Date().toISOString(),
+      prepared: preparedAccess !== null,
     });
   }
 
@@ -655,7 +686,7 @@ export async function persistPreflightOutcomeTx(
       ? UserDeletionAuditEventType.AccessDisabled
       : UserDeletionAuditEventType.AccessAbsent,
     actorKiloUserId: request.requested_by_kilo_user_id,
-    targetEmailHmac: requestAuditHmac(request),
+    targetEmailHmac: await requestAuditHmac(request),
     subjectKey: 'request',
     details: { code: adoptedUserId ? 'access_disabled' : 'access_absent' },
   });
@@ -671,7 +702,11 @@ export async function persistPreflightOutcomeTx(
     })
     .where(eq(user_deletion_requests.id, request.id));
 
-  return { kind: 'applied', outcome };
+  return {
+    kind: 'applied',
+    outcome,
+    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId } : {}),
+  };
 }
 
 export async function persistRejectedPreflight(requestId: string): Promise<boolean> {
@@ -762,7 +797,7 @@ export async function markTaskManuallyVerified(params: {
       requestId: params.requestId,
       eventType: UserDeletionAuditEventType.ManualAction,
       actorKiloUserId: params.actorKiloUserId,
-      targetEmailHmac: requestAuditHmac(request),
+      targetEmailHmac: await requestAuditHmac(request),
       subjectKey: `${params.stepKey}:manually_verified`,
       details: { step_key: params.stepKey, disposition: 'manually_verified' },
     });

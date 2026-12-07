@@ -2,21 +2,38 @@ import 'server-only';
 
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_USAGE_ID_HEADER,
   BenchmarkInferenceApiSchema,
   type BenchmarkGatewayAssignment,
+  type BenchmarkCaseInferenceMisconfigured,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import type { BenchmarkCaseContext } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import {
   benchmarkRefusalResponse,
+  readBenchmarkAssignment,
+  type BenchmarkAssignmentVerification,
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import { productionStsRoute } from './production-sts-route';
+
+const route = productionStsRoute({
+  scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
+  path: `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`,
+  acceptModeVariable: 'BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT',
+});
+const { scope, metadataUrl } = route;
+
+export function handleBenchmarkCaseInferenceMetadata(): Response {
+  return route.metadata();
+}
 
 const API_PATH: Record<BenchmarkInferenceApi, string> = {
   'chat/completions': '/api/v1/chat/completions',
@@ -79,27 +96,115 @@ export function rebuildBenchmarkProxyRequest(
   });
 }
 
-/**
- * The gateway's internal benchmark route.
- *
- * The Worker authenticates with a purpose-separated HMAC over the whole assignment, and this
- * handler rebuilds a normal `/api/v1/<api>` request for the unmodified LLM proxy. The proxy
- * then runs the same authentication, balance, organization policy, provider privacy, guardrail
- * and usage writer paths as any other inference request: a benchmark case is billed through
- * native usage, never through a second accounting mechanism.
- *
- * The assignment reaches the proxy only as an option (never as a header the proxy trusts), so
- * a public caller cannot forge one.
- */
-export async function handleBenchmarkCaseInference(request: Request): Promise<Response> {
-  if (!INTERNAL_API_SECRET) {
-    return new Response(JSON.stringify({ error: { code: 'not_configured' } }), {
-      status: 503,
-      headers: { 'content-type': 'application/json' },
+async function authenticateCaseInference(
+  request: Request
+): Promise<BenchmarkAssignmentVerification> {
+  const unavailable = (): BenchmarkAssignmentVerification => ({
+    ok: false,
+    response: benchmarkRefusalResponse('admission_unavailable', true),
+  });
+  const refused = (
+    status: 400 | 401 | 403 = 401,
+    headers: Record<string, string> = {}
+  ): BenchmarkAssignmentVerification => ({
+    ok: false,
+    response: Response.json(
+      {
+        error: {
+          code: status === 403 ? 'insufficient_scope' : 'benchmark_assignment_invalid',
+          reason: 'assignment_invalid',
+          retryable: false,
+        },
+      },
+      { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
+    ),
+  });
+  const mode = route.credentialAcceptance();
+  if (mode === null) {
+    console.error(
+      JSON.stringify({
+        event: 'internal_receiver_misconfigured',
+        receiver: 'ai-gateway',
+        route: 'benchmark_case_inference',
+        reason: 'accept_mode',
+      })
+    );
+    return {
+      ok: false,
+      response: Response.json(
+        {
+          error: {
+            code: 'server_misconfigured',
+            reason: 'server_misconfigured',
+            retryable: false,
+          },
+        } satisfies BenchmarkCaseInferenceMisconfigured,
+        {
+          status: 500,
+          headers: { 'cache-control': 'no-store', [BENCHMARK_ADMISSION_HEADER]: 'refused' },
+        }
+      ),
+    };
+  }
+  if (!mode.legacy && !mode.sts) return refused();
+  const authorization = request.headers.get('authorization');
+  const metadata = `resource_metadata="${metadataUrl}"`;
+  if (authorization?.includes(',')) {
+    if (!mode.sts) return refused();
+    return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
+  }
+  if (mode.legacy && (!mode.sts || !authorization || !route.isJwsBearer(authorization))) {
+    try {
+      const secret = await readInternalApiSecret();
+      if (!secret) {
+        return {
+          ok: false,
+          response: Response.json({ error: { code: 'not_configured' } }, { status: 503 }),
+        };
+      }
+      const checked = await verifyBenchmarkAssignment(request.headers, secret);
+      if (mode.sts && !checked.ok && checked.response.status === 401) {
+        checked.response.headers.set(
+          'www-authenticate',
+          authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`
+        );
+      }
+      return checked;
+    } catch {
+      return unavailable();
+    }
+  }
+  const result = await route.verify(authorization);
+  if (result === null) return unavailable();
+  if (!result.ok) {
+    if (result.status >= 500) {
+      // Keep the verifier's retry guidance: its 503 names the backoff the caller must honour.
+      const response = benchmarkRefusalResponse('admission_unavailable', true);
+      for (const name of ['retry-after', 'cache-control'] as const) {
+        const value = result.headers[name];
+        if (value !== undefined) response.headers.set(name, value);
+      }
+      return { ok: false, response };
+    }
+    const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
+    return refused(status, result.headers);
+  }
+  if (result.caller.kind !== 'service' || result.caller.workload !== 'auto-routing-benchmark') {
+    return refused(403, {
+      'cache-control': 'no-store',
+      'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", ${metadata}`,
     });
   }
+  const read = readBenchmarkAssignment(request.headers);
+  if (read.ok) {
+    observeInternalAuth('ai-gateway', 'benchmark_case_inference', 'sts', result.caller.workload);
+  }
+  return read;
+}
 
-  const verified = await verifyBenchmarkAssignment(request.headers, INTERNAL_API_SECRET);
+/** The LLM proxy checks the assignment's persisted case and one-use admission before inference. */
+export async function handleBenchmarkCaseInference(request: Request): Promise<Response> {
+  const verified = await authenticateCaseInference(request);
   if (!verified.ok) return verified.response;
   const { assignment } = verified;
 
@@ -128,13 +233,6 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   const benchmark: BenchmarkCaseContext = { assignment, state: { admitted: false } };
   const response = await handleLlmProxyRequest(rebuilt, { benchmark });
   return stampBenchmarkHeaders(response, assignment, benchmark.state.admitted);
-}
-
-/** Kept so the route's own auth test and any facade share one comparison. */
-export function internalSecretMatches(presented: string | null): boolean {
-  return Boolean(
-    INTERNAL_API_SECRET && presented && timingSafeEqual(presented, INTERNAL_API_SECRET)
-  );
 }
 
 export { verifyBenchmarkAssignment };

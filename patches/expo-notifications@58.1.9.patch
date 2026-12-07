@@ -35,6 +35,42 @@ index 6fdc1c6..754af93 100644
    }
  
    companion object {
+diff --git a/android/src/main/java/expo/modules/notifications/service/delegates/FirebaseMessagingDelegate.kt b/android/src/main/java/expo/modules/notifications/service/delegates/FirebaseMessagingDelegate.kt
+--- a/android/src/main/java/expo/modules/notifications/service/delegates/FirebaseMessagingDelegate.kt
++++ b/android/src/main/java/expo/modules/notifications/service/delegates/FirebaseMessagingDelegate.kt
+@@ -64,7 +64,7 @@
+      * A set of background task consumers, notified when a notification is received
+      * while the app is not in the foreground.
+      */
+-    protected var sBackgroundTaskConsumers = mutableSetOf<BackgroundRemoteNotificationTaskConsumer>()
++    private val sBackgroundTaskConsumers = mutableSetOf<BackgroundRemoteNotificationTaskConsumer>()
+ 
+     /**
+      * Background tasks are registered in [BackgroundRemoteNotificationTaskConsumer] instances.
+@@ -72,14 +72,20 @@
+      * @param taskConsumer A task instance to be executed when a notification is received while the app is not in the foreground
+      */
+     fun addBackgroundTaskConsumer(taskConsumer: BackgroundRemoteNotificationTaskConsumer) {
+-      sBackgroundTaskConsumers.add(taskConsumer)
++      synchronized(sBackgroundTaskConsumers) {
++        sBackgroundTaskConsumers.add(taskConsumer)
++      }
+     }
+ 
+     fun removeBackgroundTaskConsumer(taskConsumer: BackgroundRemoteNotificationTaskConsumer) {
+-      sBackgroundTaskConsumers.remove(taskConsumer)
++      synchronized(sBackgroundTaskConsumers) {
++        sBackgroundTaskConsumers.remove(taskConsumer)
++      }
+     }
+ 
+-    fun getBackgroundTasks(): List<BackgroundRemoteNotificationTaskConsumer> = sBackgroundTaskConsumers.toList()
++    fun getBackgroundTasks(): List<BackgroundRemoteNotificationTaskConsumer> = synchronized(sBackgroundTaskConsumers) {
++      sBackgroundTaskConsumers.toList()
++    }
+ 
+     fun runTaskManagerTasks(applicationContext: Context, bundle: Bundle) {
+       // getTaskServiceImpl() has a side effect:
 diff --git a/ios/ExpoNotifications/Notifications/Emitter/EmitterModule.swift b/ios/ExpoNotifications/Notifications/Emitter/EmitterModule.swift
 index 1c7872b..2d72866 100644
 --- a/ios/ExpoNotifications/Notifications/Emitter/EmitterModule.swift

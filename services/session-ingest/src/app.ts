@@ -1,46 +1,96 @@
+import {
+  closeDeviceSessionsBatch,
+  deviceCloseBatchBody,
+} from '@kilocode/worker-utils/device-session-close';
+import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
+import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
-import { bodyLimit } from 'hono/body-limit';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
+import { readSessionIngestSecret } from './secrets';
+import { requestContext } from './request-context';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
-import { kiloJwtAuthMiddleware } from './middleware/kilo-jwt-auth';
-import { requireSessionRowsExportToken } from './middleware/session-rows-export-token';
-import { api } from './routes/api';
+import {
+  kiloJwtAuthMiddleware,
+  rejectUnscopedUtsBearer,
+  rejectUtsBearerOnInvalidation,
+  selectUtsActiveSessionsRoute,
+  selectRuntimeIngestRoute,
+  selectUtsCliRoute,
+  selectUtsUserRoute,
+  userBearerMetadata,
+  type KiloJwtAuthVariables,
+} from './middleware/kilo-jwt-auth';
+import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
+import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { tenantRosterApi } from './routes/tenant-roster';
+import { tenantInterruptApi } from './routes/tenant-interrupt';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
+import { getWorkerDb } from '@kilocode/db/client';
+import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
-import { getSessionRawExport, sessionRawExportRequestSchema } from './services/session-raw-export';
 import { resolveSessionShareToken } from './services/session-share-token';
-import { withDORetry } from '@kilocode/worker-utils';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  bindingCallerAcceptance,
+  serviceBindingProps,
+} from '@kilocode/worker-utils/service-binding-caller';
+import {
+  RESOURCE_METADATA_PATH,
+  createInvalidateAuth,
+  protectedResourceMetadata,
+} from './session-access-invalidate-auth';
+import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
+import {
+  requireWebRouteCredential,
+  webRouteCredentialMetadata,
+  webRouteCredentialMetadataPath,
+} from './web-route-auth';
 
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
   organizationId: z.uuid(),
 });
 
-async function hasValidInternalSecret(c: {
-  req: { header(name: string): string | undefined };
-  env: Env;
-}): Promise<boolean> {
+async function hasValidInternalSecret(
+  c: {
+    req: { header(name: string): string | undefined };
+    env: Env;
+  },
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
-  const expected = await c.env.INTERNAL_API_SECRET_PROD.get();
-  if (!provided || !expected) return false;
-
-  return timingSafeEqual(provided, expected);
+  const expected = await readSessionIngestSecret(c.env, 'INTERNAL_API_SECRET', ctx);
+  if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
+  observeInternalAuth(
+    'session-ingest',
+    'cloud_agent_internal',
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+  );
+  return true;
 }
 
-const requireValidInternalSecret = createMiddleware<{
+type AppEnv = {
   Bindings: Env;
-  Variables: { user_id: string; deletionAudience?: boolean };
-}>(async (c, next) => {
+  Variables: KiloJwtAuthVariables;
+};
+
+const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
   let isValid: boolean;
   try {
-    isValid = await hasValidInternalSecret(c);
+    isValid = await hasValidInternalSecret(c, requestContext(c));
   } catch (error) {
     console.error('Auth infrastructure failure', {
       operation: 'internal-api-secret-get',
@@ -55,49 +105,163 @@ const requireValidInternalSecret = createMiddleware<{
   return next();
 });
 
-export const app = new Hono<{
-  Bindings: Env;
-  Variables: {
-    user_id: string;
-    deletionAudience?: boolean;
-  };
-}>();
+const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
+  const mode = bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT);
+  if (mode === null) return c.json({ success: false, error: 'Service misconfigured' }, 500);
+  if (mode !== 'legacy-only' && cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) {
+    return next();
+  }
+  if (mode === 'binding-only') return c.json({ success: false, error: 'Unauthorized' }, 401);
+  return requireValidInternalSecret(c, next);
+});
 
-// Protect all /api routes with Kilo user API JWT auth.
-app.use('/api/*', kiloJwtAuthMiddleware);
+/**
+ * The invalidation route's guard: web's STS token
+ * (`session-access-invalidate-auth.ts`). The other internal routes keep the shared secret.
+ */
+const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>();
+
+export const app = new Hono<AppEnv>();
+
+const resourceMetadataSchema = z.object({
+  resource: z.string(),
+  authorization_servers: z.array(z.string()),
+  bearer_methods_supported: z.array(z.literal('header')),
+  scopes_supported: z.array(z.string()),
+});
+
+app.get(RESOURCE_METADATA_PATH, async (c, next) => {
+  const sts = protectedResourceMetadata(c.env);
+  const uts = await userBearerMetadata(c.env);
+  if (!sts || !uts) return sts ?? uts ?? (await next());
+
+  const legacy = resourceMetadataSchema.parse(await sts.clone().json());
+  const user = resourceMetadataSchema.parse(await uts.clone().json());
+  if (legacy.resource !== user.resource) {
+    return new URL(c.req.url).origin === user.resource ? uts : sts;
+  }
+  return c.json(
+    {
+      ...legacy,
+      authorization_servers: [...legacy.authorization_servers, ...user.authorization_servers],
+      scopes_supported: [...legacy.scopes_supported, ...user.scopes_supported],
+    },
+    200,
+    { 'cache-control': 'public, max-age=300' }
+  );
+});
+
+app.get(webRouteCredentialMetadataPath, async (c, next) => {
+  return webRouteCredentialMetadata(c.env) ?? (await next());
+});
+
+app.route('/', tenantRosterApi);
+
+// Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
+app.on('POST', '/api/session', selectUtsUserRoute('write'));
+app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
+app.on('GET', '/api/user/cli', selectUtsCliRoute());
+app.on(
+  'GET',
+  [
+    '/api/session/:sessionId/export',
+    '/api/session/:sessionId/diff',
+    '/api/session/:sessionId/messages',
+  ],
+  selectUtsUserRoute('read')
+);
+app.on(
+  'POST',
+  ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
+  selectUtsUserRoute('share')
+);
+app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
+app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
+// The account-wide relay ticket mints (full and subscription-only): a UTS `live.connect` grant,
+// personal by construction.
+app.on(
+  'POST',
+  ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
+  selectUtsUserRoute('connect')
+);
+app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+// The tenant-scoped roster is a UTS user read and has no service-credential or
+// account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
+app.on('GET', '/api/sessions/active/scoped', selectUtsActiveSessionsRoute());
+app.on(
+  'POST',
+  ['/api/sessions/active/scoped/interrupt-ticket', '/api/sessions/active/scoped/interrupt'],
+  selectUtsUserRoute('live-command')
+);
+app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+app.on(
+  'POST',
+  '/api/session/:sessionId/rename-notify',
+  selectUtsUserRoute('renameNotify'),
+  requireWebRouteCredential('rename', 'POST')
+);
+// After the user routes above, so a runtime Session Ingest token replaces their choice on its four
+// routes (src/runtime-ingest.ts).
+app.on(
+  'POST',
+  ['/api/session', '/api/session/:sessionId/ingest', '/api/session/:sessionId/title'],
+  selectRuntimeIngestRoute('POST')
+);
+app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
+app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
+app.route('/api', tenantInterruptApi);
 app.route('/api', api);
+app.route('/', accountErasureApi);
 
-// Scoped session routes are internet-reachable through this Worker hostname. The
-// internal secret authenticates the proxy; the JWT identifies the owning user.
+// Scoped session routes are internet-reachable. The caller credential authenticates the
+// proxy; the JWT identifies the owning user.
+app.use('/internal/cloud-agent/v1/*', rejectUnscopedUtsBearer);
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? next()
+      : requireCloudAgentCaller(c, next)
+  )
+);
 app.use('/internal/cloud-agent/v1/*', kiloJwtAuthMiddleware);
-app.use('/internal/cloud-agent/v1/*', requireValidInternalSecret);
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? requireValidInternalSecret(c, next)
+      : next()
+  )
+);
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
+app.route('/', securityAnalysisResultApi);
 
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.
 app.get('/session/:shareToken', async c => {
-  const sharedSession = await resolveSessionShareToken(c.env, c.req.param('shareToken'));
+  const sharedSession = await resolveSessionShareToken(
+    c.env,
+    c.req.param('shareToken'),
+    undefined,
+    requestContext(c)
+  );
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
     });
   }
 
-  const stream = await withDORetry(
-    () =>
-      getSessionIngestDO(c.env, {
-        kiloUserId: sharedSession.kiloUserId,
-        sessionId: sharedSession.sessionId,
-      }),
-    s =>
-      sharedSession.contentCutoffMs === null
-        ? s.getLiveSharedSessionStream()
-        : s.getSharedSessionStream({
-            publicId: sharedSession.publicId,
-            ingestedBeforeMs: sharedSession.contentCutoffMs,
-          }),
-    'SessionIngestDO.getSharedSessionStream'
-  );
+  const session = getSessionIngestDO(c.env, {
+    kiloUserId: sharedSession.kiloUserId,
+    sessionId: sharedSession.sessionId,
+  });
+  const stream =
+    sharedSession.contentCutoffMs === null
+      ? await session.getLiveSharedSessionStream()
+      : await session.getSharedSessionStream({
+          publicId: sharedSession.publicId,
+          ingestedBeforeMs: sharedSession.contentCutoffMs,
+        });
 
   return c.body(stream, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -106,7 +270,12 @@ app.get('/session/:shareToken', async c => {
 });
 
 app.get('/session/:shareToken/metadata', async c => {
-  const sharedSession = await resolveSessionShareToken(c.env, c.req.param('shareToken'));
+  const sharedSession = await resolveSessionShareToken(
+    c.env,
+    c.req.param('shareToken'),
+    undefined,
+    requestContext(c)
+  );
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
@@ -127,70 +296,122 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
-app.post('/internal/session-access/invalidate', requireValidInternalSecret, async c => {
-  const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
+const deviceSessionCloseRoute = {
+  label: 'device_session_close',
+  scope: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-Secret',
+};
+const deviceSessionCloseReceiver = createInternalServiceReceiver({
+  receiver: 'session-ingest',
+  audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
+  resourcePath: '/internal',
+  routes: [deviceSessionCloseRoute],
+});
+const deviceSessionCloseSchema = z.union([
+  deviceCloseBatchBody,
+  z.object({
+    kiloUserId: z.string().min(1),
+    deviceSessionId: z.uuid().optional(),
+    userIds: z.never().optional(),
+  }),
+]);
+
+app.get(
+  deviceSessionCloseReceiver.metadataPath,
+  c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
+);
+
+app.post('/internal/device-session/revoke', async c => {
+  const ctx = requestContext(c);
+  const refusal = await deviceSessionCloseReceiver.admitSts(
+    c.req.raw,
+    c.env,
+    deviceSessionCloseRoute,
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+  if (refusal) return refusal;
+
+  const parsed = deviceSessionCloseSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
-    return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+    console.warn(
+      JSON.stringify({ event: 'device_session_close_invalid_request', receiver: 'session-ingest' })
+    );
+    return c.json({ error: 'Invalid request' }, 400);
   }
 
-  await withDORetry(
-    () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-    sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-    'SessionAccessCacheDO.invalidateOrganization'
-  );
-
-  await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
-
+  if (parsed.data.userIds) {
+    return c.json(
+      await closeDeviceSessionsBatch('session-ingest', parsed.data.userIds, async kiloUserId =>
+        getUserConnectionDO(c.env, { kiloUserId }).closeAllSockets()
+      )
+    );
+  }
+  const { kiloUserId, deviceSessionId } = parsed.data;
+  try {
+    const stub = getUserConnectionDO(c.env, { kiloUserId });
+    if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);
+    else await stub.closeAllSockets();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'device_session_close_failed',
+        receiver: 'session-ingest',
+        mode: deviceSessionId ? 'device' : 'all',
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
+    );
+    return c.json({ error: 'Service temporarily unavailable' }, 503);
+  }
   return c.body(null, 204);
 });
 
-// Internal route for service-binding HTTP fetch (secret-protected)
-app.get('/internal/session/:sessionId/export', requireValidInternalSecret, async c => {
-  const kiloUserId = c.req.header('X-Kilo-User-Id');
-  if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
-
-  const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
-  if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
-
-  const result = await getSessionExport(c.env, parsed.data, kiloUserId);
-  if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
-
-  return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
-});
-
-/**
- * Raw row export for an authorised data export.
- *
- * The pair travels in the body, never the URL: a user id and session id in a
- * path reach the platform's request logs. NDJSON is not cached, and the response
- * starts streaming as soon as the first page is read, so a large session never
- * sits in Worker memory.
- */
 app.post(
-  '/internal/session-rows/export',
-  requireSessionRowsExportToken,
-  bodyLimit({ maxSize: 1024 }),
+  '/internal/session-access/invalidate',
+  rejectUtsBearerOnInvalidation,
+  requireSessionAccessInvalidate,
   async c => {
-    const parsed = sessionRawExportRequestSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ success: false, error: 'Invalid request' }, 400);
-
-    // One audit line per export: the session it covers and the caller's own
-    // correlation id, never a row body. This is what makes a use of the export
-    // token attributable after the fact.
-    console.log('Raw session row export', {
-      operation: 'session-rows-export',
-      sessionId: parsed.data.sessionId,
-      exportId: parsed.data.exportId ?? null,
-    });
-
-    const result = await getSessionRawExport(c.env, parsed.data);
-    if (result.status !== 'ok') {
-      return c.json({ success: false, error: result.status }, 404, { 'cache-control': 'no-store' });
+    const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    return c.body(result.stream, 200, {
-      'content-type': 'application/x-ndjson; charset=utf-8',
-      'cache-control': 'no-store',
-    });
+    await getSessionAccessCacheDO(c.env, {
+      kiloUserId: parsed.data.kiloUserId,
+    }).invalidateOrganization(parsed.data.organizationId);
+
+    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+
+    if (liveRosterEnabled(c.env)) {
+      const cleanup = Promise.resolve()
+        .then(() =>
+          clearLiveRosterOrganizationClaims(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString),
+            parsed.data
+          )
+        )
+        .catch(() => console.error('Could not clear live roster claims on membership removal'));
+      requestContext(c)?.waitUntil(cleanup);
+    }
+
+    return c.body(null, 204);
+  }
+);
+
+app.get(
+  '/internal/session/:sessionId/export',
+  rejectUnscopedUtsBearer,
+  requireCloudAgentCaller,
+  async c => {
+    const kiloUserId = c.req.header('X-Kilo-User-Id');
+    if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
+
+    const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
+    if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
+
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
+
+    return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
   }
 );

@@ -1,5 +1,11 @@
 import { TRPCError } from '@trpc/server';
+import type { WorkerDb } from '@kilocode/db';
+import {
+  cloud_agent_environment_setup_runs,
+  cloud_agent_environment_vars,
+} from '@kilocode/db/schema';
 import { encryptWithPublicKey } from '@kilocode/encryption';
+import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   getSandboxAllocationProvider,
@@ -7,35 +13,132 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  awsNetworkSecretRefSchema,
   NETWORK_SECRET_LIMITS,
+  networkSecretEnvelopeSchema,
   networkSecretInputSchema,
   networkSecretPolicySchema,
+  networkSecretStoreError,
+  networkSecretStoreFor,
   networkSecretStoredPolicySchema,
+  type AwsNetworkSecretRef,
   type NetworkSecretChange,
   type NetworkSecretInput,
   type NetworkSecrets,
+  type NetworkSecretStore,
 } from '@kilocode/worker-utils/network-secrets';
-import { networkSecretEnvelopeSchema } from '@kilocode/worker-utils/network-secrets';
 import { assertValidEnvironmentKey, validateEnvironmentSecretValue } from './environment-contracts';
 
-const storedNetworkEnvelopeSchema = z.object({ network: networkSecretEnvelopeSchema }).strict();
+/** A Cloudflare row seals the value to the Worker; an EC2 row names its stack's SSM version. */
+const storedNetworkValueSchema = z.union([
+  z.object({ network: networkSecretEnvelopeSchema }).strict(),
+  z.object({ aws: awsNetworkSecretRefSchema }).strict(),
+]);
+export type StoredNetworkValue = z.infer<typeof storedNetworkValueSchema>;
 
-export function assertNetworkSecretAllocation(
-  count: number,
-  allocation: string | null | undefined
-): void {
-  const parsed = sandboxAllocationSchema.safeParse(allocation);
-  if (
-    count > 0 &&
-    parsed.success &&
-    getSandboxAllocationProvider(normalizeSandboxAllocation(parsed.data)) !==
-      'cloudflare-containers'
-  ) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Network secrets require a Cloudflare sandbox',
-    });
+export function parseStoredNetworkValue(value: string): StoredNetworkValue {
+  return storedNetworkValueSchema.parse(JSON.parse(value));
+}
+
+/** The SSM reference of a stored row, if it has one. A malformed row has nothing to clean up. */
+export function storedAwsNetworkSecret(value: string): AwsNetworkSecretRef | undefined {
+  try {
+    const stored = parseStoredNetworkValue(value);
+    return 'aws' in stored ? stored.aws : undefined;
+  } catch {
+    return undefined;
   }
+}
+
+function storeShape(value: StoredNetworkValue) {
+  return 'aws' in value ? { aws: value.aws } : { envelope: value.network };
+}
+
+/**
+ * The store that an environment's network secrets use on its allocation. Retained secrets must
+ * already be in that store, so a move between Kilo and AWS compute needs them saved again.
+ */
+export function networkSecretAllocationStore(
+  count: number,
+  allocation: string | null | undefined,
+  retained: readonly StoredNetworkValue[] = []
+): NetworkSecretStore {
+  const parsed = sandboxAllocationSchema.safeParse(allocation);
+  // The default allocation is a Kilo Cloudflare container.
+  const store = parsed.success
+    ? networkSecretStoreFor(getSandboxAllocationProvider(normalizeSandboxAllocation(parsed.data)))
+    : 'envelope';
+  const error =
+    count > 0 && store === null
+      ? networkSecretStoreError(null, [{}])
+      : networkSecretStoreError(store, retained.map(storeShape));
+  if (error) throw new TRPCError({ code: 'BAD_REQUEST', message: error });
+  return store ?? 'envelope';
+}
+
+/** The owner's stack SSM, reached through the Worker. */
+export type AwsNetworkSecretStore = {
+  put(value: string, previous: AwsNetworkSecretRef | undefined): Promise<AwsNetworkSecretRef>;
+  remove(parameters: readonly string[]): Promise<void>;
+};
+
+/**
+ * One request's SSM writes. SSM is written before Postgres commits, so a failed transaction
+ * removes the parameters this request created, and a committed one removes those it retired. A
+ * new value of a stored secret is a new version of its parameter, so a rollback keeps the old pin.
+ */
+export function networkSecretWrites(aws: AwsNetworkSecretStore) {
+  const created = new Set<string>();
+  const retired = new Set<string>();
+  return {
+    async put(value: string, previous: AwsNetworkSecretRef | undefined) {
+      const ref = await aws.put(value, previous);
+      if (ref.parameter !== previous?.parameter) created.add(ref.parameter);
+      return ref;
+    },
+    retire(ref: AwsNetworkSecretRef) {
+      retired.add(ref.parameter);
+    },
+    async settle<T>(db: Pick<WorkerDb, 'select'>, write: () => Promise<T>): Promise<T> {
+      let result: T;
+      try {
+        result = await write();
+      } catch (error) {
+        // Best effort: an orphaned parameter holds a value that nothing references.
+        if (created.size > 0) await aws.remove([...created]).catch(() => undefined);
+        throw error;
+      }
+      const unreferenced = await unreferencedParameters(db, [...retired]);
+      if (unreferenced.length > 0) await aws.remove(unreferenced).catch(() => undefined);
+      return result;
+    },
+  };
+}
+export type NetworkSecretWrites = ReturnType<typeof networkSecretWrites>;
+
+/**
+ * Setup drafts and revert snapshots copy stored values, so a parameter can outlive its row.
+ * Only a parameter that no variable and no setup run names is safe to delete.
+ */
+async function unreferencedParameters(
+  db: Pick<WorkerDb, 'select'>,
+  parameters: readonly string[]
+): Promise<string[]> {
+  if (parameters.length === 0) return [];
+  const vars = cloud_agent_environment_vars;
+  const runs = cloud_agent_environment_setup_runs;
+  const runText = sql<string>`${runs.data}::text`;
+  const naming = (text: SQL | typeof vars.value) =>
+    or(...parameters.map(parameter => sql`strpos(${text}, ${parameter}) > 0`));
+  const [values, data] = await Promise.all([
+    db
+      .select({ text: vars.value })
+      .from(vars)
+      .where(and(eq(vars.is_secret, true), naming(vars.value))),
+    db.select({ text: runText }).from(runs).where(naming(runText)),
+  ]);
+  const referenced = [...values, ...data].map(row => row.text);
+  return parameters.filter(parameter => !referenced.some(text => text.includes(parameter)));
 }
 
 export function validateNetworkSecretChanges(changes: readonly NetworkSecretChange[]): void {
@@ -81,6 +184,39 @@ export function networkSecretColumns(publicKeyBase64: string, input: NetworkSecr
   };
 }
 
+/**
+ * The row columns for one saved environment network secret. An EC2 secret writes its value to
+ * the stack's SSM and keeps only the parameter version; a Cloudflare secret keeps an envelope.
+ */
+export async function networkSecretRow(
+  store: NetworkSecretStore,
+  publicKeyBase64: string,
+  input: NetworkSecretInput,
+  previous: StoredNetworkValue | undefined,
+  writes: NetworkSecretWrites | undefined
+) {
+  const previousRef = previous && 'aws' in previous ? previous.aws : undefined;
+  if (store === 'envelope') {
+    if (previousRef) writes?.retire(previousRef);
+    return networkSecretColumns(publicKeyBase64, input);
+  }
+  if (!writes)
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'AWS network secrets are unavailable here',
+    });
+  const policy = networkSecretPolicySchema.parse(input);
+  const aws = await writes.put(input.value, previousRef);
+  return {
+    key: input.key,
+    value: JSON.stringify({ aws }),
+    is_secret: true,
+    delivery: 'network' as const,
+    allowed_hosts: policy.allowedHosts,
+    injection_locations: policy.locations,
+  };
+}
+
 export function assertNetworkSecretKeySpace(
   envKeys: Iterable<string>,
   networkKeys: Iterable<string>
@@ -111,6 +247,6 @@ export function storedNetworkSecret(variable: {
       allowedHosts: variable.allowedHosts,
       locations: variable.locations,
     }),
-    envelope: storedNetworkEnvelopeSchema.parse(JSON.parse(variable.value)).network,
+    ...storeShape(parseStoredNetworkValue(variable.value)),
   };
 }

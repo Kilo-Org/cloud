@@ -1,0 +1,324 @@
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
+import { endIssuerBrowserSession } from '../bff/session-end';
+import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
+import type { DeviceContext, ProofBinding } from '../grants/store';
+import type { FeedEntry } from '../revocation/entries';
+import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { exchangeDeviceCode } from './device/exchange-store';
+import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import {
+  completeSignIn,
+  completeStepUp,
+  createChallenge,
+  readAssertion,
+  recordPasskeyFailure,
+  registerPasskey,
+} from './passkey/store';
+
+export type AuthMethod = (typeof AUTH_METHODS)[number];
+
+/** The signed-in user of a browser session. */
+export type BrowserSession = {
+  sessionId: string;
+  accountId: string;
+  authTime: Date;
+  amr: AuthMethod[];
+  /** The WorkOS connection the session signed in through; the issuer's own read supplies it. */
+  ssoConnectionId?: string | null;
+  ssoOrganizationId?: string | null;
+};
+
+export type CliOrgPreflight =
+  | { kind: 'anonymous' }
+  | { kind: 'not_member' }
+  | { kind: 'invalid_sso' }
+  | { kind: 'eligible'; session: BrowserSession; hasSelectedProof: boolean }
+  | { kind: 'needs_sso'; session: BrowserSession; activation: string };
+
+/** Where a request came from, for a browser session's row (design 8.2 network fields). */
+export type NetworkContext = {
+  userAgent: string | null;
+  clientIp: string | null;
+  asn: number | null;
+  country: string | null;
+  city: string | null;
+};
+
+export type Ceremony = (typeof WEBAUTHN_CEREMONIES)[number];
+
+/** A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`). */
+export type PasskeyDescriptor = { credentialId: Uint8Array; transports: string[] };
+
+export type ChallengeInput = {
+  ceremony: Ceremony;
+  challengeHash: Uint8Array;
+  rpId: string;
+  /** The session cookie's hash; null for a sign-in. */
+  sessionTokenHash: Uint8Array | null;
+  /** A registration's user handle when the account has no passkey yet. */
+  newUserHandle: Uint8Array | null;
+};
+
+export type ChallengeResult =
+  | {
+      outcome: 'created';
+      /** A registration's user name and handle; null for the other ceremonies. */
+      registration: { accountEmail: string; userHandle: Uint8Array } | null;
+      /** A registration's passkeys to exclude, or a step-up's passkeys to allow. */
+      passkeys: PasskeyDescriptor[];
+    }
+  | { outcome: 'no_session' | 'no_passkey' | 'limit_reached' | 'account_managed_by_web' };
+
+export type AssertionInput = {
+  ceremony: 'sign_in' | 'step_up';
+  challengeHash: Uint8Array;
+  credentialId: Uint8Array;
+  sessionTokenHash: Uint8Array | null;
+};
+
+export type StoredPasskey = {
+  passkeyId: string;
+  accountId: string;
+  publicKey: Uint8Array;
+  signCount: bigint;
+  userHandle: Uint8Array;
+  transports: string[];
+};
+
+export type AssertionRead =
+  | ({ outcome: 'ok' } & StoredPasskey)
+  | { outcome: 'unknown_challenge' | 'unknown_passkey' };
+
+/** The counter move of a verified assertion. */
+export type PasskeyUse = {
+  challengeHash: Uint8Array;
+  passkeyId: string;
+  previousCount: bigint;
+  newCount: bigint;
+  backedUp: boolean;
+};
+
+export type SignInInput = PasskeyUse & {
+  environment: UtsEnvironment;
+  sessionTokenHash: Uint8Array;
+  network: NetworkContext;
+};
+
+export type SignInResult =
+  | { outcome: 'signed_in'; session: BrowserSession }
+  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' }
+  // Only after the assertion verified: the page names the address its organization requires.
+  | { outcome: 'sso_required'; email: string };
+
+export type StepUpInput = PasskeyUse & {
+  environment: UtsEnvironment;
+  sessionTokenHash: Uint8Array;
+};
+
+export type StepUpResult =
+  | { outcome: 'completed'; stepUpId: string; expiresAt: Date }
+  | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' };
+
+export type RegistrationInput = {
+  environment: UtsEnvironment;
+  challengeHash: Uint8Array;
+  sessionTokenHash: Uint8Array;
+  credentialId: Uint8Array;
+  publicKey: Uint8Array;
+  signCount: bigint;
+  aaguid: string | null;
+  transports: string[];
+  backupEligible: boolean;
+  backedUp: boolean;
+  name: string;
+};
+
+export type RegistrationResult =
+  | { outcome: 'registered'; passkeyId: string }
+  | {
+      outcome:
+        | 'no_session'
+        | 'account_managed_by_web'
+        | 'challenge_used'
+        | 'gate_required'
+        | 'already_registered'
+        | 'limit_reached';
+    };
+
+export type DeviceCodeInput = {
+  deviceCodeHash: Uint8Array;
+  userCodeHash: Uint8Array;
+  clientId: string;
+  /** A canonical scope set: unique and in ascending byte order. */
+  scopes: readonly string[];
+  network: NetworkContext;
+};
+
+export type DeviceCodeCreated =
+  | { outcome: 'created'; expiresAt: Date; interval: number }
+  | { outcome: 'user_code_taken' }
+  | { outcome: 'too_many_pending' };
+
+/** What the approval page shows of a pending device sign-in (design 5.4). */
+export type PendingDevice = {
+  accountEmail: string;
+  clientId: string;
+  scopes: string[];
+  createdAt: Date;
+  expiresAt: Date;
+  userAgent: string | null;
+  country: string | null;
+  city: string | null;
+};
+
+export type DeviceCodeRead =
+  | ({ outcome: 'pending' } & PendingDevice)
+  | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
+
+/**
+ * Where the user code on the device page came from: typed by the user, or filled in from the
+ * verification URL (RFC 8628 `verification_uri_complete`), which someone else may have sent.
+ */
+export type UserCodeSource = 'typed' | 'link';
+
+/** A user code entered on the device page, and who entered it from where. */
+export type UserCodeEntry = {
+  userCodeHash: Uint8Array;
+  sessionTokenHash: Uint8Array;
+  /** The connecting address; its network shares one count of wrong codes. */
+  clientIp: string | null;
+};
+
+export type DeviceDecisionInput = UserCodeEntry & {
+  environment: UtsEnvironment;
+  source: UserCodeSource;
+  approve: boolean;
+};
+
+export type DeviceDecision =
+  | 'approved'
+  | 'denied'
+  | 'no_session'
+  | 'unknown_code'
+  | 'too_many_attempts'
+  | 'gate_required';
+
+export type DeviceExchangeInput = {
+  environment: UtsEnvironment;
+  deviceCodeHash: Uint8Array;
+  clientId: string;
+  clientClass: 'desktop' | 'mobile';
+  proof: ProofBinding;
+  /** Derived from the device code (`grantIdOfCode`), so every attempt names one grant. */
+  grantId: string;
+  refreshTokenHash: Uint8Array;
+  device: DeviceContext;
+  scopes: readonly string[] | null;
+  resources: readonly string[] | null;
+};
+
+export type DeviceExchangeResult =
+  | {
+      outcome: 'issued';
+      subjectId: string;
+      orgId: string | null;
+      authTime: Date;
+      amr: string[];
+      tokenIds: string[];
+      scopes: string[];
+      refreshExpiresAt: Date;
+    }
+  | {
+      outcome:
+        | 'authorization_pending'
+        | 'slow_down'
+        | 'access_denied'
+        | 'expired_token'
+        | 'invalid_grant'
+        | 'invalid_scope'
+        | 'invalid_target'
+        | 'dpop_replay';
+      feedEntries: FeedEntry[];
+    };
+
+export type SignInStore = {
+  readSession(
+    sessionTokenHash: Uint8Array,
+    selectedOrganization?: SelectedOrganizationSession
+  ): Promise<BrowserSession | null>;
+  cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
+  endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
+  createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
+  readAssertion(input: AssertionInput): Promise<AssertionRead>;
+  completeSignIn(input: SignInInput): Promise<SignInResult>;
+  completeStepUp(input: StepUpInput): Promise<StepUpResult>;
+  recordPasskeyFailure(
+    environment: UtsEnvironment,
+    passkeyId: string,
+    ceremony: 'sign_in' | 'step_up',
+    reason: string
+  ): Promise<void>;
+  registerPasskey(input: RegistrationInput): Promise<RegistrationResult>;
+  createDeviceCode(input: DeviceCodeInput): Promise<DeviceCodeCreated>;
+  readDeviceCode(entry: UserCodeEntry): Promise<DeviceCodeRead>;
+  decideDeviceCode(input: DeviceDecisionInput): Promise<DeviceDecision>;
+  exchangeDeviceCode(input: DeviceExchangeInput): Promise<DeviceExchangeResult>;
+};
+
+/** Runs `work` with the sign-in statements of one request's identity-store connection. */
+export type SignInAccess = <Result>(
+  work: (store: SignInStore) => Promise<Result>
+) => Promise<Result>;
+
+/** Each call opens one identity-store connection for its work and closes it in the background. */
+export function signInAccess(connectionString: string, context: WaitUntil): SignInAccess {
+  return work =>
+    withIdentityStore(connectionString, context, store => work(identityStoreSignIn(store)));
+}
+
+/** Every sign-in statement over one identity-store connection. */
+export function identityStoreSignIn(store: IdentityStore): SignInStore {
+  return {
+    readSession: (sessionTokenHash, selectedOrganization) =>
+      store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
+    cliOrgPreflight: (sessionTokenHash, orgId) =>
+      store.transaction(async tx => {
+        const session = await readIssuerBrowserSession(tx, sessionTokenHash);
+        if (session === null) return { kind: 'anonymous' };
+        const authority = await selectedCliOrgAuthority(tx, session.accountId, orgId);
+        if (authority.kind === 'not_member' || authority.kind === 'invalid_sso')
+          return { kind: authority.kind };
+        if (authority.kind === 'open')
+          return { kind: 'eligible', session, hasSelectedProof: false };
+        const proof = await selectedOrgSsoFromBrowser(
+          tx,
+          session.sessionId,
+          session.accountId,
+          orgId,
+          session.authTime.toISOString()
+        );
+        return proof?.activation === authority.activation &&
+          proof.connection === authority.connection &&
+          proof.organization === authority.organization
+          ? { kind: 'eligible', session, hasSelectedProof: true }
+          : { kind: 'needs_sso', session, activation: authority.activation };
+      }),
+    endSession: (environment, sessionTokenHash) =>
+      store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
+
+    createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    readAssertion: input => store.drizzle(db => readAssertion(db, input)),
+    completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
+    completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
+    recordPasskeyFailure: (environment, id, ceremony, reason) =>
+      store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
+    registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
+
+    createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
+    readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
+    decideDeviceCode: input => store.transaction(tx => decideDeviceCode(tx, input)),
+    exchangeDeviceCode: input => store.transaction(tx => exchangeDeviceCode(tx, input)),
+  };
+}

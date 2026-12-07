@@ -43,7 +43,7 @@ export async function handleModelEndpointsRequest(
   // A latest alias is served by its target, so it lists the target's endpoints and prices.
   const aliasTargetId = getOpenRouterAliasTarget(models, modelId);
   const servingModel = (aliasTargetId && models[aliasTargetId]) || storedModel;
-  const vercelModel = getVercelModelForPricing(vercel, servingModel.id);
+  const vercelModel = await getVercelModelForPricing(vercel, servingModel.id);
   const { reasoning: _reasoning, ...modelMetadata } = storedModel;
   const openRouterEndpoints = servingModel.endpoints.map(endpoint => {
     const pricing = getProviderDisplayPricing(

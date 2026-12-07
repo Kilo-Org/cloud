@@ -1,3 +1,4 @@
+import { GLANCEABLE_SNAPSHOT_EXPIRY_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,7 @@ import {
   GLANCEABLE_APPROVAL_MIN_INTERVAL_MS,
   GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
   GLANCEABLE_REFRESH_RETRY_MAX_MS,
+  reclaimUndeliverableGlanceableRefreshesSafely,
   refreshGlanceableSnapshot,
 } from './glanceable-refresh';
 
@@ -72,6 +74,16 @@ class FailingListStorage extends FakeStorage {
   ): Promise<Map<string, T>> {
     if (options.prefix === this.failingPrefix) throw new Error('storage unavailable');
     return super.list<T>(options);
+  }
+}
+
+/** Records the key count of every multi-key delete, as the KV backend limits them. */
+class RecordingDeleteStorage extends FakeStorage {
+  readonly deleteBatches: number[] = [];
+
+  override async delete(key: string | string[]): Promise<boolean> {
+    if (Array.isArray(key)) this.deleteBatches.push(key.length);
+    return super.delete(key);
   }
 }
 
@@ -768,10 +780,12 @@ describe('refreshGlanceableSnapshot delivery window', () => {
     ).resolves.toBe(now + GLANCEABLE_DELIVERY_MIN_INTERVAL_MS);
     expect(h.builds).toBe(2);
     expect(h.expoSends).toHaveLength(2);
+    // The provider's error text never reaches the log, only the fixed label.
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh failed',
-      expect.objectContaining({ error: 'The bearer token is invalid.' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('bearer token');
     expect(await h.storage.get(deliveryKey('user-failed-send', null))).toEqual({
       deliveredAt: base + GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
       outcome: 'failed',
@@ -1159,7 +1173,7 @@ describe('refreshGlanceableSnapshot delivery window', () => {
     ).resolves.toBe(now + GLANCEABLE_DELIVERY_MIN_INTERVAL_MS);
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh failed',
-      expect.objectContaining({ error: 'route down' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
     // The record was consumed before the refresh; the rejected build must put it
     // back with a fresh deadline or the deferred counts are gone for good.
@@ -1328,7 +1342,7 @@ describe('refreshGlanceableSnapshot delivery window', () => {
     ).resolves.toBeNull();
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh sweep failed',
-      expect.objectContaining({ error: 'storage unavailable' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
     expect(h.builds).toBe(0);
   });
@@ -1526,7 +1540,7 @@ describe('NotificationChannelDO alarm glanceable flush', () => {
     expect(rejections).toBe(1);
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh sweep failed',
-      expect.objectContaining({ error: 'storage unavailable' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
     // A failing flush no longer skips the sweep's storage reclamation.
     expect(result.idem).toBeUndefined();
@@ -1535,5 +1549,31 @@ describe('NotificationChannelDO alarm glanceable flush', () => {
     // the failed flush, so the trailing delivery is rescheduled.
     expect(result.pending?.dueAt).toBe(dueAt);
     expect(result.alarm).toBe(dueAt);
+  });
+});
+
+describe('reclaimUndeliverableGlanceableRefreshesSafely', () => {
+  it('reclaims more than 128 expired pending refreshes in bounded delete batches', async () => {
+    const storage = new RecordingDeleteStorage();
+    const now = 1_000_000;
+    const expiredAt = now - GLANCEABLE_SNAPSHOT_EXPIRY_MS - 1;
+    for (let i = 0; i < 200; i += 1) {
+      await storage.put(pendingKey(`user-${i}`, null), {
+        userId: `user-${i}`,
+        organizationId: null,
+        dueAt: expiredAt,
+        deferredAt: expiredAt,
+      });
+    }
+
+    await expect(
+      reclaimUndeliverableGlanceableRefreshesSafely(asStorage(storage), () => now)
+    ).resolves.toBeNull();
+
+    // A single 200-key delete would throw on the real KV backend.
+    expect(storage.deleteBatches.length).toBeGreaterThan(1);
+    expect(Math.max(...storage.deleteBatches)).toBeLessThanOrEqual(128);
+    expect(storage.deleteBatches.reduce((sum, size) => sum + size, 0)).toBe(200);
+    expect((await storage.list({ prefix: 'glanceable-pending:' })).size).toBe(0);
   });
 });

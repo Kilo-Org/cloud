@@ -1,0 +1,312 @@
+import 'server-only';
+import {
+  BotKeyListSchema,
+  CreateBotKeyRequestSchema,
+  CreatedBotKeySchema,
+  CreatedPatSchema,
+  CreatePatRequestSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_WEB_CLIENT_ID,
+  PatListSchema,
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_BOT_KEYS_MANAGE_SCOPE,
+  UTS_ORGS_PATH,
+  UTS_PATS_MANAGE_SCOPE,
+  UTS_PATS_PATH,
+  UtsAccessTokenClaimsSchema,
+} from '@kilocode/uts-contracts';
+import { parseBotKey, parsePat } from '@kilocode/verify';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { decodeJwt } from 'jose';
+import { headers } from 'next/headers';
+import { z } from 'zod';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  browserSessionResponse,
+  browserSessionSetup,
+  decodeBrowserSessionCookie,
+  isAppOriginRequest,
+  isAppOriginSubmission,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import {
+  CREDENTIAL_SESSION_HEADER,
+  CreateCredentialSchema,
+  type CredentialRow,
+} from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+
+const RETRY_SECONDS = /^\d{1,7}$/;
+const UUID = z.uuid().regex(/^[0-9a-f-]{36}$/);
+const CREATE_BODY_BYTES = 4 * 1024;
+const ACCOUNT_RESPONSE_BYTES = 128 * 1024;
+const ACCOUNT_API_TIMEOUT_MS = 8_000;
+const ORG_ROLES = ['owner', 'admin'] as const;
+const ErrorSchema = z.object({ error: z.string() });
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
+
+type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
+type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
+
+function credentialError(status: number, error: string, retryAfterSeconds?: number | null) {
+  return browserSessionResponse({ status, json: { error }, retryAfterSeconds });
+}
+
+function staleSession() {
+  return credentialError(401, 'uts_session_stale');
+}
+
+function unavailable(retryAfterSeconds?: number | null) {
+  return credentialError(503, 'credentials_unavailable', retryAfterSeconds);
+}
+
+export async function getCredentialCardReference(userId: string): Promise<string | null> {
+  const auth = await getUserFromSessionForCredentialIssuance();
+  if (auth.user?.id !== userId || auth.browserSessionFamily !== 'uts') return null;
+  const selected = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
+  return selected.kind === 'current' &&
+    selected.authority.family === 'uts' &&
+    selected.authority.user_id === userId &&
+    !browserReservationIsLive(selected.authority)
+    ? credentialSessionRef(selected.authority.generation)
+    : null;
+}
+
+function claimsOf(token: string) {
+  try {
+    // UTS returned this over its pinned transport. UTS verifies the signature on the account call.
+    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+async function boundedJson(
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<unknown> {
+  if (body === null) return undefined;
+  try {
+    const read = await readBoundedStream(body, limit);
+    if (read.ok) return JSON.parse(new TextDecoder().decode(read.bytes));
+  } catch {
+    // Unknown or unreadable bodies are refused without logging their content.
+  }
+  return undefined;
+}
+
+function rowOf(row: CredentialRow): CredentialRow {
+  const { id, name, org, scope, last_four, expires_at, stops_at, last_used_at } = row;
+  return {
+    id,
+    name,
+    org,
+    scope,
+    last_four,
+    expires_at,
+    last_used_at,
+    ...(stops_at === undefined ? {} : { stops_at }),
+  };
+}
+
+async function accountAnswer(response: Response, target: Target, operation: Operation) {
+  if (response.status === 204 && (operation.action === 'revoke' || operation.action === 'keep')) {
+    return browserSessionResponse({ status: 204 });
+  }
+  if (!response.ok) {
+    const retry = response.headers.get('retry-after');
+    const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
+    if (response.status === 401) {
+      const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES)).data
+        ?.error;
+      return error === 'insufficient_user_authentication'
+        ? credentialError(401, error)
+        : staleSession();
+    }
+    void response.body?.cancel().catch(() => undefined);
+    switch (response.status) {
+      case 403:
+        return credentialError(403, 'credential_access_denied');
+      case 404:
+        return credentialError(404, 'credential_not_found');
+      case 409:
+        return credentialError(409, 'credential_conflict');
+      case 429:
+        return credentialError(429, 'credential_rate_limited', retryAfter);
+      default:
+        return unavailable(retryAfter);
+    }
+  }
+  const body = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);
+  if (operation.action === 'list' && response.status === 200) {
+    if (target.kind === 'pat') {
+      const parsed = PatListSchema.safeParse(body);
+      return parsed.success
+        ? browserSessionResponse({ status: 200, json: { keys: parsed.data.pats.map(rowOf) } })
+        : unavailable();
+    }
+    const parsed = BotKeyListSchema.safeParse(body);
+    return parsed.success && parsed.data.bot_keys.every(key => key.org === target.orgId)
+      ? browserSessionResponse({ status: 200, json: { keys: parsed.data.bot_keys.map(rowOf) } })
+      : unavailable();
+  }
+  if (operation.action === 'create' && response.status === 201) {
+    const parsed = (target.kind === 'pat' ? CreatedPatSchema : CreatedBotKeySchema).safeParse(body);
+    if (
+      parsed.success &&
+      parsed.data.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
+      parsed.data.org === (target.kind === 'pat' ? null : target.orgId) &&
+      parsed.data.token.endsWith(parsed.data.last_four) &&
+      (target.kind === 'pat' ? parsePat(parsed.data.token).ok : parseBotKey(parsed.data.token).ok)
+    ) {
+      // The only response that deliberately exposes a long-lived credential. No session bearer,
+      // handle or upstream headers/body are ever forwarded to the browser.
+      return browserSessionResponse({ status: 201, json: { token: parsed.data.token } });
+    }
+  }
+  return unavailable();
+}
+
+export async function manageAccountCredential(
+  request: Request,
+  target: Target,
+  operation: Operation
+) {
+  if (target.kind === 'bot' && !UUID.safeParse(target.orgId).success)
+    return credentialError(404, 'not_found');
+  if ('id' in operation && !UUID.safeParse(operation.id).success)
+    return credentialError(404, 'not_found');
+
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) return unavailable();
+  const sameOrigin =
+    operation.action === 'list'
+      ? isAppOriginRequest(setup, request, new URL(request.url))
+      : isAppOriginSubmission(setup, request);
+  if (!sameOrigin) return credentialError(403, 'invalid_origin');
+  const reference = request.headers.get(CREDENTIAL_SESSION_HEADER);
+  if (reference === null) return staleSession();
+  const cookieHeader = request.headers.get('cookie');
+  const selected = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
+  if (selected.kind === 'unavailable') return unavailable();
+  if (
+    selected.kind !== 'current' ||
+    selected.authority.family !== 'uts' ||
+    browserReservationIsLive(selected.authority) ||
+    reference !== credentialSessionRef(selected.authority.generation)
+  )
+    return staleSession();
+
+  const auth = await getUserFromSessionForCredentialIssuance();
+  if (!auth.user) {
+    if (auth.sessionCheckUnavailable)
+      return unavailable(auth.sessionCheckUnavailable.retryAfterSeconds);
+    return auth.authFailedResponse.status === 403
+      ? credentialError(403, 'credential_access_denied')
+      : staleSession();
+  }
+  if (
+    auth.browserSessionFamily !== 'uts' ||
+    auth.webSessionId === undefined ||
+    auth.webSessionPepper === undefined
+  ) {
+    return staleSession();
+  }
+  if (target.kind === 'bot') {
+    const rows = await loadEffectiveMembershipRowsWithOrganization(auth.user.id, target.orgId);
+    if (!effectiveMembershipRole(rows, ORG_ROLES))
+      return credentialError(403, 'credential_access_denied');
+  }
+
+  let body: string | undefined;
+  if (operation.action === 'create') {
+    if (
+      request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json'
+    ) {
+      return credentialError(415, 'invalid_credential');
+    }
+    const input = CreateCredentialSchema.safeParse(
+      await boundedJson(request.body, CREATE_BODY_BYTES)
+    );
+    if (!input.success) return credentialError(400, 'invalid_credential');
+    const schema = target.kind === 'pat' ? CreatePatRequestSchema : CreateBotKeyRequestSchema;
+    const parsed = schema.safeParse({ ...input.data, scope: KILO_GATEWAY_INFERENCE_SCOPE });
+    if (!parsed.success) return credentialError(400, 'invalid_credential');
+    body = JSON.stringify(parsed.data);
+  }
+
+  if (selected.authority.user_id !== auth.user.id) return staleSession();
+  const credential = decodeBrowserSessionCookie(selected.credential);
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
+    return staleSession();
+
+  const tokenTarget: Parameters<typeof setup.client.mintAccountToken>[1] =
+    target.kind === 'pat'
+      ? { scope: UTS_PATS_MANAGE_SCOPE }
+      : { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: target.orgId };
+  const mint = await setup.client.mintAccountToken(credential.handle, tokenTarget);
+  if (mint.kind === 'invalid_session') return staleSession();
+  if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
+  if (mint.kind !== 'ok')
+    return mint.httpStatus === 403
+      ? credentialError(403, 'credential_access_denied')
+      : unavailable();
+  const claims = claimsOf(mint.value);
+  if (
+    claims?.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== UTS_ACCOUNT_AUDIENCE ||
+    claims.scope !== tokenTarget.scope ||
+    claims.org !== tokenTarget.org ||
+    claims.sid !== auth.webSessionId ||
+    claims.sub !== auth.user.id ||
+    claims.act !== undefined ||
+    claims.bot_user !== undefined ||
+    claims.req !== undefined
+  )
+    return unavailable();
+
+  const endpoint =
+    target.kind === 'pat' ? UTS_PATS_PATH : `${UTS_ORGS_PATH}/${target.orgId}/bot-keys`;
+  const suffix =
+    'id' in operation ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}` : '';
+  try {
+    const response = await fetch(`${setup.issuer}${endpoint}${suffix}`, {
+      method:
+        operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
+      headers: {
+        authorization: `Bearer ${mint.value}`,
+        accept: 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body,
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
+    });
+    const answer = await accountAnswer(response, target, operation);
+    if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
+      const current = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
+      if (current.kind === 'unavailable') return unavailable();
+      if (
+        current.kind !== 'current' ||
+        current.authority.family !== 'uts' ||
+        browserReservationIsLive(current.authority) ||
+        current.credential !== selected.credential ||
+        current.authority.generation !== selected.authority.generation
+      )
+        return staleSession();
+    }
+    return answer;
+  } catch {
+    return unavailable();
+  }
+}

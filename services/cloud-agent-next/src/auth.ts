@@ -1,6 +1,5 @@
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { extractBearerToken } from '@kilocode/worker-utils';
 import { previewTargetSchema } from './shared/preview-target.js';
 import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
 
@@ -65,18 +64,6 @@ const previewTokenPayloadSchema = z.intersection(
   z.object({ exp: z.number() })
 );
 
-export type WrapperDispatchTicketClaims = {
-  type: 'wrapper_dispatch_ticket';
-  userId: string;
-  cloudAgentSessionId: string;
-  kiloSessionId: string;
-  wrapperRunId: string;
-  wrapperGeneration: number;
-  wrapperConnectionId: string;
-};
-
-const WRAPPER_DISPATCH_TICKET_MAX_LIFETIME_SECONDS = 4 * 60 * 60;
-
 export type SecretBinding = string | { get(): Promise<string> };
 
 export async function resolveSecret(
@@ -94,6 +81,42 @@ export async function resolveSecret(
   } catch {
     return null;
   }
+}
+
+/**
+ * `jsonwebtoken` reports every verification failure as a `JsonWebTokenError`
+ * whose message names the check that failed. Report each cause separately so
+ * the Worker log counts a malformed ticket apart from a forged one.
+ */
+function streamTicketRejection(error: unknown): string {
+  if (error instanceof jwt.TokenExpiredError) {
+    return 'Ticket expired';
+  }
+  if (error instanceof jwt.NotBeforeError) {
+    return 'Ticket not active';
+  }
+  // A token with a `typ: JWT` header and a payload that is not JSON makes the
+  // decoder throw a SyntaxError before jsonwebtoken can classify it.
+  if (error instanceof SyntaxError) {
+    return 'Ticket malformed';
+  }
+  if (error instanceof jwt.JsonWebTokenError) {
+    switch (error.message) {
+      // A value that is not a usable JWT. `jwt signature is required` means the
+      // ticket was clipped after the second dot: three parts, no signature.
+      case 'jwt malformed':
+      case 'invalid token':
+      case 'jwt signature is required':
+        return 'Ticket malformed';
+      case 'invalid algorithm':
+        return 'Invalid ticket algorithm';
+      case 'invalid signature':
+        return 'Invalid ticket signature';
+      default:
+        return 'Invalid ticket';
+    }
+  }
+  return 'Ticket validation failed';
 }
 
 export function validateStreamTicket(
@@ -124,24 +147,8 @@ export function validateStreamTicket(
 
     return { success: true, payload: parsed.data };
   } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return { success: false, error: 'Ticket expired' };
-    }
-    if (error instanceof jwt.JsonWebTokenError) {
-      return { success: false, error: 'Invalid ticket signature' };
-    }
-    return { success: false, error: 'Ticket validation failed' };
+    return { success: false, error: streamTicketRejection(error) };
   }
-}
-
-export function mintWrapperDispatchTicket(
-  claims: WrapperDispatchTicketClaims,
-  secret: string
-): string {
-  return jwt.sign(claims, secret, {
-    algorithm: 'HS256',
-    expiresIn: WRAPPER_DISPATCH_TICKET_MAX_LIFETIME_SECONDS,
-  });
 }
 
 export const PREVIEW_SESSION_LIFETIME_SECONDS = 3600;
@@ -223,64 +230,4 @@ export function validatePreviewSessionToken(
     return { success: false, error: 'Invalid preview session type' };
   }
   return previewClaimsFrom(payload);
-}
-
-function isWrapperDispatchTicketClaims(payload: unknown): payload is WrapperDispatchTicketClaims {
-  if (typeof payload !== 'object' || payload === null) return false;
-  const claims = payload as Record<string, unknown>;
-  return (
-    claims.type === 'wrapper_dispatch_ticket' &&
-    typeof claims.userId === 'string' &&
-    typeof claims.cloudAgentSessionId === 'string' &&
-    typeof claims.kiloSessionId === 'string' &&
-    typeof claims.wrapperRunId === 'string' &&
-    typeof claims.wrapperGeneration === 'number' &&
-    typeof claims.wrapperConnectionId === 'string'
-  );
-}
-
-export async function validateWrapperDispatchTicket(
-  authHeader: string | null,
-  secret: string | null | undefined
-): Promise<
-  { success: true; claims: WrapperDispatchTicketClaims } | { success: false; error: string }
-> {
-  if (!secret) {
-    return { success: false, error: 'NEXTAUTH_SECRET is not configured on the worker' };
-  }
-
-  const ticket = extractBearerToken(authHeader);
-  if (!ticket) {
-    return { success: false, error: 'Missing or malformed Authorization header' };
-  }
-
-  let payload: string | jwt.JwtPayload;
-  try {
-    payload = jwt.verify(ticket, secret, { algorithms: ['HS256'] });
-  } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return { success: false, error: 'Ticket expired' };
-    }
-    if (error instanceof jwt.JsonWebTokenError) {
-      return { success: false, error: 'Invalid ticket signature' };
-    }
-    return { success: false, error: 'Ticket validation failed' };
-  }
-
-  if (!isWrapperDispatchTicketClaims(payload)) {
-    return { success: false, error: 'Invalid ticket type' };
-  }
-
-  return {
-    success: true,
-    claims: {
-      type: payload.type,
-      userId: payload.userId,
-      cloudAgentSessionId: payload.cloudAgentSessionId,
-      kiloSessionId: payload.kiloSessionId,
-      wrapperRunId: payload.wrapperRunId,
-      wrapperGeneration: payload.wrapperGeneration,
-      wrapperConnectionId: payload.wrapperConnectionId,
-    },
-  };
 }

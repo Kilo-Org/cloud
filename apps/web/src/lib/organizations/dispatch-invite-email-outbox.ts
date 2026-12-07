@@ -4,8 +4,7 @@
  * One pass: reclaim stale claims, claim due rows, send the invite email, mark
  * delivered/retry/fail. The row transitions live in
  * `@kilocode/db/external-side-effect-outbox`; this module orchestrates them and
- * sends via `sendOrganizationInviteEmail`. A `neverbounce_rejected` result is a
- * definitive, non-retryable failure; any other send error backs off and retries
+ * sends via `sendOrganizationInviteEmail`. A send error backs off and retries
  * up to `INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS` before failing.
  */
 import 'server-only';
@@ -16,7 +15,6 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   claimDueInviteEmails,
   markInviteEmailDelivered,
-  markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleInviteEmails,
 } from '@kilocode/db/external-side-effect-outbox';
@@ -107,14 +105,6 @@ async function dispatchInviteEmail(
       ...outboxLogFields(row),
       reason: result.reason,
     });
-    if (result.reason === 'neverbounce_rejected') {
-      const failed = await markInviteEmailFailed(db, {
-        id: row.id,
-        claimedAt,
-        error: result.reason,
-      });
-      return failed ? 'failed' : 'retried';
-    }
     const retry = await markInviteEmailRetry(db, { id: row.id, claimedAt, error: result.reason });
     return retry?.outcome === 'failed' ? 'failed' : 'retried';
   }

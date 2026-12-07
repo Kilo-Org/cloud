@@ -241,21 +241,18 @@ describe('POST /api/auth/native/otp', () => {
     });
   });
 
-  it.each([
-    ['neverbounce_rejected' as const, 400, 'INVALID_EMAIL'],
-    ['provider_not_configured' as const, 500, 'EMAIL_DELIVERY_FAILED'],
-  ])(
-    'reports %s delivery failures and deletes the unusable code',
-    async (reason, status, error) => {
-      mockSendSignInCodeEmail.mockResolvedValue({ sent: false, reason });
+  it('reports delivery failure and deletes the unusable code', async () => {
+    mockSendSignInCodeEmail.mockResolvedValue({
+      sent: false,
+      reason: 'provider_not_configured',
+    });
 
-      const response = await POST(createRequest({ email: 'user@example.com' }));
+    const response = await POST(createRequest({ email: 'user@example.com' }));
 
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({ success: false, error });
-      expect(mockDeleteSignInCode).toHaveBeenCalledWith('user@example.com', '123456');
-    }
-  );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ success: false, error: 'EMAIL_DELIVERY_FAILED' });
+    expect(mockDeleteSignInCode).toHaveBeenCalledWith('user@example.com', '123456');
+  });
 
   it('returns an identical success body whether or not the user exists (anti-enumeration)', async () => {
     const existingUserResponse = await POST(createRequest({ email: 'exists@example.com' }));

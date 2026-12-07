@@ -6,7 +6,7 @@ import {
   parseKiloOrganizationsResponse,
   thinkingEffortLabel,
 } from './kilo-api-client';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 
 const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
   Response.json(body, {

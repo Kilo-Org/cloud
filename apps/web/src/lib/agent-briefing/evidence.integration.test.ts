@@ -37,7 +37,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-orde
   getPreferredProviderOrderConfig: jest.fn().mockResolvedValue({ rules: [] }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
-  getCustomPricingConfig: jest.fn().mockResolvedValue({ models: [] }),
+  getCustomPricingConfig: jest.fn().mockResolvedValue({ free_models: [], expensive_models: [] }),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn().mockResolvedValue({ payer: {}, balance: 10 }),
@@ -1196,7 +1196,9 @@ function maintenanceSnapshot(
     morning_end_at: '2026-10-28T12:00:00.000Z',
     captured_at: '2026-10-28T08:00:00.000Z',
     published_at: '2026-10-28T08:00:00.000Z',
-    expires_at: '2026-11-27T08:00:00.000Z',
+    // Relative to the real clock: the sweep deletes expired snapshots, so a fixed date
+    // stops this fixture from existing once that date passes.
+    expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     facts: buildBriefingSnapshot([]),
     summary: briefingStore.emptySummary,
   };

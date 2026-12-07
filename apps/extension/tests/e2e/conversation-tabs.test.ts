@@ -4,6 +4,7 @@ import type { Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   setExtensionStorage,
@@ -678,6 +679,7 @@ test('history reuses an empty inactive tab when opening a closed conversation', 
     await sidePanel.reload();
 
     await sidePanel.getByLabel('Message agent').fill('Restore me');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
     await expect(sidePanel.getByText('Restore me reply.')).toBeVisible();
 
@@ -805,24 +807,6 @@ test('conversation remount loads current storage instead of cached query history
 
   try {
     await mockKiloApi(context);
-    await context.route('https://app.kilo.ai/api/device-auth/codes?app=1', route =>
-      route.fulfill({
-        json: {
-          code: 'poll-secret-9f8e7d6c5b4a3210fedcba9876543210abc',
-          user_code: 'ABCD-EFGH',
-          verificationUrl: 'https://app.kilo.ai/device-auth',
-        },
-        status: 200,
-      })
-    );
-    await context.route(
-      'https://app.kilo.ai/api/device-auth/codes/poll-secret-9f8e7d6c5b4a3210fedcba9876543210abc',
-      route =>
-        route.fulfill({
-          json: { token: 'token-2', userEmail: 'user@kilo.ai' },
-          status: 200,
-        })
-    );
 
     const sidePanel = await context.newPage();
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
@@ -839,18 +823,22 @@ test('conversation remount loads current storage instead of cached query history
     ).toBeVisible();
     await sidePanel.getByLabel('Close history').click();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect
       .poll(() =>
-        getExtensionStorage(sidePanel, ['kiloAuth', 'kiloAgentConversations', 'kiloLogoutSentinel'])
+        getExtensionStorage(sidePanel, [
+          'kiloAgentConversations',
+          'kiloAgentConversations:user-1',
+          'kiloLogoutSentinel',
+        ])
       )
       .toStrictEqual({});
     await setExtensionStorage(sidePanel, {
       kiloAgentConversations: conversationStoreWithTitle('Fresh stored conversation'),
     });
-    await sidePanel.evaluate(`
+    await sidePanel.addInitScript(`
       (() => {
         const chromeApi = globalThis.chrome;
         const browserApi = globalThis.browser;
@@ -876,7 +864,8 @@ test('conversation remount loads current storage instead of cached query history
       })()
     `);
 
-    await sidePanel.getByRole('button', { name: 'Sign in' }).click();
+    await seedExtensionAuth(sidePanel);
+    await sidePanel.reload();
     await expect(sidePanel.getByRole('tab', { name: /Fresh stored conversation/u })).toBeVisible({
       timeout: 10_000,
     });

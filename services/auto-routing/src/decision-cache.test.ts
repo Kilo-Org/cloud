@@ -8,12 +8,14 @@ import {
   readConversationState,
 } from './decision-cache';
 import { MirrorPayloadSchema } from '@kilocode/auto-routing-contracts';
+import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { buildClassifierUsage } from './classifier-usage';
+import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
 const writerEnv = {
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
-  INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
 };
 
 async function classifierUsage() {
@@ -45,7 +47,7 @@ async function classifierUsage() {
       classifierModel: 'test/classifier',
       contentHash: 'hash',
       kind: 'sync',
-      requestStart: 'request-start',
+      requestStart: '1767225600123:10',
       requestedModel: 'kilo-auto/efficient',
     },
     0.000013,
@@ -91,7 +93,7 @@ function createFakeStorage() {
         entries.delete(key);
       }
     }),
-    list: async () => new Map(entries),
+    list: vi.fn(async () => new Map(entries)),
   };
 }
 
@@ -99,8 +101,15 @@ function createCacheDO() {
   const storage = createFakeStorage();
   const cacheDO = new AutoRoutingDecisionCacheDO(
     { storage } as unknown as DurableObjectState,
-    writerEnv as Env
+    // The fixture supplies only the writer bindings this Durable Object uses.
+    writerEnv as unknown as Env
   );
+  const runAlarm = cacheDO.alarm.bind(cacheDO);
+  // Match the Workers runtime, which clears the firing alarm before invoking alarm().
+  cacheDO.alarm = async () => {
+    storage.clearAlarmForTest();
+    await runAlarm();
+  };
   return { cacheDO, storage };
 }
 
@@ -170,6 +179,38 @@ describe('AutoRoutingDecisionCacheDO', () => {
     expect(storage.delete).not.toHaveBeenCalled();
   });
 
+  it('returns the same state for repeated reads of empty storage', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const expected = { classification: null, sticky: null };
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    expect(storage.get).toHaveBeenCalledTimes(2);
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+    await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('returns the same state for repeated reads of populated storage', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const sticky = {
+      model: 'mid/chat',
+      variant: 'thinking',
+      routeKey: 'implementation/code_generation',
+    };
+    await cacheDO.putEntry('model:hash', classification);
+    await cacheDO.putEntry('sticky', sticky);
+    storage.put.mockClear();
+
+    const expected = {
+      classification: { value: classification, storedAt: Date.now() },
+      sticky,
+    };
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    await expect(cacheDO.readConversationState('model:hash')).resolves.toEqual(expected);
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
   it('expires cached decisions after the cache TTL', async () => {
     const { cacheDO, storage } = createCacheDO();
     await cacheDO.putEntry('model:hash', classification);
@@ -218,6 +259,7 @@ describe('AutoRoutingDecisionCacheDO', () => {
     storage.clearAlarmForTest();
     await cacheDO.alarm();
 
+    expect(storage.list).toHaveBeenCalledTimes(1);
     expect([...storage.entries.keys()]).toEqual(['model:fresh']);
     await expect(storage.getAlarm()).resolves.not.toBeNull();
   });
@@ -242,7 +284,10 @@ describe('classifier usage retries', () => {
     const key = `usage:${usage.core.id}`;
     fetchMock.mockRejectedValueOnce(new Error('connection lost'));
     await cacheDO.recordClassifierUsage(usage);
-    expect(storage.put.mock.calls[0]).toEqual([key, expect.objectContaining({ usage })]);
+    expect(storage.put.mock.calls[0]).toEqual([
+      key,
+      expect.objectContaining({ usage: toUsageRecordWireBody(usage) }),
+    ]);
     expect(storage.put.mock.invocationCallOrder[0]).toBeLessThan(
       fetchMock.mock.invocationCallOrder[0]
     );
@@ -253,7 +298,9 @@ describe('classifier usage retries', () => {
     vi.advanceTimersByTime(1000);
     storage.clearAlarmForTest();
     await cacheDO.alarm();
-    expect(storage.entries.get(key)).toMatchObject({ attempts: 2 });
+    expect(storage.entries.get(key)).toEqual(
+      expect.objectContaining({ usage: toUsageRecordWireBody(usage), attempts: 2 })
+    );
     await expect(storage.getAlarm()).resolves.toBe(Date.now() + 2000);
 
     fetchMock.mockResolvedValueOnce(
@@ -275,7 +322,7 @@ describe('classifier usage retries', () => {
     for (const [, init] of fetchMock.mock.calls) {
       const body = init?.body;
       if (typeof body !== 'string') throw new Error('Expected serialized usage body');
-      expect(JSON.parse(body)).toEqual(usage);
+      expect(JSON.parse(body)).toEqual(toUsageRecordWireBody(usage));
     }
   });
 
@@ -336,6 +383,31 @@ describe('classifier usage retries', () => {
     expect(storage.entries.get(key)).toMatchObject({ attempts: 2, usage });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await expect(storage.getAlarm()).resolves.toBe(retryAt + 2000);
+  });
+
+  it('preserves an earlier alarm armed while a usage retry is in flight', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    await cacheDO.putEntry('model:fresh', classification);
+    const usage = await classifierUsage();
+    const key = `usage:${usage.core.id}`;
+    const earlier = Date.now() + 500;
+    storage.entries.set(key, {
+      usage,
+      attempts: 1,
+      firstAttemptAt: Date.now(),
+      nextAttemptAt: Date.now() - 1,
+    });
+    storage.clearAlarmForTest();
+    fetchMock.mockImplementation(async () => {
+      // A concurrent write arms an earlier wake while the retry waits on the writer.
+      storage.clearAlarmForTest();
+      await storage.setAlarm(earlier);
+      return Response.json({ status: 'not_recorded', result: null });
+    });
+
+    await cacheDO.alarm();
+
+    await expect(storage.getAlarm()).resolves.toBe(earlier);
   });
 
   it('reschedules consecutive fired alarms and preserves the later TTL sweep', async () => {

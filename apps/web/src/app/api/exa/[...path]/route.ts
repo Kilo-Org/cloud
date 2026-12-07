@@ -1,8 +1,17 @@
 import { NextResponse } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { EXA_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { after } from 'next/server';
 import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
@@ -102,16 +111,59 @@ async function recordExaUsageWithinDeadline(record: ExaUsageRecord, remainingMs:
   }
 }
 
+/** The one Exa path whose receiver opts in to UTS; every other path stays legacy-only. */
+const UTS_ADMITTED_PATH: ExaAllowedPath = '/search';
+
+/** This receiver admits only the clients the registry names for the Exa scope. */
+const EXA_UTS_ALLOWED_CLIENTS = utsScopeEntry(KILO_API_UTS_SCOPES.exaSearch)?.allowedClients;
+
+type UtsAdmission = { requestHeaders: Headers; organizationId: string | undefined };
+
+/**
+ * The UTS admission of this request, or null when it keeps the legacy path. The legacy path keeps
+ * `KILO_GATEWAY_AUDIENCE`; the UTS admission refuses that audience on an opted-in route. The
+ * bearer family is decided first, so a UTS bearer, even one this server cannot verify, never
+ * reaches the legacy verifier under its gateway audience. A UTS bearer's own organization header
+ * is removed here: the shared gate refuses it on a personal route, and this route applies the
+ * legacy membership check to the verified subject instead.
+ */
+function utsAdmissionFor(
+  request: NextRequest,
+  exaPath: ExaAllowedPath | null
+): UtsAdmission | null {
+  if (exaPath !== UTS_ADMITTED_PATH) return null;
+  const token = extractBearerToken(request.headers.get('authorization'));
+  if (token === null || kiloApiBearerFamily(token) !== 'uts') return null;
+  const requestHeaders = new Headers(request.headers);
+  const organizationId = requestHeaders.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  requestHeaders.delete(ORGANIZATION_ID_HEADER);
+  return { requestHeaders, organizationId };
+}
+
 export async function POST(request: NextRequest) {
   const invocationStartedAt = performance.now();
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
-    adminOnly: false,
-    expectedAudience: KILO_GATEWAY_AUDIENCE,
-  });
+  const exaPath = extractExaPath(new URL(request.url));
+  const utsAdmission = utsAdmissionFor(request, exaPath);
+  const {
+    user,
+    authFailedResponse,
+    organizationId: authOrganizationId,
+  } = await getUserFromAuth(
+    utsAdmission === null
+      ? { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }
+      : {
+          adminOnly: false,
+          uts: {
+            scope: KILO_API_UTS_SCOPES.exaSearch,
+            ...(EXA_UTS_ALLOWED_CLIENTS !== undefined && {
+              allowedClients: EXA_UTS_ALLOWED_CLIENTS,
+            }),
+          },
+          requestHeaders: utsAdmission.requestHeaders,
+        }
+  );
   if (authFailedResponse) return authFailedResponse;
 
-  const url = new URL(request.url);
-  const exaPath = extractExaPath(url);
   if (!exaPath) {
     return NextResponse.json(
       { error: `Invalid path. Allowed: ${EXA_ALLOWED_PATHS.join(', ')}` },
@@ -119,7 +171,35 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!EXA_API_KEY) {
+  // A personal UTS token selects an organization through the same header and membership rule as
+  // the legacy path; billing then names that organization.
+  let organizationId = authOrganizationId;
+  if (utsAdmission?.organizationId !== undefined) {
+    const selectedOrganizationId = utsAdmission.organizationId;
+    if (!z.uuid().safeParse(selectedOrganizationId).success) {
+      return NextResponse.json(failureResult('Invalid organization ID format'), { status: 400 });
+    }
+    if (
+      !(await hasEffectiveOrganizationAccess(readDb, {
+        kiloUserId: user.id,
+        organizationId: selectedOrganizationId,
+      }))
+    ) {
+      return NextResponse.json(failureResult('Access denied (not a member of the organization)'), {
+        status: 403,
+      });
+    }
+    organizationId = selectedOrganizationId;
+  }
+
+  let exaApiKey: string;
+  try {
+    exaApiKey = await readServerSecret('EXA_API_KEY');
+  } catch {
+    captureException(new Error('Exa API key read failed'));
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  }
+  if (!exaApiKey) {
     captureException(new Error('EXA_API_KEY is not configured'));
 
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -169,31 +249,45 @@ export async function POST(request: NextRequest) {
   const featureId = validateFeatureHeader(request.headers.get(FEATURE_HEADER)) ?? undefined;
   const type = typeof requestBody.type === 'string' ? requestBody.type : undefined;
 
-  const response = await fetch(`${EXA_BASE_URL}${exaPath}`, {
-    method: 'POST',
-    headers: {
+  let headers: Headers;
+  try {
+    headers = new Headers({
       'Content-Type': 'application/json',
-      'x-api-key': EXA_API_KEY,
-    },
-    body: JSON.stringify(requestBody),
-    signal: request.signal,
-  });
+      'x-api-key': providerApiKeyHeaderValue(exaApiKey, 'raw'),
+    });
+  } catch {
+    captureException(new Error('Exa authorization header is invalid'));
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${EXA_BASE_URL}${exaPath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal: request.signal,
+    });
+  } catch {
+    captureException(new Error('Exa upstream request could not be completed'));
+    return NextResponse.json({ error: 'Exa upstream unavailable' }, { status: 502 });
+  }
 
   if (response.status >= 400) {
     console.error(
       `[exa] upstream error: status=${response.status} user=${user.id} path=${exaPath}`
     );
+    void response.body?.cancel().catch(() => {});
+    return wrapInSafeNextResponse(
+      Response.json({ error: 'Exa upstream request failed' }, { status: response.status })
+    );
   }
 
   // Record cost asynchronously after sending the response
   const cloned = response.clone();
-  const usageId = crypto.randomUUID();
+  const usageId = createUsageId();
   const occurredAt = new Date().toISOString();
   after(async () => {
-    if (response.status >= 400) {
-      return;
-    }
-
     let record: ExaUsageRecord | undefined;
     try {
       const body: unknown = await cloned.json();
@@ -212,7 +306,7 @@ export async function POST(request: NextRequest) {
         featureId,
         type,
       });
-      const publicationReserveMs = isExaUsageQueueFallbackAvailable()
+      const publicationReserveMs = (await isExaUsageQueueFallbackAvailable())
         ? EXA_PUBLICATION_RESERVE_MS
         : 0;
       const writeBudgetMs =
@@ -228,7 +322,7 @@ export async function POST(request: NextRequest) {
               ? 'write_skipped'
               : 'record_write';
       // The stage is a tag, so alerting keys on `cost_above_max` directly.
-      captureException(error, {
+      captureException(stage === 'cost_parse' ? new Error('Exa usage cost parse failed') : error, {
         tags: {
           route: '/api/exa/[...path]',
           exaPath,
@@ -241,9 +335,9 @@ export async function POST(request: NextRequest) {
       });
       const fallback =
         record === undefined ? undefined : await queueExaUsageAfterFailedWrite(record);
-      const described = describeDatabaseError(error);
+      const describedCode = stage === 'cost_parse' ? null : describeDatabaseError(error).code;
       const code =
-        described.code !== null && /^[0-9A-Z]{5}$/.test(described.code) ? described.code : null;
+        describedCode !== null && /^[0-9A-Z]{5}$/.test(describedCode) ? describedCode : null;
       console.error('[exa] usage record failed; charge may be unrecorded', {
         exa_path: exaPath,
         payer_kind: organizationId ? 'organization' : 'personal',

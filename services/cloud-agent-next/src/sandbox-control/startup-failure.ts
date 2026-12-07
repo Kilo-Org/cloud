@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { Hono } from 'hono';
 import type { HonoContext } from '../hono-context.js';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { requestContext } from '../request-context.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
 
@@ -14,6 +15,10 @@ export const STARTUP_FAILURES = {
   deadline_exceeded: { exitCode: 75, reason: null },
   cli_probe_failed: { exitCode: 76, reason: 'runtime_cli_probe_failed' },
   supervisor_missing: { exitCode: 77, reason: 'runtime_supervisor_missing' },
+  environment_restore_failed: { exitCode: 78, reason: 'environment_restore_failed' },
+  environment_restore_unavailable: { exitCode: 79, reason: 'environment_restore_unavailable' },
+  workspace_restore_failed: { exitCode: 80, reason: null },
+  workspace_restore_unavailable: { exitCode: 81, reason: null },
 } as const;
 
 export type StartupFailureCode = keyof typeof STARTUP_FAILURES;
@@ -32,7 +37,11 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
     if (!isSandboxControlId(sandboxId)) return c.text('Invalid sandboxId', 400);
     const token = parseSandboxLaunchBearer(c.req.header('Authorization') ?? null);
     if (token === null) return c.text('Unauthorized', 401);
-    const secret = await resolveSecret(c.env.NEXTAUTH_SECRET);
+    const secret = await readCloudAgentNextSecret(
+      c.env,
+      'NEXTAUTH_SECRET',
+      requestContext(c)
+    ).catch(() => null);
     if (!secret) return c.text('Authentication unavailable', 503);
     const launch = verifySandboxLaunchCredential(token, secret);
     if (launch === null || launch.sandboxId !== sandboxId) return c.text('Unauthorized', 401);

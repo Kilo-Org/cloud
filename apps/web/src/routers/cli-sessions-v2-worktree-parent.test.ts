@@ -1,4 +1,7 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
+import { SignJWT } from 'jose';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -11,8 +14,12 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { TRPCClientError } from '@trpc/client';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { createCallerForUser as createCallerForUserType } from './test-utils';
+import type * as trpcInit from '@kilocode/web-shared/lib/trpc/init';
+import type * as resourceDelegation from '@/lib/auth/resource-delegation';
+import type * as rootModule from './root-router';
 
 const UUID = '12345678-1234-4234-9234-123456789abc';
 const PARENT_UUID = '87654321-4321-4321-8321-cba987654321';
@@ -28,23 +35,55 @@ const WORKTREE_ID = `worktree_${UUID}`;
 const PARENT_WORKTREE_ID = `worktree_${PARENT_UUID}`;
 const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
 
-const mockGetSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
+const mockGetSession =
+  jest.fn<(sessionId: string, organizationId?: string) => Promise<Record<string, unknown>>>();
+const mockGetSessionIfPresent = jest.fn<
+  (sessionId: string, organizationId?: string) => Promise<Record<string, unknown> | null>
+>((sessionId, organizationId) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId)
+);
+const mockGetPendingInteractions =
+  jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
+const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();
+const mockReadBrowserAuthority = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+type FixtureMint = { kind: 'ok'; value: string } | { kind: 'invalid_session' };
+const mockMint = jest.fn<() => Promise<FixtureMint>>();
+const mockLegacyMint = jest
+  .fn<(...args: unknown[]) => Promise<{ token: string }>>()
+  .mockResolvedValue({ token: 'legacy-fixture' });
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  ),
+  browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
+}));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
-  createCloudAgentNextClient: jest.fn(() => ({ getSession: mockGetSession })),
+  createCloudAgentNextClient: jest.fn(() => ({
+    getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
+    getPendingInteractions: mockGetPendingInteractions,
+  })),
   rethrowCloudAgentError: jest.fn(),
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
 }));
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
-  createControlTokenForRequest: jest.fn(async () => ({ token: 'cloud-agent-control-token' })),
+  createControlTokenForRequest: (...args: unknown[]) => mockLegacyMint(...args),
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => {
-  const actual: Record<string, unknown> = jest.requireActual('@kilocode/web-shared/lib/tokens');
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {
     ...actual,
-    generateApiToken: jest.fn(() => 'api-token'),
+    generateApiToken: jest.fn(async () => 'api-token'),
   };
 });
 
@@ -97,6 +136,10 @@ const baseSession: CliSessionV2 = {
   live_summary: null,
   briefing_excerpt: null,
   briefing_excerpt_scope_changed_at: null,
+  live_roster_fence: null,
+  live_roster_claim_incarnation: null,
+  live_roster_claim_fence: null,
+  live_roster_lease_expires_at: null,
   created_at: INITIAL_TIME,
   updated_at: INITIAL_TIME,
 };
@@ -214,6 +257,19 @@ describe('cliSessionsV2.worktreeParent', () => {
       organization_id: null,
     });
     expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+    expect(mockGetSessionIfPresent).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+  });
+
+  it('returns null when the Worker no longer keeps the anchor session', async () => {
+    await insertAnchor();
+    await insertParent();
+    mockGetSessionIfPresent.mockResolvedValueOnce(null);
+
+    const caller = await createCallerForUser(USER_ID);
+    await expect(
+      caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    expect(mockGetSession).not.toHaveBeenCalled();
   });
 
   it('returns an organization parent only within the exact organization', async () => {
@@ -301,7 +357,11 @@ describe('cliSessionsV2.worktreeParent', () => {
       await expect(
         caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: scope })
       ).resolves.toBeNull();
-      expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      if (scope === null) {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      } else {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID, scope);
+      }
     }
   );
 
@@ -400,4 +460,450 @@ describe('cliSessionsV2.worktreeParent', () => {
       caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
     ).resolves.toBeNull();
   });
+});
+
+describe('Cloud Agent personal runtime reads with a live UTS browser session', () => {
+  const flag = 'CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER';
+  const originalFlag = process.env[flag];
+  const pendingFlag = 'CLOUD_AGENT_PENDING_INTERACTIONS_TOKEN_ISSUER';
+  const originalPendingFlag = process.env[pendingFlag];
+  const sid = randomUUID();
+  const handle = 'A'.repeat(43);
+  const issuer = 'http://127.0.0.1:8800';
+  const scope = 'cloud-agent-next:sessions.read';
+  const pendingScope = 'cloud-agent-next:pending-interactions.read';
+  const pending = { questions: [{ id: 'question' }], permissions: [] };
+  const payload = {
+    sessionId: ANCHOR_SESSION_ID,
+    userId: USER_ID,
+    parentCloudAgentSessionId: PARENT_SESSION_ID,
+    execution: null,
+    timestamp: 123,
+    version: 1,
+  };
+  function createCaller(ctx: trpcInit.TRPCContext) {
+    // Load the resolver after this suite has registered its credential-boundary mocks.
+    const { createCallerFactory } = jest.requireActual<typeof trpcInit>(
+      '@kilocode/web-shared/lib/trpc/init'
+    );
+    const { rootRouter } = jest.requireActual<typeof rootModule>('./root-router');
+    const { cliSessionsV2, cloudAgentNext } = createCallerFactory(rootRouter)(ctx);
+    return {
+      worktreeParent: cliSessionsV2.worktreeParent,
+      getWithRuntimeState: cliSessionsV2.getWithRuntimeState,
+      getSession: cloudAgentNext.getSession,
+      getPendingInteractions: cloudAgentNext.getPendingInteractions,
+    };
+  }
+
+  function browser(overrides: Partial<trpcInit.TRPCContext> = {}): trpcInit.TRPCContext {
+    return {
+      user,
+      browserSessionFamily: 'uts',
+      scopedUtsBrowserSession: true,
+      webSessionId: sid,
+      webSessionPepper: null,
+      headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
+      ...overrides,
+    };
+  }
+
+  function tokenFor(tokenScope: string) {
+    const now = Math.floor(Date.now() / 1000);
+    return new SignJWT({
+      iss: issuer,
+      aud: 'cloud-agent-next',
+      scope: tokenScope,
+      env: 'development',
+      client_id: 'kilo-web',
+      sub: USER_ID,
+      sid,
+      iat: now,
+      exp: now + 600,
+      jti: randomUUID(),
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .sign(new Uint8Array(32));
+  }
+
+  function workerDenial() {
+    return Response.json(
+      {
+        error: {
+          message: 'upstream details',
+          code: TRPC_ERROR_CODES_BY_KEY.FORBIDDEN,
+          data: { code: 'FORBIDDEN', httpStatus: 403 },
+        },
+      },
+      { status: 403 }
+    );
+  }
+
+  beforeEach(async () => {
+    process.env[flag] = 'uts';
+    delete process.env[pendingFlag];
+    mockBrowserSetup.mockReturnValue({
+      issuer,
+      environment: 'development',
+      client: { mintAccountToken: mockMint },
+    });
+    mockReadBrowserAuthority.mockResolvedValue({
+      kind: 'current',
+      authority: { family: 'uts', user_id: USER_ID },
+      credential: `${handle}.none`,
+    });
+    mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(scope) });
+    mockGetSession.mockResolvedValue(payload);
+    mockGetPendingInteractions.mockResolvedValue(pending);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (originalFlag === undefined) delete process.env[flag];
+    else process.env[flag] = originalFlag;
+    if (originalPendingFlag === undefined) delete process.env[pendingFlag];
+    else process.env[pendingFlag] = originalPendingFlag;
+  });
+
+  it('sends one exact unbatched getSession GET per router operation and returns the same data', async () => {
+    await insertAnchor();
+    await insertParent();
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe('http://localhost:8794');
+      expect(url.pathname).toBe('/trpc/getSession');
+      expect([...url.searchParams.keys()]).toEqual(['input']);
+      expect(JSON.parse(url.searchParams.get('input') ?? '')).toEqual({
+        cloudAgentSessionId: ANCHOR_SESSION_ID,
+      });
+      expect(init).toMatchObject({ method: 'GET', redirect: 'error', cache: 'no-store' });
+      const headers = new Headers(init?.headers);
+      expect(headers.has('cookie')).toBe(false);
+      expect(headers.has('x-internal-api-key')).toBe(false);
+      const minted = (await mockMint.mock.results.at(-1)?.value) as FixtureMint | undefined;
+      expect(
+        minted?.kind === 'ok' && headers.get('authorization') === `Bearer ${minted.value}`
+      ).toBe(true);
+      return Response.json({ result: { data: payload } });
+    });
+    const caller = createCaller(browser());
+    const parent = await caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null });
+    const runtime = await caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID });
+    const session = await caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID });
+    expect(parent).toEqual({
+      session_id: PARENT_KILO_SESSION_ID,
+      title: 'Parent chat',
+      organization_id: null,
+    });
+    expect(runtime.runtimeState).toEqual(payload);
+    expect(session).toEqual(payload);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(mockMint.mock.calls).toEqual([
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+    ]);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+
+    // The selector no longer exists: a scoped browser session takes the UTS arm regardless,
+    // so the second round mints and fetches exactly like the first.
+    delete process.env[flag];
+    await expect(
+      caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toEqual(parent);
+    await expect(
+      caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
+    ).resolves.toEqual(runtime);
+    await expect(caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })).resolves.toEqual(
+      session
+    );
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(mockMint.mock.calls).toEqual([
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+    ]);
+    expect(mockGetSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy browser', 'unscoped UTS cookie', 'bearer', 'organization'] as const)(
+    'keeps legacy issuance and the canonical tenant for the %s cohort when opted in',
+    async cohort => {
+      const org = cohort === 'organization' ? ORGANIZATION_ID : null;
+      await insertAnchor({ organization_id: org });
+      await insertParent({ organization_id: org });
+      const ctx =
+        cohort === 'organization'
+          ? browser()
+          : cohort === 'unscoped UTS cookie'
+            ? browser({ scopedUtsBrowserSession: undefined })
+            : {
+                user,
+                headersList:
+                  cohort === 'bearer'
+                    ? new Headers({ authorization: 'Bearer synthetic' })
+                    : new Headers({ cookie: 'legacy' }),
+              };
+      const caller = createCaller(ctx);
+      await expect(
+        caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: org })
+      ).resolves.toMatchObject({ organization_id: org });
+      await expect(
+        caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
+      ).resolves.toMatchObject({ runtimeState: payload });
+      if (org === null) {
+        await expect(
+          caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+        ).resolves.toEqual(payload);
+      } else {
+        await expect(
+          caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
+      const numLegacyReads = org === null ? 3 : 2;
+      expect(mockBrowserSetup).not.toHaveBeenCalled();
+      expect(mockGetSession.mock.calls).toEqual(
+        Array.from({ length: numLegacyReads }, () =>
+          org === null ? [ANCHOR_SESSION_ID] : [ANCHOR_SESSION_ID, org]
+        )
+      );
+      expect(mockLegacyMint.mock.calls).toEqual(
+        Array.from({ length: numLegacyReads }, () => [
+          user,
+          'cloud-agent-next',
+          {
+            headers: ctx.headersList,
+            organizationId: org ?? undefined,
+            tokenSource: 'cloud-agent',
+          },
+        ])
+      );
+    }
+  );
+
+  it('rejects foreign runtime and worktree targets before attempting to mint', async () => {
+    await insertAnchor({ kilo_user_id: OTHER_USER_ID });
+    const caller = createCaller(browser());
+    await expect(
+      caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    await expect(
+      caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockBrowserSetup).not.toHaveBeenCalled();
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('does not return a parent from another tenant even when the anchor read succeeds', async () => {
+    await insertAnchor();
+    await insertParent({ organization_id: ORGANIZATION_ID });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ result: { data: payload } }));
+    await expect(
+      createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('resolves scoped ancestry for a Worker session with a historical Kilo session ID', async () => {
+    await insertAnchor();
+    await insertParent();
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ result: { data: { ...payload, kiloSessionId: 'ses_native' } } })
+      );
+
+    await expect(
+      createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toMatchObject({ session_id: PARENT_KILO_SESSION_ID });
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('propagates a legacy mint denial instead of treating it as a missing parent', async () => {
+    await insertAnchor();
+    const { TypedResourceDelegationError } = jest.requireActual<typeof resourceDelegation>(
+      '@/lib/auth/resource-delegation'
+    );
+    const denied = new TypedResourceDelegationError(403, 'FORBIDDEN', 'Legacy mint denied');
+    mockLegacyMint.mockRejectedValueOnce(denied);
+
+    await expect(
+      createCaller({ user, headersList: new Headers({ cookie: 'legacy' }) }).worktreeParent({
+        worktreeId: WORKTREE_ID,
+        organizationId: null,
+      })
+    ).rejects.toBe(denied);
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockBrowserSetup).not.toHaveBeenCalled();
+  });
+
+  it('keeps Worker FORBIDDEN on both session routes and returns null for ancestry', async () => {
+    await insertAnchor();
+    await insertParent();
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => workerDenial());
+    const caller = createCaller(browser());
+    const denied = { code: 'FORBIDDEN', message: 'Cloud Agent session access denied' };
+
+    await expect(
+      caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a malformed parent', { ...payload, parentCloudAgentSessionId: 42 }],
+    ['an empty response', {}],
+    ['a different session', { ...payload, sessionId: PARENT_SESSION_ID }],
+    ['a different user', { ...payload, userId: OTHER_USER_ID }],
+  ])('rejects %s before ancestry can use it', async (_case, data) => {
+    await insertAnchor();
+    await insertParent();
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ result: { data } }));
+    const caller = createCaller(browser());
+
+    await expect(
+      caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch session state after a pending mint outlasts the read deadline', async () => {
+    await insertAnchor();
+    const token = await tokenFor(scope);
+    const started = Promise.withResolvers<void>();
+    const minted = Promise.withResolvers<FixtureMint>();
+    mockMint.mockImplementationOnce(() => {
+      started.resolve();
+      return minted.promise;
+    });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    const caller = createCaller(browser({ controlPlaneStartedAt: performance.now() - 7_000 }));
+    const response = caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID });
+    const unavailable = expect(response).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    try {
+      await Promise.race([
+        started.promise,
+        unavailable.then(() => {
+          throw new Error('The read settled before minting started');
+        }),
+      ]);
+      await unavailable;
+    } finally {
+      minted.resolve({ kind: 'ok', value: token });
+    }
+    await setImmediate();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy browser', 'fixed UTS cookie', 'bearer'] as const)(
+    'keeps pending interactions on legacy issuance for %s',
+    async cohort => {
+      await insertAnchor();
+      process.env[pendingFlag] = 'uts';
+      const ctx =
+        cohort === 'legacy browser'
+          ? { user, headersList: new Headers({ cookie: 'legacy' }) }
+          : cohort === 'fixed UTS cookie'
+            ? browser({ scopedUtsBrowserSession: undefined })
+            : cohort === 'bearer'
+              ? { user, headersList: new Headers({ authorization: 'Bearer synthetic' }) }
+              : browser();
+
+      await expect(
+        createCaller(ctx).getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+      ).resolves.toEqual(pending);
+      expect(mockLegacyMint).toHaveBeenCalledTimes(1);
+      expect(mockGetPendingInteractions.mock.calls).toEqual([[ANCHOR_SESSION_ID]]);
+      expect(mockBrowserSetup).not.toHaveBeenCalled();
+    }
+  );
+
+  it('selects a separate pending-interactions scope and does not downgrade on denial', async () => {
+    await insertAnchor();
+    delete process.env[flag];
+    process.env[pendingFlag] = 'uts';
+    mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(pendingScope) });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ result: { data: pending } }))
+      .mockResolvedValueOnce(workerDenial());
+    const caller = createCaller(browser());
+
+    await expect(
+      caller.getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).resolves.toEqual(pending);
+    await expect(
+      caller.getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+    expect(mockMint.mock.calls).toEqual([
+      [handle, { scope: pendingScope }],
+      [handle, { scope: pendingScope }],
+    ]);
+    expect(
+      fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])
+    ).toEqual([
+      ['/trpc/getPendingInteractions', 'GET'],
+      ['/trpc/getPendingInteractions', 'GET'],
+    ]);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('checks pending-interactions ownership before opening either credential path', async () => {
+    await insertAnchor({ kilo_user_id: OTHER_USER_ID });
+    process.env[pendingFlag] = 'uts';
+    await expect(
+      createCaller(browser()).getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockBrowserSetup).not.toHaveBeenCalled();
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it.each(['worker refusal', 'mint refusal', 'authorization header'] as const)(
+    'fails closed after selection on %s without a legacy mint or retry',
+    async cause => {
+      await insertAnchor();
+      if (cause === 'mint refusal') mockMint.mockResolvedValue({ kind: 'invalid_session' });
+      const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json(
+          {
+            error: {
+              message: 'denied',
+              code: -32001,
+              data: { code: 'UNAUTHORIZED', httpStatus: 401 },
+            },
+          },
+          { status: 401 }
+        )
+      );
+      const caller = createCaller(
+        browser(
+          cause === 'authorization header'
+            ? { headersList: new Headers({ authorization: '' }) }
+            : {}
+        )
+      );
+      await expect(
+        caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(fetch).toHaveBeenCalledTimes(cause === 'worker refusal' ? 1 : 0);
+      expect(mockLegacyMint).not.toHaveBeenCalled();
+    }
+  );
 });

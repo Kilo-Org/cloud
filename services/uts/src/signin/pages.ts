@@ -1,0 +1,1041 @@
+import {
+  UTS_APPS_PAGE_PATH,
+  UTS_DEVICE_SIGN_OUT_PATH,
+  UTS_DEVICE_VERIFICATION_PATH,
+  UTS_EMAIL_START_PATH,
+  UTS_SIGNUP_PATH,
+  UTS_SSO_START_PATH,
+  type UtsOAuthProvider,
+  utsProviderStartPath,
+} from '@kilocode/uts-contracts';
+import {
+  TURNSTILE_ACTION,
+  TURNSTILE_CREATE_ACTION,
+  TURNSTILE_RESPONSE_FIELD,
+} from './email/turnstile';
+import { maskedAddress } from './email/address';
+import { plainReturnPath } from './device/continuation';
+import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
+import type { LastMethod } from './last-method';
+import { SIGNIN_SCRIPT_URL } from './script';
+import type { PendingDevice, UserCodeSource } from './store';
+import { SIGNIN_STYLE_URL } from './style';
+
+/**
+ * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
+ * script (src/signin/script.ts) and stylesheet. There is no inline script or style, or framing
+ * of the pages. The one third-party resource is Cloudflare Turnstile's widget on a sign-in page
+ * that offers the email sign-in through Mailgun (design 5.3).
+ * Every value a page shows is escaped.
+ */
+
+/** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
+const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
+// Explicit rendering: the page's script renders the widgets, so it can follow the card's width
+// (src/signin/script.ts). `onload` names the global it defines, called once the API is ready.
+const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js?render=explicit&onload=utsTurnstileReady`;
+
+// The static mark from apps/web/src/components/KiloLogo.tsx.
+const KILO_BRAND = `<div class="brand">
+<svg aria-hidden="true" focusable="false" width="36" height="36" viewBox="0 0 100 100">
+<path fill="currentColor" d="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044,71.9096084h9.2592593v7.4074074h-11.6402116l-5.026455-5.026455v-11.6402116h7.4074074v9.2592593ZM77.7777711,71.9096084h-7.4074074v-9.2592593h-9.2592593v-7.4074074h11.6402116l5.026455,5.026455v11.6402116ZM46.2962963,61.1114207h-7.4074074v-7.4074074h7.4074074v7.4074074ZM22.2222222,53.7040133h7.4074074v16.6666667h16.6666667v7.4074074h-19.047619l-5.026455-5.026455v-19.047619ZM77.7777711,38.8888889v7.4074074h-24.0740741v-7.4074074h8.2781918v-9.2592593h-8.2781918v-7.4074074h10.6591442l5.026455,5.026455v11.6402116h8.3884749ZM29.6296296,30.5555556h9.2592593l7.4074074,7.4074074v8.3333333h-7.4074074v-8.3333333h-9.2592593v8.3333333h-7.4074074v-24.0740741h7.4074074v8.3333333ZM46.2962963,30.5555556h-7.4074074v-8.3333333h7.4074074v8.3333333Z"/>
+</svg>
+<span>Kilo</span>
+</div>`;
+
+/**
+ * `form-action` also governs where a form submission redirects, so a page whose form ends in an
+ * app's redirect names that URI's scheme beside `'self'`. A sign-in page whose form returns to an
+ * authorization request that ends on a client's registered callback names only that callback's
+ * origin (`clientReturnOrigin`, src/signin/form-action.ts); without one it names `'self'` alone.
+ *
+ * A page that runs a passkey ceremony also names `https://<rpId>/.well-known/webauthn` in
+ * `connect-src`. In production the relying-party id is the app host, not the page's host, so the
+ * browser fetches that URL itself to check that the page's origin is a related origin (WebAuthn
+ * Level 3, section 5.11.1). The specification does not say whether the page's policy governs that
+ * fetch (w3c/webauthn issue 2408). Chromium checks the URL and every redirect against the page's
+ * enforced `connect-src` (components/webauthn/core/browser/remote_validation.cc) and today only
+ * counts a refusal; a page that names the URL keeps working when a browser enforces the check. In
+ * staging and development the relying-party id is the page's own host, the browser fetches
+ * nothing, and the entry is inert.
+ *
+ * A page with the Turnstile widget adds `https://challenges.cloudflare.com` to `script-src` and
+ * `frame-src`, the two directives Cloudflare documents for the widget's script and frame.
+ *
+ * No `Permissions-Policy` is needed: the default allowlist of `publickey-credentials-get` and
+ * `publickey-credentials-create` is `'self'`, which allows a top-level page. The allowlist names
+ * the origins of frames, not relying parties, and the pages refuse every frame.
+ */
+function contentSecurityPolicy(formAction: string, rpId: string | null, turnstile = false): string {
+  const connect = rpId === null ? "'self'" : `'self' https://${rpId}/.well-known/webauthn`;
+  const script = turnstile ? `'self' ${TURNSTILE_ORIGIN}` : "'self'";
+  const frame = turnstile ? ` frame-src ${TURNSTILE_ORIGIN};` : '';
+  return `default-src 'none'; script-src ${script};${frame} connect-src ${connect}; img-src 'self'; style-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`;
+}
+
+function securityHeaders(rpId: string | null, turnstile: boolean, clientOrigin: string | null) {
+  const formAction = clientOrigin === null ? "'self'" : `'self' ${clientOrigin}`;
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': contentSecurityPolicy(formAction, rpId, turnstile),
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    // No referrer leaves for another origin. `no-referrer` would also make a browser send
+    // `Origin: null` with the pages' own form posts, which `isSameOriginPost` then refuses.
+    'Referrer-Policy': 'same-origin',
+  };
+}
+
+const ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, character => ESCAPES[character] ?? character);
+}
+
+/**
+ * What a page that runs a passkey ceremony adds: the relying-party id, for its `connect-src` and
+ * for the script, and the notice the script shows in place of every `data-passkey` element when
+ * the browser cannot use the relying party's passkeys on this origin (design 5.14).
+ */
+type PasskeyUse = { rpId: string; unavailable: string };
+
+function render(
+  title: string,
+  pageName: string,
+  body: string,
+  status: number,
+  passkey: PasskeyUse | null,
+  turnstile = false,
+  /** The client origin of `clientReturnOrigin`, which `form-action` names beside `'self'`. */
+  clientOrigin: string | null = null,
+  /** What needs JavaScript on this page, for a browser without it; null when nothing does. */
+  noscript: string | null = null
+): Response {
+  const rpId = passkey === null ? '' : ` data-rp-id="${escapeHtml(passkey.rpId)}"`;
+  const notice =
+    passkey === null
+      ? ''
+      : `<p id="passkey-unavailable" class="notice notice-warning" role="alert" hidden>${escapeHtml(passkey.unavailable)}</p>\n`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>${escapeHtml(title)}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
+<script src="${SIGNIN_SCRIPT_URL}" defer></script>
+${turnstile ? `<script src="${TURNSTILE_SCRIPT}" defer></script>\n` : ''}</head>
+<body data-page="${escapeHtml(pageName)}"${rpId}>
+<main class="auth-shell">
+${KILO_BRAND}
+<section class="card" aria-labelledby="page-title">
+<h1 id="page-title">${escapeHtml(title)}</h1>
+${notice}${body}
+<p id="status" role="status" aria-live="polite"></p>
+${noscript === null ? '' : `<noscript><p class="notice">${escapeHtml(noscript)}</p></noscript>\n`}</section>
+</main>
+</body>
+</html>
+`;
+  return new Response(html, {
+    status,
+    headers: securityHeaders(passkey?.rpId ?? null, turnstile, clientOrigin),
+  });
+}
+
+/**
+ * One page: `page` names what the script wires up (`data-page`). A page whose form returns to an
+ * authorization request passes the request's `clientReturnOrigin` (src/signin/form-action.ts).
+ */
+export function page(
+  title: string,
+  pageName: string,
+  body: string,
+  status = 200,
+  clientOrigin: string | null = null
+): Response {
+  return render(title, pageName, body, status, null, false, clientOrigin);
+}
+
+/** One provider tile of the sign-in page. */
+export type ProviderTile = { provider: UtsOAuthProvider; name: string };
+
+/**
+ * Each provider's tile name and its place on the sign-in page: the first `MAIN_TILES` places sit
+ * on the page in this order, the rest under "Other sign-in options". A record, so a new provider
+ * cannot be left without a place.
+ */
+export const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
+  anaconda: { name: 'Anaconda', place: 0 },
+  google: { name: 'Google', place: 1 },
+  github: { name: 'GitHub', place: 2 },
+  openai: { name: 'ChatGPT', place: 3 },
+  anthropic: { name: 'Claude', place: 4 },
+  apple: { name: 'Apple', place: 5 },
+  gitlab: { name: 'GitLab', place: 6 },
+  discord: { name: 'Discord', place: 7 },
+  linkedin: { name: 'LinkedIn', place: 8 },
+};
+
+/** A provider's display name, as its tile and the create card show it. */
+export function providerDisplayName(provider: UtsOAuthProvider): string {
+  return PROVIDER_TILES[provider].name;
+}
+
+/** The sign-in methods the page offers besides the passkey (`signInChoices`, src/signin/flows.ts). */
+export type SignInChoices = {
+  /** The path the sign-in returns to: the authorization URL that showed the page, or another. */
+  returnTo: string;
+  /**
+   * The registered client origin the authorization request in `returnTo` redirects to, which the
+   * page's `form-action` names beside `'self'` (`clientReturnOrigin`), or null.
+   */
+  clientOrigin: string | null;
+  /** The relying-party id of the passkey sign-in (`WEBAUTHN_RP_ID`). */
+  rpId: string;
+  /** The tiles on the page, in page order. */
+  providers: readonly ProviderTile[];
+  /** The tiles under "Other sign-in options", in page order; no disclosure without one. */
+  otherProviders: readonly ProviderTile[];
+  /**
+   * The email sign-in, or null when it is not offered. `turnstileSiteKey` puts Cloudflare's
+   * Turnstile widget in the form; it is null only for the development entry's recording port.
+   */
+  email: { turnstileSiteKey: string | null } | null;
+  /**
+   * Whether the environment offers SSO. With the email sign-in, its one address field starts SSO
+   * for an address of an SSO domain (and offers the choice where the org's SSO is optional,
+   * src/signin/email/routes.ts); without it, the page has the SSO form alone.
+   */
+  sso: boolean;
+  /** The Web sign-in's validated routing hint: show the address form first. */
+  ssoHint?: { domain: string | null };
+  /**
+   * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
+   * link (`device_code`), and `handoff` gives a continuation's code to the tab
+   * (src/signin/device/continuation.ts).
+   */
+  device: { handoff: string | null } | null;
+  /** The method the browser last signed in with (src/signin/last-method.ts): its "Last used" badge. */
+  lastUsed: LastMethod | null;
+  /**
+   * `signup` asks for the create wording ("Create your Kilo account"); absent is the ordinary
+   * sign-in. Display context only, validated from the request's one `mode` value.
+   */
+  mode?: 'signup';
+};
+
+/** The terms line under the sign-in methods, in the wording and with the links of Web's sign-in. */
+const LEGAL_LINE = `<p class="legal">By continuing, you are agreeing to the <a href="https://kilo.ai/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and the <a href="https://kilo.ai/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</p>`;
+
+/**
+ * The element that gives a continuation's code to the page script, which keeps it in the tab's
+ * `sessionStorage` (src/signin/device/continuation.ts); nothing without one.
+ */
+function deviceCodeHandoff(code: string | null): string {
+  return code === null
+    ? ''
+    : `\n<div id="device-code-handoff" data-code="${escapeHtml(code)}" hidden></div>`;
+}
+
+/**
+ * A tile's label beside its mark; the mark is hidden from screen readers. The "Last used" badge
+ * follows a space, so a screen reader reads it as its own words.
+ */
+function marked(mark: string, label: string, lastUsed = false): string {
+  const badge = lastUsed ? ' <span class="badge">Last used</span>' : '';
+  return `${mark}<span>${escapeHtml(label)}</span>${badge}`;
+}
+
+function providerTiles(
+  tiles: readonly ProviderTile[],
+  returnQuery: string,
+  lastUsed: LastMethod | null
+): string {
+  return tiles
+    .map(
+      ({ provider, name }) =>
+        `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${returnQuery}">${marked(PROVIDER_MARKS[provider], `Continue with ${name}`, provider === lastUsed)}</a></li>`
+    )
+    .join('');
+}
+
+/**
+ * The page's one address form. With the email sign-in it posts to the email start, which starts
+ * SSO for an address whose domain has an SSO connection and offers the choice for one whose org
+ * enforces SSO only optionally (src/signin/email/routes.ts); without it, the form is the SSO
+ * start's. A validated Web SSO hint names the domain above the field and in its placeholder. The
+ * field's `webauthn` autocomplete token lets the browser offer the account's passkeys in its
+ * autofill (src/signin/script.ts), and its button carries the "Last used" badge of an email or SSO
+ * sign-in.
+ */
+function addressForm(choices: SignInChoices, returnTo: string): string {
+  const domain = choices.ssoHint?.domain ?? null;
+  const intro =
+    domain === null
+      ? ''
+      : `<p class="hint">Continue with your company account at ${escapeHtml(domain)}.</p>\n`;
+  const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
+  if (choices.email === null) {
+    return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
+<input type="hidden" name="return_to" value="${returnTo}">
+<div class="field">
+<label for="sso-email">Work email address</label>
+<input id="sso-email" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder} required>
+</div>
+<button type="submit">${marked(SSO_MARK, 'Continue with SSO', choices.lastUsed === 'workos')}</button>
+</form>`;
+  }
+  const siteKey = choices.email.turnstileSiteKey;
+  // Shown only when Cloudflare needs the visitor to interact.
+  const widget = siteKey === null ? '' : turnstileWidget(siteKey, 'interaction-only');
+  const deviceCode =
+    choices.device === null
+      ? ''
+      : '<input type="hidden" id="email-device-code" name="device_code" value="">\n';
+  const ssoNote = choices.sso
+    ? `\n<p class="hint" id="email-sso-note">${marked(SSO_MARK, 'A work address with single sign-on continues at your organization.')}</p>`
+    : '';
+  const describedBy = choices.sso ? ' aria-describedby="email-sso-note"' : '';
+  return `${intro}<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-form">
+<input type="hidden" name="return_to" value="${returnTo}">
+${deviceCode}<div class="field">
+<label for="email-address">Email address</label>
+<input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+</div>
+${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || (choices.lastUsed === 'workos' && choices.sso))}</button>
+</form>`;
+}
+
+/**
+ * Cloudflare Turnstile's widget, dark and as wide as its form. `flexible` needs 300px; the page
+ * script switches a narrower form's widget to `compact` before Cloudflare's script, which the page
+ * loads after it, renders it (src/signin/script.ts).
+ */
+function turnstileWidget(
+  siteKey: string,
+  appearance: 'interaction-only' | 'always',
+  action = TURNSTILE_ACTION
+): string {
+  const shown = appearance === 'always' ? '' : ` data-appearance="${appearance}"`;
+  return `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${escapeHtml(action)}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="flexible"${shown}></div>\n`;
+}
+
+/**
+ * The one-click create card a new account sees after its sign-in proved an identity the identity
+ * store does not have (src/signin/signup/routes.ts). It names the provider and the masked address
+ * the card will create the account for, and it posts one same-origin form; an OAuth card also
+ * carries the quiet Turnstile widget (`create-account`), and an email card carries none, because
+ * the email start already passed Turnstile. The alternative link returns to the request that
+ * started the sign-in, so the user can pick another method.
+ */
+export function signUpCardPage(view: {
+  id: string;
+  provider: UtsOAuthProvider | 'email';
+  email: string;
+  returnTo: string;
+  siteKey: string | null;
+  clientOrigin: string | null;
+  notice: string | null;
+  status?: number;
+}): Response {
+  const provider = view.provider === 'email' ? 'email' : providerDisplayName(view.provider);
+  const notice =
+    view.notice === null
+      ? ''
+      : `<p class="notice notice-error" role="alert">${escapeHtml(view.notice)}</p>\n`;
+  const widget =
+    view.siteKey === null
+      ? ''
+      : turnstileWidget(view.siteKey, 'interaction-only', TURNSTILE_CREATE_ACTION);
+  return render(
+    'Create your Kilo account',
+    'signup',
+    `${notice}<p>Create your Kilo account with <strong>${escapeHtml(provider)}</strong> as ${escapeHtml(maskedAddress(view.email))}.</p>
+<form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
+<input type="hidden" name="id" value="${escapeHtml(view.id)}">
+${widget}<button type="submit">Create account and continue</button>
+</form>
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Use another sign-in method</a></p>`,
+    view.status ?? 200,
+    null,
+    view.siteKey !== null,
+    view.clientOrigin
+  );
+}
+
+/**
+ * The create card's `step_up` answer: the account's existing sign-in methods are providers the
+ * Web create will only link after the visitor has authenticated with one. Each tile starts that
+ * provider's ordinary sign-in, returning to the same authorization request the card came from.
+ */
+export function signUpStepUpPage(view: {
+  providers: readonly UtsOAuthProvider[];
+  returnTo: string;
+}): Response {
+  const query = escapeHtml(new URLSearchParams({ return_to: view.returnTo }).toString());
+  const tiles = view.providers
+    .map(
+      provider =>
+        `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${query}">${marked(PROVIDER_MARKS[provider], `Continue with ${providerDisplayName(provider)}`)}</a></li>`
+    )
+    .join('');
+  return page(
+    'Sign in to Kilo',
+    'signup-step-up',
+    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
+<ul class="providers" role="list">${tiles}</ul>
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+  );
+}
+
+/**
+ * The step-up answer when none of the account's sign-in methods can be used here: creating the
+ * account cannot continue. It never presumes an existing account, only the verification this
+ * sign-up needs.
+ */
+export function signUpStepUpUnavailablePage(): Response {
+  return messagePage(
+    'Create your Kilo account',
+    'Creating your account requires additional verification that is not available here. This sign-up cannot continue. Start again from the app.',
+    409,
+    null
+  );
+}
+
+/**
+ * The sign-in page an interaction shows: the provider tiles (Anaconda, Google, GitHub, ChatGPT,
+ * Claude, then "Other sign-in options", a `<details>` disclosure that needs no script and opens
+ * when the browser's last method sits in it), the one address form, the passkey, and the terms
+ * line. After a passkey sign-in the script navigates to `returnTo` (the page's selector-free
+ * request); a provider, SSO or email sign-in returns there too. A browser that cannot use the
+ * relying party's passkeys here sees the other methods only (design 5.14). A validated Web SSO
+ * hint puts the address form first.
+ */
+export function signInPage(choices: SignInChoices): Response {
+  const returnTo = escapeHtml(choices.returnTo);
+  const returnQuery = escapeHtml(new URLSearchParams({ return_to: choices.returnTo }).toString());
+  const { lastUsed } = choices;
+  const form = choices.email !== null || choices.sso ? addressForm(choices, returnTo) : null;
+  const parts: string[] = [];
+  if (form !== null && choices.ssoHint !== undefined) parts.push(form);
+  const opened = choices.otherProviders.some(({ provider }) => provider === lastUsed)
+    ? ' open'
+    : '';
+  const other =
+    choices.otherProviders.length === 0
+      ? ''
+      : `<li><details class="more-providers"${opened}>
+<summary class="button button-outline"><span>Other sign-in options</span>${CHEVRON_MARK}</summary>
+<ul class="providers" role="list">${providerTiles(choices.otherProviders, returnQuery, lastUsed)}</ul>
+</details></li>`;
+  if (choices.providers.length > 0 || other !== '') {
+    parts.push(
+      `<ul class="providers" role="list">${providerTiles(choices.providers, returnQuery, lastUsed)}${other}</ul>`
+    );
+  }
+  if (form !== null && choices.ssoHint === undefined) parts.push(form);
+  // After a passkey sign-in the script navigates to this page's return path, not the page itself:
+  // a picker shown on the way to an unusable connection, or from "Use another sign-in method",
+  // must not come back after the sign-in completes. `returnTo` is already the request without
+  // those hints; the script accepts only a same-origin relative path.
+  parts.push(`<div class="stack" data-passkey>
+<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
+</div>`);
+  const otherMethods = parts.length > 1;
+  const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;
+  // Without JavaScript the provider tiles, an SSO address and an email sign-in that Turnstile does
+  // not guard still work; the passkey never does, nor does the email code where Turnstile guards it.
+  const scriptFree =
+    choices.providers.length > 0 ||
+    choices.otherProviders.length > 0 ||
+    choices.sso ||
+    (choices.email !== null && !turnstile);
+  const needs = turnstile
+    ? 'The passkey and the email code need JavaScript.'
+    : 'The passkey sign-in needs JavaScript.';
+  const noscript = scriptFree ? `${needs} The other sign-in methods work without it.` : needs;
+  const title =
+    choices.mode === 'signup' ? 'Create your Kilo account' : 'Sign in or create an account';
+  const lead =
+    choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
+  // The passkey refusal of an address whose organization requires SSO. The script fills the
+  // notice with the verified address the server answered and, where the page has an address form
+  // and offers SSO, offers that form's own submit; otherwise it shows the message alone. Hidden
+  // until the refusal, so it adds nothing to the card an ordinary sign-in shows.
+  const ssoNotice = `<div class="notice notice-error stack" id="passkey-sso-notice" role="alert" hidden>
+<p><strong>Your organization requires single sign-on.</strong></p>
+<p id="passkey-sso-body">Passkeys cannot sign in to this account. Continue through your organization instead.</p>
+${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-continue">Continue with SSO</button>\n'}</div>
+`;
+  return render(
+    title,
+    'sign-in',
+    lead +
+      ssoNotice +
+      [...parts, LEGAL_LINE].join('\n') +
+      deviceCodeHandoff(choices.device?.handoff ?? null),
+    200,
+    {
+      rpId: choices.rpId,
+      unavailable: otherMethods
+        ? 'This browser cannot use a Kilo passkey on this page. Sign in another way below.'
+        : 'This browser cannot use a Kilo passkey on this page. Update the browser or use another one.',
+    },
+    turnstile,
+    choices.clientOrigin,
+    noscript
+  );
+}
+
+/**
+ * The answer to the SSO start form: a page that navigates on to the identity provider. A form
+ * post that answered with a redirect would put the provider's own redirects (WorkOS to the org's
+ * identity provider) under the sign-in page's `form-action`, which browsers enforce on every hop;
+ * a navigation from this page is not a form submission, so no hop is blocked.
+ */
+export function continuePage(message: string, url: string): Response {
+  const target = escapeHtml(url);
+  return page(
+    'Sign in to Kilo',
+    'continue',
+    `<meta http-equiv="refresh" content="0;url=${target}">
+<p>${escapeHtml(message)}</p>
+<a class="button" href="${target}" id="continue">Continue</a>`
+  );
+}
+
+/** A page that tells the user one thing, with a way back to `back` when there is one. */
+export function messagePage(
+  title: string,
+  message: string,
+  status: number,
+  back: string | null
+): Response {
+  const link =
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
+  const notice = status >= 400 ? ' class="notice notice-error" role="alert"' : '';
+  return page(title, 'message', `<p${notice}>${escapeHtml(message)}</p>${link}`, status);
+}
+
+/** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
+export const EMAIL_ROUTE_FIELD = 'route';
+export const EMAIL_ROUTE = 'email';
+
+/**
+ * The email branch's check step (src/signin/email/routes.ts): the address form posted without a
+ * Turnstile token (the widget had not finished, failed, or never loaded), or with one Cloudflare
+ * refused. The page shows the widget and posts the same address, now straight to the email
+ * sign-in, with the token. `data-turnstile="required"` tells the script this form waits for the
+ * token and never posts without it.
+ */
+export function emailCheckPage(view: {
+  email: string;
+  returnTo: string;
+  deviceCode: string | null;
+  siteKey: string;
+  refused: boolean;
+}): Response {
+  const notice = view.refused
+    ? '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>\n'
+    : '';
+  const deviceCode =
+    view.deviceCode === null
+      ? ''
+      : `<input type="hidden" name="device_code" value="${escapeHtml(view.deviceCode)}">\n`;
+  return render(
+    'Sign in to Kilo',
+    'email-check',
+    `${notice}<p>Confirm that you are a person, and we send a sign-in email to <strong>${escapeHtml(view.email)}</strong>.</p>
+<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-check-form" data-turnstile="required">
+<input type="hidden" name="return_to" value="${escapeHtml(view.returnTo)}">
+<input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
+<input type="hidden" name="email" value="${escapeHtml(view.email)}">
+${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
+</form>
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`,
+    view.refused ? 400 : 200,
+    null,
+    true,
+    null,
+    'The check needs JavaScript. Go back and sign in another way.'
+  );
+}
+
+/**
+ * The choice the address form shows for a domain whose org enforces SSO only optionally
+ * (src/signin/email/routes.ts): the org's identity provider, or the email. A required org never
+ * gets here, and would refuse the email with `sso_required` anyway. Both forms carry the address
+ * and the return path, the email form the tab's device code too; the email route keeps every check
+ * of the email branch (Turnstile, the recipient rule, a required org), because a choice is not an
+ * override.
+ */
+export function ssoChoicePage(view: {
+  email: string;
+  returnTo: string;
+  deviceCode: string | null;
+}): Response {
+  const back = escapeHtml(view.returnTo);
+  const address = escapeHtml(view.email);
+  const domain = escapeHtml(view.email.slice(view.email.lastIndexOf('@') + 1));
+  const deviceCode =
+    view.deviceCode === null
+      ? ''
+      : `<input type="hidden" name="device_code" value="${escapeHtml(view.deviceCode)}">\n`;
+  return page(
+    'Sign in to Kilo',
+    'sso-choice',
+    `<p>Your address is at <strong>${domain}</strong>, which signs in with single sign-on. Continue with your organization, or get a sign-in email instead.</p>
+<form method="post" action="${UTS_SSO_START_PATH}" id="sso-choice-form">
+<input type="hidden" name="return_to" value="${back}">
+<input type="hidden" name="email" value="${address}">
+<button type="submit">${marked(SSO_MARK, 'Continue with single sign-on')}</button>
+</form>
+<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-choice-form">
+<input type="hidden" name="return_to" value="${back}">
+<input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
+<input type="hidden" name="email" value="${address}">
+${deviceCode}<button type="submit" class="button button-outline">${marked(EMAIL_MARK, 'Continue with email')}</button>
+</form>
+<p><a href="${back}" class="back-link">Back</a></p>`,
+    200
+  );
+}
+
+/**
+ * A refused sign-in whose account already exists under the same address, such as an SSO sign-in
+ * of an org whose SSO is optional for an account that has only its email method. With the email
+ * sign-in offered, the page has its own email form: it posts with the email route, so the address
+ * skips the SSO-domain lookup and gets the email, with every check of that branch (Turnstile, the
+ * recipient rule, an org that requires SSO). The address is typed again, not filled in.
+ */
+export function emailRecoveryPage(message: string, returnTo: string): Response {
+  const back = escapeHtml(returnTo);
+  // A device-page sign-in keeps the tab's code through the email: the page script fills this
+  // field from the tab's storage, and the email start seals it, so a link opened in another
+  // browser still lands on a filled device page (src/signin/device/continuation.ts).
+  const deviceCode =
+    plainReturnPath(returnTo) === UTS_DEVICE_VERIFICATION_PATH
+      ? '<input type="hidden" id="email-device-code" name="device_code" value="">\n'
+      : '';
+  return page(
+    'Sign in to Kilo',
+    'email-recovery',
+    `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>
+<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
+<input type="hidden" name="return_to" value="${back}">
+<input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
+${deviceCode}<div class="field">
+<label for="recovery-email">Email address</label>
+<input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required>
+</div>
+<button type="submit">${marked(EMAIL_MARK, 'Email me a sign-in link')}</button>
+</form>
+<p><a href="${back}" class="back-link">Back</a></p>`,
+    409
+  );
+}
+
+/**
+ * The page the emailed link opens (src/signin/email/routes.ts). It holds no token: the script
+ * reads the fragment and posts it, or shows the notice when the fragment is missing or malformed,
+ * as when a mail scanner or link rewriter dropped it. The fragment never leaves the browser, so
+ * the page keeps the `same-origin` referrer policy, which the script's form post needs.
+ */
+export function emailLinkLandingPage(): Response {
+  return render(
+    'Sign in to Kilo',
+    'email-link-landing',
+    `<p id="email-link-opening">Opening your sign-in link.</p>
+<p id="email-link-missing" class="notice notice-error" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`,
+    200,
+    null,
+    false,
+    null,
+    'Opening the link needs JavaScript. If the email has a code, enter it on the sign-in page; otherwise turn on JavaScript or sign in another way.'
+  );
+}
+
+/**
+ * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
+ * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
+ * for no challenge (design 5.14).
+ */
+export function passkeysPage(rpId: string): Response {
+  return render(
+    'Add a passkey',
+    'passkeys',
+    `<p>A passkey lets you sign in without a password.</p>
+<div class="stack" data-passkey>
+<div class="field">
+<label for="passkey-name">Passkey name</label>
+<input id="passkey-name" name="name" maxlength="100" autocomplete="off" required>
+</div>
+<button type="button" id="passkey-register">Add a passkey</button>
+</div>`,
+    200,
+    {
+      rpId,
+      unavailable:
+        'This browser cannot add a passkey for your Kilo account on this page. Update the browser or use another one to add a passkey. Your other sign-in methods keep working.',
+    },
+    false,
+    null,
+    'Adding a passkey needs JavaScript.'
+  );
+}
+
+/**
+ * The device page: the user enters the code and posts it to the same path. The script fills the
+ * field with the tab's code from a link (src/signin/device/continuation.ts) and sets the hidden
+ * `linked_code`, which lets the POST tell a code the user kept from one the user typed. After a
+ * lookup that found no code (`message`) the page is `device-retry`, which ends the tab's code.
+ */
+export function deviceCodeEntryPage(message: string | null, handoff: string | null): Response {
+  const notice =
+    message === null
+      ? ''
+      : `<p id="device-code-error" class="notice notice-error" role="alert">${escapeHtml(message)}</p>\n`;
+  const invalid =
+    message === null ? '' : ' aria-invalid="true" aria-describedby="device-code-error"';
+  return page(
+    'Sign in on a device',
+    message === null ? 'device-entry' : 'device-retry',
+    `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-code-form">
+<p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
+<input type="hidden" id="linked-code" name="linked_code" value="">
+<div class="field">
+<label for="user-code">Code shown on your device</label>
+<input id="user-code" name="user_code" value="" autocomplete="off" autocapitalize="characters" maxlength="16" required${invalid}>
+</div>
+<button type="submit">Continue</button>
+</form>${deviceCodeHandoff(handoff)}`
+  );
+}
+
+/**
+ * A device sign-in waiting for the user (RFC 8628 section 5.4): what asks, from where. `source`
+ * goes back with the decision: a code from a link needs a passkey check to approve, so the page
+ * tells a user without a passkey to type the code on the plain device page instead, and a browser
+ * that cannot use the relying party's passkeys here does not offer to approve it (design 5.14).
+ * A typed code needs a passkey check only when the sign-in is older than 10 minutes.
+ */
+export function deviceApprovalPage(
+  userCode: string,
+  source: UserCodeSource,
+  clientName: string,
+  device: PendingDevice,
+  rpId: string,
+  approvalSession: string
+): Response {
+  const place = [device.city, device.country].filter(part => part !== null).join(', ');
+  const scopes = device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('');
+  const linkNotice =
+    source === 'link'
+      ? `\n<p>This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
+      : '';
+  const approve = `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const escapedApprovalSession = escapeHtml(approvalSession);
+  return render(
+    'Approve a device sign-in',
+    'device-approval',
+    `<p class="notice notice-warning">Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
+<div class="account">
+<p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
+<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
+<input type="hidden" name="approval_session" value="${escapedApprovalSession}">
+<button type="submit" id="device-sign-out">Not you? Sign out</button>
+</form>
+</div>
+<dl class="details">
+<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}">${escapeHtml(userCode)}</dd>
+<dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
+<dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
+<dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
+<dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
+<dt>Access</dt><dd><ul>${scopes}</ul></dd>
+</dl>
+<div class="actions" id="device-actions">
+${approve}
+<button type="button" class="button-outline" id="device-deny">Deny</button>
+</div>`,
+    200,
+    {
+      rpId,
+      unavailable:
+        source === 'link'
+          ? 'This browser cannot use your passkey on this page, so it cannot approve a code that came in a link. Type the code from your device instead.'
+          : 'This browser cannot use your passkey on this page, and a typed code needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then type the code from your device.',
+    },
+    false,
+    null,
+    'Approving or denying a device needs JavaScript.'
+  );
+}
+
+/** A device page that only tells the user something, such as too many wrong codes. */
+export function deviceMessagePage(message: string, status: number): Response {
+  return page(
+    'Sign in on a device',
+    'device-message',
+    `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>`,
+    status
+  );
+}
+
+function confirmationField(binding: string | undefined): string {
+  return binding === undefined
+    ? ''
+    : `<input type="hidden" name="confirmation" value="${escapeHtml(binding)}">`;
+}
+
+/**
+ * The confirm page of a native app, which receives its code on a loopback address or a
+ * private-use URI scheme (RFC 8252 section 8.6): the form posts the same authorization URL back
+ * from this origin, which the hand-off approves and redirects to `redirectUri`, so the page's
+ * `form-action` allows that redirect's origin (loopback) or scheme (private use).
+ */
+export function confirmAppPage(
+  appName: string,
+  redirectUri: string,
+  scopes: readonly string[] = [],
+  selected?: { organizationId: string; binding: string; allowDenial?: boolean }
+): Response {
+  const access =
+    scopes.length === 0
+      ? ''
+      : `<p>Access requested by the app:</p><ul>${scopes
+          .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
+          .join('')}</ul>\n`;
+  const organization =
+    selected === undefined
+      ? ''
+      : `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`;
+  const response = page(
+    'Continue to the app',
+    'confirm-app',
+    `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
+<p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
+${organization}${access}<form method="post" id="confirm-app-form">
+${confirmationField(selected?.binding)}
+<button type="submit" id="confirm-app">Continue</button>
+${selected?.allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
+</form>`
+  );
+  response.headers.set(
+    'Content-Security-Policy',
+    contentSecurityPolicy(formActionFor(redirectUri), null)
+  );
+  return response;
+}
+
+export function cliOrgSsoPage(
+  organizationId: string,
+  binding: string,
+  redirectUri: string
+): Response {
+  return page(
+    'Organization sign-in required',
+    'cli-org-sso',
+    `<p>To continue with Kilo CLI for organization <code>${escapeHtml(organizationId)}</code>, sign in with that organization's single sign-on.</p>
+<form method="post">
+${confirmationField(binding)}
+<button type="submit">Continue with SSO</button>
+<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>
+    </form>`,
+    200,
+    formActionFor(redirectUri)
+  );
+}
+
+/**
+ * The IdP-initiated confirmation card (a WorkOS Initiate Login URI arrival): the organization the
+ * named connection belongs to, and one same-origin form that posts the confirmation binding back
+ * to the same authorization URL. Nothing starts from a cross-site GET, so no third-party page can
+ * plant a session; the alternative link returns to the same request without the connection hint,
+ * which shows the ordinary sign-in page.
+ */
+export function idpSsoPage(input: {
+  domains: readonly string[];
+  binding: string;
+  alternative: string;
+  signedIn: boolean;
+}): Response {
+  const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
+  const lead = input.signedIn
+    ? "<p>You are already signed in to Kilo. Continue with your organization's single sign-on?</p>"
+    : `<p>Your organization signs in with <strong>${label}</strong>.</p>`;
+  return page(
+    'Continue to Kilo',
+    'idp-confirm',
+    `${lead}
+<form method="post" id="idp-confirm-form">
+${confirmationField(input.binding)}
+<button type="submit" id="idp-confirm">Continue with ${label} SSO</button>
+</form>
+<p><a href="${escapeHtml(input.alternative)}" class="back-link">Use another sign-in method</a></p>`
+  );
+}
+
+/**
+ * A page whose store call failed: 503 with `Retry-After` when a retry can succeed, else 500. `back`
+ * is where the user tries again: the page that started the step, when the route knows it.
+ */
+export function unavailablePage(retryable: boolean, back: string | null = null): Response {
+  const link =
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
+  const response = page(
+    'Kilo sign-in',
+    'unavailable',
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${link}`,
+    retryable ? 503 : 500
+  );
+  if (retryable) response.headers.set('Retry-After', '2');
+  return response;
+}
+
+/**
+ * Where a form whose answer redirects to `redirectUri` may go: this origin and that URI's origin,
+ * or its scheme for a private-use scheme. Browsers apply `form-action` to every redirect of a form
+ * submission, so the consent form needs the client's redirect target too.
+ */
+function formActionFor(redirectUri: string): string {
+  const url = new URL(redirectUri);
+  const target = url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : url.protocol;
+  return `'self' ${target}`;
+}
+
+/** What the consent screen shows (design 5.9): the client, its metadata URL, the access, the org. */
+export type ConsentView = {
+  clientName: string;
+  /** The client id: the URL of its Client ID Metadata Document. */
+  clientId: string;
+  /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
+  lines: readonly { scope: string; text: string }[];
+  orgId: string | null;
+  redirectUri: string;
+  rpId: string;
+  confirmation?: string;
+  /**
+   * `ask`: the first view. `untick`: the form came back without every box ticked. `gate`: the
+   * session's sign-in is older than 10 minutes, so allowing needs a passkey check first.
+   */
+  state: 'ask' | 'untick' | 'gate';
+};
+
+/**
+ * The consent screen of a third-party client. The form posts the same authorization URL back from
+ * this origin with one ticked box per line; allowing writes the consent and redirects to the
+ * client with the code, denying redirects with `access_denied`. A tier B check stands before the
+ * consent (design 5.11): when the sign-in is older than 10 minutes, the Allow button first runs a
+ * passkey step-up (`data-step-up`, src/signin/script.ts) and then submits.
+ */
+export function consentPage(view: ConsentView): Response {
+  const notices = {
+    ask: '',
+    untick:
+      '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>\n',
+    gate: '<p class="notice notice-warning" role="alert">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n',
+  } as const;
+  const org =
+    view.orgId === null
+      ? ''
+      : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
+  const boxes = view.lines
+    .map(
+      (line, index) =>
+        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
+    )
+    .join('\n');
+  const stepUp = view.state === 'gate' ? ' data-step-up data-passkey' : '';
+  const response = render(
+    `Allow ${view.clientName}?`,
+    'consent',
+    `${notices[view.state]}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
+<dl class="details">
+<dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
+<dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
+<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
+</dl>
+<form method="post" id="consent-form">
+${confirmationField(view.confirmation)}${boxes}
+<div class="actions">
+<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
+<button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
+</div>
+</form>`,
+    view.state === 'ask' ? 200 : view.state === 'untick' ? 400 : 403,
+    {
+      rpId: view.rpId,
+      unavailable:
+        'This browser cannot use your passkey on this page, and allowing an app needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then allow the app.',
+    },
+    false,
+    null,
+    view.state === 'gate'
+      ? 'Allowing this app needs a passkey check, which needs JavaScript.'
+      : null
+  );
+  response.headers.set(
+    'Content-Security-Policy',
+    contentSecurityPolicy(formActionFor(view.redirectUri), view.rpId)
+  );
+  return response;
+}
+
+/** One app on the apps page. */
+export type AppListing = {
+  consentId: string;
+  clientName: string;
+  clientId: string;
+  lines: readonly string[];
+  orgId: string | null;
+  grantedAt: Date;
+};
+
+/**
+ * The apps page (design 5.9): every third-party app that holds a consent of the signed-in account,
+ * each with a Withdraw button. Withdrawing posts the consent id to the same path from this origin.
+ */
+export function appsPage(
+  apps: readonly AppListing[],
+  message: string | null,
+  status = 200
+): Response {
+  const notice =
+    message === null ? '' : `<p class="notice" role="status">${escapeHtml(message)}</p>\n`;
+  const items = apps
+    .map((app, index) => {
+      const org =
+        app.orgId === null ? '' : ` for organization <code>${escapeHtml(app.orgId)}</code>`;
+      const lines = app.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('');
+      return `<li>
+<p><strong>${escapeHtml(app.clientName)}</strong>${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
+<p><code>${escapeHtml(app.clientId)}</code></p>
+<ul>${lines}</ul>
+<form method="post" action="${UTS_APPS_PAGE_PATH}" id="withdraw-${index}">
+<input type="hidden" name="consent_id" value="${escapeHtml(app.consentId)}">
+<button type="submit">Withdraw access</button>
+</form>
+</li>`;
+    })
+    .join('\n');
+  const body =
+    apps.length === 0
+      ? '<p>No app has access to your Kilo account.</p>'
+      : `<p>These apps can act for you within the access you allowed. Withdrawing ends their access within a minute.</p>
+<ul class="app-list" role="list">
+${items}
+</ul>`;
+  return page('Apps with access', 'apps', `${notice}${body}`, status);
+}

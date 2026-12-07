@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import {
   createBearerCallerForUser,
   createCallerForUser,
@@ -8,9 +9,12 @@ import { userRouter } from '@/routers/user-router';
 import { SELF_CLEANUP_PROCEDURES } from '@kilocode/app-shared/auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  admin_action_audit_logs,
   agent_configs,
+  app_shell_handoff_tokens,
   cli_sessions_v2,
   credit_transactions,
+  device_refresh_tokens,
   device_sessions,
   kiloclaw_instances,
   kilocode_users,
@@ -25,21 +29,33 @@ import {
   user_push_tokens,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  deleteTransactionalEmailLogForUsers,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { User } from '@kilocode/db/schema';
-import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
+  sendApiKeyResetEmail,
+  sendBrowserSessionsRevokedEmail,
+  sendSignInCodeEmail,
 } from '@kilocode/web-shared/lib/email';
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
-import { createAccountLinkingSession } from '@/lib/account-linking-session';
-import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { assertUserCanBeSoftDeleted, SoftDeletePreconditionError } from '@/lib/user';
 import { mintPasskeyManagementAuthorization } from '@/lib/auth/passkey-management';
-import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
+import { consumeAppShellHandoff, createAppShellHandoff } from '@/lib/app-shell/handoff-token';
+import {
+  dispatchAccountSecurityPush,
+  refreshGlanceableScope,
+} from '@kilocode/web-shared/lib/notifications-worker-client';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import type * as FindUserByIdModule from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
+import type * as OrganizationsModule from '@kilocode/web-shared/lib/organizations/organizations';
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
@@ -48,18 +64,15 @@ jest.mock('@kilocode/web-shared/lib/email', () => {
     sendSignInCodeEmail: jest.fn(),
     sendAccountDeletionConfirmationEmail: jest.fn(),
     sendAccountDeletionSupportNotification: jest.fn(),
+    sendApiKeyResetEmail: jest.fn(async () => ({ sent: true })),
+    sendBrowserSessionsRevokedEmail: jest.fn(async () => ({ sent: true })),
+    sendDeviceSessionRevokedEmail: jest.fn(async () => ({ sent: true })),
+    sendPasskeyRemovedEmail: jest.fn(async () => ({ sent: true })),
   };
 });
 
 jest.mock('@/lib/user/gdpr-removal', () => ({
   performGdprRemoval: jest.fn(),
-}));
-
-// Starting a link writes the linking cookie through `next/headers`, which has no
-// request scope here; the offer list is what this suite checks against.
-jest.mock('@/lib/account-linking-session', () => ({
-  ...jest.requireActual('@/lib/account-linking-session'),
-  createAccountLinkingSession: jest.fn(),
 }));
 
 jest.mock('@/lib/user', () => {
@@ -76,7 +89,26 @@ jest.mock('@/lib/user', () => {
 // network here.
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   refreshGlanceableScope: jest.fn(),
+  dispatchAccountSecurityPush: jest.fn(async () => true),
 }));
+
+// Passes through to the real lookup unless a test makes it fail.
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof FindUserByIdModule>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
+  return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+
+jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
+  const actual = jest.requireActual<typeof OrganizationsModule>(
+    '@kilocode/web-shared/lib/organizations/organizations'
+  );
+  return {
+    ...actual,
+    getUserOrganizationsWithSeats: jest.fn(actual.getUserOrganizationsWithSeats),
+  };
+});
 
 const mockSendSignInCodeEmail = jest.mocked(sendSignInCodeEmail);
 const mockSendDeletionConfirmation = jest.mocked(sendAccountDeletionConfirmationEmail);
@@ -84,6 +116,35 @@ const mockSendDeletionSupportNotification = jest.mocked(sendAccountDeletionSuppo
 const mockPerformGdprRemoval = jest.mocked(performGdprRemoval);
 const mockAssertUserCanBeSoftDeleted = jest.mocked(assertUserCanBeSoftDeleted);
 const mockRefreshGlanceableScope = jest.mocked(refreshGlanceableScope);
+const mockDispatchSecurityPush = jest.mocked(dispatchAccountSecurityPush);
+const mockSendApiKeyReset = jest.mocked(sendApiKeyResetEmail);
+const mockSendBrowserSessionsRevoked = jest.mocked(sendBrowserSessionsRevokedEmail);
+const mockFindUserById = jest.mocked(findUserById);
+
+// Users that receive a security notice in this suite. The notice leaves an
+// outbox row that references the user; a later suite in the same worker that
+// deletes every user would hit it, so the rows are cleared after each test,
+// while the database connection is still open.
+const noticeRecipientIds: string[] = [];
+
+async function insertNoticeRecipient(fields: Partial<User> = {}): Promise<User> {
+  const user = await insertTestUser(fields);
+  noticeRecipientIds.push(user.id);
+  return user;
+}
+
+afterEach(async () => {
+  await deleteTransactionalEmailLogForUsers(noticeRecipientIds);
+});
+
+/** The security-notice pushes sent since the last clear, as (recipient, event, origin). */
+function securityPushes() {
+  return mockDispatchSecurityPush.mock.calls.map(([push]) => ({
+    recipientUserId: push.recipientUserId,
+    event: push.event,
+    origin: push.origin,
+  }));
+}
 
 const AVAILABLE_CAPABILITY = { available: true, unavailableReasonCode: null };
 const UNAVAILABLE_BALANCE_ALERTS = {
@@ -118,7 +179,7 @@ let skipTestUser: User;
 describe('user router - getMe', () => {
   it('getMe returns isAdmin: true for an admin user', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(caller.user.getMe()).resolves.toEqual({
       success: true,
@@ -138,29 +199,6 @@ describe('user router - getMe', () => {
       email: user.google_user_email,
       isAdmin: false,
     });
-  });
-});
-
-describe('user router - linkAuthProvider', () => {
-  it('starts a link for every provider the connected-accounts card offers', async () => {
-    const user = await insertTestUser();
-    const caller = await createCallerForUser(user.id);
-    const mockCreateLinkingSession = jest.mocked(createAccountLinkingSession);
-
-    for (const { id } of AccountLinkingProviders) {
-      mockCreateLinkingSession.mockClear();
-      await expect(caller.user.linkAuthProvider({ provider: id })).resolves.toEqual({
-        success: true,
-      });
-      expect(mockCreateLinkingSession).toHaveBeenCalledWith(user.id, id, undefined, undefined);
-    }
-
-    // A method the card does not offer must not open a linking session.
-    mockCreateLinkingSession.mockClear();
-    await expect(caller.user.linkAuthProvider({ provider: 'workos' })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-    });
-    expect(mockCreateLinkingSession).not.toHaveBeenCalled();
   });
 });
 
@@ -509,10 +547,29 @@ describe('session and API token reset mutations', () => {
     return user;
   }
 
-  it('resets the current user API key without signing out browser sessions', async () => {
-    const user = await insertTestUser({
+  beforeEach(() => {
+    mockDispatchSecurityPush.mockClear();
+    mockSendApiKeyReset.mockClear();
+    mockSendBrowserSessionsRevoked.mockClear();
+  });
+
+  it('resets the current user API key and signs out browser and device sessions', async () => {
+    const user = await insertNoticeRecipient({
       api_token_pepper: 'api-pepper-before',
       web_session_pepper: 'web-session-pepper-before',
+    });
+    const [deviceSession] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id, user_agent: 'Kilo-Code/1.5.0 (ios)' })
+      .returning({ id: device_sessions.id });
+    await db.insert(device_refresh_tokens).values({
+      token_hash: crypto.randomUUID(),
+      device_session_id: deviceSession.id,
+      expires_at: '2099-01-01 00:00:00+00',
+    });
+    await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/github-app',
     });
     const caller = await createCallerForUser(user.id);
 
@@ -521,13 +578,49 @@ describe('session and API token reset mutations', () => {
     const updated = await findRequiredUser(user.id);
     expect(updated.api_token_pepper).toEqual(expect.any(String));
     expect(updated.api_token_pepper).not.toBe('api-pepper-before');
-    expect(updated.web_session_pepper).toBe('web-session-pepper-before');
+    expect(updated.web_session_pepper).toEqual(expect.any(String));
+    expect(updated.web_session_pepper).not.toBe('web-session-pepper-before');
+
+    const revokedSession = await db.query.device_sessions.findFirst({
+      where: eq(device_sessions.id, deviceSession.id),
+    });
+    expect(revokedSession?.revoked_at).not.toBeNull();
+    expect(revokedSession?.revoked_reason).toBe('api_key_reset');
+
+    const refreshTokens = await db
+      .select({ token_hash: device_refresh_tokens.token_hash })
+      .from(device_refresh_tokens)
+      .where(eq(device_refresh_tokens.device_session_id, deviceSession.id));
+    expect(refreshTokens).toEqual([]);
+
+    const handoffTokens = await db
+      .select({ id: app_shell_handoff_tokens.id })
+      .from(app_shell_handoff_tokens)
+      .where(eq(app_shell_handoff_tokens.kilo_user_id, user.id));
+    expect(handoffTokens).toEqual([]);
+
+    // One notice to the owner, describing the owner's own request.
+    expect(securityPushes()).toEqual([
+      {
+        recipientUserId: user.id,
+        event: 'api_key_reset',
+        origin: { actor: 'owner', device: null, location: null },
+      },
+    ]);
+    expect(mockSendApiKeyReset).toHaveBeenCalledWith(
+      user.google_user_email,
+      expect.objectContaining({ actor: 'owner' })
+    );
   });
 
   it('signs out current user browser sessions without resetting the API key', async () => {
-    const user = await insertTestUser({
+    const user = await insertNoticeRecipient({
       api_token_pepper: 'api-pepper-before',
       web_session_pepper: 'web-session-pepper-before',
+    });
+    const handoff = await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/github-app',
     });
     const caller = await createCallerForUser(user.id);
 
@@ -537,15 +630,24 @@ describe('session and API token reset mutations', () => {
     expect(updated.web_session_pepper).toEqual(expect.any(String));
     expect(updated.web_session_pepper).not.toBe('web-session-pepper-before');
     expect(updated.api_token_pepper).toBe('api-pepper-before');
+    // A hand-off minted before the sign-out cannot open a shell after it.
+    await expect(consumeAppShellHandoff(handoff)).resolves.toBeNull();
+    expect(securityPushes()).toEqual([
+      {
+        recipientUserId: user.id,
+        event: 'browser_sessions_revoked',
+        origin: { actor: 'owner', device: null, location: null },
+      },
+    ]);
   });
 
   it('lets admins reset a user API key without signing out browser sessions', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    const target = await insertTestUser({
+    const target = await insertNoticeRecipient({
       api_token_pepper: 'api-pepper-before',
       web_session_pepper: 'web-session-pepper-before',
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.users.resetAPIKey({ userId: target.id });
 
@@ -553,15 +655,40 @@ describe('session and API token reset mutations', () => {
     expect(updated.api_token_pepper).toEqual(expect.any(String));
     expect(updated.api_token_pepper).not.toBe('api-pepper-before');
     expect(updated.web_session_pepper).toBe('web-session-pepper-before');
+
+    // Exactly one notice, to the account owner, naming Kilo support and the
+    // time only: nothing about the admin's request.
+    expect(securityPushes()).toEqual([
+      { recipientUserId: target.id, event: 'api_key_reset', origin: { actor: 'support' } },
+    ]);
+    expect(mockSendApiKeyReset).toHaveBeenCalledTimes(1);
+    expect(mockSendApiKeyReset).toHaveBeenCalledWith(target.google_user_email, {
+      actor: 'support',
+      occurredAt: expect.any(Date),
+    });
+  });
+
+  it('sends no notice when the admin resets the API key of a user that does not exist', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await caller.admin.users.resetAPIKey({ userId: `missing-${crypto.randomUUID()}` });
+
+    expect(securityPushes()).toEqual([]);
+    expect(mockSendApiKeyReset).not.toHaveBeenCalled();
   });
 
   it('lets admins sign out user browser sessions without resetting the API key', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    const target = await insertTestUser({
+    const target = await insertNoticeRecipient({
       api_token_pepper: 'api-pepper-before',
       web_session_pepper: 'web-session-pepper-before',
     });
-    const caller = await createCallerForUser(admin.id);
+    const handoff = await createAppShellHandoff({
+      userId: target.id,
+      targetPath: '/app-shell/connected-accounts',
+    });
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.users.signOutBrowserSessions({ userId: target.id });
 
@@ -569,6 +696,78 @@ describe('session and API token reset mutations', () => {
     expect(updated.web_session_pepper).toEqual(expect.any(String));
     expect(updated.web_session_pepper).not.toBe('web-session-pepper-before');
     expect(updated.api_token_pepper).toBe('api-pepper-before');
+    await expect(consumeAppShellHandoff(handoff)).resolves.toBeNull();
+    expect(securityPushes()).toEqual([
+      {
+        recipientUserId: target.id,
+        event: 'browser_sessions_revoked',
+        origin: { actor: 'support' },
+      },
+    ]);
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledWith(target.google_user_email, {
+      actor: 'support',
+      occurredAt: expect.any(Date),
+    });
+  });
+
+  it('sends one notice per admin API token reset, even two in a row from one session', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const target = await insertNoticeRecipient();
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await caller.admin.users.resetAPIKey({ userId: target.id });
+    await caller.admin.users.resetAPIKey({ userId: target.id });
+
+    expect(mockSendApiKeyReset).toHaveBeenCalledTimes(2);
+    expect(securityPushes()).toEqual([
+      { recipientUserId: target.id, event: 'api_key_reset', origin: { actor: 'support' } },
+      { recipientUserId: target.id, event: 'api_key_reset', origin: { actor: 'support' } },
+    ]);
+  });
+
+  it('sends one notice per browser sign-out, even two in a row from one session', async () => {
+    const user = await insertNoticeRecipient();
+    const caller = await createCallerForUser(user.id);
+
+    await caller.user.signOutBrowserSessions();
+    await caller.user.signOutBrowserSessions();
+
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledTimes(2);
+    expect(securityPushes()).toHaveLength(2);
+  });
+
+  it('keeps an admin browser sign-out successful, noticed and audited when a lookup of the user would fail', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const target = await insertNoticeRecipient();
+    const caller = await createSessionCallerForUser(admin.id);
+    const actual = jest.requireActual<typeof FindUserByIdModule>(
+      '@kilocode/web-shared/lib/user/find-user-by-id'
+    );
+    mockFindUserById.mockImplementation(async (userId, fromDb) => {
+      if (userId === target.id) throw new Error('lookup failed');
+      return actual.findUserById(userId, fromDb);
+    });
+
+    try {
+      await expect(
+        caller.admin.users.signOutBrowserSessions({ userId: target.id })
+      ).resolves.toEqual({ success: true });
+    } finally {
+      mockFindUserById.mockImplementation(actual.findUserById);
+    }
+
+    const audits = await db
+      .select({ action: admin_action_audit_logs.action, target: admin_action_audit_logs.target_id })
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, admin.id));
+    expect(audits).toEqual([{ action: 'user.browser_sessions.revoke', target: target.id }]);
+    expect(securityPushes()).toEqual([
+      {
+        recipientUserId: target.id,
+        event: 'browser_sessions_revoked',
+        origin: { actor: 'support' },
+      },
+    ]);
   });
 });
 
@@ -862,6 +1061,54 @@ describe('user router - credit grant history', () => {
       },
     ]);
     expect(result.hasMore).toBe(false);
+  });
+
+  it('shows unknown grants as adjustments when the promo key is denied', async () => {
+    const staticGrantId = crypto.randomUUID();
+    const unknownGrantId = crypto.randomUUID();
+    const otherUnknownGrantId = crypto.randomUUID();
+    const caller = await createCallerForUser(viewer.id);
+    await db.insert(credit_transactions).values([
+      grantRow(staticGrantId, viewer.id, Date.UTC(2026, 6, 8, 10), {
+        credit_category: 'github-promo-2025-07-03',
+      }),
+      grantRow(unknownGrantId, viewer.id, Date.UTC(2026, 6, 9, 10), {
+        credit_category: 'unknown-grant-history-credit',
+      }),
+      grantRow(otherUnknownGrantId, viewer.id, Date.UTC(2026, 6, 10, 10), {
+        credit_category: 'another-unknown-grant-history-credit',
+      }),
+    ]);
+
+    const activeKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+    const read = jest.fn(async (name: string, envValue: string) => {
+      if (name === activeKeyName) throw new Error('denied');
+      return envValue;
+    });
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === activeKeyName })
+    );
+    try {
+      const result = await caller.user.getCreditGrantHistory({});
+      expect(result.grants.map(({ id, kind }) => [id, kind])).toEqual([
+        [otherUnknownGrantId, 'adjustment'],
+        [unknownGrantId, 'adjustment'],
+        [staticGrantId, 'promotional'],
+        [referralGrantId, 'referral'],
+        [welcomeGrantId, 'welcome'],
+      ]);
+      expect(read.mock.calls.filter(([name]) => name === activeKeyName)).toEqual([
+        [activeKeyName, ''],
+      ]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+      await db
+        .delete(credit_transactions)
+        .where(
+          inArray(credit_transactions.id, [staticGrantId, unknownGrantId, otherUnknownGrantId])
+        );
+    }
   });
 
   it('returns a grant expiry as the ISO instant the column stores, and null for none', async () => {
@@ -1379,16 +1626,16 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.balanceAlerts).toEqual(UNAVAILABLE_BALANCE_ALERTS);
-    expect(result.capabilities.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
-    expect(result.capabilities.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
+    expect(result.capabilities?.balanceAlerts).toEqual(UNAVAILABLE_BALANCE_ALERTS);
+    expect(result.capabilities?.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
+    expect(result.capabilities?.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
     // The five always-on categories stay available for a signed-in user. Spend
     // alerts are always available: every account has a personal scope.
-    expect(result.capabilities.chatMessages).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.agentAttention).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.agentUpdates).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.sessionStatus).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.spendAlerts).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.chatMessages).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.agentAttention).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.agentUpdates).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.sessionStatus).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.spendAlerts).toEqual(AVAILABLE_CAPABILITY);
   });
 
   it('reports securityFindings unavailable when Security is disabled everywhere', async () => {
@@ -1398,8 +1645,8 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.balanceAlerts).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
+    expect(result.capabilities?.balanceAlerts).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
   });
 
   it('reports securityFindings available when the personal scope has Security enabled', async () => {
@@ -1415,7 +1662,7 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.securityFindings).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.securityFindings).toEqual(AVAILABLE_CAPABILITY);
   });
 
   it('reports securityFindings unavailable when the personal scope has Security disabled', async () => {
@@ -1431,7 +1678,7 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
+    expect(result.capabilities?.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
   });
 
   it('reports kiloclawActivity unavailable when the only instance is destroyed', async () => {
@@ -1444,7 +1691,7 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
+    expect(result.capabilities?.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
   });
 
   it('reports every capability available when all gates are satisfied', async () => {
@@ -1507,6 +1754,91 @@ describe('user router - register push token', () => {
       .delete(kilocode_users)
       .where(inArray(kilocode_users.id, [tokenUser.id, otherTokenUser.id]));
   });
+
+  it('keeps the recovered Expo registration when the reconnect delete arrives late', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-expo';
+    await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.0' });
+    const { expo: initial } = await caller.user.lookupDeliveryRegistrations({ expoToken: token });
+    if (!initial) {
+      throw new Error('Expected an Expo registration version');
+    }
+    const { id, updatedAt } = initial;
+
+    await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.1' });
+    await expect(
+      caller.user.unregisterPushToken({ registration: { id, updatedAt } })
+    ).resolves.toEqual({
+      success: false,
+      pendingRegistrationIds: [id],
+    });
+    expect(await caller.user.getMyPushTokens()).toEqual([
+      { token, platform: 'ios', appVersion: '1.0.1', locale: null },
+    ]);
+  });
+
+  it('can retire the current installation when the notification capability read fails', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-without-capabilities';
+    await caller.user.registerPushToken({ token, platform: 'ios' });
+    jest
+      .mocked(getUserOrganizationsWithSeats)
+      .mockRejectedValueOnce(new Error('Organization lookup unavailable'));
+    const snapshot = await caller.user.lookupDeliveryRegistrations({ expoToken: token });
+    await expect(caller.user.getNotificationPreferences()).rejects.toThrow(
+      'Organization lookup unavailable'
+    );
+    const registration = snapshot.expo;
+    if (!registration) {
+      throw new Error('Registration snapshot unavailable');
+    }
+    expect(snapshot).not.toHaveProperty('capabilities');
+    expect(snapshot).not.toHaveProperty('notificationPreviews');
+    await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
+      success: true,
+      pendingRegistrationIds: [],
+    });
+    await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
+      success: true,
+      pendingRegistrationIds: [],
+    });
+    expect(await caller.user.getMyPushTokens()).toEqual([]);
+  });
+
+  it.each([
+    { unchanged: true, deletes: true },
+    { unchanged: false, deletes: false },
+  ])(
+    'compares the Expo registration version at microsecond precision ($unchanged)',
+    async ({ unchanged, deletes }) => {
+      const caller = await createCallerForUser(tokenUser.id);
+      const token = 'reconnect-precise-version';
+      await caller.user.registerPushToken({ token, platform: 'ios' });
+      await db
+        .update(user_push_tokens)
+        .set({ updated_at: '2000-01-01T00:00:00.000001Z' })
+        .where(eq(user_push_tokens.token, token));
+      const { expo: registration } = await caller.user.lookupDeliveryRegistrations({
+        expoToken: token,
+      });
+      if (!registration) {
+        throw new Error('Registration snapshot unavailable');
+      }
+      if (!unchanged) {
+        await db
+          .update(user_push_tokens)
+          .set({ updated_at: '2000-01-01T00:00:00.000002Z' })
+          .where(eq(user_push_tokens.token, token));
+      }
+      await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
+        success: deletes,
+        pendingRegistrationIds: deletes ? [] : [registration.id],
+      });
+      expect(await caller.user.getMyPushTokens()).toEqual(
+        deletes ? [] : [{ token, platform: 'ios', locale: null, appVersion: null }]
+      );
+    }
+  );
 
   it('stores the app version when provided', async () => {
     const caller = await createCallerForUser(tokenUser.id);
@@ -1613,7 +1945,7 @@ describe('user router - register push token', () => {
     });
     await expect(
       caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.6', locale: 'fr' })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const [row] = await db.select().from(user_push_tokens).where(eq(user_push_tokens.token, token));
     expect(row).toMatchObject({
@@ -1631,7 +1963,7 @@ describe('user router - register push token', () => {
     await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.5' });
     await expect(
       caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.5' })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const rows = await db.select().from(user_push_tokens).where(eq(user_push_tokens.token, token));
     expect(rows).toHaveLength(1);
@@ -1649,7 +1981,7 @@ describe('user router - register push token', () => {
 
     await expect(
       Promise.all([caller.user.registerPushToken(input), caller.user.registerPushToken(input)])
-    ).resolves.toEqual([{ success: true }, { success: true }]);
+    ).resolves.toMatchObject([{ success: true }, { success: true }]);
 
     const rows = await db
       .select()
@@ -1802,7 +2134,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: null,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     await expect(
       caller.user.registerActivityToken({
@@ -1811,7 +2143,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: 'org-1',
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const rows = await db
       .select()
@@ -2036,7 +2368,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: null,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     // The DB invariant stands on its own: exactly one live card target.
     const live = await db
@@ -2133,6 +2465,55 @@ describe('user router - register activity token', () => {
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, tokenUser.id));
     expect(afterOwn).toHaveLength(0);
+  });
+
+  it('keeps the recovered activity registration when the reconnect delete arrives late', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-activity';
+    const activity = {
+      token,
+      platform: 'ios',
+      kind: 'ios_push_to_start',
+      organizationId: null,
+    } as const;
+    await caller.user.registerActivityToken(activity);
+    const other = await createCallerForUser(otherUser.id);
+    await expect(
+      other.user.lookupDeliveryRegistrations({ activityTokens: [token] })
+    ).resolves.toEqual({
+      expo: null,
+      activity: [],
+    });
+    const {
+      activity: [initial],
+    } = await caller.user.lookupDeliveryRegistrations({ activityTokens: [token] });
+    if (!initial) {
+      throw new Error('Expected an activity registration version');
+    }
+    const { id, updatedAt } = initial;
+
+    await caller.user.registerActivityToken(activity);
+    await expect(
+      caller.user.unregisterActivityToken({ registrations: [{ id, updatedAt }] })
+    ).resolves.toEqual({
+      success: false,
+      pendingRegistrationIds: [id],
+    });
+    expect(
+      await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(
+          and(eq(user_activity_tokens.user_id, tokenUser.id), eq(user_activity_tokens.token, token))
+        )
+    ).toEqual([{ token }]);
+    await caller.user.unregisterActivityToken({ token });
+    await expect(
+      caller.user.unregisterActivityToken({ registrations: [{ id, updatedAt }] })
+    ).resolves.toEqual({
+      success: true,
+      pendingRegistrationIds: [],
+    });
   });
 
   describe('session cards', () => {
@@ -2367,6 +2748,9 @@ describe('user router - device sessions', () => {
     await db
       .delete(device_sessions)
       .where(inArray(device_sessions.kilo_user_id, [owner.id, otherUser.id]));
+    // Revoking a session sends the owner a notice, whose outbox row
+    // references the user.
+    await deleteTransactionalEmailLogForUsers([owner.id, otherUser.id]);
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, [owner.id, otherUser.id]));
   });
 
@@ -2432,7 +2816,8 @@ describe('user router - device sessions', () => {
     expect(result.every(row => row.isCurrent === false)).toBe(true);
   });
 
-  it('revokes an owned active session with the user_revoked reason', async () => {
+  it('revokes an owned active session with the user_revoked reason and notifies the owner once', async () => {
+    mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(owner.id);
 
     await caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId });
@@ -2443,9 +2828,21 @@ describe('user router - device sessions', () => {
       .where(eq(device_sessions.id, revokeByIdSessionId));
     expect(row?.revoked_at).not.toBeNull();
     expect(row?.revoked_reason).toBe('user_revoked');
+    expect(securityPushes()).toEqual([
+      {
+        recipientUserId: owner.id,
+        event: 'device_session_revoked',
+        origin: { actor: 'owner', device: null, location: null },
+      },
+    ]);
+
+    // Revoking the same session again changes nothing and sends nothing.
+    await caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId });
+    expect(securityPushes()).toHaveLength(1);
   });
 
-  it('refuses to revoke a session owned by another user', async () => {
+  it('refuses to revoke a session owned by another user, and sends no notice', async () => {
+    mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(otherUser.id);
 
     await caller.user.revokeDeviceSessionById({ sessionId: currentSessionId });
@@ -2456,6 +2853,7 @@ describe('user router - device sessions', () => {
       .from(device_sessions)
       .where(eq(device_sessions.id, currentSessionId));
     expect(row?.revoked_at).toBeNull();
+    expect(securityPushes()).toEqual([]);
   });
 
   it('rejects a non-UUID session id', async () => {
@@ -2962,8 +3360,12 @@ describe('user router - passkeys', () => {
   let other: User;
 
   beforeAll(async () => {
-    owner = await insertTestUser({ google_user_email: 'passkey-owner@example.com' });
-    other = await insertTestUser({ google_user_email: 'passkey-other@example.com' });
+    owner = await insertNoticeRecipient({ google_user_email: 'passkey-owner@example.com' });
+    other = await insertNoticeRecipient({ google_user_email: 'passkey-other@example.com' });
+  });
+
+  beforeEach(() => {
+    mockDispatchSecurityPush.mockClear();
   });
 
   afterEach(async () => {
@@ -3061,6 +3463,39 @@ describe('user router - passkeys', () => {
       .from(passkey_credentials)
       .where(eq(passkey_credentials.id, row.id));
     expect(stored).toHaveLength(0);
+    expect(securityPushes()).toEqual([
+      {
+        recipientUserId: owner.id,
+        event: 'passkey_removed',
+        origin: { actor: 'owner', device: null, location: null },
+      },
+    ]);
+  });
+
+  it('renames an owned passkey from a UTS browser session', async () => {
+    const row = await insertPasskey(owner.id, 'Work laptop');
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+
+    await expect(caller.user.renamePasskey({ id: row.id, name: 'Home desktop' })).resolves.toEqual({
+      success: true,
+    });
+    const [stored] = await db
+      .select()
+      .from(passkey_credentials)
+      .where(eq(passkey_credentials.id, row.id));
+    expect(stored?.name).toBe('Home desktop');
+  });
+
+  it('deletes an owned passkey from a UTS browser session', async () => {
+    const row = await insertPasskey(owner.id, 'Work laptop');
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+
+    await expect(caller.user.deletePasskey({ id: row.id })).resolves.toEqual({ success: true });
+    const stored = await db
+      .select()
+      .from(passkey_credentials)
+      .where(eq(passkey_credentials.id, row.id));
+    expect(stored).toHaveLength(0);
   });
 
   it('refuses to delete another user passkey and leaves it in place', async () => {
@@ -3076,6 +3511,7 @@ describe('user router - passkeys', () => {
       .from(passkey_credentials)
       .where(eq(passkey_credentials.id, row.id));
     expect(stored).toHaveLength(1);
+    expect(securityPushes()).toEqual([]);
   });
 
   it('refuses an unknown passkey id', async () => {
@@ -3149,7 +3585,7 @@ describe('user router - passkeys', () => {
   ): Promise<string> {
     const minted = await mintPasskeyManagementAuthorization({
       userId: kiloUserId,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation,
     });
     return minted.token;

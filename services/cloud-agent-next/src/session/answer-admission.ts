@@ -12,20 +12,21 @@
  * admission, where the DO rebuilds it and refuses if the session moved on.
  */
 import type { BalanceOnlyResult } from '../balance-validation.js';
+import { validateUtsWriteAdmission } from '../uts-write-admission.js';
+import {
+  validatePersonalRuntimeControlBalance,
+  type PersonalRuntimeControlAuthority,
+} from '../personal-runtime-control.js';
 import {
   defaultValidatePromptBalance,
   type PromptBalanceParams,
   type ResolvedPayer,
 } from './prompt-balance.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
-import type {
-  ControlPlaneAnswerReply,
-  ControlPlaneAnswerResult,
-  ControlPlaneContinuationAdmissionResult,
-} from '../shared/control-plane-protocol.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
 import { preflightAndAdmitPromptMessage, type QueueMessageInput } from './queue-message.js';
 
 /** The payer balance preflight, injectable in tests exactly like the prompt route. */
@@ -70,8 +71,12 @@ export type AnswerAdmissionOutcome =
  */
 export async function answerWithAdmission(params: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
+  utsWriteBearer?: string;
+  personalRuntimeControl?: PersonalRuntimeControlAuthority;
   cloudAgentSessionId: string;
   /**
    * The payer the caller resolved at its own session access gate. Omitted when
@@ -81,28 +86,51 @@ export async function answerWithAdmission(params: {
   reply: ControlPlaneAnswerReply;
   deps?: AnswerAdmissionDeps;
 }): Promise<AnswerAdmissionOutcome> {
-  const dispatch = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneAnswerResult>(
-    () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-    stub => stub.answer({ sessionId: params.cloudAgentSessionId, reply: params.reply }),
-    'answer'
-  );
+  const dispatch = await getSandboxSessionStub(
+    params.env,
+    params.userId,
+    params.cloudAgentSessionId
+  ).answer({ sessionId: params.cloudAgentSessionId, reply: params.reply });
   if (dispatch === 'sent') return { outcome: 'sent' };
   if (dispatch === 'retry') return { outcome: 'retryable' };
   if (dispatch === 'invalid') return { outcome: 'invalid' };
   if (dispatch === 'not_connected') return { outcome: 'not_pending' };
   if (dispatch.result === 'queue-full') return { outcome: 'queue-full' };
-  const authToken = params.authToken;
-  if (!authToken) return { outcome: 'unavailable' };
-
-  const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
-    env: params.env,
-    authToken,
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    resolvedPayer: params.resolvedPayer,
-  });
-  if (!balance.success) {
-    return { outcome: 'balance', status: balance.status, message: balance.message };
+  const { authToken, utsWriteBearer, resolvedPayer, personalRuntimeControl } = params;
+  if (personalRuntimeControl) {
+    const balance = await validatePersonalRuntimeControlBalance(params.env, personalRuntimeControl);
+    if (!balance.success)
+      return { outcome: 'balance', status: balance.status, message: balance.message };
+  } else if (utsWriteBearer && resolvedPayer) {
+    const admission = await validateUtsWriteAdmission({
+      env: params.env,
+      bearer: utsWriteBearer,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      organizationId: resolvedPayer.organizationId,
+      requiresBalance: true,
+      modelId: dispatch.intent.agent?.model,
+    });
+    if (!admission.success) {
+      return {
+        outcome: 'balance',
+        status: admission.status === 403 ? 404 : admission.status,
+        message: admission.message,
+      };
+    }
+  } else if (authToken) {
+    const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+      env: params.env,
+      ctx: params.ctx,
+      authToken,
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      resolvedPayer,
+    });
+    if (!balance.success) {
+      return { outcome: 'balance', status: balance.status, message: balance.message };
+    }
+  } else {
+    return { outcome: 'unavailable' };
   }
 
   const intent = dispatch.intent;
@@ -114,19 +142,28 @@ export async function answerWithAdmission(params: {
   };
   const admitted = await preflightAndAdmitPromptMessage(
     input,
-    { env: params.env, userId: params.userId, authToken },
+    {
+      env: params.env,
+      executionCtx: params.ctx,
+      userId: params.userId,
+      authToken,
+      ...(personalRuntimeControl
+        ? { utsWrite: 'personal-runtime-control' }
+        : utsWriteBearer !== undefined
+          ? { utsWrite: true }
+          : {}),
+    },
     'kilo.answer',
     () =>
-      withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneContinuationAdmissionResult>(
-        () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-        stub =>
-          stub.admitAnswerContinuation({
-            sessionId: params.cloudAgentSessionId,
-            reply: params.reply,
-            intent,
-          }),
-        'admitAnswerContinuation'
-      )
+      getSandboxSessionStub(
+        params.env,
+        params.userId,
+        params.cloudAgentSessionId
+      ).admitAnswerContinuation({
+        sessionId: params.cloudAgentSessionId,
+        reply: params.reply,
+        intent,
+      })
   );
   if (admitted === 'sent') return { outcome: 'sent' };
   if (admitted === 'queue-full') return { outcome: 'queue-full' };

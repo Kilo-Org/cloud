@@ -21,9 +21,7 @@ jest.mock('@/lib/integrations/linear-service', () => ({
   getLinearUserOAuthUrl: jest.fn(),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    require: jest.fn(() => ({ isEnabledForBot: mockIsEnabledForBot })),
-  },
+  getBotPlatform: async () => ({ isEnabledForBot: mockIsEnabledForBot }),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -57,11 +55,11 @@ describe('GET /linear/link', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedVerifyLinearLinkToken.mockReturnValue({
+    mockedVerifyLinearLinkToken.mockResolvedValue({
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       organizationId: ORGANIZATION_ID,
     });
-    mockedCreateLinearBotLinkState.mockReturnValue('signed-state');
+    mockedCreateLinearBotLinkState.mockResolvedValue('signed-state');
     mockedGetPlatformIntegrationById.mockResolvedValue({
       id: PLATFORM_INTEGRATION_ID,
       platform: PLATFORM.LINEAR,
@@ -78,7 +76,7 @@ describe('GET /linear/link', () => {
   });
 
   test('rejects requests without a token', async () => {
-    mockedVerifyLinearLinkToken.mockReturnValue(null);
+    mockedVerifyLinearLinkToken.mockResolvedValue(null);
     const { GET } = await import('./route');
     const response = await GET(makeRequest('/linear/link'));
 
@@ -88,7 +86,7 @@ describe('GET /linear/link', () => {
   });
 
   test('rejects tampered or expired tokens', async () => {
-    mockedVerifyLinearLinkToken.mockReturnValue(null);
+    mockedVerifyLinearLinkToken.mockResolvedValue(null);
     const { GET } = await import('./route');
     const response = await GET(makeRequest('/linear/link?token=bogus'));
 

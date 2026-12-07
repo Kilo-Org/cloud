@@ -9,6 +9,11 @@ const mockGetStatus = jest.fn();
 const mockClaim = jest.fn();
 const mockGetIntegrationById = jest.fn();
 const mockFindKiloReviewComment = jest.fn();
+const mockLogExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
 
 jest.mock('../db/code-reviews', () => ({
   getCodeReviewAttemptPublicationStatus: (...args: unknown[]) => mockGetStatus(...args),
@@ -58,6 +63,21 @@ describe('recordCodeReviewPublicationOutcome', () => {
       status: CodeReviewPublicationStatus.Published,
       sentence: null,
     });
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_github_publication_published',
+      expect.objectContaining({
+        provider: 'github',
+        outcome: 'published',
+        publicationStatus: 'published',
+      })
+    );
+  });
+
+  it('does not log a second event when the outcome is already recorded', async () => {
+    mockGetStatus.mockResolvedValue(CodeReviewPublicationStatus.Published);
+
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('already_recorded');
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
   });
 
   it('records missing with the missing sentence when no owned summary exists', async () => {
@@ -68,6 +88,13 @@ describe('recordCodeReviewPublicationOutcome', () => {
       status: CodeReviewPublicationStatus.Missing,
       sentence: CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
     });
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_github_summary_missing',
+      expect.objectContaining({
+        outcome: 'failed',
+        reason: 'summary_missing',
+      })
+    );
   });
 
   it('records unknown with the unverifiable sentence when the lookup throws', async () => {
@@ -123,6 +150,13 @@ describe('recordCodeReviewPublicationOutcome', () => {
       sentence: null,
     });
     expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_github_publication_skipped',
+      expect.objectContaining({
+        outcome: 'skipped',
+        reason: 'provider_publication_disabled',
+      })
+    );
   });
 
   it('returns already_recorded without a lookup when a status is stored', async () => {

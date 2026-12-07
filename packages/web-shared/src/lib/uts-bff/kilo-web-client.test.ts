@@ -1,0 +1,533 @@
+import {
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+  KILO_CHAT_USE_SCOPE,
+  UTS_PATS_MANAGE_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
+  createKiloWebClient,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+} from './kilo-web-client';
+
+const mockSignClientAssertion = jest.fn<Promise<string>, unknown[]>(async () => 'test-assertion');
+jest.mock('./kilo-web-key', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./kilo-web-key'),
+  signClientAssertion: (...args: unknown[]) => mockSignClientAssertion(...args),
+}));
+
+const HANDLE = 'A'.repeat(43);
+const PRODUCTION_ISSUER = 'https://uts.kiloapps.io';
+
+async function signingKey() {
+  const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
+  return { status: 'ready' as const, key: { kid: 'test-kid', privateKey } };
+}
+
+function clientWith(environment: 'production' | 'development' | 'staging', fetchImpl: jest.Mock) {
+  return createKiloWebClient({
+    environment,
+    issuer: PRODUCTION_ISSUER,
+    signingKey,
+    fetch: fetchImpl as unknown as typeof fetch,
+  });
+}
+
+function answer(scope: string) {
+  return Response.json(
+    {
+      access_token: 'minted-token',
+      token_type: 'Bearer',
+      expires_in: 600,
+      session_deadline: 2_000_000_000,
+      scope,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+it('signs the exact local grant endpoint and preserves both fixed work scopes', async () => {
+  const issuer = 'http://127.0.0.1:9417';
+  const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
+  const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';
+  const grant = '414c4c0a-f89f-4e37-b545-3ef644a4d144';
+  const key = await signingKey();
+  const scopes = [
+    'cloud-agent-next:security-analysis.control',
+    'kilo-gateway:security-analysis.inference',
+  ] as const;
+  const endpoint = `${issuer}/account/workflow-grants`;
+  const client = createKiloWebClient({
+    issuer,
+    environment: 'development',
+    signingKey: async () => key,
+    fetch: async (url, init) => {
+      expect(url).toBe(endpoint);
+      expect(init?.redirect).toBe('manual');
+      const body = init?.body;
+      if (!(body instanceof URLSearchParams)) throw new Error('Expected an OAuth form');
+      expect(body.getAll('scope')).toEqual(scopes);
+      expect(body.get('session_handle')).toBe(HANDLE);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('target')).toBe(target);
+      expect(body.get('purpose')).toBe('security-auto-analysis');
+      expect(body.get('client_assertion')).toBe('test-assertion');
+      expect(mockSignClientAssertion).toHaveBeenLastCalledWith(key.key, endpoint, undefined);
+      return Response.json({ grant_id: grant }, { headers: { 'Cache-Control': 'no-store' } });
+    },
+  });
+  await expect(
+    client.createWorkflowGrant(HANDLE, {
+      purpose: 'security-auto-analysis',
+      scopes: [...scopes],
+      target,
+      org,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: grant });
+});
+
+it('names the canonical Kilo Chat origin for its one chat target in production', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(KILO_CHAT_USE_SCOPE);
+  });
+
+  const outcome = await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome).toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(KILO_CHAT_USE_SCOPE);
+  expect(sent?.get('include_session_deadline')).toBe('true');
+  expect(sent?.get('resource')).toBe('https://chat.kiloapps.io');
+});
+
+it('returns the session deadline next to a minted account token', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(KILO_CHAT_USE_SCOPE);
+  });
+
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome).toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  expect(sent?.get('include_session_deadline')).toBe('true');
+});
+
+it('rejects a pre-aborted caller signal before key work', async () => {
+  const fetchImpl = jest.fn();
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
+    HANDLE,
+    { scope: KILO_CHAT_USE_SCOPE },
+    AbortSignal.abort()
+  );
+  expect(outcome).toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('stops a stalled signing step at the caller deadline without sending a request', async () => {
+  const controller = new AbortController();
+  const fetchImpl = jest.fn();
+  const signing = Promise.withResolvers<string>();
+  mockSignClientAssertion.mockImplementationOnce(() => {
+    controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    return signing.promise;
+  });
+
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
+    HANDLE,
+    { scope: KILO_CHAT_USE_SCOPE },
+    controller.signal
+  );
+  // The abort settles the mint while signing is still pending: this line is reached before
+  // `signing` is released below.
+  expect(outcome).toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+  expect(fetchImpl).not.toHaveBeenCalled();
+
+  signing.resolve('late-assertion');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('opts in when touching a session and accepts a response from the previous issuer', async () => {
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('include_session_deadline')).toBe('true');
+    }
+    return Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: 'uts:browser-session.read',
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  });
+  await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
+    kind: 'ok',
+    value: null,
+  });
+});
+
+it('names the local Kilo Chat origin in development', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(KILO_CHAT_USE_SCOPE);
+  });
+
+  const outcome = await clientWith('development', fetchImpl).mintAccountToken(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome.kind).toBe('ok');
+  expect(sent?.get('resource')).toBe('http://localhost:8808');
+});
+
+it.each(['production', 'staging'] as const)('refuses Native Remote minting in %s', async env => {
+  const fetchImpl = jest.fn();
+  const outcome = await clientWith(env, fetchImpl).mintAccountToken(HANDLE, {
+    scope: 'session-sync:grants.exchange',
+  });
+  expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('names the canonical local Session Sync resource', async () => {
+  const scope = 'session-sync:grants.exchange';
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    const form = init.body;
+    if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+    expect(form.get('scope')).toBe(scope);
+    expect(form.get('resource')).toBe('http://localhost:8817');
+    expect(form.has('org')).toBe(false);
+    return answer(scope);
+  });
+  expect(await clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope })).toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+});
+
+it('keeps account credentials on the issuer resource', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(UTS_PATS_MANAGE_SCOPE);
+  });
+
+  await clientWith('production', fetchImpl).mintAccountToken(HANDLE, {
+    scope: UTS_PATS_MANAGE_SCOPE,
+  });
+  expect(sent?.get('resource')).toBe(PRODUCTION_ISSUER);
+});
+
+it('refuses the chat target where the environment table names no Kilo Chat origin', async () => {
+  const fetchImpl = jest.fn();
+  const outcome = await clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
+  expect(outcome).toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('mints the Event subscription scope for the canonical Event Service resource', async () => {
+  const scope = 'event-service:events.subscribe';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(scope);
+  expect(sent?.get('resource')).toBe('http://localhost:8809');
+});
+
+it('mints the GitHub disconnect scope for the canonical Git Token Service resource', async () => {
+  const scope = 'git-token-service:github-user-authorizations.disconnect';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(scope);
+  expect(sent?.get('resource')).toBe('https://git-token-service.kilosessions.ai');
+});
+
+describe.each([
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:sessions.delete-personal',
+] as const)('Session Ingest target %s', scope => {
+  it.each([
+    ['production', 'https://ingest.kilosessions.ai'],
+    ['development', 'http://localhost:8821'],
+  ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+    const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body;
+      if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+      expect(form.get('scope')).toBe(scope);
+      expect(form.get('resource')).toBe(origin);
+      expect(form.has('org')).toBe(false);
+      return answer(scope);
+    });
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  });
+
+  it('refuses before calling the issuer where no resource is registered', async () => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  ['production', 'https://user-data-export.kilosessions.ai', USER_DATA_EXPORT_DOWNLOAD_SCOPE],
+  ['development', 'http://localhost:8818', USER_DATA_EXPORT_DOWNLOAD_SCOPE],
+  ['production', 'https://user-data-export.kilosessions.ai', USER_DATA_EXPORT_DISPATCH_SCOPE],
+  ['development', 'http://localhost:8818', USER_DATA_EXPORT_DISPATCH_SCOPE],
+] as const)('mints at the %s origin %s for %s', async (env, origin, scope) => {
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    const form = new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined);
+    expect(form.get('scope')).toBe(scope);
+    expect(form.get('resource')).toBe(origin);
+    expect(form.has('org')).toBe(false);
+    expect(init.redirect).toBe('manual');
+    return answer(scope);
+  });
+  await expect(clientWith(env, fetchImpl).mintAccountToken(HANDLE, { scope })).resolves.toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+it.each([USER_DATA_EXPORT_DOWNLOAD_SCOPE, USER_DATA_EXPORT_DISPATCH_SCOPE])(
+  'refuses %s where the origin is not registered',
+  async scope => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({
+      kind: 'failed',
+      reason: 'refused',
+      error: 'invalid_target',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  ['production', 'https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next:sessions.read'],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:sessions.read'],
+  [
+    'production',
+    'https://cloud-agent-next.kilosessions.ai',
+    'cloud-agent-next:worktrees.delete-sole-session',
+  ],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:worktrees.delete-sole-session'],
+  [
+    'production',
+    'https://cloud-agent-next.kilosessions.ai',
+    'cloud-agent-next:environment-build.read',
+  ],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:environment-build.read'],
+] as const)(
+  'mints against the canonical Cloud Agent %s resource %s for %s',
+  async (environment, resource, scope) => {
+    const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+      expect(body).toBeInstanceOf(URLSearchParams);
+      if (body instanceof URLSearchParams) {
+        expect(body.get('scope')).toBe(scope);
+        expect(body.get('resource')).toBe(resource);
+        expect(body.has('org')).toBe(false);
+      }
+      return answer(scope);
+    });
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({
+      kind: 'ok',
+      value: 'minted-token',
+    });
+  }
+);
+
+it.each([
+  'cloud-agent-next:sessions.read',
+  'cloud-agent-next:worktrees.delete-sole-session',
+  'cloud-agent-next:environment-build.read',
+] as const)('does not mint %s without a canonical Cloud Agent resource', async scope => {
+  const fetchImpl = jest.fn();
+  await expect(
+    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.write'])(
+  'refuses %s, which is not an account-mint scope, before calling the issuer',
+  async scope => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
+
+it.each([...new Set([...BFF_PERSONAL_RESOURCE_SCOPES, ...BFF_ORG_RESOURCE_SCOPES])])(
+  'mints %s, which the resource-token routes offer, in production',
+  async scope => {
+    const fetchImpl = jest.fn(async () => answer(scope));
+    await expect(
+      clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('asks for the session deadline and parses it', async () => {
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent.push(new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined));
+    return Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+        session_deadline: 1_800_000_000,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, { scope: KILO_CHAT_USE_SCOPE })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 1_800_000_000 },
+  });
+  await expect(client.mintAccountToken(HANDLE, { scope: KILO_CHAT_USE_SCOPE })).resolves.toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+
+  expect(sent[0]?.get('include_session_deadline')).toBe('true');
+  expect(sent[1]?.get('include_session_deadline')).toBe('true');
+});
+
+it('reports a mint without a session deadline as null', async () => {
+  const fetchImpl = jest.fn(async () =>
+    Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  );
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope: KILO_CHAT_USE_SCOPE,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: { token: 'minted-token', sessionDeadline: null } });
+});
+
+it.each([
+  'cloud-agent-next:allocation-offers.read',
+  'cloud-agent-next:org-message-result.read',
+] as const)('requests the Cloud Agent resource and tenant for %s', async scope => {
+  const org = '11111111-1111-4111-8111-111111111111';
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('scope')).toBe(scope);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('resource')).toBe('http://localhost:8794');
+    }
+    return answer(scope);
+  });
+  await expect(
+    clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope, org })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+});
+
+it('names the git-token-service origin for the repository-list target', async () => {
+  const scope = 'git-token-service:bitbucket.repositories.read';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope,
+      org: '123e4567-e89b-12d3-a456-426614174030',
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  expect(sent?.get('resource')).toBe('https://git-token-service.kilosessions.ai');
+});
+
+function ticketAnswer(audience: string) {
+  return Response.json(
+    { ticket: 'ticket-value', expires_in: 60, purpose: 'stream', audience },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+const TICKET_TARGET = {
+  scope: 'cloud-agent-next:stream',
+  purpose: 'stream' as const,
+  resource: 'cloud-agent-stream',
+  resource_id: 'stream:session-1',
+};
+
+describe('mintAccountTicket', () => {
+  it('accepts an answer for the requested purpose and audience', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-stream'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toMatchObject({
+      kind: 'ok',
+      value: { ticket: 'ticket-value', purpose: 'stream', audience: 'cloud-agent-stream' },
+    });
+  });
+
+  it('refuses an answer whose audience is not the requested resource', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-terminal'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
+});

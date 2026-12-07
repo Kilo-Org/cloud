@@ -80,7 +80,7 @@ const eligibleModels = [
   'anthropic/claude-sonnet-5.5',
   'anthropic/claude-haiku-5.5',
   'anthropic/claude-fable-5.1',
-  'bedrock-byok/global.anthropic.claude-sonnet-5-5',
+  'private-a1b2c3d4e5/global.anthropic.claude-sonnet-5-5',
   'claude-haiku-5-5@20261005',
   'anthropic/claude-fable-5.2',
   'anthropic/claude-sonnet-5.6',
@@ -90,8 +90,8 @@ const eligibleModels = [
   'anthropic/claude-newfamily-6',
   'anthropic/claude-opus-latest',
   '~anthropic/claude-sonnet-latest',
-  'bedrock-byok/global.anthropic.claude-sonnet-latest',
-  'vertex-byok/claude-sonnet-latest',
+  'private-a1b2c3d4e5/global.anthropic.claude-sonnet-latest',
+  'private-a1b2c3d4e5/claude-sonnet-latest',
 ];
 
 describe('dropThinkingBlocksOnPrefixMismatch', () => {
@@ -435,6 +435,24 @@ describe('dropThinkingBlocksOnPrefixMismatch', () => {
     expect(body.messages).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'hello', cache_control: cacheControl }] },
     ]);
+  });
+
+  it('carries a cache breakpoint past many assistants emptied by stripping thinking', () => {
+    const emptiedAssistants: Messages = Array.from({ length: 32 }, (): Messages[number] => ({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'FAKE_UNIT_TEST_SIGNATURE' },
+        { type: 'text', text: '\n\n', cache_control: cacheControl },
+      ],
+    }));
+    const messages: Messages = [{ role: 'user', content: 'hello' }, ...emptiedAssistants];
+    const before = structuredClone(messages);
+    const { body } = apply('anthropic/claude-haiku-5.5', { type: 'disabled' }, {}, messages);
+
+    expect(body.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'hello', cache_control: cacheControl }] },
+    ]);
+    expect(messages).toEqual(before);
   });
 
   it('removes an emptied first assistant without inventing a cache target', () => {

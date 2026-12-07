@@ -1,0 +1,145 @@
+import { SecretNameSchema } from '@kilocode/sts-contracts';
+import { z } from 'zod';
+import { FolderCopySchema, type FolderCopy } from '../../bundle/resolve';
+import { openJson, sealJson, type SealedPayload } from '../../crypto/aes';
+import type { SnapshotFolder } from '../../db/refresher-schema';
+
+type Sidecar = SealedPayload | null | undefined;
+export type SealedCopy = { canonical: SealedPayload; sidecar: SealedPayload };
+
+const SidecarEnvelopeSchema = z.strictObject({ iv: z.string(), ciphertext: z.string() });
+const SidecarSchema = z.strictObject({
+  snapshotIv: z.string(),
+  references: z
+    .array(
+      z.strictObject({
+        path: z.string(),
+        name: z.string(),
+        version: z.number().int().nonnegative(),
+        target: SecretNameSchema.nullable(),
+      })
+    )
+    .optional(),
+  aliases: z.array(
+    z.tuple([
+      z.number().int().nonnegative(),
+      z.strictObject({
+        path: z.string(),
+        name: z.string(),
+        version: z.number().int().nonnegative(),
+        id: z.string(),
+        value: z.string(),
+        sharedTarget: SecretNameSchema.optional(),
+      }),
+    ])
+  ),
+});
+
+function sidecarKey(folder: SnapshotFolder): string {
+  return `manager-folder-sidecar-v1:${folder}`;
+}
+
+export function readSidecar(kv: SyncKvStorage, folder: SnapshotFolder): Sidecar {
+  const raw: unknown = kv.get(sidecarKey(folder));
+  if (raw === undefined) return undefined;
+  return SidecarEnvelopeSchema.safeParse(raw).data ?? null;
+}
+
+export function writeSidecar(
+  kv: SyncKvStorage,
+  folder: SnapshotFolder,
+  sidecar: SealedPayload
+): void {
+  kv.put(sidecarKey(folder), sidecar);
+}
+
+export function pairSharedSidecar(kv: SyncKvStorage, pairedFolder: SnapshotFolder): void {
+  const shared: unknown = kv.get(sidecarKey('/shared'));
+  if (shared === undefined) kv.delete(sidecarKey(pairedFolder));
+  else kv.put(sidecarKey(pairedFolder), shared);
+}
+
+export function sameSidecar(left: Sidecar, right: Sidecar): boolean {
+  return (
+    left === right ||
+    (left != null && right != null && left.iv === right.iv && left.ciphertext === right.ciphertext)
+  );
+}
+
+export async function sealCopy(key: string, copy: FolderCopy): Promise<SealedCopy> {
+  let approvalDependent: Set<string> | undefined;
+  for (const reference of copy.references ?? []) {
+    if (reference.target !== null) {
+      (approvalDependent ??= new Set()).add(`${reference.path}\n${reference.name}`);
+    }
+  }
+  let plainEntries: FolderCopy['entries'] | undefined;
+  const aliases: Array<[number, FolderCopy['entries'][number]]> = [];
+  for (const [index, entry] of copy.entries.entries()) {
+    if (
+      entry.sharedTarget === undefined &&
+      !approvalDependent?.has(`${entry.path}\n${entry.name}`)
+    ) {
+      plainEntries?.push(entry);
+    } else {
+      plainEntries ??= copy.entries.slice(0, index);
+      aliases.push([index, entry]);
+    }
+  }
+  // An old refresher can retain and reseal a plain last-good value without its provenance.
+  // Keep both resolved aliases and last-good values that still require alias approval out of it.
+  const canonical = await sealJson(key, {
+    entries: plainEntries ?? copy.entries,
+    refused: copy.refused,
+  });
+  const sidecar = await sealJson(key, {
+    snapshotIv: canonical.iv,
+    references: copy.references,
+    aliases,
+  });
+  return { canonical, sidecar };
+}
+
+export async function openCopy(
+  key: string,
+  canonical: SealedPayload,
+  sidecar: Sidecar
+): Promise<{ copy: FolderCopy; inline: boolean } | null> {
+  try {
+    const copy = FolderCopySchema.parse(await openJson(key, canonical));
+    if (
+      copy.references !== undefined ||
+      copy.entries.some(entry => entry.sharedTarget !== undefined)
+    ) {
+      return { copy, inline: true };
+    }
+    if (sidecar === undefined) return { copy, inline: false };
+    if (sidecar === null) return null;
+
+    const metadata = SidecarSchema.parse(await openJson(key, sidecar));
+    // A pre-alias writer can replace the canonical row without touching the sidecar.
+    if (metadata.snapshotIv !== canonical.iv) return { copy, inline: false };
+    if (metadata.aliases.length > 0) {
+      const entries: FolderCopy['entries'] = [];
+      let plainIndex = 0;
+      let aliasIndex = 0;
+      const length = copy.entries.length + metadata.aliases.length;
+      for (let index = 0; index < length; index++) {
+        const alias = metadata.aliases[aliasIndex];
+        if (alias !== undefined && alias[0] === index) {
+          entries.push(alias[1]);
+          aliasIndex++;
+        } else {
+          const entry = copy.entries[plainIndex++];
+          if (entry === undefined) return null;
+          entries.push(entry);
+        }
+      }
+      copy.entries = entries;
+    }
+    copy.references = metadata.references;
+    return { copy, inline: false };
+  } catch {
+    return null;
+  }
+}

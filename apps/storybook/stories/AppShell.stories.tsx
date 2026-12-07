@@ -60,12 +60,7 @@ function AdminShellPreview() {
     <SidebarProvider defaultOpen>
       <AppShellSkipLink />
       <div className="flex min-h-screen">
-        <AppSidebarView
-          variant="inset"
-          pathname="/admin/users"
-          session={null}
-          pendingDisputesCount={3}
-        >
+        <AppSidebarView variant="inset" pathname="/admin/users" pendingDisputesCount={3}>
           <div className="type-label text-muted-foreground">Build preview</div>
         </AppSidebarView>
         <SidebarInset>

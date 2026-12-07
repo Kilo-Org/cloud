@@ -12,6 +12,7 @@ import {
   markProfilesRunningForRun,
   recordLaneFailure,
   requeueRetryableCurrentProfiles,
+  countRequeueableCurrentProfiles,
 } from './db';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
@@ -190,6 +191,110 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     expect(await listCurrentFailedProfiles(db, current)).toEqual([]);
   });
 
+  it('requeues a still-backed-off retryable row now when the caller ignores the window', async () => {
+    await failedRun('run-1', providerDown, T0);
+    expect(stored()).toMatchObject({
+      status: 'failed',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 1,
+      model_failure_attempts: 1,
+      first_failed_at: iso(T0),
+      retry_after: iso(T0 + HOUR),
+    });
+    // The default requeue still respects the window...
+    expect(await requeue(T0 + HOUR / 2)).toBe(0);
+    expect(stored().status).toBe('failed');
+
+    // ...and ignoring it moves the same row without touching its history.
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+    expect(stored()).toMatchObject({
+      status: 'pending',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 1,
+      model_failure_attempts: 1,
+      first_failed_at: iso(T0),
+      retry_after: null,
+    });
+  });
+
+  it('never requeues a permanent failure, even when the caller ignores the window', async () => {
+    await failedRun('run-1', { failureClass: 'catalog_absent', reason: 'Not in the catalog.' }, T0);
+    expect(stored()).toMatchObject({ status: 'unavailable', retry_after: null });
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + 48 * HOUR), {
+        ignoreBackoff: true,
+      })
+    ).toBe(0);
+    expect(stored()).toMatchObject({
+      status: 'unavailable',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      first_failed_at: iso(T0),
+    });
+  });
+
+  it('leaves a row another queue alone, and skips a pair with a live chunk', async () => {
+    await failedRun('run-1', providerDown, T0);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/user-only', '', ?, 1, 'failed', 'Down',
+          'provider_unavailable', 1, ?, ?, ?, ?, 0, 1)`
+      )
+      .run(current.engineIdentity, iso(T0), iso(T0 + HOUR), iso(T0), iso(T0));
+
+    // The platform scope moves only its own row; the user-only failure stays put.
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'platform', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+    expect(
+      sqlite.prepare(`SELECT status FROM benchmark_profiles WHERE model = 'vendor/user-only'`).get()
+    ).toEqual({ status: 'failed' });
+    // Keep only the platform row so the chunk check below cannot be satisfied by another row.
+    sqlite.prepare(`DELETE FROM benchmark_profiles WHERE model = 'vendor/user-only'`).run();
+
+    // A live chunk of the pair blocks it even though the row is back in the queue.
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET status = 'failed', retry_after = ? WHERE model = ?`)
+      .run(iso(T0 + HOUR), pair.model);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (id, router, kind, status, started_at, min_accuracy,
+          switch_cost_factor, max_concurrency, engine_identity, repetitions)
+         VALUES ('live-run', 'efficient', 'decider', 'running', ?, 0.7, 3, 4, ?, 1)`
+      )
+      .run(iso(T0), current.engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
+          case_ids, status)
+         VALUES ('live-chunk', 'live-run', ?, '', '[]', 0, 0, '[]', 'active')`
+      )
+      .run(pair.model);
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(0);
+    expect(stored().status).toBe('failed');
+
+    sqlite.prepare(`UPDATE scheduler_chunks SET status = 'completed'`).run();
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+    expect(stored().status).toBe('pending');
+  });
+
   it('never makes a retryable row permanent from its own counter, whatever the count', async () => {
     let at = T0;
     const failures = [
@@ -260,6 +365,230 @@ describe('profile failure transitions (production migrations and real SQLite)', 
       BenchmarkModelCatalogSchema.parse(catalog),
       iso(at)
     );
+
+  const catalogHasPair = BenchmarkModelCatalogSchema.parse({ data: [{ id: pair.model }] });
+  const readmitAt = (repetitions: number, at: number, nowIso = iso(at)) =>
+    refreshCurrentProfiles(
+      db,
+      { ...current, repetitions, entries: [pair], mode: 'readmit' },
+      catalogHasPair,
+      nowIso
+    );
+  const readmit = (at: number) => readmitAt(current.repetitions, at);
+
+  /** The current repetition's row is permanent; another repetition count still retryable. */
+  function seedSiblingRepetitions() {
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET status = 'unavailable', failure_reason = 'gone',
+          failure_class = 'catalog_absent', retry_after = NULL
+         WHERE model = ? AND repetitions = 1`
+      )
+      .run(pair.model);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', ?, '', ?, 3, 'failed', 'Down', 'provider_unavailable', 1, ?, ?, ?, ?, 1, 0)`
+      )
+      .run(pair.model, current.engineIdentity, iso(T0), iso(T0 + HOUR), iso(T0), iso(T0));
+  }
+
+  function siblingStatuses() {
+    return sqlite
+      .prepare(
+        `SELECT repetitions, status FROM benchmark_profiles WHERE model = ? ORDER BY repetitions`
+      )
+      .all(pair.model);
+  }
+
+  it('counts exactly the rows a backoff-ignoring requeue moves, excluding live chunks', async () => {
+    await failedRun('run-1', providerDown, T0);
+    const countNow = () =>
+      countRequeueableCurrentProfiles(db, current, 'platform', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      });
+    const requeueNow = () =>
+      requeueRetryableCurrentProfiles(db, current, 'platform', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      });
+
+    expect(await countNow()).toBe(1);
+    expect(await requeueNow()).toBe(1);
+    expect(await countNow()).toBe(0);
+
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET status = 'failed', retry_after = ? WHERE model = ?`)
+      .run(iso(T0 + HOUR), pair.model);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (id, router, kind, status, started_at, min_accuracy,
+          switch_cost_factor, max_concurrency, engine_identity, repetitions)
+         VALUES ('live-run', 'efficient', 'decider', 'running', ?, 0.7, 3, 4, ?, 1)`
+      )
+      .run(iso(T0), current.engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
+          case_ids, status)
+         VALUES ('live-chunk', 'live-run', ?, '', '[]', 0, 0, '[]', 'active')`
+      )
+      .run(pair.model);
+    // The count applies the same live-chunk guard as the write.
+    expect(await countNow()).toBe(0);
+    expect(await requeueNow()).toBe(0);
+
+    sqlite.prepare(`UPDATE scheduler_chunks SET status = 'completed'`).run();
+    expect(await countNow()).toBe(1);
+    expect(await requeueNow()).toBe(1);
+  });
+
+  it('leaves a bulk-requeued row untouched when its re-admit lands in the same millisecond', async () => {
+    await failedRun('run-1', providerDown, T0);
+    const instant = iso(T0 + 48 * HOUR);
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'platform', instant, {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+
+    // Same wall-clock instant: only the row-selection guard can prove this batch matched.
+    await expect(readmitAt(current.repetitions, T0 + 48 * HOUR, instant)).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [pair],
+      refusals: [],
+    });
+    expect(stored().status).toBe('pending');
+    expect(
+      sqlite
+        .prepare(`SELECT invalidated_at FROM benchmark_profiles WHERE model = ?`)
+        .get(pair.model)
+    ).toEqual({ invalidated_at: null });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('keeps an unavailable sibling repetition when the re-admitted repetition was requeued', async () => {
+    seedSiblingRepetitions();
+    const instant = iso(T0 + HOUR / 2);
+    expect(
+      await requeueRetryableCurrentProfiles(
+        db,
+        { ...current, repetitions: 3 },
+        'platform',
+        instant,
+        { ignoreBackoff: true }
+      )
+    ).toBe(1);
+    expect(siblingStatuses()).toEqual([
+      { repetitions: 1, status: 'unavailable' },
+      { repetitions: 3, status: 'pending' },
+    ]);
+
+    // The current row is pending, so this batch inserted no reset row; without that
+    // proof the sibling clear must not run.
+    await expect(readmitAt(3, T0 + HOUR / 2, instant)).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [pair],
+      refusals: [],
+    });
+    expect(siblingStatuses()).toEqual([
+      { repetitions: 1, status: 'unavailable' },
+      { repetitions: 3, status: 'pending' },
+    ]);
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('clears a historical unavailable sibling on a generic refresh with no current row', async () => {
+    const historical = { model: 'vendor/historical', variant: null };
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', ?, '', ?, 3, 'unavailable', 'gone', 'catalog_absent', 1, ?, NULL,
+          ?, ?, 0, 1)`
+      )
+      .run(historical.model, current.engineIdentity, iso(T0), iso(T0), iso(T0));
+
+    // Repetition 1 has no row for this pair: the generic refresh has no current row to
+    // match, and its catalog-based sibling clear must still run.
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        { ...current, entries: [historical], mode: 'refresh' },
+        BenchmarkModelCatalogSchema.parse({ data: [{ id: historical.model }] }),
+        iso(T0 + HOUR)
+      )
+    ).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [historical],
+      refusals: [],
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_profiles WHERE model = ? AND repetitions = 3`)
+        .get(historical.model)
+    ).toEqual({ status: 'pending' });
+  });
+
+  it('clears the unavailable sibling when this batch proves it re-admitted the row', async () => {
+    seedSiblingRepetitions();
+    await expect(readmitAt(3, T0 + HOUR)).resolves.toEqual({
+      refreshed: [pair],
+      unavailable: [],
+      skipped: [],
+      refusals: [],
+    });
+    expect(siblingStatuses()).toEqual([
+      { repetitions: 1, status: 'pending' },
+      { repetitions: 3, status: 'pending' },
+    ]);
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 1 });
+  });
+
+  it('re-admits a failed row atomically from the re-admit mode', async () => {
+    await failedRun('run-1', providerDown, T0);
+    await expect(readmit(T0 + HOUR)).resolves.toEqual({
+      refreshed: [pair],
+      unavailable: [],
+      skipped: [],
+      refusals: [],
+    });
+    expect(stored()).toMatchObject({
+      status: 'pending',
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: null,
+      retry_after: null,
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT invalidated_at FROM benchmark_profiles WHERE model = ?`)
+        .get(pair.model)
+    ).toEqual({ invalidated_at: null });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 1 });
+  });
 
   it('re-admits one permanent pair with a clean history when the catalog has it', async () => {
     await failedRun('run-1', { failureClass: 'model_not_found', reason: 'gone' }, T0);
@@ -636,7 +965,7 @@ describe('settled run classification (production migrations and real SQLite)', (
     vi.restoreAllMocks();
   });
 
-  it('fails dead lanes with their most severe recorded cause and all-rejected entries as unsupported', async () => {
+  it.each([0, 5])('settles a configuration stop after %i failures', async previousAttempts => {
     const engineIdentity = computeEngineIdentity('decider', 'efficient');
     const now = new Date().toISOString();
     sqlite
@@ -649,7 +978,7 @@ describe('settled run classification (production migrations and real SQLite)', (
       )
       .run(RUN_ID, now, engineIdentity);
     sqlite.prepare('INSERT INTO scheduler_runs (run_id) VALUES (?)').run(RUN_ID);
-    for (const model of ['lane/dead', 'lane/rejected', 'lane/healthy']) {
+    for (const model of ['lane/configuration', 'lane/dead', 'lane/rejected', 'lane/healthy']) {
       sqlite
         .prepare("INSERT INTO run_models (run_id, model, variant, enqueued) VALUES (?, ?, '', 1)")
         .run(RUN_ID, model);
@@ -684,6 +1013,7 @@ describe('settled run classification (production migrations and real SQLite)', (
     for (const [chunk, failureClass] of [
       [0, 'ambiguous_execution'],
       [1, 'provider_unavailable'],
+      [2, 'server_misconfigured'],
     ] as const) {
       await recordLaneFailure(env.BENCH_DB, {
         runId: RUN_ID,
@@ -706,6 +1036,36 @@ describe('settled run classification (production migrations and real SQLite)', (
          VALUES ('dead-chunk', ?, 'lane/dead', '', '[]', 0, 0, ?, 'failed')`
       )
       .run(RUN_ID, JSON.stringify(DECIDER_CASES.map(benchCase => benchCase.id)));
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
+          case_ids, status)
+         VALUES ('configuration-chunk', ?, 'lane/configuration', '', '[]', 0, 0, ?, 'failed')`
+      )
+      .run(RUN_ID, JSON.stringify(DECIDER_CASES.map(benchCase => benchCase.id)));
+    await recordLaneFailure(env.BENCH_DB, {
+      runId: RUN_ID,
+      model: 'lane/configuration',
+      variant: '',
+      rep: 0,
+      chunk: 0,
+      shard: 0,
+      failureClass: 'server_misconfigured',
+    });
+    const insertAttempt = sqlite.prepare(
+      `INSERT INTO profile_attempt_history (router, model, variant, engine_identity,
+        run_id, repetitions, outcome, attempted_at)
+       VALUES ('efficient', 'lane/configuration', '', ?, ?, 1, 'failed', ?)`
+    );
+    for (let attempt = 0; attempt < previousAttempts; attempt++) {
+      insertAttempt.run(engineIdentity, `prior-failure-${attempt}`, iso(T0 + attempt * HOUR));
+    }
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET failure_attempts = ?, model_failure_attempts = ?
+         WHERE model = 'lane/configuration'`
+      )
+      .run(previousAttempts, previousAttempts);
 
     await dispatchScheduler(env);
 
@@ -717,6 +1077,13 @@ describe('settled run classification (production migrations and real SQLite)', (
         )
         .all()
     ).toEqual([
+      {
+        model: 'lane/configuration',
+        status: 'failed',
+        failure_class: 'server_misconfigured',
+        failure_attempts: previousAttempts,
+        model_failure_attempts: previousAttempts,
+      },
       {
         model: 'lane/dead',
         status: 'failed',
@@ -739,6 +1106,28 @@ describe('settled run classification (production migrations and real SQLite)', (
         model_failure_attempts: 0,
       },
     ]);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM profile_attempt_history WHERE model = 'lane/configuration'"
+        )
+        .get()
+    ).toEqual({ n: previousAttempts });
+    expect(
+      sqlite
+        .prepare("SELECT failure_class FROM run_lane_failures WHERE model = 'lane/configuration'")
+        .get()
+    ).toEqual({ failure_class: 'server_misconfigured' });
+    const failed = await listCurrentFailedProfiles(env.BENCH_DB, {
+      engineIdentity,
+      repetitions: 1,
+    });
+    expect(failed.find(row => row.model === 'lane/configuration')?.failure).toMatchObject({
+      kind: 'retryable',
+      failureClass: 'unknown',
+      attempts: previousAttempts,
+      reason: 'The benchmark Gateway receiver is misconfigured.',
+    });
     expect(sqlite.prepare('SELECT status FROM benchmark_runs WHERE id = ?').get(RUN_ID)).toEqual({
       status: 'completed',
     });

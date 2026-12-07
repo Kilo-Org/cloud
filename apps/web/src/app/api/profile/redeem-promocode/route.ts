@@ -1,8 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { redeemSelfServicePromoCode } from '@kilocode/web-shared/lib/promotionalCredits';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 
 export type RedemptionResult = {
   message: string;
@@ -13,7 +13,11 @@ export type RedemptionResult = {
 export async function POST(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | RedemptionResult>> {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  // Redeeming changes credits: a UTS token needs a live session, so no PAT can redeem.
+  const { user, authFailedResponse } = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.creditsRedeem, requiresSession: true },
+  });
 
   if (authFailedResponse) return authFailedResponse;
 
@@ -33,14 +37,10 @@ export async function POST(
   const result = await redeemSelfServicePromoCode(user, credit_category);
 
   if (result.success) {
-    const promotion = promoCreditCategoriesByKey.get(credit_category);
-    const creditAmount = promotion?.amount_usd || 0;
-    const expiryDate = promotion?.credit_expiry_date?.toISOString();
-
     return NextResponse.json({
       message: result.message,
-      creditAmount: creditAmount,
-      expiryDate: expiryDate,
+      creditAmount: result.creditAmount,
+      expiryDate: result.expiryDate,
     });
   } else {
     console.log('Self-service promo redemption failed', {

@@ -52,7 +52,7 @@ export async function tryAdvancePreReplyGate(requestId: string): Promise<boolean
     await writeDeletionAudit(tx, {
       requestId: request.id,
       eventType: UserDeletionAuditEventType.ReadyForCustomerReply,
-      targetEmailHmac: deletionRequestAuditHmac({
+      targetEmailHmac: await deletionRequestAuditHmac({
         targetEmailHmac: request.target_email_hmac,
         pylonTicketRef: request.pylon_ticket_ref,
       }),
@@ -99,7 +99,7 @@ export async function tryCompleteRequest(requestId: string): Promise<boolean> {
     await writeDeletionAudit(tx, {
       requestId: request.id,
       eventType: UserDeletionAuditEventType.Completed,
-      targetEmailHmac: deletionRequestAuditHmac({
+      targetEmailHmac: await deletionRequestAuditHmac({
         targetEmailHmac: request.target_email_hmac,
         pylonTicketRef: request.pylon_ticket_ref,
       }),

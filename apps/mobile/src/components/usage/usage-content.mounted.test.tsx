@@ -4,7 +4,7 @@
 // tokens tile's input/output detail after the average-cost caption.
 
 import { createElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
 import { i18n } from '@/i18n';
@@ -26,6 +26,8 @@ const usage = vi.hoisted(() => ({
   summaryError: null,
   seriesError: null,
   breakdownError: null,
+  coverageStart: null as string | null,
+  historyPartial: false,
   isFetching: false,
   refetch: () => undefined,
 }));
@@ -39,6 +41,7 @@ vi.mock('@/components/usage/usage-format', () => ({
   humanizeDimension: (value: string) => value,
 }));
 vi.mock('@/lib/format', () => ({
+  formatCalendarDate: (value: string) => `date:${value}`,
   formatNumber: (value: number, _locale: string, options?: Intl.NumberFormatOptions) =>
     options?.notation === 'compact' ? `compact:${value}` : String(value),
   formatPrefixedMoney: (value: number) => `$${value}`,
@@ -60,6 +63,11 @@ vi.mock('react-native', () => ({ View: 'View' }));
 const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
   input: 'compact:2000',
   output: 'compact:400',
+});
+
+afterEach(() => {
+  usage.historyPartial = false;
+  usage.coverageStart = null;
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -107,6 +115,42 @@ describe('Usage totals grid accessibility', () => {
         expect(line.props.importantForAccessibility).toBe('no');
       }
     }
+    unmount();
+  });
+
+  it('says where the available history starts when the totals are partial', async () => {
+    usage.historyPartial = true;
+    usage.coverageStart = '2026-11-10T14:00:00.000Z';
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const text = renderer.root.findAllByType('Text').map(node => node.props.children);
+    expect(text).toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
+    unmount();
+  });
+
+  it('says history is not available yet when nothing is built', async () => {
+    usage.historyPartial = true;
+    usage.coverageStart = null;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const text = renderer.root.findAllByType('Text').map(node => node.props.children);
+    expect(text).toContain(i18n.t('usage.historyNotBuiltNotice'));
+    unmount();
+  });
+
+  it('shows no notice when the totals are complete', async () => {
+    usage.historyPartial = false;
+    usage.coverageStart = '2026-11-10T14:00:00.000Z';
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const text = renderer.root.findAllByType('Text').map(node => node.props.children);
+    expect(text).not.toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
     unmount();
   });
 });

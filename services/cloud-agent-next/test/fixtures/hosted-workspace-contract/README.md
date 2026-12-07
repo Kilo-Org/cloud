@@ -45,6 +45,11 @@ consumes.
   `hostedAdditionalRepositoriesVersion: 1` on success. The optional create list
   contains up to five stable numeric GitHub repository IDs; omission or an empty
   array retains the previous single-repository behavior.
+- `v6.json` is a delta on `v5.json` in the same format. `deleteHostedWorkspaceSession`
+  accepts an optional `kiloSessionId` naming the root's Kilo session. A retry that finds a
+  current Kilo session other than the one the operation recorded returns `CONFLICT`
+  `workspace_identity_conflict` and tears nothing down. A request without the field keeps
+  the v5 behavior for an unchanged root.
 - The fixture test validates v1/v2/v3 examples with the historical workspace
   summary shape and verifies the additive v5 catalog and create contracts. It asserts that each
   released version stays an append-only subset of the registered router and

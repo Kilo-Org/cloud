@@ -21,8 +21,15 @@ import {
   type OrganizationPermissionPolicy,
 } from './permission-policy.schema';
 
-function permissionPolicyWritesFlagEnabled(): boolean {
-  return process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED === 'true';
+export async function isOrganizationPermissionPolicyEnabled(
+  organizationId: string,
+  tx: DrizzleTransaction
+): Promise<boolean> {
+  return isOrganizationFeatureEnabled(
+    await readOrganizationFeatures(tx),
+    'org_permission_policy',
+    organizationId
+  );
 }
 
 async function resolveManaged(
@@ -31,11 +38,7 @@ async function resolveManaged(
 ): Promise<boolean> {
   return (
     organization.plan === 'enterprise' &&
-    isOrganizationFeatureEnabled(
-      await readOrganizationFeatures(tx),
-      'org_permission_policy',
-      organization.id
-    )
+    (await isOrganizationPermissionPolicyEnabled(organization.id, tx))
   );
 }
 
@@ -43,14 +46,7 @@ export async function assertOrganizationPermissionPolicyWriteEnabled(
   organizationId: string,
   tx: DrizzleTransaction
 ): Promise<void> {
-  if (
-    !permissionPolicyWritesFlagEnabled() ||
-    !isOrganizationFeatureEnabled(
-      await readOrganizationFeatures(tx),
-      'org_permission_policy',
-      organizationId
-    )
-  ) {
+  if (!(await isOrganizationPermissionPolicyEnabled(organizationId, tx))) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Organization permission policy writes are disabled.',
@@ -171,7 +167,7 @@ export async function getStoredOrganizationPermissionPolicy(
       }
       return {
         managed,
-        writesEnabled: managed && permissionPolicyWritesFlagEnabled(),
+        writesEnabled: managed,
         policies: managed ? permissionPolicies(policies) : [],
         policyRevision: context.policyRevision,
       };

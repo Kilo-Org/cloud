@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import {
   fetchAllDependabotAlerts,
   isFindingEligibleForAutoAnalysis,
@@ -53,7 +54,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
           {
             id: 'agent-config',
             config: {},
-            is_enabled: true,
+            revision: 1,
             runtime_state: options.runtimeState ?? {},
           },
         ];
@@ -75,12 +76,14 @@ function createFakeDb(options: FakeDbOptions = {}) {
       return [];
     },
     orderBy: () => selection,
+    for: async () => [],
   };
 
   const updateReturning = (
     values: Record<string, unknown>,
     isClaim: boolean
   ): Array<Record<string, unknown>> => {
+    if (values.auth_invalid_reason === 'github_dependabot_401') return [{ id: 'integration-1' }];
     if (isClaim) {
       if (options.claimAcquired === false) {
         conflictReadArmed = true;
@@ -269,7 +272,7 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
     stubFetch(new Response(JSON.stringify([alert]), { status: 200 }));
 
-    await expect(fetchAllDependabotAlerts('github-token', 'acme', 'widgets')).resolves.toEqual({
+    await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'success',
       alerts: [alert],
     });
@@ -278,9 +281,28 @@ describe('Worker GitHub auth-invalid sync', () => {
   it('classifies a direct GitHub 401 as auth_invalid', async () => {
     stubFetch(new Response('Bad credentials', { status: 401 }));
 
-    await expect(fetchAllDependabotAlerts('github-token', 'acme', 'widgets')).resolves.toEqual({
+    await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'auth_invalid',
     });
+  });
+
+  it('reads the alerts through the egress fetch when the caller passes one', async () => {
+    const alert = createDependabotAlert();
+    const globalFetch = stubFetch(new Response('unexpected direct call', { status: 500 }));
+    const egressFetch = vi.fn(async () => new Response(JSON.stringify([alert]), { status: 200 }));
+
+    await expect(fetchAllDependabotAlerts('github-token', 23, egressFetch)).resolves.toEqual({
+      status: 'success',
+      alerts: [alert],
+    });
+
+    expect(egressFetch).toHaveBeenCalledWith(
+      'https://api.github.com/repositories/23/dependabot/alerts?per_page=100',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer github-token' }),
+      })
+    );
+    expect(globalFetch).not.toHaveBeenCalled();
   });
 
   it('persists the first GitHub 401 and stops syncing remaining repos', async () => {
@@ -524,7 +546,7 @@ describe('Worker GitHub auth-invalid sync', () => {
       thrown = error;
     }
 
-    expect(thrown).toEqual(new Error('GitHub API error 500 for acme/widgets'));
+    expect(thrown).toEqual(new Error('GitHub API error 500 for repository 1'));
     expect(thrown).not.toHaveProperty('message', expect.stringContaining('Service unavailable'));
   });
 
@@ -546,10 +568,14 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) {
+      if (executeCount === 1)
+        return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
+      if (executeCount === 2) {
         return {
           rows: [
             {
+              eligible: true,
+              matched: false,
               findingId,
               wasInserted: true,
               previousStatus: null,
@@ -639,10 +665,14 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) {
+      if (executeCount === 1)
+        return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
+      if (executeCount === 2) {
         return {
           rows: [
             {
+              eligible: true,
+              matched: false,
               findingId,
               wasInserted: true,
               previousStatus: null,
@@ -967,17 +997,42 @@ describe('owner sync lease', () => {
     });
     const gitTokenService = createGitTokenService();
 
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for a disabled config');
+    });
     const result = await syncOwner({
       db: db as never,
       gitTokenService,
       owner: { userId: 'user-1' },
       runId: 'run-1',
+      githubEgress,
     });
 
     expect(result).toMatchObject({ commandResultCode: 'CONFIG_DISABLED' });
+    expect(githubEgress).not.toHaveBeenCalled();
     expect(result).not.toHaveProperty('claimDenied');
     expect(sets.some(entry => runtimeStateSqlText(entry).includes("- 'sync_lease'"))).toBe(false);
     expect(sets.some(entry => runtimeStateSqlText(entry).includes("- 'sync_run'"))).toBe(false);
+  });
+
+  it('fails closed at the GitHub read when an enrolled organization has no egress configuration', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { organizationId: 'org-egress' },
+        runId: 'run-egress-missing',
+        githubEgress: () =>
+          gitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORG_IDS: 'org-egress' }, 'org-egress'),
+      })
+    ).rejects.toThrow('STS');
+
+    expect(gitTokenService.getToken).toHaveBeenCalled();
+    expect(fetchStub).not.toHaveBeenCalled();
   });
 
   it('clears then releases when a successful claim finds no enabled config', async () => {
@@ -1060,14 +1115,19 @@ describe('owner sync lease', () => {
     });
     const gitTokenService = createGitTokenService();
 
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for a stale chunk');
+    });
     const result = await syncOwner({
       db: db as never,
       gitTokenService,
       owner: { userId: 'user-1' },
       runId: 'run-auth-invalid',
+      githubEgress,
     });
 
     expect(result).toMatchObject({ staleChunk: true, exhaustedBudget: false });
+    expect(githubEgress).not.toHaveBeenCalled();
     expect(result).not.toHaveProperty('checkpointRejected');
     expect(sets.some(entry => runtimeStateSqlText(entry).includes("- 'sync_lease'"))).toBe(false);
   });
@@ -1215,7 +1275,7 @@ describe('owner sync lease', () => {
         owner: { userId: 'user-1' },
         runId,
       })
-    ).rejects.toThrow('GitHub API error 500 for acme/widgets');
+    ).rejects.toThrow('GitHub API error 500 for repository 1');
 
     // A snapshot cursor would skip acme/widgets and fetch once; a skeleton fetches both.
     expect(fetchStub).toHaveBeenCalledTimes(2);

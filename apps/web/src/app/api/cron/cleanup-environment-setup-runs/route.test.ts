@@ -2,7 +2,9 @@ import { NextRequest } from 'next/server';
 
 const mockCleanupEnvironmentSetupRuns = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@/lib/cloud-agent/environment-setup/cleanup', () => ({
   cleanupEnvironmentSetupRuns: () => mockCleanupEnvironmentSetupRuns(),

@@ -93,6 +93,25 @@ const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const milliseconds = z.number().min(0).max(Number.MAX_SAFE_INTEGER);
 const syncStatusSchema = z.enum(['idle', 'busy', 'retry', 'finalizing', 'other']);
 
+const terminalFailureCodeSchema = z.enum([
+  'create_failed',
+  'resize_failed',
+  'delete_failed',
+  'snapshot_failed',
+  'connect_failed',
+  'idle_probe_failed',
+  'cleanup_list_failed',
+  'cleanup_limit_exceeded',
+  'cleanup_owner_mismatch',
+  'cleanup_delete_failed',
+]);
+export type TerminalFailureCode = z.infer<typeof terminalFailureCodeSchema>;
+
+export const terminalFailureFieldsSchema = z.strictObject({
+  terminalFailureCode: terminalFailureCodeSchema,
+  statusCode: z.number().int().min(100).max(599).optional(),
+});
+
 export const controlDiagnosticFieldsSchema = z
   .object({
     phase: z.enum([
@@ -154,6 +173,8 @@ export const controlDiagnosticFieldsSchema = z
       'publication_receipt',
       'publication_summary',
       'forward_response_timeout',
+      'wakeup_cleanup_failed',
+      'wakeup_rejected',
       'outbox_rejected',
       'socket_overflow',
       'kilo_unavailable',
@@ -208,6 +229,16 @@ export const controlDiagnosticFieldsSchema = z
     sessionResolution: z.enum(['existing', 'restored', 'created']).optional(),
     kind: z.enum(['preparation', 'execution', 'finalizing']).optional(),
     status: z.enum(['completed', 'failed', 'cancelled']).optional(),
+    boardRead: z
+      .enum([
+        'initial_discriminator_aborted',
+        'startup_retry',
+        'recovered',
+        'unsupported',
+        'readiness_failed',
+        'retry_failed',
+      ])
+      .optional(),
     nativeStatus: z.enum(['missing', ...syncStatusSchema.options]).optional(),
     syncStatus: syncStatusSchema.optional(),
     category: z
@@ -270,6 +301,7 @@ export const controlDiagnosticFieldsSchema = z
       ])
       .optional(),
     operation: z.enum([...CONTROL_OPERATIONS, 'other']).optional(),
+    wakeupAction: z.enum(['schedule', 'cancel']).optional(),
     retirementCause: z
       .enum([
         'event_feed_unhealthy',
@@ -457,7 +489,7 @@ export const controlDiagnosticFieldsSchema = z
   })
   .strict();
 
-export const controlDiagnosticRecordSchema = z
+export const runtimeDiagnosticRecordSchema = z
   .object({
     timestamp: milliseconds,
     event: z.enum([
@@ -468,6 +500,7 @@ export const controlDiagnosticRecordSchema = z
       'control.feed',
       'control.socket',
       'control.request',
+      'control.wakeup',
       'control.event',
       'control.upload',
       'control.workload',
@@ -476,6 +509,15 @@ export const controlDiagnosticRecordSchema = z
     fields: controlDiagnosticFieldsSchema,
   })
   .strict();
+
+export const controlDiagnosticRecordSchema = z.discriminatedUnion('event', [
+  runtimeDiagnosticRecordSchema,
+  z.strictObject({
+    timestamp: milliseconds,
+    event: z.literal('control.terminal'),
+    fields: terminalFailureFieldsSchema,
+  }),
+]);
 
 export type ControlDiagnosticRecord = z.infer<typeof controlDiagnosticRecordSchema>;
 
@@ -541,6 +583,14 @@ export function isProjectableControlDiagnostic(
       );
     case 'control.request':
       return phase === 'response_failed' || phase === 'forward_response_timeout';
+    case 'control.wakeup':
+      return (
+        phase === 'deadline_expired' ||
+        phase === 'send_failed' ||
+        phase === 'closed' ||
+        phase === 'wakeup_cleanup_failed' ||
+        phase === 'wakeup_rejected'
+      );
     case 'wrapper.status':
       return phase === 'status';
     default:
@@ -584,6 +634,10 @@ export function isUnreapedOwnedProcessDiagnostic(record: ControlDiagnosticRecord
   );
 }
 
+export function isAgentBoardStartupDiagnostic(record: ControlDiagnosticRecord): boolean {
+  return record.event === 'control.request' && record.fields.boardRead !== undefined;
+}
+
 export function emitControlDiagnostic(
   callback: ControlDiagnosticReporter | undefined,
   event: string,
@@ -610,7 +664,7 @@ export function createControlDiagnosticRecord(
     const parsed = controlDiagnosticRecordSchema.safeParse({
       timestamp,
       event,
-      fields: allowedFields,
+      fields: event === 'control.terminal' ? fields : allowedFields,
     });
     if (!parsed.success) return undefined;
     if (
@@ -650,8 +704,8 @@ export function createControlDiagnosticProjector(options: {
       const record = createControlDiagnosticRecord(event, fields, now());
       if (!record) return;
       const safeFields = { ...record.fields };
-      delete safeFields.detail;
-      delete safeFields.reason;
+      if ('detail' in safeFields) delete safeFields.detail;
+      if ('reason' in safeFields) delete safeFields.reason;
       write(JSON.stringify({ ...record, fields: safeFields }));
     } catch {
       // The projector must never throw into its caller.

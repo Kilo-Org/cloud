@@ -67,11 +67,11 @@ const nextConfig = {
   // errors are still surfaced without the indicator.
   devIndicators: false,
 
-  // Matches the gateway routes' 800s maxDuration. Next's default of 30s cuts off
+  // Matches the gateway routes' 1800s maxDuration. Next's default of 30s cuts off
   // AI gateway requests proxied to a local apps/ai-gateway. Vercel ignores this
   // and applies its own proxied-request timeout to external rewrites.
   experimental: {
-    proxyTimeout: 800_000,
+    proxyTimeout: 1_800_000,
     // The Cloud Agent sandbox runs dev work under a memory cgroup whose cap is
     // far below the sandbox's MemTotal (e.g. 9 GiB cap, 12.5 GiB MemTotal).
     // Turbopack's `auto` eviction decides from OS memory-pressure feedback, so
@@ -105,6 +105,13 @@ const nextConfig = {
           source: '/ingest/:path*',
           destination: 'https://us.i.posthog.com/:path*',
         },
+        // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
+        // resource path, so this rewrite serves only that resource; it must stay equal to
+        // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
+        {
+          source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
+          destination: '/api/internal/sts-canary/metadata',
+        },
         {
           source: '/.well-known/appspecific/com.chrome.devtools.json',
           destination: '/api/chrome-devtools',
@@ -129,11 +136,6 @@ const nextConfig = {
       {
         source: '/learn',
         destination: '/',
-        permanent: true,
-      },
-      {
-        source: '/users/sign_up',
-        destination: '/get-started',
         permanent: true,
       },
       {
@@ -211,6 +213,18 @@ const nextConfig = {
       {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
+      {
+        source: '/auth/verify-magic-link',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
+      {
+        // The app shell's Continue page mints on a tap, so no page may frame it.
+        source: '/app-shell/handoff/continue',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        ],
       },
     ];
   },

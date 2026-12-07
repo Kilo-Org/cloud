@@ -1,0 +1,6 @@
+# Database migrations are owned by the cloud codeowners.
+/packages/db/src/migrations/                @Kilo-Org/cloud-codeowners
+/.github/                                   @Kilo-Org/cloud-codeowners
+/services/sts/                              @Kilo-Org/cloud-codeowners
+/packages/sts-contracts/                    @Kilo-Org/cloud-codeowners
+/.github/CODEOWNERS                         @Kilo-Org/cloud-codeowners

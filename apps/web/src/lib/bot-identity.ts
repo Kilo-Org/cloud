@@ -17,7 +17,7 @@ type RedisScanClient = {
 };
 
 type StateAdapterWithRedisClient = StateAdapter & {
-  getClient(): RedisScanClient;
+  getClient(): RedisScanClient | Promise<RedisScanClient | undefined>;
 };
 
 function hasRedisClient(state: StateAdapter): state is StateAdapterWithRedisClient {
@@ -46,6 +46,7 @@ type LinkAccountContext = {
 type VerifiedLinkToken = {
   contextKey: string;
   identity: PlatformIdentity;
+  installation?: LinkInstallation;
   thread: SerializedThread;
   message: SerializedMessage;
 };
@@ -94,19 +95,20 @@ export async function unlinkTeamKiloUsers(
     return 0;
   }
 
-  const client = state.getClient();
+  const client = await state.getClient();
+  if (!client) return 0;
   const pattern = `${CHAT_SDK_CACHE_KEY_PREFIX}${botIdentityRedisKey(platform, teamId, '*')}`;
   let pendingKeys: string[] = [];
   let deletedKeys = 0;
 
-  async function deletePendingKeys(): Promise<void> {
+  const deletePendingKeys = async (): Promise<void> => {
     if (pendingKeys.length === 0) return;
 
     const keysToDelete = pendingKeys;
     pendingKeys = [];
     deletedKeys += keysToDelete.length;
     await client.del(keysToDelete);
-  }
+  };
 
   for await (const scannedKeys of client.scanIterator({
     MATCH: pattern,
@@ -185,9 +187,13 @@ const serializedMessageSchema = z.custom<SerializedMessage>(
   value => serializedMessageShape.safeParse(value).success
 );
 
+const linkInstallationSchema = z.object({ id: z.uuid(), organizationId: z.uuid().nullable() });
+type LinkInstallation = z.infer<typeof linkInstallationSchema>;
+
 const linkTokenPayloadSchema = z.object({
   identity: platformIdentitySchema,
   contextKey: z.string(),
+  installation: linkInstallationSchema.optional(),
 });
 
 const linkAccountContextSchema = z.object({
@@ -197,16 +203,18 @@ const linkAccountContextSchema = z.object({
 
 export async function createLinkAccountToken({
   identity,
+  installation,
   thread,
   message,
   state,
 }: LinkAccountContext & {
   identity: PlatformIdentity;
+  installation?: LinkInstallation;
   state: StateAdapter;
 }): Promise<string> {
   const contextKey = `${LINK_ACCOUNT_CONTEXT_KEY_PREFIX}${crypto.randomBytes(NONCE_BYTES).toString('base64url')}`;
   await state.set<LinkAccountContext>(contextKey, { thread, message }, LINK_ACCOUNT_CONTEXT_TTL_MS);
-  return createSignedToken({ identity, contextKey });
+  return await createSignedToken({ identity, contextKey, installation });
 }
 
 export async function consumeLinkAccountContext(
@@ -222,12 +230,12 @@ export async function verifyLinkToken(
   state: StateAdapter,
   token: string
 ): Promise<VerifiedLinkToken | null> {
-  const payload = verifySignedToken(token, {
+  const payload = await verifySignedToken(token, {
     ttlSeconds: TOKEN_TTL_SECONDS,
     parse: raw => {
       const parsed = linkTokenPayloadSchema.safeParse(raw);
       if (!parsed.success) return null;
-      return { identity: parsed.data.identity, contextKey: parsed.data.contextKey };
+      return parsed.data;
     },
   });
   if (!payload) return null;
@@ -237,8 +245,7 @@ export async function verifyLinkToken(
     const linkAccountContext = linkAccountContextSchema.parse(context);
 
     return {
-      contextKey: payload.contextKey,
-      identity: payload.identity,
+      ...payload,
       thread: linkAccountContext.thread,
       message: linkAccountContext.message,
     };

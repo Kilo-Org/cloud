@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   retrieveSubscription,
   handleStopCancellation,
@@ -29,6 +30,8 @@ import {
   OrganizationIdInputSchema,
   organizationBillingProcedure,
   organizationBillingMutationProcedure,
+  organizationBillingMemberProcedure,
+  organizationBillingMemberMutationProcedure,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
@@ -43,7 +46,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
@@ -156,6 +159,7 @@ const ResubscribeDefaultsResponseSchema = z.object({
 
 export const organizationsSubscriptionRouter = createTRPCRouter({
   get: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationIdInputSchema)
     .output(OrganizationSubscriptionResponseSchema)
     .query(async ({ input }): Promise<OrganizationSubscriptionResponse> => {
@@ -284,6 +288,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         throw checkoutSessionNotFound();
       }
 
+      const client = await getStripeClient();
       const session = await readStripeOrNotFound(() =>
         client.checkout.sessions.retrieve(sessionId)
       );
@@ -305,7 +310,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       return { status: paymentStatus };
     }),
 
-  getSubscriptionStripeUrl: organizationBillingProcedure
+  getSubscriptionStripeUrl: organizationBillingMemberProcedure
     .input(SubscriptionRequestSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -354,7 +359,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       return { url: result };
     }),
 
-  cancel: organizationBillingMutationProcedure
+  cancel: organizationBillingMemberMutationProcedure
     .input(OrganizationIdInputSchema)
     .output(SubscriptionActionResponseSchema.extend({ message: z.string() }))
     .mutation(async ({ input }) => {
@@ -399,7 +404,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       return result;
     }),
 
-  updateSeatCount: organizationBillingMutationProcedure
+  updateSeatCount: organizationBillingMemberMutationProcedure
     .input(UpdateSeatCountInputSchema)
     .output(UpdateSeatCountResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -474,7 +479,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       return result;
     }),
 
-  getCustomerPortalUrl: organizationBillingProcedure
+  getCustomerPortalUrl: organizationBillingMemberProcedure
     .input(
       z.object({
         organizationId: z.uuid(),
@@ -502,7 +507,9 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         });
       }
 
-      const session = await client.billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: customerId,
         return_url: returnUrl,
       });
@@ -521,7 +528,9 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
 
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
 
-      const invoices = await client.invoices.list({
+      const invoices = await (
+        await getStripeClient()
+      ).invoices.list({
         customer: customerId,
         subscription: latestPurchase.subscription_stripe_id,
         limit: 25,
@@ -535,7 +544,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       };
     }),
 
-  changeBillingCycle: organizationBillingMutationProcedure
+  changeBillingCycle: organizationBillingMemberMutationProcedure
     .input(ChangeBillingCycleInputSchema)
     .output(BillingCycleChangeResponseSchema)
     .mutation(async ({ input }) => {
@@ -548,6 +557,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'No subscription found for this organization',
         });
       }
+      const client = await getStripeClient();
 
       const subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
 
@@ -724,6 +734,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'No subscription found for this organization',
         });
       }
+      const client = await getStripeClient();
 
       const subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
 

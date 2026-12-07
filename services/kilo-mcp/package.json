@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Kilo remote MCP worker: catalog search + tRPC call proxy over MCP Streamable HTTP",
   "scripts": {
-    "dev": "wrangler dev --env dev --local",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy",
     "cf-typegen": "wrangler types",
     "catalog:ensure-index": "node scripts/embed-catalog.ts ensure-index",
@@ -16,6 +16,9 @@
   "dependencies": {
     "@cfworker/json-schema": "catalog:",
     "@cloudflare/workers-oauth-provider": "catalog:",
+    "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
     "drizzle-orm": "catalog:",
     "zod": "catalog:"
   },

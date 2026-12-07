@@ -6,9 +6,12 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import { retireGitHubForgeGrants, type GitHubForgeGrantConsent } from './forge-grant';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
-import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
-import { evictGitHubUserAccessTokenCache } from './user-token-client';
+import {
+  disconnectStoredGitHubUserAuthorization,
+  type DisconnectBrowserSession,
+} from './user-authorization-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
 import {
@@ -50,7 +53,16 @@ async function getAuthenticatedGitHubUser(accessToken: string) {
     authenticatedUserResponse = (await octokit.rest.users.getAuthenticated()).data;
   } catch (error) {
     logDevelopmentAuthorizationFailure('authenticated_user_request_failed');
-    throw error;
+    const message = 'GitHub user authorization authenticated user lookup failed';
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'status' in error &&
+      typeof error.status === 'number'
+    ) {
+      throw Object.assign(new Error(`${message} (${error.status})`), { status: error.status });
+    }
+    throw new Error(message);
   }
   const authenticatedUser = GitHubAuthenticatedUserSchema.safeParse(authenticatedUserResponse);
   if (!authenticatedUser.success) {
@@ -61,7 +73,7 @@ async function getAuthenticatedGitHubUser(accessToken: string) {
 }
 
 async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: string) {
-  const credentials = getGitHubAppCredentials('standard');
+  const credentials = await getGitHubAppCredentials('standard');
   if (!credentials.clientId || !credentials.clientSecret) {
     logDevelopmentAuthorizationFailure('missing_app_credentials', {
       hasClientId: Boolean(credentials.clientId),
@@ -86,7 +98,10 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
     });
   } catch (error) {
     logDevelopmentAuthorizationFailure('token_exchange_request_failed');
-    throw error;
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    throw new Error('GitHub user authorization exchange request failed');
   }
   if (!response.ok) {
     logDevelopmentAuthorizationFailure('token_exchange_http_error', { status: response.status });
@@ -96,9 +111,9 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
   let responseBody: unknown;
   try {
     responseBody = await response.json();
-  } catch (error) {
+  } catch {
     logDevelopmentAuthorizationFailure('token_exchange_invalid_json');
-    throw error;
+    throw new Error('GitHub user authorization exchange returned invalid JSON');
   }
   const parsedTokens = GitHubUserTokenResponseSchema.safeParse(responseBody);
   if (!parsedTokens.success) {
@@ -120,6 +135,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   code: string;
   codeVerifier: string;
   expected: GitHubIdentityPrecondition;
+  forgeGrantConsent?: GitHubForgeGrantConsent;
 }) {
   const { tokens, user } = await exchangeGitHubUserAuthorizationCode(
     input.code,
@@ -153,12 +169,13 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     async () => {
       const current = await getAuthenticatedGitHubUser(tokens.access_token);
       if (current.id !== user.id) throw new Error('GitHub authorization identity changed');
-    }
+    },
+    input.forgeGrantConsent
   );
   if (result.status === 'disconnect_existing_identity_first') {
     // This rejected App grant belongs to a different GitHub account. Never
     // revoke a grant already owned by another Kilo user or a provided token.
-    const credentials = getGitHubAppCredentials('standard');
+    const credentials = await getGitHubAppCredentials('standard');
     if (credentials.clientId && credentials.clientSecret) {
       const response = await fetch(
         `https://api.github.com/applications/${credentials.clientId}/grant`,
@@ -213,10 +230,11 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
 
 export async function disconnectGitHubUserAuthorization(
   kiloUserId: string,
-  expected: GitHubIdentityPrecondition
+  expected: GitHubIdentityPrecondition,
+  session?: DisconnectBrowserSession
 ): Promise<void> {
   try {
-    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected);
+    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected, session);
   } catch (error) {
     // A stale precondition is an expected outcome. The user reloads and retries.
     if (!(error instanceof GitHubIdentityConflictError)) {
@@ -225,11 +243,8 @@ export async function disconnectGitHubUserAuthorization(
       });
     }
     throw error;
-  } finally {
-    // The authorization may be gone even when the disconnect request failed
-    // partway, so the local cache entry is never trusted afterwards.
-    evictGitHubUserAccessTokenCache(kiloUserId);
   }
+  if (expected.authorizationId !== null) await retireGitHubForgeGrants(expected.authorizationId);
 }
 
 export async function revokeStoredGitHubUserAuthorization(
@@ -248,8 +263,8 @@ export async function revokeStoredGitHubUserAuthorization(
         eq(user_github_app_tokens.credential_source, 'github_app')
       )
     )
-    .returning({ kiloUserId: user_github_app_tokens.kilo_user_id });
+    .returning({ id: user_github_app_tokens.id, kiloUserId: user_github_app_tokens.kilo_user_id });
   if (!authorization) return null;
-  evictGitHubUserAccessTokenCache(authorization.kiloUserId);
-  return authorization;
+  await retireGitHubForgeGrants(authorization.id);
+  return { kiloUserId: authorization.kiloUserId };
 }

@@ -10,9 +10,11 @@ import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/ver
  * across call sites.
  */
 import {
+  getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { AWS_EC2_INSTANCE_TYPE } from '@kilocode/worker-utils/aws-ec2';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { ControlPlaneSandboxSelection } from '../control-plane/session/sandbox-selection.js';
 import type {
@@ -25,6 +27,7 @@ import type { Env, SandboxId } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import { buildSandboxBillingInput } from '../container-usage-context.js';
 import { buildSignedPromptAttachments } from '../execution/attachment-prompt-parts.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
@@ -64,6 +67,8 @@ export class ControlPlaneMessageInputError extends Error {
  */
 export async function buildControlPlaneMessagePayload(input: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   sessionId: SessionId;
   metadata: SessionMetadata;
@@ -78,6 +83,7 @@ export async function buildControlPlaneMessagePayload(input: {
     input.turn.type === 'prompt'
       ? await buildSignedPromptAttachments({
           env: input.env,
+          ctx: input.ctx,
           userId: input.userId,
           sessionId: input.sessionId,
           attachments: input.turn.attachments,
@@ -185,23 +191,10 @@ export function buildControlPlaneSandboxSelection(
   const sandboxKind = metadata.workspace?.sandboxKind;
   const binding = metadata.workspace?.sandboxProviderBinding;
   const byoc =
-    binding?.kind === 'vercel' && binding.source.kind === 'byoc'
+    binding && 'source' in binding && binding.source.kind === 'byoc'
       ? { ...byocVercelOwnerFields(binding.source), credentialId: binding.source.credentialId }
       : undefined;
-  if (provider === 'vercel') {
-    if (!byoc) throw new ControlPlaneRegistrationError(VERCEL_BYOC_REQUIRED_MESSAGE);
-    const resources = getSandboxAllocationResources(allocation ?? 'vercel-small');
-    return {
-      provider,
-      configuration: resources === undefined ? { provider } : { provider, resources },
-      byoc,
-      ...(sandboxKind ? { sandboxKind } : {}),
-    };
-  }
-  const billing = buildSandboxBillingInput(metadata, sandboxId);
-  const pinned = {
-    billing,
-    ...(sandboxKind ? { sandboxKind } : {}),
+  const egress = {
     ...(metadata.workspace?.egressMode === undefined
       ? {}
       : { egressMode: metadata.workspace.egressMode }),
@@ -211,6 +204,39 @@ export function buildControlPlaneSandboxSelection(
     ...(metadata.workspace?.egressAudit === undefined
       ? {}
       : { egressAudit: metadata.workspace.egressAudit }),
+  };
+  if (provider === 'vercel') {
+    if (!byoc) throw new ControlPlaneRegistrationError(VERCEL_BYOC_REQUIRED_MESSAGE);
+    const resources = getSandboxAllocationResources(allocation ?? 'vercel-small');
+    return {
+      provider,
+      configuration: resources === undefined ? { provider } : { provider, resources },
+      byoc,
+      ...(sandboxKind ? { sandboxKind } : {}),
+      ...egress,
+    };
+  }
+  if (provider === 'aws-ec2') {
+    if (!byoc) throw new ControlPlaneRegistrationError('AWS requires a customer connection');
+    const instanceType = getAwsEc2AllocationInstanceType(allocation);
+    // The legacy size is the launch template default. Omitting it keeps a stored
+    // selection and a retry after a rolling deploy on the same registration intent.
+    return {
+      provider,
+      configuration:
+        instanceType === undefined || instanceType === AWS_EC2_INSTANCE_TYPE
+          ? { provider }
+          : { provider, instanceType },
+      byoc,
+      ...(sandboxKind ? { sandboxKind } : {}),
+      ...egress,
+    };
+  }
+  const billing = buildSandboxBillingInput(metadata, sandboxId);
+  const pinned = {
+    billing,
+    ...(sandboxKind ? { sandboxKind } : {}),
+    ...egress,
   };
   switch (provider) {
     case 'cloudflare-containers': {

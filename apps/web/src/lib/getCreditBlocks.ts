@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import {
+  createPromoCreditCategoryDisplayLookup,
+  type PromoCreditCategoryLookup,
+} from '@kilocode/web-shared/lib/promoCreditCategories';
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { computeExpiration, computeCreditLotAllocations } from '@kilocode/db/credit-expiration';
@@ -110,7 +113,7 @@ function deductionOf(
  * lets a renewal row name its plan: the row's category carries only the
  * subscription id.
  */
-export function getCreditBlocks(
+export async function getCreditBlocks(
   transactions: CreditTransactionForBlocks[],
   now: Date,
   entity: EntityForCreditBlocks,
@@ -201,10 +204,11 @@ export function getCreditBlocks(
   // An expiry row points at the grant it closed through
   // `original_transaction_id`, so the row can show the purchase it ended.
   const transactionById = new Map(transactions.map(transaction => [transaction.id, transaction]));
+  const lookupPromoCategory = createPromoCreditCategoryDisplayLookup();
   const deductions = transactions
     .filter(tx => tx.amount_microdollars < 0)
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-    .map(tx => {
+    .map(async tx => {
       const source = tx.original_transaction_id
         ? transactionById.get(tx.original_transaction_id)
         : undefined;
@@ -241,7 +245,10 @@ export function getCreditBlocks(
                 amount_mUsd: source.amount_microdollars,
                 is_free: source.is_free,
                 credit_source: source.credit_source ?? null,
-                kind: creditGrantReasonOf(source.credit_category ?? null),
+                kind: await creditGrantReasonOf(
+                  source.credit_category ?? null,
+                  lookupPromoCategory
+                ),
               }
             : null,
       };
@@ -249,7 +256,7 @@ export function getCreditBlocks(
 
   return {
     creditBlocks,
-    deductions,
+    deductions: await Promise.all(deductions),
     totalBalance_mUsd,
     isFirstPurchase,
   };
@@ -344,7 +351,10 @@ const WELCOME_CREDIT_CATEGORIES: Readonly<Record<string, true>> = {
  * program names how the grant was earned; a category the promo registry
  * defines, or an admin-created campaign, prints as a promotion.
  */
-export function creditGrantReasonOf(creditCategory: string | null): CreditGrantReason {
+export async function creditGrantReasonOf(
+  creditCategory: string | null,
+  lookupPromoCategory?: PromoCreditCategoryLookup
+): Promise<CreditGrantReason> {
   // `referral` is the admin Referral/Review grant; the two self-service bonuses
   // carry the `referral-` prefix.
   if (creditCategory === 'referral' || creditCategory?.startsWith('referral-')) {
@@ -369,7 +379,8 @@ export function creditGrantReasonOf(creditCategory: string | null): CreditGrantR
     // so the registry is the only place that knows them. `obsolete` still marks
     // member-visible grants that predate the current catalogue, so it does not
     // disqualify one; only a category written as a debit does.
-    const promo = promoCreditCategoriesByKey.get(creditCategory);
+    const lookup = lookupPromoCategory ?? createPromoCreditCategoryDisplayLookup();
+    const promo = await lookup(creditCategory);
     if (promo != null && !promo.expect_negative_amount) {
       return 'promotional';
     }

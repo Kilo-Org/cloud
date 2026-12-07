@@ -2,17 +2,25 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import {
-  api_kind,
-  enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
+  kilocode_users,
   organization_user_usage,
   organizations,
+  usage_model,
+  usage_project,
+  usage_session,
 } from '@kilocode/db/schema';
 import type { EnkryptDetectorId } from '@kilocode/db/schema-types';
+import type { EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { enkryptUsageRecordForNewOrganization } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
+import {
+  enkryptLedgerRows,
+  enkryptUsageRecordForNewOrganization,
+  organizationMicrodollarsUsed,
+} from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
 import {
   enkryptCreditsToMicrodollars,
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -32,14 +40,65 @@ async function organizationBalance(organizationId: string) {
   return row;
 }
 
+/** The ledger rows of an organization, with the lookups they reference resolved. */
+async function ledger(organizationId: string) {
+  return db
+    .select({
+      kilo_user_id: kilocode_users.id,
+      session_numeric_id: enkrypt_usage_v2.session_numeric_id,
+      session_id: usage_session.session_id,
+      microdollar_usage_id: enkrypt_usage_v2.microdollar_usage_id,
+      requested_model_id: enkrypt_usage_v2.requested_model_id,
+      requested_model: usage_model.usage_model,
+      project_id: enkrypt_usage_v2.project_id,
+      project: usage_project.usage_project,
+      decision: enkrypt_usage_decision.decision,
+      guardrail: enkrypt_usage_guardrail.guardrail,
+      enkrypt_credits_cost: enkrypt_usage_v2.enkrypt_credits_cost,
+      charged_microdollars: enkrypt_usage_v2.charged_microdollars,
+      latency_ms: enkrypt_usage_v2.latency_ms,
+      scanned_characters: enkrypt_usage_v2.scanned_characters,
+      fired_detector_ids: enkrypt_usage_v2.fired_detector_ids,
+    })
+    .from(enkrypt_usage_v2)
+    .innerJoin(
+      organizations,
+      eq(organizations.organization_numeric_id, enkrypt_usage_v2.organization_numeric_id)
+    )
+    .innerJoin(kilocode_users, eq(kilocode_users.user_numeric_id, enkrypt_usage_v2.user_numeric_id))
+    .innerJoin(
+      enkrypt_usage_decision,
+      eq(enkrypt_usage_decision.decision_id, enkrypt_usage_v2.decision_id)
+    )
+    .innerJoin(
+      enkrypt_usage_guardrail,
+      eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage_v2.guardrail_id)
+    )
+    .leftJoin(usage_model, eq(usage_model.usage_model_id, enkrypt_usage_v2.requested_model_id))
+    .leftJoin(usage_project, eq(usage_project.usage_project_id, enkrypt_usage_v2.project_id))
+    .leftJoin(
+      usage_session,
+      eq(usage_session.session_numeric_id, enkrypt_usage_v2.session_numeric_id)
+    )
+    .where(eq(organizations.id, organizationId));
+}
+
 async function firedDetectors(organizationId: string) {
-  const rows = await db
-    .select({ ids: enkrypt_usage.fired_detector_ids })
-    .from(enkrypt_usage)
-    .where(eq(enkrypt_usage.organization_id, organizationId));
+  const rows = await ledger(organizationId);
   const lookup = await db.select().from(enkrypt_usage_detector);
   const detectorById = new Map(lookup.map(row => [row.detector_id, row.detector]));
-  return rows.map(row => row.ids?.map(id => detectorById.get(id)) ?? null);
+  return rows.map(row => row.fired_detector_ids?.map(id => detectorById.get(id)) ?? null);
+}
+
+function writeFor(
+  usageRecord: Omit<EnkryptUsageRecord, 'requestedModel'> & { requestedModel?: string }
+): EnkryptUsageWrite {
+  return {
+    ...usageRecord,
+    guardrail: 'input',
+    id: randomUUID(),
+    occurredAt: new Date().toISOString(),
+  };
 }
 
 describe('enkryptCreditsToMicrodollars', () => {
@@ -61,48 +120,29 @@ describe('recordEnkryptUsage', () => {
     const { organizationId } = usageRecord;
     await recordEnkryptUsage(usageRecord);
 
-    const rows = await db
-      .select({
-        kilo_user_id: enkrypt_usage.kilo_user_id,
-        session_id: enkrypt_usage.session_id,
-        microdollar_usage_id: enkrypt_usage.microdollar_usage_id,
-        api_kind: api_kind.api_kind,
-        decision: enkrypt_usage_decision.decision,
-        enkrypt_credits_cost: enkrypt_usage.enkrypt_credits_cost,
-        charged_microdollars: enkrypt_usage.charged_microdollars,
-        added_latency_ms: enkrypt_usage.added_latency_ms,
-        guardrail: enkrypt_usage_guardrail.guardrail,
-        fired_detector_ids: enkrypt_usage.fired_detector_ids,
-        scanned_characters: enkrypt_usage.scanned_characters,
-        total_characters: enkrypt_usage.total_characters,
-      })
-      .from(enkrypt_usage)
-      .innerJoin(api_kind, eq(api_kind.api_kind_id, enkrypt_usage.api_kind_id))
-      .innerJoin(
-        enkrypt_usage_guardrail,
-        eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
-      )
-      .innerJoin(
-        enkrypt_usage_decision,
-        eq(enkrypt_usage_decision.decision_id, enkrypt_usage.decision_id)
-      )
-      .where(eq(enkrypt_usage.organization_id, organizationId));
+    const rows = await ledger(organizationId);
     expect(rows).toEqual([
-      expect.objectContaining({
+      {
         kilo_user_id: usageRecord.kiloUserId,
+        session_numeric_id: expect.any(Number),
         session_id: 'ses_guardrail',
         microdollar_usage_id: microdollarUsageId,
-        api_kind: 'messages',
+        requested_model_id: expect.any(Number),
+        requested_model: 'anthropic/claude-sonnet-4.5',
+        project_id: expect.any(Number),
+        project: 'https://github.com/Kilo-Org/guardrail-test.git',
         decision: 'blocked',
+        guardrail: 'input',
         enkrypt_credits_cost: 7,
         charged_microdollars: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
-        added_latency_ms: 212,
-        guardrail: 'input',
-        fired_detector_ids: null,
+        latency_ms: 212,
         scanned_characters: 2_400,
-        total_characters: 10_000,
-      }),
+        fired_detector_ids: null,
+      },
     ]);
+    expect(rows[0].session_numeric_id).toBeGreaterThan(0);
+    expect(rows[0].requested_model_id).toBeGreaterThan(0);
+    expect(rows[0].project_id).toBeGreaterThan(0);
     expect(await organizationBalance(organizationId)).toEqual({
       microdollarsUsed: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
       microdollarsBalance: 10_000_000 - 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -119,15 +159,8 @@ describe('recordEnkryptUsage', () => {
     const { organizationId } = usageRecord;
     await recordEnkryptUsage(usageRecord);
 
-    const rows = await db
-      .select({ guardrail: enkrypt_usage_guardrail.guardrail })
-      .from(enkrypt_usage)
-      .innerJoin(
-        enkrypt_usage_guardrail,
-        eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
-      )
-      .where(eq(enkrypt_usage.organization_id, organizationId));
-    expect(rows).toEqual([{ guardrail: 'output' }]);
+    const rows = await ledger(organizationId);
+    expect(rows.map(row => row.guardrail)).toEqual(['output']);
     expect(await organizationBalance(organizationId)).toEqual({
       microdollarsUsed: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
       microdollarsBalance: 10_000_000 - 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -151,11 +184,15 @@ describe('recordEnkryptUsage', () => {
 
   it('creates and reuses lookup values for concurrent usage records without losing a debit', async () => {
     const microdollarUsageId = randomUUID();
-    const apiKind = `test-api-${randomUUID()}` as EnkryptUsageRecord['apiKind'];
+    const requestedModel = `test-model-${randomUUID()}`;
+    const projectId = `test-project-${randomUUID()}`;
+    const sessionId = `test-session-${randomUUID()}`;
     const decision = `test-decision-${randomUUID()}` as EnkryptUsageRecord['decision'];
     const detector = `test-detector-${randomUUID()}` as EnkryptDetectorId;
     const usageRecord = await enkryptUsageRecordForNewOrganization({
-      apiKind,
+      requestedModel,
+      projectId,
+      sessionId,
       decision,
       microdollarUsageId,
       detectorsFired: [detector, 'pii'],
@@ -164,12 +201,25 @@ describe('recordEnkryptUsage', () => {
 
     await Promise.all(Array.from({ length: 5 }, () => recordEnkryptUsage(usageRecord)));
 
-    const apiKinds = await db.select().from(api_kind).where(eq(api_kind.api_kind, apiKind));
+    const models = await db
+      .select()
+      .from(usage_model)
+      .where(eq(usage_model.usage_model, requestedModel));
+    const projects = await db
+      .select()
+      .from(usage_project)
+      .where(eq(usage_project.usage_project, projectId));
+    const sessions = await db
+      .select()
+      .from(usage_session)
+      .where(eq(usage_session.session_id, sessionId));
     const decisions = await db
       .select()
       .from(enkrypt_usage_decision)
       .where(eq(enkrypt_usage_decision.decision, decision));
-    expect(apiKinds).toHaveLength(1);
+    expect(models).toHaveLength(1);
+    expect(projects).toHaveLength(1);
+    expect(sessions).toHaveLength(1);
     expect(decisions).toHaveLength(1);
     expect(
       await db
@@ -180,21 +230,18 @@ describe('recordEnkryptUsage', () => {
     expect(await firedDetectors(organizationId)).toEqual(
       Array.from({ length: 5 }, () => [detector, 'pii'])
     );
-    const rows = await db
-      .select({
-        api_kind_id: enkrypt_usage.api_kind_id,
-        decision_id: enkrypt_usage.decision_id,
-        microdollar_usage_id: enkrypt_usage.microdollar_usage_id,
-      })
-      .from(enkrypt_usage)
-      .where(eq(enkrypt_usage.organization_id, organizationId));
+    const rows = await ledger(organizationId);
     expect(rows).toHaveLength(5);
     expect(rows).toEqual(
-      Array.from({ length: 5 }, () => ({
-        api_kind_id: apiKinds[0].api_kind_id,
-        decision_id: decisions[0].decision_id,
-        microdollar_usage_id: microdollarUsageId,
-      }))
+      Array.from({ length: 5 }, () =>
+        expect.objectContaining({
+          requested_model_id: models[0].usage_model_id,
+          project_id: projects[0].usage_project_id,
+          session_numeric_id: sessions[0].session_numeric_id,
+          decision,
+          microdollar_usage_id: microdollarUsageId,
+        })
+      )
     );
     expect(await organizationBalance(organizationId)).toEqual({
       microdollarsUsed: 5 * 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -202,10 +249,120 @@ describe('recordEnkryptUsage', () => {
     });
   });
 
+  it('resolves the warm numeric ids and dictionary lookups in one database statement', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const write = writeFor(usageRecord);
+    // The first write populates the dictionaries, so the counted write is warm.
+    await recordEnkryptUsageLocally(write);
+
+    const transaction = db.transaction.bind(db);
+    const dictionaryReads: string[] = [];
+    const countingTransaction = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
+      transaction(async tx => {
+        const session = (
+          tx as unknown as {
+            session: { prepareQuery: (query: { sql: string }) => unknown };
+          }
+        ).session;
+        const prepareQuery = session.prepareQuery.bind(session);
+        const countingPrepare = jest
+          .spyOn(session, 'prepareQuery')
+          .mockImplementation((query: { sql: string }, ...rest: unknown[]) => {
+            const statement = query.sql.replace(/\s+/g, ' ');
+            if (
+              statement.includes('from "organizations"') ||
+              statement.includes('from "kilocode_users"') ||
+              statement.includes('from "enkrypt_usage_decision"') ||
+              statement.includes('from "enkrypt_usage_guardrail"') ||
+              statement.includes('from "usage_model"') ||
+              statement.includes('from "usage_project"') ||
+              statement.includes('from "usage_session"')
+            ) {
+              dictionaryReads.push(statement);
+            }
+            return (prepareQuery as (...args: unknown[]) => unknown)(query, ...rest);
+          });
+        try {
+          return await callback(tx);
+        } finally {
+          countingPrepare.mockRestore();
+        }
+      })
+    );
+
+    try {
+      await recordEnkryptUsageLocally({
+        ...write,
+        id: randomUUID(),
+        occurredAt: new Date().toISOString(),
+      });
+    } finally {
+      countingTransaction.mockRestore();
+    }
+
+    expect(dictionaryReads).toHaveLength(1);
+    for (const table of [
+      'organizations',
+      'kilocode_users',
+      'enkrypt_usage_decision',
+      'enkrypt_usage_guardrail',
+      'usage_model',
+      'usage_project',
+      'usage_session',
+    ]) {
+      expect(dictionaryReads[0]).toContain(`"${table}"`);
+    }
+
+    // Both writes resolve the same dictionary ids.
+    const [model] = await db
+      .select()
+      .from(usage_model)
+      .where(eq(usage_model.usage_model, usageRecord.requestedModel));
+    const [project] = await db
+      .select()
+      .from(usage_project)
+      .where(eq(usage_project.usage_project, usageRecord.projectId ?? ''));
+    const [session] = await db
+      .select()
+      .from(usage_session)
+      .where(eq(usage_session.session_id, usageRecord.sessionId ?? ''));
+    const [decision] = await db
+      .select()
+      .from(enkrypt_usage_decision)
+      .where(eq(enkrypt_usage_decision.decision, usageRecord.decision));
+    const [guardrail] = await db
+      .select()
+      .from(enkrypt_usage_guardrail)
+      .where(eq(enkrypt_usage_guardrail.guardrail, 'input'));
+    const rows = await ledger(usageRecord.organizationId);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.requested_model_id).toBe(model.usage_model_id);
+      expect(row.project_id).toBe(project.usage_project_id);
+      expect(row.session_numeric_id).toBe(session.session_numeric_id);
+      expect(row.decision).toBe(decision.decision);
+      expect(row.guardrail).toBe(guardrail.guardrail);
+    }
+  });
+
+  it('records one ledger row and one debit for a replayed write', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const write = writeFor(usageRecord);
+
+    const first = await recordEnkryptUsageLocally(write);
+    const second = await recordEnkryptUsageLocally(write);
+
+    expect(first).toBe('recorded');
+    expect(second).toBe('duplicate');
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(
+      7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
   it('does not block another organization sharing lookups while a debit transaction is held open', async () => {
     const first = await enkryptUsageRecordForNewOrganization();
     const second = await enkryptUsageRecordForNewOrganization();
-    await db.insert(api_kind).values({ api_kind: 'messages' }).onConflictDoNothing();
     await db.insert(enkrypt_usage_decision).values({ decision: 'blocked' }).onConflictDoNothing();
 
     const debitHeld = Promise.withResolvers<void>();
@@ -236,11 +393,7 @@ describe('recordEnkryptUsage', () => {
         microdollarsUsed: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
         microdollarsBalance: 10_000_000 - 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
       });
-      const rows = await db
-        .select()
-        .from(enkrypt_usage)
-        .where(eq(enkrypt_usage.organization_id, second.organizationId));
-      expect(rows).toHaveLength(1);
+      expect(await enkryptLedgerRows(second.organizationId)).toHaveLength(1);
     } finally {
       releaseDebit.resolve();
       clearTimeout(timeout);
@@ -259,27 +412,14 @@ describe('recordEnkryptUsage', () => {
 
     await recordEnkryptUsage(usageRecord);
 
-    const rows = await db
-      .select({
-        decision: enkrypt_usage_decision.decision,
-        enkrypt_credits_cost: enkrypt_usage.enkrypt_credits_cost,
-        charged_microdollars: enkrypt_usage.charged_microdollars,
-        added_latency_ms: enkrypt_usage.added_latency_ms,
-        microdollar_usage_id: enkrypt_usage.microdollar_usage_id,
-      })
-      .from(enkrypt_usage)
-      .innerJoin(
-        enkrypt_usage_decision,
-        eq(enkrypt_usage_decision.decision_id, enkrypt_usage.decision_id)
-      )
-      .where(eq(enkrypt_usage.organization_id, organizationId));
+    const rows = await ledger(organizationId);
     expect(rows).toEqual([
       expect.objectContaining({
         decision: 'error',
         enkrypt_credits_cost: null,
         charged_microdollars: 0,
-        added_latency_ms: 212,
-        microdollar_usage_id: null,
+        latency_ms: 212,
+        fired_detector_ids: null,
       }),
     ]);
     expect(await organizationBalance(organizationId)).toEqual({
@@ -289,9 +429,16 @@ describe('recordEnkryptUsage', () => {
   });
 
   it('rolls back lookup values, usage, and financial changes when the transaction fails', async () => {
-    const apiKind = `test-api-${randomUUID()}` as EnkryptUsageRecord['apiKind'];
+    const requestedModel = `test-model-${randomUUID()}`;
+    const projectId = `test-project-${randomUUID()}`;
+    const sessionId = `test-session-${randomUUID()}`;
     const decision = `test-decision-${randomUUID()}` as EnkryptUsageRecord['decision'];
-    const usageRecord = await enkryptUsageRecordForNewOrganization({ apiKind, decision });
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      requestedModel,
+      projectId,
+      sessionId,
+      decision,
+    });
     const { organizationId } = usageRecord;
     const transaction = db.transaction.bind(db);
     const failure = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
@@ -309,10 +456,16 @@ describe('recordEnkryptUsage', () => {
       failure.mockRestore();
     }
 
+    expect(await enkryptLedgerRows(organizationId)).toEqual([]);
     expect(
-      await db.select().from(enkrypt_usage).where(eq(enkrypt_usage.organization_id, organizationId))
+      await db.select().from(usage_model).where(eq(usage_model.usage_model, requestedModel))
     ).toEqual([]);
-    expect(await db.select().from(api_kind).where(eq(api_kind.api_kind, apiKind))).toEqual([]);
+    expect(
+      await db.select().from(usage_project).where(eq(usage_project.usage_project, projectId))
+    ).toEqual([]);
+    expect(
+      await db.select().from(usage_session).where(eq(usage_session.session_id, sessionId))
+    ).toEqual([]);
     expect(
       await db
         .select()
@@ -331,42 +484,195 @@ describe('recordEnkryptUsage', () => {
     ).toEqual([]);
   });
 
-  it('stores no detectors for a write with an empty detector list', async () => {
+  it('stores null detectors for a write with an empty detector list', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization();
 
-    await recordEnkryptUsageLocally({
-      ...usageRecord,
-      guardrail: 'input',
-      detectorsFired: [],
-      id: randomUUID(),
-      occurredAt: new Date().toISOString(),
-    });
+    await recordEnkryptUsageLocally({ ...writeFor(usageRecord), detectorsFired: [] });
 
     expect(await firedDetectors(usageRecord.organizationId)).toEqual([null]);
   });
 
-  it('stores no sizes for a write from a gateway deployed before them', async () => {
-    const {
-      scannedCharacters: _scannedCharacters,
-      totalCharacters: _totalCharacters,
-      ...olderWrite
-    } = await enkryptUsageRecordForNewOrganization();
-
-    await recordEnkryptUsageLocally({
-      ...olderWrite,
-      guardrail: 'input',
-      id: randomUUID(),
-      occurredAt: new Date().toISOString(),
+  it('stores null sizes, latency and credits for a write that has none', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      decision: 'error',
+      creditsCost: null,
     });
 
+    await recordEnkryptUsageLocally({
+      ...writeFor(usageRecord),
+      addedLatencyMs: null,
+      scannedCharacters: undefined,
+    });
+
+    expect(await ledger(usageRecord.organizationId)).toEqual([
+      expect.objectContaining({
+        scanned_characters: null,
+        latency_ms: null,
+        enkrypt_credits_cost: null,
+        charged_microdollars: 0,
+      }),
+    ]);
+  });
+
+  it('ignores the obsolete api kind and total characters of a write from an older gateway', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+
+    await recordEnkryptUsageLocally({
+      ...writeFor(usageRecord),
+      apiKind: 'messages',
+      totalCharacters: 10_000,
+    });
+
+    expect(await ledger(usageRecord.organizationId)).toEqual([
+      expect.objectContaining({ scanned_characters: 2_400, latency_ms: 212 }),
+    ]);
+  });
+
+  it('stores a missing requested model, project and session as null dimensions', async () => {
+    const { requestedModel: _requestedModel, ...withoutModel } =
+      await enkryptUsageRecordForNewOrganization({ projectId: null, sessionId: null });
+
+    await recordEnkryptUsageLocally(writeFor(withoutModel));
+
+    expect(await ledger(withoutModel.organizationId)).toEqual([
+      expect.objectContaining({
+        requested_model_id: null,
+        requested_model: null,
+        project_id: null,
+        project: null,
+        session_numeric_id: null,
+        session_id: null,
+      }),
+    ]);
+  });
+
+  it('stores an empty requested model, project and session as null dimensions', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      requestedModel: '',
+      projectId: '',
+      sessionId: '',
+    });
+
+    await recordEnkryptUsageLocally(writeFor(usageRecord));
+
+    expect(await ledger(usageRecord.organizationId)).toEqual([
+      expect.objectContaining({
+        requested_model_id: null,
+        project_id: null,
+        session_numeric_id: null,
+      }),
+    ]);
+  });
+
+  it('stores and reuses the requested model, project and session lookups across writes', async () => {
+    const requestedModel = `test-model-${randomUUID()}`;
+    const projectId = `test-project-${randomUUID()}`;
+    const sessionId = `test-session-${randomUUID()}`;
+    const first = await enkryptUsageRecordForNewOrganization({
+      requestedModel,
+      projectId,
+      sessionId,
+    });
+    const second = await enkryptUsageRecordForNewOrganization({
+      requestedModel,
+      projectId,
+      sessionId,
+    });
+
+    await recordEnkryptUsageLocally(writeFor(first));
+    await recordEnkryptUsageLocally(writeFor(second));
+    await recordEnkryptUsageLocally(writeFor(second));
+
+    const [firstRow] = await ledger(first.organizationId);
+    const secondRows = await ledger(second.organizationId);
+    expect(firstRow).toEqual(
+      expect.objectContaining({
+        requested_model: requestedModel,
+        project: projectId,
+        session_id: sessionId,
+      })
+    );
+    expect(secondRows).toHaveLength(2);
+    for (const row of secondRows) {
+      expect(row.requested_model_id).toBe(firstRow.requested_model_id);
+      expect(row.project_id).toBe(firstRow.project_id);
+      expect(row.session_numeric_id).toBe(firstRow.session_numeric_id);
+    }
     expect(
-      await db
-        .select({
-          scanned_characters: enkrypt_usage.scanned_characters,
-          total_characters: enkrypt_usage.total_characters,
-        })
-        .from(enkrypt_usage)
-        .where(eq(enkrypt_usage.organization_id, olderWrite.organizationId))
-    ).toEqual([{ scanned_characters: null, total_characters: null }]);
+      await db.select().from(usage_model).where(eq(usage_model.usage_model, requestedModel))
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(usage_project).where(eq(usage_project.usage_project, projectId))
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(usage_session).where(eq(usage_session.session_id, sessionId))
+    ).toHaveLength(1);
+  });
+
+  it('keeps distinct session ids apart', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const otherSessionId = `test-session-${randomUUID()}`;
+
+    await recordEnkryptUsageLocally(writeFor(usageRecord));
+    await recordEnkryptUsageLocally(writeFor({ ...usageRecord, sessionId: otherSessionId }));
+
+    const rows = await ledger(usageRecord.organizationId);
+    expect(rows.map(row => row.session_id).sort()).toEqual(
+      ['ses_guardrail', otherSessionId].sort()
+    );
+    expect(new Set(rows.map(row => row.session_numeric_id)).size).toBe(2);
+  });
+
+  it('truncates an over-long requested model, project and session to the dictionary limits', async () => {
+    const suffix = randomUUID();
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      requestedModel: `${'m'.repeat(256)}${suffix}`,
+      projectId: `${'p'.repeat(256)}${suffix}`,
+      sessionId: `${'s'.repeat(500)}${suffix}`,
+    });
+
+    await recordEnkryptUsageLocally(writeFor(usageRecord));
+
+    expect(await ledger(usageRecord.organizationId)).toEqual([
+      expect.objectContaining({
+        requested_model: 'm'.repeat(256),
+        project: 'p'.repeat(256),
+        session_id: 's'.repeat(500),
+      }),
+    ]);
+  });
+
+  it('fails the write, with nothing recorded, when the user does not exist', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const requestedModel = `test-model-${randomUUID()}`;
+
+    await expect(
+      recordEnkryptUsageLocally(
+        writeFor({ ...usageRecord, kiloUserId: `missing-${randomUUID()}`, requestedModel })
+      )
+    ).rejects.toThrow('Enkrypt usage organization or user not found');
+
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toEqual([]);
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(0);
+    expect(
+      await db.select().from(usage_model).where(eq(usage_model.usage_model, requestedModel))
+    ).toEqual([]);
+  });
+
+  it('fails the write, with nothing recorded, when the organization does not exist', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const requestedModel = `test-model-${randomUUID()}`;
+
+    await expect(
+      recordEnkryptUsageLocally(
+        writeFor({ ...usageRecord, organizationId: randomUUID(), requestedModel })
+      )
+    ).rejects.toThrow('Enkrypt usage organization or user not found');
+
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toEqual([]);
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(0);
+    expect(
+      await db.select().from(usage_model).where(eq(usage_model.usage_model, requestedModel))
+    ).toEqual([]);
   });
 });

@@ -4,11 +4,14 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   RUNTIME_WEB_SEARCH_HEADER,
   RUNTIME_WEB_SEARCH_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
+import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../../../src/shared/cloud-wakeup.js';
 import {
   KILO_CLI_VERSION_HEADER,
   WRAPPER_VERSION_HEADER,
@@ -28,6 +31,9 @@ export type FakeWrapperConnectInput = {
   workspaceConfiguration?: boolean;
   runtimeInstructions?: boolean;
   runtimeWebSearch?: boolean;
+  /** Advertise review-publication target support on the upgrade. */
+  reviewPublication?: boolean;
+  cloudWakeups?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
   kiloCliVersion?: string;
@@ -41,6 +47,7 @@ export type FakeWrapperHelloInput = {
   redactsNamedSecrets?: boolean;
   installsSkillsSh?: boolean;
   workspaceSnapshots?: boolean;
+  snapshotRestoreConfirmed?: boolean;
   /** The retired capability sent by wrappers built before workspace snapshots. */
   sessionSnapshots?: boolean;
   startCommands?: boolean;
@@ -113,6 +120,10 @@ export class FakeWrapper {
         ...(input.runtimeWebSearch
           ? { [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION }
           : {}),
+        ...(input.reviewPublication
+          ? { [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION }
+          : {}),
+        ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
         ...(input.runtimeHarness === undefined
           ? {}
           : { [RUNTIME_HARNESS_HEADER]: input.runtimeHarness }),
@@ -206,6 +217,7 @@ export class FakeWrapper {
       ...(input.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
       ...(input.installsSkillsSh ? { installsSkillsSh: true } : {}),
       ...(input.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+      ...(input.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
       ...(input.sessionSnapshots ? { sessionSnapshots: true } : {}),
       ...(input.startCommands ? { startCommands: true } : {}),
       ...(input.worktreeGit ? { worktreeGit: true } : {}),

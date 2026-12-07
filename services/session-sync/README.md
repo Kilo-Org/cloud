@@ -84,14 +84,37 @@ Device propagation belongs to the remote-control delivery, not the initial inges
 No deletion endpoint removes workspace files or credentials.
 
 Credential exchange accepts a personal target or an organization target.
-The service verifies current account status and credential revocation before issuing a grant.
+The service verifies current account status and credential revocation before admitting either.
 Organization exchange also verifies current membership using the shared access rules.
-A grant lasts at most five minutes, never beyond the original credential, and has the dedicated `session-sync` audience.
-This bounds how long a revoked or blocked account keeps sync access, and keeps exchange load on the account database low.
-Do not repeat the account-database lookup for every upload packet.
+A legacy Kilo credential receives a Worker-signed grant that lasts at most five minutes, never
+beyond the original credential, and has the dedicated `session-sync` audience. This bounds how
+long a revoked or blocked account keeps sync access through the legacy path and keeps exchange
+load on the account database low. Do not repeat the account-database lookup for every upload
+packet.
 `ENVIRONMENT` is required and must match the credential's `env` claim. Missing or
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
+
+The service accepts both bearer families in code (`@kilocode/worker-uts-auth`), with no
+selector to narrow, widen or disable acceptance. A UTS access token
+must carry scope `session-sync:grants.exchange`, audience `session-sync`, a session (`sid`) and
+no `act`, from this environment's UTS issuer. For a personal target it must carry no `org`; for an
+organization target its `org` must equal `organizationID`, so a personal token never reaches an
+organization and an organization-bound token never reaches a personal target or another
+organization. The revocation feed, read through the `UTS_FEED` binding (`FeedReader`), replaces
+the pepper and device-session reads and is re-read for every request, so a revoked device session
+or account stops sync access at once. The IP and account limits, the account, block and
+membership checks stay the same.
+
+The exchange verifies the account and tenant and returns the
+issuer-signed UTS token unchanged with the issuer's expiry. Data routes check both the live
+revocation feed and current account and organization access on each UTS request. Otherwise the
+exchange continues issuing Worker-signed grants to admitted legacy credentials. Existing signed
+grants and legacy socket tickets remain valid until expiry. The two bearer families never fall
+back into each other.
+
+The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
+`uts-feed` as `session-sync`.
 
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
@@ -214,7 +237,14 @@ CLI v2 in Cloud Agent uses its existing native upload journal. Its opaque runtim
 handle exchanges through the binding-only `SessionSyncAuthorization` entrypoint in
 Cloud Agent. Each upload checks the current runtime grant and owned native session.
 Only registration, batch/blob uploads, and receipt inspection are permitted.
-Transcript/blob downloads, discovery, deletion, tickets, and commands remain denied.
+Transcript/blob downloads, discovery, deletion, relay tickets, and command initiation remain denied.
+A separate binding method permits only presence runner tickets. It requires a live grant and
+verified egress proof for the current sandbox allocation. The ticket expires no later than the
+runtime credential. It cannot open a viewer or controller connection.
+Hosted instances use a server-assigned `hosted-<allocation UUID>` ID for presence and routing.
+The CLI can keep its heartbeat label on its own socket. A reconnect or reauthorization must
+use a ticket for the same allocation. A runner can reply to commands routed to its active
+connection but cannot subscribe to instances or send commands.
 Human/device exchange and its account checks remain unchanged.
 Publish the Cloud Agent authorization entrypoint before deploying the Session Sync
 binding that references it. This requires no PostgreSQL migration.
@@ -397,11 +427,10 @@ that alarm removes the remaining index entry.
 
 ### Account erasure and idle retention
 
-`POST /internal/users/:userID/erase` takes no body and authenticates
-`X-Internal-Secret` against the `INTERNAL_API_SECRET_PROD` Secrets Store binding,
-using the same convention as session-ingest. It returns `202` only after durably
-recording a permanent user admission fence and the cleanup work. Repeated requests
-are safe. User-facing sync grants cannot invoke this route.
+`POST /internal/users/:userID/erase` takes no body and requires an STS service token
+from the Web workload, scoped to `session-sync:internal.call`. It returns `202` only
+after durably recording a permanent user admission fence and the cleanup work.
+Repeated requests are safe. User-facing sync grants cannot invoke this route.
 Non-production web stacks must explicitly configure `SESSION_SYNC_WORKER_URL` to
 their isolated service; account erasure has no production default outside production.
 
@@ -646,12 +675,31 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |
 
-Minting session tickets first checks the SyncDO ACL. Tickets are audience,
-environment, tenant, subject, role, and session/user bound; their lifetime is at
-most 120 seconds and never exceeds the parent grant. Relay and Presence verify
-tickets without account-database queries, allowing five seconds issued-at clock
-skew. Send `{type:"reauth",ticket}` before expiry. Reauthorization extends lifetime
-but cannot change identity or role. All `expiresAt`/`reauthAt` values are ISO8601
+Only legacy sync grants can obtain reusable Worker-signed tickets from the mint endpoints above.
+When direct UTS admission is enabled, UTS clients mint a fresh one-use ticket from their UTS grant
+at the issuer (`POST /tickets`). Use `resource=urn:kilo:service:session-sync-live`, `purpose=stream`
+and an exact `resource_id`:
+
+| Socket | `resource_id` | Upgrade query |
+|---|---|---|
+| Relay | `relay:<role>:<lowercase hex SHA-256 of the UTF-8 session ID>` | `role` |
+| Presence | `presence:<role>` | `role` |
+| Notifications | `notifications:viewer` | None (viewer only) |
+
+Enabling direct UTS admission depends on the issuer granting `session-sync-live:connect` to the
+intended clients and those clients issuing role-bound tickets for connect and renewal. Keep it off
+until both changes are available. An ordinary HTTP request is rejected before the Worker consumes
+the ticket. The issuer consumes it only for the matching purpose, role and resource. It cannot be
+replayed, and the internal Durable Object handoff is never a client credential.
+
+Minting a Worker-signed ticket first checks the SyncDO ACL. That ticket is audience,
+environment, tenant, subject, role, and session/user bound; its lifetime is at most
+120 seconds and never exceeds the parent grant. Relay and Presence verify
+Worker-signed tickets without account-database queries, allowing five seconds
+issued-at clock skew. UTS upgrades and renewals check the account and organization; the relay also
+checks the session ACL at connect. Send `{type:"reauth",ticket}` before expiry, using a fresh
+one-use issuer ticket for a UTS socket. Reauthorization cannot change family, identity, role,
+session or device grant (`sid`). All `expiresAt`/`reauthAt` values are ISO8601
 strings; expired credentials never authorize frames. Idle session runners are
 fenced lazily on the next message/connect, without periodic/expiry alarms or a
 pushed `reauth_required`. Runners schedule renewal themselves from `reauthAt`.
@@ -933,10 +981,15 @@ Before rendering, an operator must obtain and review all of the following:
    existing production deployment or production routes. Its SQLite namespace is
    created by the eventual separately authorized deployment's `v1` and `v2` migrations;
    the renderer does not bind another Worker's Durable Objects.
+6. To include the optional UTS feed binding, verify that `uts-feed-staging` in the same
+   Cloudflare account exposes `FeedReader` and reads only the staging issuer and feed data.
+   Record that evidence and set `verification.utsFeedIsolated` to `true`. Omit it or set it to
+   `false` to render staging without the binding. Activation also needs a registered, verified
+   staging resource origin.
 
 Store a nonsecret resource manifest outside tracked source, for example
-`.wrangler/staging-resources.json`. Its required shape is below. The null IDs and
-false assertions are intentionally **rejected**, not deployable placeholders:
+`.wrangler/staging-resources.json`. The null IDs and false required assertions below are
+intentionally **rejected**, not deployable placeholders. `utsFeedIsolated` is optional:
 
 ```json
 {
@@ -950,6 +1003,7 @@ false assertions are intentionally **rejected**, not deployable placeholders:
     "hyperdriveCachingDisabled": false,
     "r2DedicatedAndPrivate": false,
     "independentSigningSecrets": false,
+    "utsFeedIsolated": false,
     "evidence": ""
   }
 }
@@ -1395,6 +1449,10 @@ Production uses the private R2 bucket `session-sync`, the Hyperdrive configurati
 `session-sync-production`, and the Secrets Store entries `NEXTAUTH_SECRET_PROD`,
 `SESSION_SYNC_SECRET_PROD`, and `INTERNAL_API_SECRET_PROD`. Shared secrets live in
 the shared engineering vault.
+`SECRETS_SOURCE` selects where every runtime secret read goes: `secrets-store` (those entries) or
+`sts` (the bundle over the `STS` SecretsBroker binding, granted by
+`services/sts/policy/session-sync.yaml`). An unrecognised value refuses every read, and the `sts`
+source never falls back to the legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
 Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent or

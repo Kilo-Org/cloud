@@ -22,8 +22,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { toNonNullish } from '@/lib/utils';
 
 type TableColumn<T> = {
   key: keyof T;
@@ -32,37 +30,11 @@ type TableColumn<T> = {
   visible: boolean;
 };
 
-const getAbuseTooltipContent = (_item: UsageForTableDisplay) => {
-  return 'Unable to determine abuse reasons';
-};
-
 const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] => [
   {
     key: 'created_at',
     title: 'Created At',
     render: row => (row.created_at ? new Date(row.created_at).toISOString() : 'N/A'),
-    visible: true,
-  },
-  {
-    key: 'abuse_classification',
-    title: 'Abuse?',
-    render: row => {
-      const classification = row.abuse_classification;
-      if (classification > 0) {
-        return (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="cursor-help">🔴</span>
-            </TooltipTrigger>
-            <TooltipContent>
-              <pre className="text-xs whitespace-pre-wrap">{getAbuseTooltipContent(row)}</pre>
-            </TooltipContent>
-          </Tooltip>
-        );
-      }
-      if (classification < 0) return 'no';
-      return '🟡';
-    },
     visible: true,
   },
   {
@@ -78,15 +50,15 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     visible: false,
   },
   {
-    key: 'moderation_latency',
-    title: 'Moderation Latency (s)',
-    render: row => (row.moderation_latency != null ? row.moderation_latency.toFixed(2) : 'N/A'),
-    visible: false,
-  },
-  {
     key: 'http_user_agent',
     title: 'User Agent',
     render: row => row.http_user_agent || 'N/A',
+    visible: true,
+  },
+  {
+    key: 'system_prompt_kind',
+    title: 'System Prompt',
+    render: row => row.system_prompt_kind ?? 'N/A',
     visible: true,
   },
   { key: 'model', title: 'Model', render: row => row.model || 'N/A', visible: true },
@@ -115,12 +87,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     visible: true,
   },
   {
-    key: 'cache_discount',
-    title: 'Cache Discount',
-    render: row => (row.cache_discount ?? 0).toLocaleString(),
-    visible: false,
-  },
-  {
     key: 'max_tokens',
     title: 'Max Tokens',
     render: row => (row.max_tokens ?? NaN).toLocaleString(),
@@ -134,24 +100,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
         {row.http_x_vercel_ja4_digest || 'N/A'}
       </span>
     ),
-    visible: true,
-  },
-  {
-    key: 'has_middle_out_transform',
-    title: 'middle_out',
-    render: row => (row.has_middle_out_transform ? 'Yes' : 'No'),
-    visible: true,
-  },
-  {
-    key: 'user_prompt_prefix',
-    title: 'User Prompt Prefix',
-    render: row => row.user_prompt_prefix || 'N/A',
-    visible: true,
-  },
-  {
-    key: 'system_prompt_prefix',
-    title: 'System Prompt Prefix',
-    render: row => row.system_prompt_prefix || 'N/A',
     visible: true,
   },
   {
@@ -182,18 +130,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     key: 'http_x_vercel_ip_country',
     title: 'Country',
     render: row => row.http_x_vercel_ip_country || 'N/A',
-    visible: false,
-  },
-  {
-    key: 'http_x_vercel_ip_latitude',
-    title: 'Latitude',
-    render: row => (row.http_x_vercel_ip_latitude ?? NaN).toString(),
-    visible: false,
-  },
-  {
-    key: 'http_x_vercel_ip_longitude',
-    title: 'Longitude',
-    render: row => (row.http_x_vercel_ip_longitude ?? NaN).toString(),
     visible: false,
   },
   {
@@ -283,12 +219,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     render: row => row.session_id || 'N/A',
     visible: true,
   },
-  {
-    key: 'upstream_id',
-    title: 'Upstream ID',
-    render: row => row.upstream_id || 'N/A',
-    visible: false,
-  },
 ];
 
 export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
@@ -297,7 +227,6 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
   const [includeUserAgent, setIncludeUserAgent] = useState(false);
   const [includeModel, setIncludeModel] = useState(false);
   const [showRawData, setShowRawData] = useState(false);
-  const [onlyAbuse, setOnlyAbuse] = useState(false);
   const [page, setPage] = useState(1);
   const [columns, setColumns] = useState(() => createMicrodollarUsageColumns());
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
@@ -310,18 +239,10 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
   };
 
   const { data, error, isLoading } = useQuery<ApiResponse>({
-    queryKey: [
-      'admin-user-heuristic-analysis',
-      id,
-      buildGroupBy(),
-      showRawData,
-      onlyAbuse,
-      page,
-      timeWindow,
-    ],
+    queryKey: ['admin-user-heuristic-analysis', id, buildGroupBy(), showRawData, page, timeWindow],
     queryFn: async (): Promise<ApiResponse> => {
       const endpoint = showRawData
-        ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&onlyAbuse=${onlyAbuse}&since=${timeWindow}`
+        ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
         : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${buildGroupBy()}&since=${timeWindow}`;
 
       const response = await adminFetch(endpoint);
@@ -346,30 +267,6 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
     date: (s: string | null) => (s ? new Date(s).toISOString() : 'N/A'),
   };
 
-  const parseGroupKey = (groupKey: string) => {
-    if (!groupKey || typeof groupKey !== 'string') {
-      return {};
-    }
-
-    const parts = groupKey.split('|');
-    const parsed: Record<string, string> = {};
-
-    parts.forEach(part => {
-      if (part && part.includes(':')) {
-        const [key, value] = part.split(':');
-        if (key && value !== undefined) {
-          parsed[key] = value;
-        }
-      }
-    });
-
-    return parsed;
-  };
-
-  const getAbuseStatusColor = (_o: UsageForTableDisplay) => {
-    return '';
-  };
-
   const setColumnVisibility = (columnKey: keyof UsageForTableDisplay, visible: boolean) => {
     setColumns(prevColumns =>
       prevColumns.map(col => (col.key === columnKey ? { ...col, visible } : col))
@@ -380,65 +277,6 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
 
   const toggleAllColumns = (visible: boolean) => {
     setColumns(prevColumns => prevColumns.map(col => ({ ...col, visible })));
-  };
-
-  // Group data by dimensions (excluding likelyAbuse) for aggregated display
-  const aggregateGroupedData = (groupedData: GroupedData[]) => {
-    return Array.from(
-      groupedData
-        .filter(item => item && item.groupKey) // Filter out invalid items
-        .reduce(
-          (acc, item) => {
-            const keyWithoutAbuse = item.groupKey
-              .split('|')
-              .filter(part => !part.startsWith('likelyAbuse:'))
-              .join('|');
-
-            if (!acc.has(keyWithoutAbuse)) {
-              acc.set(keyWithoutAbuse, {
-                groupKey: keyWithoutAbuse,
-                totalCount: 0,
-                totalCost: 0,
-                totalInputTokens: 0,
-                totalOutputTokens: 0,
-                likelyAbuseCount: 0,
-                notAbuseCount: 0,
-                unknownCount: 0,
-              });
-            }
-
-            const agg = toNonNullish(acc.get(keyWithoutAbuse));
-            agg.totalCount += item.count || 0;
-            agg.totalCost += item.costDollars || 0;
-            agg.totalInputTokens += item.inputTokens || 0;
-            agg.totalOutputTokens += item.outputTokens || 0;
-
-            if (item.likelyAbuse === true) {
-              agg.likelyAbuseCount += item.count || 0;
-            } else if (item.likelyAbuse === false) {
-              agg.notAbuseCount += item.count || 0;
-            } else {
-              agg.unknownCount += item.count || 0;
-            }
-
-            return acc;
-          },
-          new Map<
-            string,
-            {
-              groupKey: string;
-              totalCount: number;
-              totalCost: number;
-              totalInputTokens: number;
-              totalOutputTokens: number;
-              likelyAbuseCount: number;
-              notAbuseCount: number;
-              unknownCount: number;
-            }
-          >()
-        )
-        .values()
-    );
   };
 
   const timeGroupingControls = (
@@ -524,18 +362,6 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
         </Button>
         {showRawData && (
           <>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={onlyAbuse}
-                onChange={e => {
-                  setOnlyAbuse(e.target.checked);
-                  setPage(1); // Reset pagination when filtering
-                }}
-                className="h-4 w-4"
-              />
-              <span className="text-sm">Only show abuse</span>
-            </label>
             <DropdownMenu open={showColumnDropdown} onOpenChange={setShowColumnDropdown}>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm">
@@ -599,13 +425,9 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
                       {visibleColumns.map(column => (
                         <td
                           key={String(column.key)}
-                          className={`px-1 ${column.key === 'abuse_classification' ? getAbuseStatusColor(item) : ''} max-w-xs truncate`}
+                          className="max-w-xs truncate px-1"
                           title={
-                            [
-                              'user_prompt_prefix',
-                              'system_prompt_prefix',
-                              'http_user_agent',
-                            ].includes(String(column.key))
+                            column.key === 'http_user_agent'
                               ? (item[column.key] as string) || 'N/A'
                               : undefined
                           }
@@ -662,36 +484,24 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
                   <th className="px-1 text-right">Total Cost</th>
                   <th className="px-1 text-right">Input Tokens</th>
                   <th className="px-1 text-right">Output Tokens</th>
-                  <th className="px-1 text-right">Likely Abuse</th>
-                  <th className="px-1 text-right">Not Abuse</th>
-                  <th className="px-1 text-right">Unknown</th>
                 </tr>
               </thead>
               <tbody>
-                {aggregateGroupedData(data.data as GroupedData[]).map(item => {
-                  const parsed = parseGroupKey(item.groupKey);
+                {(data.data as GroupedData[]).map(item => {
+                  const { groups } = item;
                   return (
-                    <tr key={item.groupKey} className="border-b">
-                      <td className="px-1">{parsed[timeGrouping] || 'N/A'}</td>
+                    <tr key={JSON.stringify(groups)} className="border-b">
+                      <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
                       {includeUserAgent && (
-                        <td className="max-w-xs truncate px-1" title={parsed.userAgent || 'N/A'}>
-                          {parsed.userAgent || 'N/A'}
+                        <td className="max-w-xs truncate px-1" title={groups.userAgent || 'N/A'}>
+                          {groups.userAgent || 'N/A'}
                         </td>
                       )}
-                      {includeModel && <td className="px-1">{parsed.model || 'N/A'}</td>}
-                      <td className="px-1 text-right">{fmt.number(item.totalCount)}</td>
-                      <td className="px-1 text-right">{fmt.currency(item.totalCost)}</td>
-                      <td className="px-1 text-right">{fmt.number(item.totalInputTokens)}</td>
-                      <td className="px-1 text-right">{fmt.number(item.totalOutputTokens)}</td>
-                      <td className="px-1 text-right text-red-600">
-                        {fmt.number(item.likelyAbuseCount)}
-                      </td>
-                      <td className="px-1 text-right text-green-600">
-                        {fmt.number(item.notAbuseCount)}
-                      </td>
-                      <td className="text-muted-foreground px-1 text-right">
-                        {fmt.number(item.unknownCount)}
-                      </td>
+                      {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
+                      <td className="px-1 text-right">{fmt.number(item.count)}</td>
+                      <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
+                      <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>
+                      <td className="px-1 text-right">{fmt.number(item.outputTokens)}</td>
                     </tr>
                   );
                 })}

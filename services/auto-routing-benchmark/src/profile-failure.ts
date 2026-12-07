@@ -10,6 +10,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { benchmarkProfiles, type BenchmarkProfileRowStatus } from './db-schema';
 
 export type ProfileFailure = { failureClass: BenchmarkProfileFailureClass; reason: string };
+export type BenchmarkLaneFailureClass = BenchmarkProfileFailureClass | 'server_misconfigured';
 
 type FailureTier = 'terminal' | 'model' | 'infrastructure';
 
@@ -202,7 +203,10 @@ export function parseProfileState(row: ProfileStateRow): ProfileState {
     row.failure_attempts > 0 || row.status === 'failed' || row.status === 'unavailable'
       ? {
           failureClass: parseFailureClass(row.failure_class),
-          attempts: Math.max(row.failure_attempts, 1),
+          attempts:
+            row.status === 'failed' && row.failure_class === 'server_misconfigured'
+              ? row.failure_attempts
+              : Math.max(row.failure_attempts, 1),
           firstFailedAt: row.first_failed_at ?? lastFailedAt,
         }
       : null;

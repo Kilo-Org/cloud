@@ -1,7 +1,7 @@
 import type {
   ControlPlaneEventsNotification,
   ControlPlaneOutcome,
-  ControlPlaneRouteUpdate,
+  ControlPlaneRouteNotification,
   ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
@@ -18,19 +18,34 @@ export type WorkspaceArtifactsChanged = { revision: number };
 
 export type SandboxNotification =
   | { kind: 'events'; payload: ControlPlaneEventsNotification }
-  | { kind: 'route'; payload: ControlPlaneRouteUpdate }
+  | { kind: 'route'; payload: ControlPlaneRouteNotification }
   | { kind: 'outcome'; payload: ControlPlaneOutcome }
   | { kind: 'workspace_stopped'; payload: ControlPlaneWorkspaceStoppedPayload }
   | { kind: 'worktree_changes'; payload: WorktreeChangesReady }
   | { kind: 'workspace_artifacts'; payload: WorkspaceArtifactsChanged };
 
 type DropCause = 'capacity' | 'expired' | 'failed' | 'retired' | 'wrapper';
+type ExpiryPhase = 'queue_expiry' | 'send_deadline';
+type ExpirySample = {
+  phase: ExpiryPhase;
+  kind: SandboxNotification['kind'];
+  queueWaitMs: number;
+  sendDurationMs?: number;
+};
+type ExpiryTotals = {
+  droppedCount: number;
+  kindCounts: Partial<Record<SandboxNotification['kind'], number>>;
+  maxQueueWaitMs: number;
+  maxSendDurationMs?: number;
+  maxActiveLanes: number;
+};
 export type NotificationLoss = {
   cause: DropCause;
   droppedCount: number;
   droppedBytes: number;
   maxQueueAgeMs: number;
   sessionId?: string;
+  expiry?: Partial<Record<ExpiryPhase, ExpiryTotals>>;
 };
 type Entry = {
   sessionId: string;
@@ -70,10 +85,11 @@ export function createSandboxNotificationDispatcher(options: {
     count: number,
     droppedBytes: number,
     age: number,
-    sessionId?: string
+    sessionId?: string,
+    expiry?: ExpirySample
   ) {
     const previous = losses.get(cause);
-    losses.set(cause, {
+    const loss: NotificationLoss = {
       cause,
       droppedCount: add(previous?.droppedCount ?? 0, count),
       droppedBytes: add(previous?.droppedBytes ?? 0, droppedBytes),
@@ -81,7 +97,24 @@ export function createSandboxNotificationDispatcher(options: {
       ...(sessionId !== undefined && /^workspace_[a-f0-9-]{36}$/.test(sessionId)
         ? { sessionId }
         : {}),
-    });
+    };
+    if (expiry !== undefined) {
+      const { phase, kind, queueWaitMs, sendDurationMs } = expiry;
+      const totals = previous?.expiry?.[phase];
+      loss.expiry = {
+        ...previous?.expiry,
+        [phase]: {
+          droppedCount: add(totals?.droppedCount ?? 0, count),
+          kindCounts: { ...totals?.kindCounts, [kind]: add(totals?.kindCounts[kind] ?? 0, count) },
+          maxQueueWaitMs: Math.max(totals?.maxQueueWaitMs ?? 0, queueWaitMs),
+          ...(sendDurationMs === undefined
+            ? {}
+            : { maxSendDurationMs: Math.max(totals?.maxSendDurationMs ?? 0, sendDurationMs) }),
+          maxActiveLanes: Math.max(totals?.maxActiveLanes ?? 0, active.size),
+        },
+      };
+    }
+    losses.set(cause, loss);
     reportAt ??= Date.now() + options.budgetMs();
     arm();
   }
@@ -97,14 +130,18 @@ export function createSandboxNotificationDispatcher(options: {
     return entry;
   }
 
-  function drop(index: number, cause: DropCause) {
+  function drop(index: number, cause: 'capacity' | 'expired' | 'retired') {
     const entry = remove(index);
+    const queueWaitMs = Math.max(0, Date.now() - entry.enqueuedAt);
     recordLoss(
       cause,
       entry.count,
       entry.bytes,
-      Math.max(0, Date.now() - entry.enqueuedAt),
-      entry.sessionId
+      queueWaitMs,
+      entry.sessionId,
+      cause === 'expired'
+        ? { phase: 'queue_expiry', kind: entry.notification.kind, queueWaitMs }
+        : undefined
     );
   }
 
@@ -160,6 +197,7 @@ export function createSandboxNotificationDispatcher(options: {
           active.set(sessionId, { entry, controller });
           options.waitUntil(
             (async () => {
+              const sendStartedAt = Date.now();
               try {
                 await options.send(
                   sessionId,
@@ -169,12 +207,22 @@ export function createSandboxNotificationDispatcher(options: {
                 );
               } catch {
                 if (!controller.signal.aborted) {
+                  const now = Date.now();
+                  const expired = now >= entry.deadlineAt;
                   recordLoss(
-                    Date.now() >= entry.deadlineAt ? 'expired' : 'failed',
+                    expired ? 'expired' : 'failed',
                     entry.count,
                     entry.bytes,
-                    Date.now() - entry.enqueuedAt,
-                    sessionId
+                    now - entry.enqueuedAt,
+                    sessionId,
+                    expired
+                      ? {
+                          phase: 'send_deadline',
+                          kind: entry.notification.kind,
+                          queueWaitMs: Math.max(0, sendStartedAt - entry.enqueuedAt),
+                          sendDurationMs: Math.max(0, now - sendStartedAt),
+                        }
+                      : undefined
                   );
                 }
               } finally {
@@ -283,7 +331,7 @@ export function createSandboxNotificationDispatcher(options: {
         active: active.size,
         lanes: ready.length,
         oldestAgeMs: Math.max(0, ...pending.map(entry => Date.now() - entry.enqueuedAt)),
-        losses: [...losses.values()].map(loss => ({ ...loss })),
+        losses: structuredClone([...losses.values()]),
       };
     },
   };

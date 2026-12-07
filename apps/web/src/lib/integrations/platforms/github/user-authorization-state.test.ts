@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
   consumeGitHubUserAuthorizationState,
   createGitHubUserAuthorizationState,
 } from './user-authorization-state';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-oauth-signing-secret',
-}));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { set: jest.fn(), getdel: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { set: jest.fn(), getdel: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const mockedRedisGetDel = jest.mocked(redisClient.getdel);
 const mockedRedisSet = jest.mocked(redisClient.set);
@@ -19,8 +20,8 @@ const userId = 'oauth/synthetic-user';
 const expected = { authorizationId: null, credentialVersion: null };
 const verifierAt = (index: number) => mockedRedisSet.mock.calls[index][1];
 
-function stateWithPayload(payload: string): string {
-  return createOAuthState(
+async function stateWithPayload(payload: string): Promise<string> {
+  return await createOAuthState(
     `github-user-authorization:${Buffer.from(payload).toString('base64url')}`,
     userId,
     undefined,
@@ -92,7 +93,7 @@ describe('GitHub user authorization state', () => {
   test('validates the flow before touching storage', async () => {
     await expect(
       consumeGitHubUserAuthorizationState(
-        createOAuthState('other-flow', userId, undefined, { provider: 'github' }),
+        await createOAuthState('other-flow', userId, undefined, { provider: 'github' }),
         userId
       )
     ).resolves.toEqual({
@@ -105,9 +106,14 @@ describe('GitHub user authorization state', () => {
   test('rejects a state minted for another provider before touching storage', async () => {
     const created = await createGitHubUserAuthorizationState(userId, expected);
     const [payload] = created.state.split('.');
-    const forged = createOAuthState(`github-user-authorization:${payload}`, userId, undefined, {
-      provider: 'bitbucket',
-    });
+    const forged = await createOAuthState(
+      `github-user-authorization:${payload}`,
+      userId,
+      undefined,
+      {
+        provider: 'bitbucket',
+      }
+    );
     await expect(consumeGitHubUserAuthorizationState(forged, userId)).resolves.toEqual({
       status: 'invalid',
       reason: 'flow_mismatch',
@@ -119,7 +125,7 @@ describe('GitHub user authorization state', () => {
     'classifies invalid reference payload without touching storage: %s',
     async payload => {
       await expect(
-        consumeGitHubUserAuthorizationState(stateWithPayload(payload), userId)
+        consumeGitHubUserAuthorizationState(await stateWithPayload(payload), userId)
       ).resolves.toEqual({
         status: 'invalid',
         reason: 'payload_invalid',

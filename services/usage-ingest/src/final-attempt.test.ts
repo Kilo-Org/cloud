@@ -5,11 +5,12 @@ import { unstable_readConfig } from 'wrangler';
 import worker from './index';
 import type { Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
+import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 
 const EVENT = 'usage_ingest_final_attempt_failed';
 const env = {
-  USAGE_WRITER_URL: 'https://writer.test/api/internal/usage/record',
-  USAGE_WRITER_SECRET: 'synthetic-writer-secret',
+  STS: writerTokenBinding(),
+  USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
 } as Env;
 const enkryptRecord = {
@@ -18,7 +19,8 @@ const enkryptRecord = {
   organizationId: '9b2d7c4e-1f3a-4b5c-8d6e-7f8a9b0c1d2e',
   kiloUserId: 'oauth/github:synthetic-enkrypt-user',
   sessionId: 'ses_synthetic',
-  apiKind: 'messages',
+  microdollarUsageId: '6c1f0a2b-3d4e-4f5a-8b6c-7d8e9f0a1b2d',
+  requestedModel: 'anthropic/claude-sonnet-4.5',
   decision: 'blocked',
   creditsCost: 7,
   addedLatencyMs: 212,
@@ -99,7 +101,7 @@ describe('final delivery attempt', () => {
       delivery_attempts: 21,
       reason: 'http_error',
     });
-    for (const value of [usage.core.kilo_user_id, usage.metadata.message_id, 'synthetic-writer']) {
+    for (const value of [usage.core.kilo_user_id, usage.metadata.message_id, WRITER_TEST_TOKEN]) {
       expect(lines()[0]).not.toContain(value);
     }
   });
@@ -203,8 +205,9 @@ describe('dead-letter alert wiring', () => {
 
   it('keeps the 20 retries that make delivery 21 final on every consumer', () => {
     for (const { queues } of [production, staging]) {
-      expect(queues.consumers.length).toBeGreaterThan(0);
-      for (const consumer of queues.consumers) expect(consumer.max_retries).toBe(20);
+      const consumers = queues.consumers ?? [];
+      expect(consumers.length).toBeGreaterThan(0);
+      for (const consumer of consumers) expect(consumer.max_retries).toBe(20);
     }
   });
 
@@ -214,10 +217,10 @@ describe('dead-letter alert wiring', () => {
       'utf8'
     );
     const watched = /\bDEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
-    const source = production.queues.producers.find(
+    const source = (production.queues.producers ?? []).find(
       ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_QUEUE'
     )?.queue;
-    const consumer = production.queues.consumers.find(
+    const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
     expect(source).toBe('usage-ingest-processing-eu');
@@ -230,10 +233,10 @@ describe('dead-letter alert wiring', () => {
       'utf8'
     );
     const watched = /ENKRYPT_DEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
-    const source = production.queues.producers.find(
+    const source = (production.queues.producers ?? []).find(
       ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_ENKRYPT_QUEUE'
     )?.queue;
-    const consumer = production.queues.consumers.find(
+    const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
     expect(source).toBe('usage-ingest-enkrypt-eu');

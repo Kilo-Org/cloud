@@ -1,7 +1,7 @@
 /**
  * Get an environment variable value.
  * In Vercel deployments, these are injected by Vercel.
- * For local development, run `vercel env pull .env.development.local` to populate environment variables.
+ * For local development, set the values in `.env.development.local` by hand.
  */
 export function getEnvVariable(key: string): string {
   return process.env[key] || '';

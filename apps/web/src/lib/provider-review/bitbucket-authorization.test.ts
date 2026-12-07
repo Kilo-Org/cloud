@@ -11,6 +11,7 @@ import {
   BitbucketReviewError,
   type BitbucketReviewOwner,
 } from './bitbucket-authorization';
+import type * as GitTokenServiceAuthModule from '@/lib/integrations/platforms/git-token-service-auth';
 
 const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
 const mockReadCachedRepositories = jest.fn();
@@ -26,8 +27,8 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateInternalServiceToken: jest.fn(() => 'svc-mock-token'),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateInternalServiceToken: jest.fn(async () => 'svc-mock-token'),
   TOKEN_EXPIRY: { fiveMinutes: 300 },
 }));
 
@@ -35,6 +36,37 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: () => {},
   warnExceptInTest: () => {},
 }));
+
+const mockMintGitForgeToken = jest.fn();
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  mintGitForgeToken: (input: unknown) => mockMintGitForgeToken(input),
+}));
+
+let mockIntegrationRows: unknown[] = [];
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const chain = {
+    select: () => chain,
+    from: () => chain,
+    where: () => chain,
+    limit: async () => mockIntegrationRows,
+  };
+  return { db: chain };
+});
+
+const mockGitTokenServiceAuth = jest.fn();
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => {
+  const actual: typeof GitTokenServiceAuthModule = jest.requireActual(
+    '@/lib/integrations/platforms/git-token-service-auth'
+  );
+  return {
+    gitTokenServiceAuth: (...args: Parameters<typeof actual.gitTokenServiceAuth>) => {
+      mockGitTokenServiceAuth(...args);
+      return args[4] === undefined
+        ? actual.gitTokenServiceAuth(...args)
+        : Promise.resolve({ headers: { 'x-test-uts': args[4] }, redirect: 'error' });
+    },
+  };
+});
 
 const ORG_OWNER: BitbucketReviewOwner = {
   type: 'organization',
@@ -96,8 +128,14 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
+const WORKSPACE_GRANT_ID = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockIntegrationRows = [
+    { metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID } },
+  ];
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-workflow-token' });
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue(connectedStatus());
   mockReadCachedRepositories.mockResolvedValue(cacheAvailable());
   fetchMock = jest.fn();
@@ -211,14 +249,15 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
     expectedWorkspace: WORKSPACE,
   };
 
-  it('mints an internal service token for the workspace-access-token audience', async () => {
+  it('releases with a UTS workflow proof and no legacy authorization', async () => {
     await fetchBitbucketWorkspaceAccessToken(releaseInput);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://token-service.example.com/internal/bitbucket/workspace-access-token');
     expect(init.method).toBe('POST');
-    expect(init.headers.Authorization).toBe('Bearer svc-mock-token');
+    expect(init.headers.Authorization).toBeUndefined();
+    expect(init.headers['x-test-uts']).toBe('uts-workflow-token');
     expect(JSON.parse(init.body)).toEqual({
       integrationId: 'intg_1',
       workspaceUuid: WORKSPACE.uuid,
@@ -310,6 +349,46 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
     expect(BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE).toBe(
       'git-token-service:bitbucket-workspace-access-token'
     );
+  });
+
+  describe('UTS workflow grant release', () => {
+    const grantId = WORKSPACE_GRANT_ID;
+
+    it('mints one token from the stored grant for its connecting member', async () => {
+      const result = await fetchBitbucketWorkspaceAccessToken(releaseInput);
+
+      expect(result.status).toBe('available');
+      expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
+      expect(mockMintGitForgeToken).toHaveBeenCalledWith({
+        grantId,
+        scope: 'git-token-service:bitbucket.workspace-access-token',
+        userId: releaseInput.userId,
+        org: 'org_1',
+        destination: 'https://token-service.example.com',
+      });
+      expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+        '/internal/bitbucket/workspace-access-token',
+        releaseInput.userId,
+        'org_1',
+        expect.any(String),
+        'uts-workflow-token'
+      );
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    });
+
+    it.each([
+      ['no integration row', [], undefined, 'reconnect_required'],
+      ['no stored grant', [{ metadata: { displayName: 'Acme' } }], undefined, 'reconnect_required'],
+      ['a refused mint', undefined, { kind: 'refused' }, 'reconnect_required'],
+      ['an unavailable mint', undefined, { kind: 'unavailable' }, 'temporarily_unavailable'],
+    ] as const)('ends at %s without a legacy release', async (_, rows, mint, status) => {
+      if (rows !== undefined) mockIntegrationRows = [...rows];
+      if (mint !== undefined) mockMintGitForgeToken.mockResolvedValue(mint);
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({ status });
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });
 

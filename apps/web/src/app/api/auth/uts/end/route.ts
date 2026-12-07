@@ -1,0 +1,335 @@
+import { randomBytes } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { kilocode_users } from '@kilocode/db/schema';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  isWebSessionCurrent,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  advanceUserAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  browserSessionResponse,
+  browserSessionSetup,
+  endBrowserSession,
+  isAppOriginSubmission,
+  retiredNextAuthSessionCookies,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserReservation,
+  browserReservationIsLive,
+  completedBrowserEnd,
+  consumeBrowserContinuation,
+  deletedBrowserCookies,
+  endInitialBrowserSession,
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
+  markBrowserEndRotation,
+  ownsBrowserReservation,
+  readBrowserAuthority,
+  readBrowserContinuation,
+  staleBrowserAuthorityCookies,
+  retireBrowserAuthority,
+  storeBrowserContinuation,
+  type BrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
+
+const requestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('prepare'), revokeAllBrowsers: z.boolean() }),
+  z.strictObject({ action: z.literal('commit'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+]);
+const scopeSchema = z.enum(['end', 'end_all']);
+
+const RECEIPT_LIFETIME_SECONDS = 120;
+
+function newEndReceipt(): string {
+  const bytes = randomBytes(32);
+  bytes.writeUInt32BE(Math.floor(Date.now() / 1000) + RECEIPT_LIFETIME_SECONDS);
+  return bytes.toString('base64url');
+}
+
+function receiptIsLive(receipt: string): boolean {
+  // Every admission and replay still matches the hash of the entire server-issued receipt.
+  return Buffer.from(receipt, 'base64url').readUInt32BE() * 1000 > Date.now();
+}
+
+async function revokeCurrentWebSessions(
+  userId: string,
+  pepper: string | null,
+  scoped?: { authority: BrowserAuthority; receipt: string }
+): Promise<boolean> {
+  const copy = webAccountCopyEnabled();
+  const rotate = async (tx: DrizzleTransaction) => {
+    const [user] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+    if (!user || !isWebSessionCurrent(pepper, user)) return false;
+    if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx)))
+      return false;
+    await revokeWebSessions(userId, tx);
+    if (copy) await advanceUserAuthorityVersion(tx, userId, { invalidates: true });
+    return true;
+  };
+  return copy ? withWebAuthorityWriter(rotate) : db.transaction(rotate);
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const cookieHeader = request.headers.get('cookie');
+  const tagged = hasScopedBrowserAuthority(cookieHeader);
+  const scoped = tagged || hasBrowserBinding(cookieHeader);
+  const setup = browserSessionSetup(undefined, undefined, scoped ? 'existing' : 'issue');
+  if (setup === null) return browserSessionResponse({ status: 404 });
+  if (request.headers.has('authorization') || !isAppOriginSubmission(setup, request)) {
+    return browserSessionResponse({ status: 403, json: { status: 'forbidden' } });
+  }
+  const body = requestSchema.safeParse(await request.json().catch(() => null));
+  if (!body.success)
+    return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
+
+  const secure = setup.appOrigin.startsWith('https://');
+  let expiryCookies: readonly string[] = [];
+  const ended = (setCookies: readonly string[] = expiryCookies) =>
+    browserSessionResponse({
+      status: 200,
+      json: { status: 'ended' },
+      setCookies,
+    });
+  const refused = () =>
+    browserSessionResponse({
+      status: 409,
+      json: { status: 'fresh_action_required' },
+      setCookies: expiryCookies,
+    });
+  const retry = (retryAfterSeconds: number | null = null) =>
+    browserSessionResponse({
+      status: 503,
+      json: { status: 'retry' },
+      retryAfterSeconds,
+      setCookies: expiryCookies,
+    });
+
+  const expired = body.data.action === 'commit' && !receiptIsLive(body.data.receipt);
+  let originalBinding: string | undefined;
+  const settledAfterLoss = async (fallback: () => Response) => {
+    if (originalBinding === undefined) return fallback();
+    const current = await readBrowserAuthority(cookieHeader, secure);
+    if (
+      current.kind === 'unavailable' ||
+      current.kind === 'unbound' ||
+      current.kind === 'initial' ||
+      current.authority.binding_hash !== originalBinding
+    )
+      return fallback();
+    const setCookies = deletedBrowserCookies(current, cookieHeader, secure);
+    if (setCookies !== null) return ended(setCookies);
+    expiryCookies = staleBrowserAuthorityCookies(current, cookieHeader, secure);
+    return fallback();
+  };
+
+  try {
+    const selected = await readBrowserAuthority(cookieHeader, secure);
+    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    const deleted = deletedBrowserCookies(selected, cookieHeader, secure);
+    if (deleted !== null) return ended(deleted);
+    if (expired) return refused();
+    if (selected.kind === 'unavailable') return retry();
+    if (selected.kind === 'unbound' || selected.kind === 'initial') {
+      if (body.data.action !== 'prepare' || tagged) return refused();
+      const rollback = scoped && browserSessionSetup() === null;
+      if (rollback && selected.kind !== 'initial') return refused();
+      const setCookies = retiredNextAuthSessionCookies(cookieHeader);
+      if (setCookies.length === 0 || cookieValues(cookieHeader, setup.cookies.session).length !== 0)
+        return refused();
+
+      // No scoped generation to claim. Verify and retire the same legacy request in one step.
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        allowRefusedAccountSelfCleanup: true,
+        requestHeaders: request.headers,
+      });
+      if (auth.sessionCheckUnavailable)
+        return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
+      if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
+        return refused();
+      if (rollback && selected.kind === 'initial') {
+        if (
+          !(await endInitialBrowserSession(
+            cookieHeader,
+            secure,
+            selected.authority,
+            auth.user.id,
+            auth.webSessionPepper,
+            body.data.revokeAllBrowsers
+          ))
+        )
+          return retry();
+      } else if (body.data.revokeAllBrowsers) {
+        // No UTS handle here: UTS ends the account's other browser sessions by subject, and
+        // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
+        const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+        if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
+          return retry();
+        if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
+      }
+      await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
+        action: 'auth.sign_out',
+        outcome: 'success',
+        method: 'web',
+      }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+      return ended(setCookies);
+    }
+    const { authority } = selected;
+    originalBinding = authority.binding_hash;
+    const reservation = browserReservation(authority);
+    // A sign-out everywhere is never narrowed to this browser. In production one that already
+    // rotated the account pepper has not been confirmed by UTS until it retires the browser, so any
+    // new sign-out here continues it as one.
+    const production = setup.environment === 'production';
+    const rotatedAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
+    const pendingAll = production && rotatedAll;
+    if (body.data.action === 'prepare') {
+      const revokeAll = pendingAll || body.data.revokeAllBrowsers;
+      if (
+        (selected.kind !== 'current' &&
+          (selected.kind !== 'recoverable' || (revokeAll && !pendingAll))) ||
+        authority.user_id === null ||
+        browserReservationIsLive(authority) ||
+        (revokeAll && reservation.kind === 'end')
+      ) {
+        return refused();
+      }
+      const receipt = newEndReceipt();
+      await storeBrowserContinuation(receipt, authority, {
+        kind: 'sign_out',
+        user_id: authority.user_id,
+        facts: revokeAll ? 'end_all' : 'end',
+      });
+      return browserSessionResponse({
+        status: 200,
+        json: { status: 'prepared', receipt },
+        setCookies: expiryCookies,
+      });
+    }
+
+    const { receipt } = body.data;
+    if (completedBrowserEnd(authority, receipt)) return ended();
+    if (
+      (selected.kind !== 'current' && selected.kind !== 'recoverable') ||
+      authority.user_id === null
+    )
+      return refused();
+    const resumed = scopeSchema.safeParse(reservation.kind);
+    let action: z.infer<typeof scopeSchema>;
+    if (resumed.success && ownsBrowserReservation(authority, receipt, resumed.data)) {
+      action = resumed.data;
+    } else {
+      const proof = await readBrowserContinuation(receipt, 'sign_out');
+      if (
+        proof?.binding_hash !== authority.binding_hash ||
+        proof.generation !== authority.generation ||
+        proof.user_id !== authority.user_id
+      )
+        return settledAfterLoss(refused);
+      const scope = scopeSchema.safeParse(proof.facts);
+      if (!scope.success) return refused();
+      action = scope.data;
+      if (action === 'end' && pendingAll) return settledAfterLoss(refused);
+      if (!(await consumeBrowserContinuation(receipt, authority, 'sign_out', action)))
+        return settledAfterLoss(refused);
+    }
+
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
+      return settledAfterLoss(refused);
+    if (action === 'end_all' && !rotatedAll) {
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        allowRefusedAccountSelfCleanup: true,
+      });
+      if (auth.sessionCheckUnavailable) {
+        const { retryAfterSeconds } = auth.sessionCheckUnavailable;
+        return settledAfterLoss(() => retry(retryAfterSeconds));
+      }
+      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
+        return settledAfterLoss(refused);
+      }
+      if (
+        !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
+          authority,
+          receipt,
+        }))
+      ) {
+        return settledAfterLoss(retry);
+      }
+    }
+
+    const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
+    // In production every sign-out everywhere ends the account's UTS browser sessions by subject,
+    // under one operation id for this authority generation, so a retry or a fresh sign-out
+    // everywhere replays the same UTS batch until UTS confirms it (a subject UTS does not hold, or
+    // one without browser sessions, confirms as a no-op). Outside production the Web workload has
+    // no grant for that call: a UTS browser ends the others only through its own handle, and
+    // succeeds only once that end-all ends them. A bridge browser there asks UTS by subject while
+    // UTS_BROWSER_SESSIONS is on, or once its sign-out everywhere has rotated the pepper.
+    const bySubject =
+      action === 'end_all' &&
+      (production ||
+        (authority.family !== 'uts' && (browserSessionSetup() !== null || rotatedAll)));
+    if (authority.family === 'uts' && !bySubject) {
+      if (selected.kind !== 'current') {
+        if (action === 'end_all') return settledAfterLoss(retry);
+      } else {
+        const outcome = await endBrowserSession(
+          setup,
+          `${setup.cookies.session}=${selected.credential}`,
+          true,
+          action === 'end_all' ? 'all' : 'this'
+        );
+        if (outcome.kind === 'retry') {
+          const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
+          if (settled.status === 200) return settled;
+          await recordAuthEvent(audit, {
+            action: 'auth.sign_out',
+            outcome: 'failure',
+            method: 'uts',
+            failureReason: outcome.reason,
+          });
+          return settled;
+        }
+        if (!outcome.othersEnded) return settledAfterLoss(retry);
+      }
+    }
+    if (
+      bySubject &&
+      !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
+    ) {
+      return settledAfterLoss(retry);
+    }
+    const setCookies = await retireBrowserAuthority(
+      authority,
+      receipt,
+      secure,
+      cookieHeader,
+      authority.family === 'uts' && selected.kind === 'recoverable' ? 'issuer_expiry' : 'confirmed'
+    );
+    if (setCookies === null) return settledAfterLoss(retry);
+    await recordAuthEvent(audit, {
+      action: 'auth.sign_out',
+      outcome: 'success',
+      method: 'uts',
+    }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+    return ended(setCookies);
+  } catch {
+    return settledAfterLoss(expired ? refused : retry);
+  }
+}

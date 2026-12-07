@@ -44,7 +44,7 @@ design.
    - `packages/db/AGENTS.md`
    - `services/AGENTS.md` and `services/cloud-agent-next/AGENTS.md`
    - `apps/web/AGENTS.md`
-4. **Never deploy.** Never run `pnpm web:env`, and never run `wrangler deploy`.
+4. **Never deploy.** Never change secrets: add or rotate them in Infisical and grant the STS workload read as [DEVELOPMENT.md](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret) describes. Never run `wrangler deploy`.
 5. **Command timeouts.** No command may run longer than 3.5 minutes. Use the
    narrow commands listed in each task, not repository-wide typecheck or lint.
 6. **Before each commit**, run `pnpm format:changed` and `git diff --check`.

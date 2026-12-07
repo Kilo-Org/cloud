@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it } from '@jest/globals';
 import {
   ai_gateway_config,
   organization_audit_logs,
@@ -40,8 +40,6 @@ const clientConfiguration = {
   kind: 'client_configuration',
   document: { disable_auto_approve: true, disable_telemetry: false },
 } as const;
-const originalWriteSwitch = process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-
 async function createOrganization(plan: 'enterprise' | 'teams' = 'enterprise') {
   const [{ id: organizationId }] = await db
     .insert(organizations)
@@ -105,7 +103,7 @@ describe('named policy JSON', () => {
       revision: 1,
       max_age_seconds: 300,
       managed: true,
-      policy: { client_configuration: { disable_auto_approve: true } },
+      policy: { client_configuration: { disable_auto_approve: true, disable_client_byok: true } },
     };
     expect(NamedMemberPermissionPolicySchema.safeParse(response).success).toBe(true);
     expect(MemberPermissionPolicySchema.safeParse(response).success).toBe(false);
@@ -115,20 +113,14 @@ describe('named policy JSON', () => {
     expect(
       NamedMemberPermissionPolicySchema.safeParse({
         ...response,
-        policy: { client_configuration: { disable_auto_approve: false } },
+        policy: { client_configuration: { disable_client_byok: false } },
       }).success
     ).toBe(false);
   });
 });
 
 describe('named organization policy storage', () => {
-  beforeEach(() => {
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
-  });
-
   afterEach(async () => {
-    if (originalWriteSwitch === undefined) delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-    else process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = originalWriteSwitch;
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
@@ -162,11 +154,12 @@ describe('named organization policy storage', () => {
     const config = await createNamedOrganizationPolicy(access, {
       ...clientConfiguration,
       name: 'Configuration',
+      document: { disable_auto_approve: true, disable_client_byok: true },
     });
     const neutral = await createNamedOrganizationPolicy(access, {
       ...clientConfiguration,
       name: 'Neutral',
-      document: { disable_auto_approve: false },
+      document: { disable_auto_approve: false, disable_client_byok: false },
     });
     await setNamedOrganizationPolicyLink(access, {
       scope: defaultScope,
@@ -175,6 +168,11 @@ describe('named organization policy storage', () => {
     });
     await setNamedOrganizationPolicyLink(access, {
       scope: firstGroup,
+      kind: 'agent_permissions',
+      policyId: agent.result.id,
+    });
+    await setNamedOrganizationPolicyLink(access, {
+      scope: secondGroup,
       kind: 'agent_permissions',
       policyId: agent.result.id,
     });
@@ -210,7 +208,7 @@ describe('named organization policy storage', () => {
           { schema_version: 1, tools: { browser_open: 'deny' } },
         ],
       },
-      client_configuration: { disable_auto_approve: true },
+      client_configuration: { disable_auto_approve: true, disable_client_byok: true },
     });
     expect(await getOrganizationPermissionPolicy(organizationId, member)).toMatchObject({
       response: { policy: legacy.response.policy, revision: result.policyRevision },
@@ -222,16 +220,16 @@ describe('named organization policy storage', () => {
     });
     expect(view.policies).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: agent.result.id, attachments: [defaultScope, firstGroup] }),
+        expect.objectContaining({
+          id: agent.result.id,
+          attachments: expect.arrayContaining([defaultScope, firstGroup, secondGroup]),
+        }),
         expect.objectContaining({
           id: config.result.id,
           attachments: expect.arrayContaining([firstGroup, secondGroup]),
         }),
       ])
     );
-    await expect(deleteNamedOrganizationPolicy(access, agent.result.id)).rejects.toMatchObject({
-      code: 'CONFLICT',
-    });
     const renamed = await updateNamedOrganizationPolicy(access, agent.result.id, {
       name: 'Agent baseline',
     });
@@ -239,7 +237,8 @@ describe('named organization policy storage', () => {
       result: { id: agent.result.id, name: 'Agent baseline', kind: 'agent_permissions' },
       policyRevision: result.policyRevision + 1,
     });
-    expect(await namedAudit(organizationId)).toEqual(
+    const auditBeforeDelete = await namedAudit(organizationId);
+    expect(auditBeforeDelete).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           actor_id: owner,
@@ -251,6 +250,61 @@ describe('named organization policy storage', () => {
         }),
       ])
     );
+
+    const deleted = await deleteNamedOrganizationPolicy(access, agent.result.id);
+    expect(deleted).toEqual({
+      result: agent.result.id,
+      policyRevision: renamed.policyRevision + 1,
+    });
+    await expect(listNamedOrganizationPolicies(access)).resolves.toMatchObject({
+      policyRevision: deleted.policyRevision,
+      policies: [{ id: config.result.id }, { id: neutral.result.id }],
+    });
+    await expect(
+      db
+        .select({
+          kind: organization_default_policy_links.kind,
+          id: organization_default_policy_links.policy_id,
+        })
+        .from(organization_default_policy_links)
+        .where(eq(organization_default_policy_links.organization_id, organizationId))
+    ).resolves.toEqual([{ kind: 'client_configuration', id: neutral.result.id }]);
+    await expect(
+      db
+        .select({
+          groupId: organization_group_policy_links.group_id,
+          kind: organization_group_policy_links.kind,
+          id: organization_group_policy_links.policy_id,
+        })
+        .from(organization_group_policy_links)
+        .where(eq(organization_group_policy_links.organization_id, organizationId))
+        .orderBy(organization_group_policy_links.group_id)
+    ).resolves.toEqual(
+      [firstGroup.groupId, secondGroup.groupId]
+        .sort()
+        .map(groupId => ({ groupId, kind: 'client_configuration', id: config.result.id }))
+    );
+    await expect(
+      getNamedPolicyMemberSnapshot({ ...input, executionOs: 'windows' })
+    ).resolves.toEqual({
+      managed: true,
+      policyRevision: deleted.policyRevision,
+      policy: { client_configuration: { disable_auto_approve: true, disable_client_byok: true } },
+    });
+    const auditAfterDelete = await namedAudit(organizationId);
+    expect(auditAfterDelete).toHaveLength(auditBeforeDelete.length + 1);
+    expect(auditAfterDelete).toContainEqual(
+      expect.objectContaining({
+        actor_id: owner,
+        details: {
+          id: 'namedPolicy.deleted',
+          policyKind: agentPermissions.kind,
+          policyId: agent.result.id,
+        },
+        message: `Deleted agent_permissions policy ${agent.result.id} and cleared 3 link(s) at revision ${deleted.policyRevision}`,
+      })
+    );
+
     await setNamedOrganizationPolicyLink(access, {
       scope: defaultScope,
       kind: 'client_configuration',
@@ -295,11 +349,11 @@ describe('named organization policy storage', () => {
       ).resolves.toEqual(attached);
       expect(await namedAudit(organizationId)).toEqual(audit);
 
-      process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
+      await enableFor();
       await expect(
         setNamedOrganizationPolicyLink(access, { ...link, policyId: policy.id })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
+      await enableFor(organizationId);
 
       const detached = await setNamedOrganizationPolicyLink(access, { ...link, policyId: null });
       expect(detached).toEqual({ result: null, policyRevision: attached.policyRevision + 1 });
@@ -315,6 +369,7 @@ describe('named organization policy storage', () => {
     const ineligible = await createOrganization('teams');
     const { organizationId } = access;
     const input = { ...agentPermissions, name: 'Baseline' };
+    await enableFor(ineligible.organizationId);
     await expect(createNamedOrganizationPolicy(access, input)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -336,11 +391,6 @@ describe('named organization policy storage', () => {
     await expect(
       listNamedOrganizationPolicies({ ...access, actor: { id: member, isBrowserSession: true } })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
-    await expect(createNamedOrganizationPolicy(access, input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
     const { result: policy } = await createNamedOrganizationPolicy(access, input);
     await expect(
       createNamedOrganizationPolicy(access, { ...clientConfiguration, name: ' baseline ' })
@@ -518,7 +568,7 @@ describe('named organization policy storage', () => {
     expect(await namedAudit(organizationId)).toEqual(audit);
   });
 
-  it('accepts policy reuse at 101 layers but rolls back a link or edit that adds a 102nd OS layer', async () => {
+  it('accepts policy reuse at 101 layers but rolls back group links, default links, or edits that add a 102nd OS layer', async () => {
     const access = await createOrganization();
     const { organizationId } = access;
     await enableFor(organizationId);
@@ -584,16 +634,18 @@ describe('named organization policy storage', () => {
     expect(before).toMatchObject({ managed: true, policyRevision });
     expect(before.policy).toHaveProperty('agent_permissions.layers.length', 101);
     const audit = await namedAudit(organizationId);
-    await expect(
-      setNamedOrganizationPolicyLink(access, {
-        scope: extraScope,
-        kind: agentPermissions.kind,
-        policyId: policies[50].id,
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining('layer limit'),
-    });
+    for (const scope of [extraScope, defaultScope]) {
+      await expect(
+        setNamedOrganizationPolicyLink(access, {
+          scope,
+          kind: agentPermissions.kind,
+          policyId: policies[50].id,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('layer limit'),
+      });
+    }
     await expect(
       updateNamedOrganizationPolicy(access, defaultPolicy.id, {
         document: windowsDocument,

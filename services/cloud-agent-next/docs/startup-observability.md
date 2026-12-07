@@ -50,3 +50,23 @@ let allocation = 'allocation_REPLACE_ME';
 | order by eventTime asc
 | take 100
 ```
+
+## Commit-read timeouts
+
+A workspace whose `git rev-parse HEAD` exceeds the 30 s local git timeout fails as `workspace_setup_failed`. When the launch opted in (`CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE=1`), the wrapper reports the specific `commit_read_timeout` subtype on `session.failed`, and the Sandbox DO records it on the one accepted route transition.
+
+Count it with the fenced `route_failed` diagnostic at `stage=wrapper_reported`. It carries `sessionId` and `attemptId` and runs once per accepted `(sessionId, attemptId)`, so a retransmitted frame of one attempt counts once, while a new failing retry has a new `attemptId` and counts as a separate attempt. The `Control-plane prepare failed` warning is a structured log (it carries `sessionId`, `step`, `reason` and `subtype`) written before that fence and without `attemptId`; it can repeat for stale or duplicate frames, so it is useful raw evidence but is not the count.
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'cloud-agent-next'
+| where tostring(Logs) has_cs 'route_failed'
+| project Logs
+| mv-expand Logs
+| extend r = parse_json(tostring(Logs.Message[0]))
+| where tostring(r.diagnosticEvent) == 'route_failed'
+| where tostring(r.stage) == 'wrapper_reported' and tostring(r.subtype) == 'commit_read_timeout'
+| summarize observed=count() by sessionId=tostring(r.sessionId), attemptId=tostring(r.attemptId)
+| summarize timeouts=count()
+| project timeouts
+```

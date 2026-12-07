@@ -5,10 +5,11 @@ import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { gunzipSync } from 'node:zlib';
 import { uploadGzipStream } from '../src/gzip';
+import { workerTestSecrets } from './sts-fixture';
 
 describe('user-data-export worker', () => {
-  const internalApiKey = String(env.INTERNAL_API_SECRET);
-  const nextAuthSecret = String(env.NEXTAUTH_SECRET);
+  const { INTERNAL_API_SECRET: internalApiKey, NEXTAUTH_SECRET: nextAuthSecret } =
+    workerTestSecrets;
 
   async function userAssertion(options?: {
     audience?: string;

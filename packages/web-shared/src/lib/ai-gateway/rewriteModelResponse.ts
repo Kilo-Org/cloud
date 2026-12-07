@@ -1,13 +1,13 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type {
   ProviderType,
   ProviderResponseTransforms,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -62,28 +62,6 @@ export type RewriteModelResponseParams = {
 type CapturedResponseBody =
   | { text: string; readError?: never }
   | { readError: string; text?: string };
-
-export function redactApiRequestLogRequest(request: GatewayRequest): Record<string, unknown> {
-  const gateway = request.body.providerOptions?.gateway;
-  if (!gateway?.byok) {
-    return { ...request.body };
-  }
-
-  const redactedByok = Object.fromEntries(
-    Object.entries(gateway.byok).map(([provider, credentials]) => [
-      provider,
-      credentials.map(() => ({ apiKey: '[redacted]' })),
-    ])
-  );
-
-  return {
-    ...request.body,
-    providerOptions: {
-      ...request.body.providerOptions,
-      gateway: { ...gateway, byok: redactedByok },
-    },
-  };
-}
 
 async function createRequestLogCapture(
   response: Response,
@@ -231,7 +209,6 @@ export async function rewriteModelResponse({
     is_free: isFree,
     user_byok: userByok,
     custom_llm_pricing: customLlmPricing,
-    custom_pricing_config: await getCustomPricingConfig(),
   };
 
   console.debug('[rewriteModelResponse] rewriting response for %s', model);

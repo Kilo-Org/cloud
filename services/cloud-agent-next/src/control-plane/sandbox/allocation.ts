@@ -96,6 +96,7 @@ export type AllocationEvent =
    */
   | { type: 'provider-ref'; at: number; allocationId: string; providerRef: string }
   | { type: 'startup-failed'; at: number; allocationId: string; code: StartupFailureCode }
+  | { type: 'snapshot-cleanup'; at: number; allocationId: string }
   | { type: 'created'; at: number; allocationId: string; providerRef: string }
   /**
    * A snapshot launch retry starts with its own attempt bound. The create
@@ -110,6 +111,7 @@ export type AllocationEvent =
       /** Whether the routes table still has a pending attempt deadline (M2). */
       retryAllowed: boolean;
       retryDeadlineAt?: number;
+      launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
     }
   | {
       type: 'hello-accepted';
@@ -133,12 +135,16 @@ export type AllocationEvent =
       origin: 'peer' | 'heartbeat_timeout';
     }
   | { type: 'provider-gone'; at: number }
+  /** A permanent provider failure must settle pending work before cleanup. */
+  | { type: 'provider-failed'; at: number; reason: ControlPlaneFailureReason }
   /** `reason` is why the caller stops the sandbox; every stop must name one. */
   | {
       type: 'stop-requested';
       at: number;
       reason: ControlPlaneFailureReason;
       billingFailure?: CustomerBillingFailure;
+      /** Distinguishes idle expiry from a caller-requested stop with the same reason. */
+      trigger?: 'idle-heartbeat';
     }
   | {
       type: 'stop-result';
@@ -320,6 +326,21 @@ export function reduceAllocation(
       );
     }
 
+    case 'snapshot-cleanup': {
+      if (
+        (state.kind !== 'creating' && state.kind !== 'starting') ||
+        state.allocationId !== event.allocationId
+      )
+        return { state, effects: NO_EFFECTS };
+      const { state: stopping, effects } = enterStopping(
+        state,
+        event.at,
+        timers,
+        'connection_lost'
+      );
+      return { state: stopping, effects };
+    }
+
     case 'created': {
       if (state.kind !== 'creating' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
@@ -410,6 +431,15 @@ export function reduceAllocation(
         return { state: { ...state, unconfirmedProviderRef: null }, effects: NO_EFFECTS };
       }
       return { state: initialAllocationState(), effects: NO_EFFECTS };
+    }
+
+    case 'provider-failed': {
+      if (state.kind === 'stopped' || state.kind === 'stopping')
+        return { state, effects: NO_EFFECTS };
+      return {
+        ...enterStopping(state, event.at, timers, event.reason),
+        routeFailure: event.reason,
+      };
     }
 
     case 'stop-requested': {

@@ -9,7 +9,6 @@ process.env.STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID ||= 'price_legacy_commit'
 process.env.STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID ||= 'price_current_standard';
 process.env.STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID ||= 'price_current_commit';
 process.env.KILOCLAW_API_URL ||= 'https://claw.test';
-process.env.INTERNAL_API_SECRET ||= 'test-secret';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,6 +22,7 @@ import {
   kiloclaw_subscriptions,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import jwt from 'jsonwebtoken';
 import {
   LEGACY_KILOCLAW_PRICE_VERSION,
   PersonalSubscriptionCollapseUQConflictError,
@@ -59,7 +59,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     billingPortal: { sessions: { create: jest.fn() } },
     invoices: { list: jest.fn() },
   };
-  return { client: stripeMock };
+  return { getStripeClient: async () => stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({
@@ -104,7 +104,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...actual,
     KILOCLAW_API_URL: 'https://claw.test',
-    INTERNAL_API_SECRET: 'test-secret',
+    KILOCLAW_LEGACY_WORKER_URL: 'https://claw.test',
   };
 });
 
@@ -153,7 +153,11 @@ jest.mock('@/lib/kiloclaw/install-dispatch', () => {
   };
 });
 
-let createCaller: (ctx: { user: Awaited<ReturnType<typeof insertTestUser>> }) => {
+let createCaller: (ctx: {
+  user: Awaited<ReturnType<typeof insertTestUser>>;
+  deviceSessionId?: string;
+}) => {
+  getGoogleSetupCommand: () => Promise<{ command: string }>;
   getStatus: () => Promise<unknown>;
   latestVersion: (input?: { currentImageTag?: string }) => Promise<unknown>;
   fileTree: (input?: { path?: string }) => Promise<unknown>;
@@ -182,12 +186,23 @@ let createCaller: (ctx: { user: Awaited<ReturnType<typeof insertTestUser>> }) =>
         messageId: string;
         conversationCreated: boolean;
       }
-    | { ok: false; code: 'no_instance' }
+    | { ok: false; code: 'no_instance' | 'refused' | 'retryable' | 'unconfirmed' }
   >;
 };
 const kiloclawClientMock = jest.requireMock<KiloClawClientMock>(
   '@/lib/kiloclaw/kiloclaw-internal-client'
 );
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeAll(async () => {
   const mod = await import('@/routers/kiloclaw-router');
@@ -1034,4 +1049,47 @@ describe('kiloclawRouter installFromSource', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(installDispatchMock.__dispatchInstallFromSource).not.toHaveBeenCalled();
   });
+});
+
+describe('kiloclawRouter getGoogleSetupCommand', () => {
+  it.each(['11111111-1111-4111-8111-111111111111', undefined])(
+    'preserves authenticated device context %s',
+    async deviceSessionId => {
+      await cleanupDbForTest();
+      const user = await insertTestUser({ api_token_pepper: 'setup-command-pepper' });
+      const instanceId = await createActivePersonalInstance(user.id);
+      await db.insert(kiloclaw_subscriptions).values({
+        user_id: user.id,
+        instance_id: instanceId,
+        plan: 'trial',
+        status: 'trialing',
+        trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+      });
+      const result = await createCaller({ user, deviceSessionId }).getGoogleSetupCommand();
+      const token = result.command.match(/--token="([^"]+)"/)?.[1];
+      expect(token).toBeDefined();
+      if (!token) throw new Error('Expected setup command credential');
+      const { validateAuthorizationHeader } = await import('@kilocode/web-shared/lib/tokens');
+      const claims = await validateAuthorizationHeader(
+        new Headers({ Authorization: `Bearer ${token}` })
+      );
+      expect(claims).toMatchObject({ kiloUserId: user.id });
+      expect(claims.deviceSessionId).toBe(deviceSessionId);
+      const decoded = jwt.decode(token);
+      if (
+        !decoded ||
+        typeof decoded === 'string' ||
+        typeof decoded.exp !== 'number' ||
+        typeof decoded.iat !== 'number'
+      ) {
+        throw new Error('Expected setup credential lifetime');
+      }
+      expect(decoded.exp - decoded.iat).toBe(3600);
+      expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:latest');
+      expect(result.command).toContain(
+        'docker run -it --network host ghcr.io/kilo-org/google-setup:latest'
+      );
+      expect(result.command).toContain(`--instance-id=${instanceId}`);
+    }
+  );
 });

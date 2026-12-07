@@ -1,11 +1,13 @@
 import { TRPCError } from '@trpc/server';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
 import { generateSandboxId } from '../../sandbox-id.js';
 import type { SessionId, InterruptResult, TRPCContext, SandboxId } from '../../types.js';
 import { fetchSessionMetadata } from '../../session/metadata.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import { readSessionDO } from '../../session/session-read-rpc.js';
+import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { interruptControlSession } from '../control-plane-session.js';
 import {
@@ -13,6 +15,10 @@ import {
   publicProcedure,
   internalApiProtectedProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentMessageResultReadProcedure,
+  cloudAgentSessionReadProcedure,
+  cloudAgentPreparationReadProcedure,
+  cloudAgentPersonalSessionDeleteProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -28,18 +34,21 @@ import {
 } from '../schemas.js';
 import { readProfileBundle } from '../../session-profile.js';
 import type { CloudAgentSessionState } from '../../persistence/types.js';
-import type {
-  ControlPlaneSessionMetadataSummary,
-  ControlPlaneSessionSnapshot,
-  SandboxSessionV2,
-} from '../../control-plane/session/session-do.js';
+import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  activeOrganizationJoinCondition,
+  organizationMembershipJoinCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import {
   WORKSPACE_DELETING,
+  WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
+  sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { and, eq } from 'drizzle-orm';
 import type { SandboxLifecycleStatus } from '../../shared/sandbox-status.js';
@@ -187,6 +196,61 @@ async function assertHostedRootSessionDeletable(
   }
 }
 
+async function deletePersonalSession(
+  env: TRPCContext['env'],
+  userId: string,
+  sessionId: SessionId,
+  kiloSessionId: string | undefined
+): Promise<{ success: true }> {
+  if (kiloSessionId === undefined) throw new TRPCError({ code: 'BAD_REQUEST' });
+  const getStub = () => getSandboxSessionStub(env, userId, sessionId);
+  const identity = { ownerId: userId, cloudAgentSessionId: sessionId, kiloSessionId };
+  const target = await getStub().preparePersonalSessionDeletion(identity);
+  if (target === null)
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  const expectedRuntime = {
+    kiloUserId: userId,
+    sessionId: kiloSessionId,
+    cloudAgentSessionId: sessionId,
+    generation: target.receipt.generation,
+  };
+  if (target.kind !== 'deleted') {
+    await requireCurrentSessionAccess({
+      env,
+      kiloUserId: userId,
+      cloudAgentSessionId: sessionId,
+      expectedKiloSessionId: kiloSessionId,
+      expectedOrganizationId: null,
+    });
+  }
+  let generation: string | null;
+  try {
+    ({ generation } =
+      await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime));
+  } catch (error) {
+    const code = deletionErrorCode(error);
+    if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+    }
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
+  }
+  const deleted = await getStub().deletePersonalSessionIfCurrent({ ...target.receipt, generation });
+  if (deleted === 'revocation-pending') {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'bot_runtime_revocation_pending',
+    });
+  }
+  if (!deleted) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  }
+  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
+    ...expectedRuntime,
+    generation,
+  });
+  return { success: true };
+}
+
 async function deleteSessionResources(
   sessionId: SessionId,
   userId: string,
@@ -200,21 +264,28 @@ async function deleteSessionResources(
     const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
     const metadata = await fetchSessionMetadata(env, userId, sessionId);
-    if (!metadata) {
+    if (!metadata && !(await getStub().hasBotReservation())) {
       logger.info('Session not found or already deleted');
       return { success: true, message: 'Session not found or already deleted' };
     }
 
     await authorizeExistingSession?.();
 
-    if (authorizeExistingSession && metadata.workspace?.worktreeId) {
+    if (authorizeExistingSession && metadata?.workspace?.worktreeId) {
       await assertHostedRootSessionDeletable(env, userId, sessionId, metadata.auth.kiloSessionId);
     }
 
     try {
-      await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await getStub().deleteSession();
+      if (result === 'revocation-pending') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'bot_runtime_revocation_pending',
+        });
+      }
       logger.info('Session metadata destroyed');
     } catch (error) {
+      if (error instanceof TRPCError) throw error;
       logger
         .withFields({ error: error instanceof Error ? error.message : String(error) })
         .error('Failed to destroy session metadata');
@@ -252,14 +323,21 @@ export function createSessionManagementHandlers() {
      * - Returns success if session doesn't exist (already deleted or never created)
      * - Safe to call multiple times for the same session
      */
-    deleteSession: protectedProcedure
+    deleteSession: cloudAgentPersonalSessionDeleteProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema.describe('Session ID to delete'),
+          kiloSessionId: kiloSessionIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        if (ctx.utsSessionDeleteUserId !== undefined) {
+          const userId = ctx.utsSessionDeleteUserId;
+          return withLogTags({ source: 'deleteSession' }, () =>
+            deletePersonalSession(ctx.env, userId, sessionId, input.kiloSessionId)
+          );
+        }
         return withLogTags({ source: 'deleteSession' }, () =>
           deleteSessionResources(sessionId, ctx.userId, ctx.env, async () => {
             await requireCurrentSessionAccess({
@@ -306,8 +384,11 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
+          let interruptResult: Awaited<ReturnType<typeof interruptControlSession>>;
           try {
             const notFoundResult: InterruptResult = {
               success: false,
@@ -320,34 +401,11 @@ export function createSessionManagementHandlers() {
               logger.info('Session not found');
               return notFoundResult;
             }
-            const interruptResult = await interruptControlSession({
+            interruptResult = await interruptControlSession({
               env,
               ownerId: userId,
               sessionId,
             });
-
-            const success = interruptResult !== undefined && interruptResult.state !== 'rejected';
-            const message =
-              interruptResult === undefined
-                ? 'No session work to interrupt'
-                : interruptResult.message;
-
-            if (!success) {
-              logger
-                .withFields({
-                  reason: message ?? 'No accepted current messages or pending queued messages',
-                })
-                .info('No accepted current messages or pending queued messages to interrupt');
-            }
-
-            logger.info('Session interruption completed');
-            return {
-              success,
-              message: success
-                ? 'Session interruption accepted'
-                : (message ?? 'No session work to interrupt'),
-              processesFound: false,
-            };
           } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.withFields({ error: errorMsg }).error('Session interruption failed');
@@ -357,6 +415,33 @@ export function createSessionManagementHandlers() {
               message: `Failed to interrupt session: ${errorMsg}`,
             });
           }
+
+          if (interruptResult?.state === 'workspace-stop-retry') {
+            throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_STOP_RETRY_MESSAGE });
+          }
+
+          const success = interruptResult !== undefined && interruptResult.state !== 'rejected';
+          const message =
+            interruptResult === undefined
+              ? 'No session work to interrupt'
+              : interruptResult.message;
+
+          if (!success) {
+            logger
+              .withFields({
+                reason: message ?? 'No accepted current messages or pending queued messages',
+              })
+              .info('No accepted current messages or pending queued messages to interrupt');
+          }
+
+          logger.info('Session interruption completed');
+          return {
+            success,
+            message: success
+              ? 'Session interruption accepted'
+              : (message ?? 'No session work to interrupt'),
+            processesFound: false,
+          };
         });
       }),
 
@@ -365,11 +450,12 @@ export function createSessionManagementHandlers() {
      * the accepted/current run; a missing id or the accepted current message
      * returns `{ dropped: false }`.
      */
-    cancelQueuedMessage: protectedProcedure
+    cancelQueuedMessage: cloudAgentManagedProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema.describe('Session ID owning the queued message'),
           messageId: MessageIdSchema.describe('Message ID to drop from the queue'),
+          organizationId: z.string().optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
@@ -383,15 +469,15 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.personalRuntimeControl
+              ? null
+              : ctx.cloudAgentAuthority?.organizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           try {
             const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-            return await withDORetry(
-              getStub,
-              stub => stub.cancelQueuedMessage(input.messageId),
-              'cancelQueuedMessage'
-            );
+            return await getStub().cancelQueuedMessage(input.messageId);
           } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.withFields({ error: errorMsg }).error('Failed to cancel queued message');
@@ -413,38 +499,42 @@ export function createSessionManagementHandlers() {
      * - Excludes: githubToken, gitToken, envVars values, setupCommands, mcpServers configs
      * - Includes: counts of envVars, setupCommands, mcpServers for debugging
      */
-    getSession: cloudAgentManagedProcedure
+    getSession: cloudAgentSessionReadProcedure
       .input(GetSessionInput)
       .output(GetSessionOutput)
-      .query(async ({ input, ctx }) => {
+      .query(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getSession' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
+          const { env, cloudAgentAuthority } = ctx;
+          const utsUserId = cloudAgentAuthority ? undefined : ctx.utsSessionReaderUserId;
+          const userId = utsUserId ?? ctx.userId;
 
           logger.setTags({ userId, sessionId });
           const sessionAccess = await requireCurrentSessionAccess({
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(ctx.cloudAgentAuthority
-              ? { expectedOrganizationId: ctx.cloudAgentAuthority.organizationId }
-              : {}),
+            ...(cloudAgentAuthority
+              ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
+              : utsUserId !== undefined
+                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
+                : {}),
           });
 
-          // Get DO stub keyed by userId:sessionId for user isolation. The getter
-          // returns a fresh stub per retry attempt.
-          const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-
-          const summaryRead = withDORetry<
-            DurableObjectStub<SandboxSessionV2>,
-            ControlPlaneSessionMetadataSummary
-          >(getStub, s => s.getSessionMetadataSummary(), 'getSessionMetadataSummary').then(
-            result => {
-              if (!result.metadata)
-                throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
-              return { ...result, metadata: result.metadata };
-            }
-          );
+          const budget = createDOReplayBudget(signal);
+          const summaryRead = readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getSessionMetadataSummary',
+            async (stub): Promise<ControlPlaneSessionMetadataSummary> =>
+              stub.getSessionMetadataSummary(),
+            budget
+          ).then(result => {
+            if (!result.metadata)
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+            return { ...result, metadata: result.metadata };
+          });
           const [
             { metadata: sessionMetadata, snapshot, currentMessage },
             auxiliaryMetadata,
@@ -501,10 +591,14 @@ export function createSessionManagementHandlers() {
 
           // Only environment setup and verification sessions report preparation.
           const latestPreparation = sessionMetadata.environmentSetup
-            ? await withDORetry(
-                () => getSandboxSessionStub(env, userId, sessionId),
-                stub => stub.getLatestPreparationAttempt(),
-                'getLatestPreparationAttempt'
+            ? await readSessionDO(
+                env,
+                userId,
+                sessionId,
+                'getLatestPreparationAttempt',
+                async (stub): Promise<PreparationAttempt | null> =>
+                  stub.getLatestPreparationAttempt(),
+                budget
               )
             : null;
 
@@ -636,22 +730,12 @@ export function createSessionManagementHandlers() {
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: sessionId,
+          expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
         });
 
         try {
-          return await withDORetry(
-            () => () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-            async getStub => {
-              try {
-                return GetSandboxStatusOutput.parse(await getStub().getSandboxStatus());
-              } catch (error) {
-                throw Object.assign(new Error('Sandbox status unavailable'), {
-                  retryable:
-                    error instanceof Error && 'retryable' in error && error.retryable === true,
-                });
-              }
-            },
-            'getSandboxStatus'
+          return GetSandboxStatusOutput.parse(
+            await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).getSandboxStatus()
           );
         } catch {
           return {
@@ -668,7 +752,7 @@ export function createSessionManagementHandlers() {
     getSessionHealth: protectedProcedure
       .input(GetSessionHealthInput)
       .output(GetSessionHealthOutput)
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getSessionHealth' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { userId, env } = ctx;
@@ -679,13 +763,17 @@ export function createSessionManagementHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
           });
+          await authorizeBotExecution(ctx, sessionId, 'health');
 
-          const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-
-          const metadata = await withDORetry<
-            DurableObjectStub<SandboxSessionV2>,
-            CloudAgentSessionState | null
-          >(getStub, s => s.getMetadata(), 'getMetadata');
+          const budget = createDOReplayBudget(signal);
+          const metadata = await readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getMetadata',
+            async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
+            budget
+          );
 
           if (!metadata) {
             logger.info('Session not found');
@@ -708,13 +796,13 @@ export function createSessionManagementHandlers() {
             status: 'pending' | 'running';
             health: 'healthy' | 'stale';
           } | null> => {
-            const snapshot = await withDORetry<
-              DurableObjectStub<SandboxSessionV2>,
-              ControlPlaneSessionSnapshot
-            >(
-              () => getSandboxSessionStub(env, userId, sessionId),
-              s => s.getSession(),
-              'getSession'
+            const snapshot = await readSessionDO(
+              env,
+              userId,
+              sessionId,
+              'getSession',
+              async stub => stub.getSession(),
+              budget
             );
             if (snapshot.type !== 'found') return null;
             const accepted = snapshot.messages.find(message => message.state === 'accepted');
@@ -732,11 +820,11 @@ export function createSessionManagementHandlers() {
           const sandboxStatus: 'healthy' | 'destroyed' | 'unreachable' | 'unknown' =
             await (async (): Promise<'healthy' | 'destroyed' | 'unreachable' | 'unknown'> => {
               try {
-                const snapshot = await withDORetry(
-                  () => getSandboxSessionStub(env, userId, sessionId),
-                  stub => stub.getSandboxStatus(),
-                  'getSandboxStatus'
-                );
+                const snapshot = await getSandboxSessionStub(
+                  env,
+                  userId,
+                  sessionId
+                ).getSandboxStatus();
                 return sandboxStatusFromLifecycle(snapshot.status);
               } catch (error) {
                 logger
@@ -757,24 +845,86 @@ export function createSessionManagementHandlers() {
         });
       }),
 
-    getMessageResult: cloudAgentManagedProcedure
+    getMessageResult: cloudAgentMessageResultReadProcedure
       .input(GetMessageResultInput)
       .output(GetMessageResultOutput)
-      .query(async ({ input, ctx }) => {
+      .query(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getMessageResult' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
-          await requireCurrentSessionAccess({
+          const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
+          const userId = utsSessionReaderUserId ?? ctx.userId;
+          if (
+            utsSessionReaderUserId !== undefined &&
+            utsSessionReaderOrganizationId === undefined
+          ) {
+            // A personal scoped read names no organization: the session must belong to the
+            // verified subject and carry no organization.
+            if (input.organizationId !== undefined) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+              expectedOrganizationId: null,
+            });
+          } else if (utsSessionReaderUserId !== undefined) {
+            const org = utsSessionReaderOrganizationId;
+            if (org === undefined || input.organizationId !== org || !input.expectedWorktreeId) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            const [session] = await getPgDb(env)
+              .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
+              .from(cli_sessions_v2)
+              .innerJoin(
+                organizations,
+                activeOrganizationJoinCondition(cli_sessions_v2.organization_id)
+              )
+              .innerJoin(
+                organization_memberships,
+                organizationMembershipJoinCondition({
+                  kiloUserId: userId,
+                  organizationIdColumn: cli_sessions_v2.organization_id,
+                })
+              )
+              .where(
+                and(
+                  eq(cli_sessions_v2.kilo_user_id, userId),
+                  eq(cli_sessions_v2.organization_id, org),
+                  eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
+                )
+              )
+              .limit(1)
+              .catch(cause => {
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message: 'Session access is temporarily unavailable',
+                  cause,
+                });
+              });
+            if (!session) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            if (session.worktreeId !== input.expectedWorktreeId) {
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'The destination chat is no longer in this worktree',
+              });
+            }
+          } else {
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+            });
+          }
+          const response: MessageResultRPCResponse = await readSessionDO(
             env,
-            kiloUserId: userId,
-            cloudAgentSessionId: sessionId,
-          });
-          const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-
-          const response: MessageResultRPCResponse = await withDORetry(
-            getStub,
-            async stub => await stub.getMessageResult(input.messageId),
-            'getMessageResult'
+            userId,
+            sessionId,
+            'getMessageResult',
+            async stub => stub.getMessageResult(input.messageId),
+            createDOReplayBudget(signal)
           );
           if (response.type === 'session-not-found') {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
@@ -794,21 +944,28 @@ export function createSessionManagementHandlers() {
       }),
 
     /** The preparation attempts a stream replay builds, so the first page can show them. */
-    getPreparationAttempts: protectedProcedure
+    getPreparationAttempts: cloudAgentPreparationReadProcedure
       .input(GetSessionInput)
-      .query(async ({ input, ctx }) => {
+      .query(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getPreparationAttempts' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
+          const { env, utsSessionReaderUserId } = ctx;
+          const userId = utsSessionReaderUserId ?? ctx.userId;
           await requireCurrentSessionAccess({
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            ...(utsSessionReaderUserId === undefined
+              ? {}
+              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
           });
-          const attempts: PreparationAttempt[] = await withDORetry(
-            () => getSandboxSessionStub(env, userId, sessionId),
+          const attempts: PreparationAttempt[] = await readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getPreparationAttempts',
             stub => stub.getPreparationAttempts(),
-            'getPreparationAttempts'
+            createDOReplayBudget(signal)
           );
           return attempts;
         });

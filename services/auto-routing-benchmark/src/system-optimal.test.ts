@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import type { BenchmarkConfig } from '@kilocode/auto-routing-contracts';
 import type * as DbModule from './db';
 import type * as ConfigModule from './config';
@@ -308,8 +309,8 @@ const baseConfig: BenchmarkConfig = {
 
 const env = {
   BENCH_DB: {} as D1Database,
-  INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-  KILO_WEB_API_BASE_URL: 'https://app.test',
+  STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
 } as unknown as Env;
 
 beforeEach(() => {
@@ -503,5 +504,98 @@ describe('fetchProductionAutoMetrics', () => {
     await expect(fetchProductionAutoMetrics(env)).resolves.toBeNull();
     expect(timeout).toHaveBeenCalledWith(10_000);
     timeout.mockRestore();
+  });
+
+  it('sends the internal secret as a bearer while WEB_INTERNAL_AUTH is unset', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(fetchProductionAutoMetrics(env)).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer secret' } })
+    );
+  });
+
+  it('sends a web:auto-routing.production-profile.read STS token under sts, never the secret', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+
+    await expect(
+      fetchProductionAutoMetrics({
+        ...env,
+        WEB_INTERNAL_AUTH: 'sts',
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-profile-token',
+                jti: 'jti-profile',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      })
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
+    );
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
+    ]);
+  });
+
+  it('mints the production-profile token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+
+    await expect(
+      fetchProductionAutoMetrics({
+        ...env,
+        STS_ENVIRONMENT: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-profile-token',
+                jti: 'jti-profile',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      })
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
+    );
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
+    ]);
   });
 });

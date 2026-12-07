@@ -1,14 +1,17 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
+import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { resolveSecret } from './auth.js';
+import { readCloudAgentNextSecret } from './secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
+import { modelValidationAudience } from './model-validation-audience.js';
 import { dispatchedKilocodeModelId } from './persistence/model-utils.js';
 import type { PersistenceEnv } from './persistence/types.js';
 
@@ -17,6 +20,7 @@ const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
 const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
+const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
 
 type ModelValidationEnv = Pick<
   PersistenceEnv,
@@ -47,6 +51,8 @@ type ModelValidationResult =
 
 export type AssertKiloModelAvailableInput = {
   env: ModelValidationEnv;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   submittedModel: string | undefined | null;
   originalToken?: string;
   originalOrganizationId?: string;
@@ -70,6 +76,15 @@ function effectiveCatalogContext(input: AssertKiloModelAvailableInput): Effectiv
     organizationId: input.env.KILOCODE_ORG_ID_OVERRIDE ?? input.originalOrganizationId,
     feature: input.createdOnPlatform ?? 'cloud-agent',
   };
+}
+
+/**
+ * The caller platform for a log line. A known label passes through; absent and
+ * unrecognized input gets a fixed value, so request text never enters telemetry.
+ */
+function loggedCreatedOnPlatform(createdOnPlatform: string | undefined): string {
+  if (!createdOnPlatform) return 'missing';
+  return KNOWN_PLATFORM_LABELS.has(createdOnPlatform) ? createdOnPlatform : 'unrecognized';
 }
 
 function requestHeaders(context: EffectiveCatalogContext): Headers {
@@ -280,7 +295,8 @@ async function validateFromOverrideSource(
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
-  selectedUrl: string
+  selectedUrl: string,
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!context.token) return;
   const encodedBase = catalogBaseUrlEncodedInToken(context.token);
@@ -295,10 +311,10 @@ async function attestCatalogContext(
   // Only the exact configured backend route may receive a runtime proof or bearer.
   if (encodedBase || selectedUrl !== officialValidationUrl(env, context.organizationId))
     throw deny();
-  const secret = await resolveSecret(env.NEXTAUTH_SECRET);
+  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret) throw deny();
   try {
-    const audience = context.organizationId ? 'kilo-api' : 'kilo-gateway';
+    const audience = modelValidationAudience(env, context.organizationId);
     const verified = await verifyKiloTokenForPolicy(token, secret, { audience, mode: 'required' });
     if (verified.claims.organizationId !== context.organizationId) throw deny();
     const authorization = verified.claims.runtimeAuthorization;
@@ -335,7 +351,7 @@ export async function assertKiloModelAvailable(
     : input.env.KILO_OPENROUTER_BASE
       ? buildKiloOverrideValidationUrl(input.env.KILO_OPENROUTER_BASE, context.organizationId)
       : officialValidationUrl(input.env, context.organizationId);
-  await attestCatalogContext(input.env, context, selectedUrl);
+  await attestCatalogContext(input.env, context, selectedUrl, input.ctx);
   const result = tokenSelectedBaseUrl
     ? await validateFromOverrideSource(input.env, tokenSelectedBaseUrl, modelId, context, true)
     : input.env.KILO_OPENROUTER_BASE
@@ -366,7 +382,12 @@ export async function assertKiloModelAvailable(
     return;
   }
   if (result.type === 'unavailable-model') {
-    logger.withFields(fields).warn('Selected model is unavailable');
+    logger
+      .withFields({
+        ...fields,
+        createdOnPlatform: loggedCreatedOnPlatform(input.createdOnPlatform),
+      })
+      .warn('Selected model is unavailable');
     throw new TRPCError({ code: 'BAD_REQUEST', message: MODEL_UNAVAILABLE_MESSAGE });
   }
   if (result.type === 'access-denied') {

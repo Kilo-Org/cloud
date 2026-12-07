@@ -18,7 +18,7 @@ export type BillingLogFields = {
 };
 
 export type BillingLogTags = BillingCorrelationContext & {
-  billingComponent?: 'worker' | 'side_effects' | 'kiloclaw_platform' | 'snowflake_sql_api';
+  billingComponent?: 'worker' | 'side_effects' | 'kiloclaw_platform';
   billingSweep?: BillingMessageSweep;
   source?: string;
   event?: string;

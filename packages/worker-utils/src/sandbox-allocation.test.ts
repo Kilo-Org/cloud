@@ -5,6 +5,7 @@ import {
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   allocationSupportsMultiRepository,
+  getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
   getSandboxAllocationResources,
@@ -18,6 +19,7 @@ import {
   normalizeSandboxAllocation,
   sandboxAllocationRequiresControlPlane,
   sandboxAllocationSchema,
+  sandboxDestinationSchema,
   sandboxSelectionCapabilitiesSchema,
   vercelSandboxResourcesSchema,
 } from './sandbox-allocation.js';
@@ -174,6 +176,10 @@ describe('sandbox allocation contract', () => {
     ['cloudflare-containers-standard-4', 'cloudflare-containers', true],
     ['vercel-small', 'vercel', true],
     ['vercel-large', 'vercel', true],
+    ['aws-ec2-4g', 'aws-ec2', true],
+    ['aws-ec2-8g', 'aws-ec2', true],
+    ['aws-ec2-8g-4vcpu', 'aws-ec2', true],
+    ['aws-ec2-16g', 'aws-ec2', true],
   ] as const)(
     'maps %s to provider %s and control-plane requirement %s',
     (preset, provider, forcesPlane) => {
@@ -195,6 +201,32 @@ describe('sandbox allocation contract', () => {
     [undefined, undefined],
   ] as const)('maps %s to container instance %s', (preset, instance) => {
     expect(getSandboxAllocationInstance(preset)).toBe(instance);
+  });
+
+  it('maps the AWS sandbox sizes to their instance types', () => {
+    expect(getAwsEc2AllocationInstanceType('aws-ec2-4g')).toBe('c7i.large');
+    expect(getAwsEc2AllocationInstanceType('aws-ec2-8g')).toBe('m7i.large');
+    expect(getAwsEc2AllocationInstanceType('aws-ec2-8g-4vcpu')).toBe('c7i.xlarge');
+    expect(getAwsEc2AllocationInstanceType('aws-ec2-16g')).toBe('m7i.xlarge');
+    expect(getAwsEc2AllocationInstanceType('vercel-small')).toBeUndefined();
+    expect(getAwsEc2AllocationInstanceType(undefined)).toBeUndefined();
+    for (const allocation of [
+      'aws-ec2-4g',
+      'aws-ec2-8g',
+      'aws-ec2-8g-4vcpu',
+      'aws-ec2-16g',
+    ] as const) {
+      expect(getSandboxAllocation(getSandboxAllocationRequest(allocation))).toBe(allocation);
+    }
+  });
+
+  it('rejects an AWS request for an instance type the sandbox permission does not allow', () => {
+    expect(
+      sandboxAllocationRequestSchema.safeParse({
+        provider: { id: 'aws-ec2', account: 'byoc' },
+        instanceType: 't3.micro',
+      }).success
+    ).toBe(false);
   });
 
   it('derives the default container instance from the default allocation', () => {
@@ -219,6 +251,16 @@ describe('sandbox allocation contract', () => {
     ).toBe(false);
   });
 
+  it('rejects the removed AWS MicroVM allocation and destination', () => {
+    const allocation = {
+      provider: { id: 'aws', account: 'byoc' },
+      instanceType: 'microvm-8g',
+    };
+    expect(sandboxAllocationInputSchema.safeParse('aws-microvm-8g').success).toBe(false);
+    expect(sandboxAllocationRequestSchema.safeParse(allocation).success).toBe(false);
+    expect(sandboxDestinationSchema.safeParse(allocation).success).toBe(false);
+  });
+
   it.each(['isolated-standard', 'cloudflare-single', 'cloudflare-shared'] as const)(
     'keeps retired %s decodable in persisted fields but out of the selectable set',
     allocation => {
@@ -235,21 +277,30 @@ describe('sandbox allocation contract', () => {
     }
   );
 
-  it('keeps every selectable allocation in the containers and BYOC Vercel providers', () => {
+  it('keeps every selectable allocation in containers and customer providers', () => {
     expect(SELECTABLE_SANDBOX_ALLOCATIONS).toEqual([
       'cloudflare-containers-standard-3',
       'cloudflare-containers-standard-4',
       'vercel-small',
       'vercel-large',
+      'aws-ec2-4g',
+      'aws-ec2-8g',
+      'aws-ec2-8g-4vcpu',
+      'aws-ec2-16g',
     ]);
     for (const allocation of SELECTABLE_SANDBOX_ALLOCATIONS) {
       expect(sandboxAllocationSchema.safeParse(allocation).success).toBe(true);
-      expect(getSandboxAllocationProvider(allocation)).toMatch(/^(cloudflare-containers|vercel)$/);
+      expect(getSandboxAllocationProvider(allocation)).toMatch(
+        /^(cloudflare-containers|vercel|aws-ec2)$/
+      );
     }
   });
 
   it.each(SELECTABLE_SANDBOX_ALLOCATIONS)('treats %s as selectable', allocation => {
     expect(isSelectableSandboxAllocation(allocation)).toBe(true);
+    const request = getSandboxAllocationRequest(allocation);
+    expect(selectableSandboxAllocationInputSchema.parse(request)).toEqual(request);
+    expect(selectableSandboxAllocationInputSchema.parse(allocation)).toEqual(request);
   });
 
   it('requires disabled capability results to omit all options', () => {

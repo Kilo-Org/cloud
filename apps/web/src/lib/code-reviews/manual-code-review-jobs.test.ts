@@ -1,3 +1,4 @@
+import { GitHubEgressError } from '@kilocode/github-egress-client';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 
@@ -14,6 +15,8 @@ const mockGetAllIntegrationsForOwner = jest.fn();
 const mockGetIntegrationForOwner = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
+const mockGenerateGitHubInstallationToken = jest.fn();
+const mockGitHubEgressFetchForInstallation = jest.fn();
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getAllIntegrationsForOwner: (...args: unknown[]) => mockGetAllIntegrationsForOwner(...args),
@@ -34,6 +37,16 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: () => mockIsLocalCodeReviewDevelopmentEnabled(),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  generateGitHubInstallationToken: (...args: unknown[]) =>
+    mockGenerateGitHubInstallationToken(...args),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/egress', () => ({
+  gitHubEgressFetchForInstallation: (...args: unknown[]) =>
+    mockGitHubEgressFetchForInstallation(...args),
 }));
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
@@ -225,6 +238,105 @@ describe('createManualCodeReviewJob provider failures', () => {
   });
 });
 
+describe('createManualCodeReviewJob connected GitHub source', () => {
+  const integration = {
+    id: 'github-integration-1',
+    platform: 'github',
+    integration_status: 'active',
+    github_connection_role: 'workflow',
+    github_app_type: 'standard',
+    platform_installation_id: 'installation-1',
+    suspended_at: null,
+    owned_by_user_id: OWNER.id,
+    owned_by_organization_id: null,
+  };
+
+  beforeEach(() => {
+    mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
+    mockGetAllIntegrationsForOwner.mockResolvedValue([integration]);
+    mockGenerateGitHubInstallationToken.mockResolvedValue({ token: 'ghs-token' });
+    mockGitHubEgressFetchForInstallation.mockResolvedValue(null);
+    mockCreateCodeReview.mockResolvedValue('review-github');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reports an egress refusal after the token mint as a temporary failure, not NOT_FOUND', async () => {
+    const egressError = new GitHubEgressError({
+      reason: 'egress_unavailable',
+      status: 503,
+      requestId: 'request-1',
+      caller: 'web',
+      host: 'api.github.com',
+    });
+    mockGitHubEgressFetchForInstallation.mockResolvedValue(async () => {
+      throw egressError;
+    });
+
+    const error = await captureError();
+
+    expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('SERVICE_UNAVAILABLE');
+    expect((error as TRPCError).message).toContain('temporarily unavailable');
+    expect((error as TRPCError).cause).toBe(egressError);
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('reports an egress resolution refusal after the token mint as a temporary failure', async () => {
+    const egressError = new GitHubEgressError({
+      reason: 'egress_auth_rejected',
+      status: 403,
+      requestId: 'request-2',
+      caller: 'web',
+      host: 'api.github.com',
+    });
+    mockGitHubEgressFetchForInstallation.mockRejectedValue(egressError);
+
+    const error = await captureError();
+
+    expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it('reports an egress refusal at mint time as a temporary failure and logs no token', async () => {
+    const egressError = new GitHubEgressError({
+      reason: 'egress_unavailable',
+      status: 503,
+      requestId: 'request-mint',
+      caller: 'web',
+      host: 'api.github.com',
+    });
+    mockGenerateGitHubInstallationToken.mockRejectedValueOnce(egressError);
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const error = await captureError();
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('SERVICE_UNAVAILABLE');
+    expect((error as TRPCError).message).toContain('temporarily unavailable');
+    expect((error as TRPCError).cause).toBe(egressError);
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(JSON.stringify(log.mock.calls)).not.toContain('ghs-token');
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('ghs-token');
+  });
+
+  it('keeps a real GitHub 404 as NOT_FOUND', async () => {
+    mockGitHubEgressFetchForInstallation.mockResolvedValue(null);
+    jest.spyOn(global, 'fetch').mockResolvedValue(providerResponse(404, { message: 'Not Found' }));
+
+    const error = await captureError();
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('NOT_FOUND');
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+});
+
 describe('createManualCodeReviewJob connected GitLab source', () => {
   const INSTANCE_URL = 'https://gitlab.example.com';
   const PROJECT_PATH = 'group/project';
@@ -258,10 +370,10 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       sha: 'sha-7',
       web_url: MR_URL,
       author: { username: 'gl-user' },
-      // The provider's ids differ from the cached repository id (501) so the
-      // assertion pins which id the review row stores.
+      // The fork source differs from the cached target, so the assertion pins
+      // that the immutable target (501), not the fork source, is stored.
       project_id: 999,
-      target_project_id: 999,
+      target_project_id: 501,
       ...overrides,
     };
   }
@@ -299,6 +411,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
         platformIntegrationId: 'gitlab-integration-1',
         repoFullName: PROJECT_PATH,
         platformProjectId: 501,
+        providerRepositoryId: `${INSTANCE_URL}/-/projects/501`,
         prNumber: 7,
         prUrl: MR_URL,
         prAuthor: 'gl-user',
@@ -308,6 +421,59 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       })
     );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('persists the provider target for a same-project merge request', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(
+      mergeRequest({ project_id: 501, target_project_id: 501 })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platformProjectId: 501,
+        providerRepositoryId: `${INSTANCE_URL}/-/projects/501`,
+      })
+    );
+  });
+
+  it('does not create a review when GitLab resolves the request to a different project path', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(
+      mergeRequest({ web_url: `${INSTANCE_URL}/group/renamed/-/merge_requests/7` })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('leaves the provider repository id null when the provider omits the target project', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: undefined }));
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+    const created = mockCreateCodeReview.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(created.platformProjectId).toBe(501);
+    expect(created.providerRepositoryId).toBeUndefined();
+  });
+
+  it('refuses a provider target project that differs from the authorized cached project', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: 999 }));
+
+    const error = await captureError(gitlabJob(MR_URL));
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('BAD_GATEWAY');
+    // No row and no dispatch when the provider's target cannot be trusted as
+    // the authorized project.
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
   it('refuses a project outside the connection repository scope before any credential or provider call', async () => {
@@ -424,7 +590,7 @@ describe('createManualCodeReviewJob operation key', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );
@@ -552,7 +718,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );
@@ -562,7 +728,43 @@ describe('createManualCodeReviewJob happy path', () => {
       reviewId: 'review-1',
       outputMode: 'kilo',
     });
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ providerRepositoryId: '101' })
+    );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('creates the job even when the stored config excludes the source branch', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      providerResponse(200, {
+        number: 123,
+        html_url: GITHUB_PR_URL,
+        title: 'Fix the thing',
+        state: 'open',
+        draft: false,
+        user: { login: 'octocat', id: 1 },
+        base: { ref: 'main', repo: { id: 1, full_name: 'owner/repo' } },
+        head: { ref: 'feature', sha: 'abc123' },
+      })
+    );
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'kilo/test',
+        excluded_base_branches: ['feature'],
+        repository_excluded_base_branches: [
+          { repository_id: 1, repo_full_name: 'o/r', branches: ['feature'] },
+        ],
+      },
+    });
+    mockCreateCodeReview.mockResolvedValue('review-excluded');
+
+    await expect(createManualCodeReviewJob({ owner: OWNER, input: taskInput() })).resolves.toEqual({
+      reviewId: 'review-excluded',
+      outputMode: 'kilo',
+    });
   });
 
   it('reads the provider and creates the job from a pull request link copied from a sub-page', async () => {
@@ -574,7 +776,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );

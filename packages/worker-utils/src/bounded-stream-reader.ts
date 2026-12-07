@@ -3,7 +3,7 @@ export type BoundedStreamReadResult =
   | { ok: false; reason: 'too_large' };
 
 export async function readBoundedStream(
-  stream: ReadableStream<Uint8Array>,
+  stream: ReadableStream<unknown>,
   declaredBytes: number
 ): Promise<BoundedStreamReadResult> {
   const reader = stream.getReader();
@@ -23,6 +23,7 @@ export async function readBoundedStream(
         }
         return { ok: true, bytes };
       }
+      if (!(result.value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
 
       totalBytes += result.value.byteLength;
       if (totalBytes > declaredBytes) {
@@ -36,7 +37,7 @@ export async function readBoundedStream(
   }
 }
 
-async function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+async function cancelReader(reader: ReadableStreamDefaultReader<unknown>): Promise<void> {
   try {
     await reader.cancel('stream exceeded ingest byte limit');
   } catch (error) {

@@ -47,7 +47,12 @@ it('registers the observation on the real ExecutionContext and logs one accepted
         main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
         compatibility_date: service.compatibility_date,
         compatibility_flags: service.compatibility_flags,
-        vars: { ...service.vars, USAGE_INGEST_PUBLISH_SECRET: publishSecret },
+        vars: {
+          ...service.vars,
+          STS_ENVIRONMENT: 'staging',
+          USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+          USAGE_WRITER_URL: '',
+        },
         observability: { enabled: true },
         queues: service.queues,
       })
@@ -74,28 +79,29 @@ it('registers the observation on the real ExecutionContext and logs one accepted
     expect(response.status).toBe(202);
 
     await vi.waitFor(
-      () =>
-        expect(
-          enqueueRecords(logs).filter(record => record.event === 'usage_ingest_enqueue_observed')
-        ).toHaveLength(1),
+      () => expect(enqueueRecords(logs).some(record => record.outcome === 'accepted')).toBe(true),
       { timeout: 20_000, interval: 100 }
     );
 
     const records = enqueueRecords(logs);
     const names = records.map(record => record.event);
     expect(names.filter(name => name === 'usage_ingest_enqueue_start')).toHaveLength(1);
-    expect(names.filter(name => name === 'usage_ingest_enqueue_observed')).toHaveLength(1);
     expect(names.filter(name => name === 'usage_ingest_enqueue')).toHaveLength(1);
-    const observed = records.find(record => record.event === 'usage_ingest_enqueue_observed');
+    const accepted = records.filter(record => record.outcome === 'accepted');
+    expect(accepted).toHaveLength(1);
+    const [observed] = accepted;
     expect(observed).toMatchObject({
       level: 'info',
-      event: 'usage_ingest_enqueue_observed',
+      event: 'usage_ingest_enqueue',
       usage_id: usage.core.id,
       outcome: 'accepted',
+      publisher_entry_at_ms: expect.any(Number),
+      before_send_at_ms: expect.any(Number),
+      after_send_at_ms: expect.any(Number),
+      send_duration_ms: expect.any(Number),
     });
-    expect(observed?.send_duration_ms).toBeTypeOf('number');
     expect(JSON.stringify(observed)).not.toContain(publishSecret);
-    expect(JSON.stringify(observed)).not.toContain(usage.metadata.user_prompt_prefix);
+    expect(JSON.stringify(observed)).not.toContain(usage.metadata.http_user_agent);
   } finally {
     try {
       await worker?.dispose();

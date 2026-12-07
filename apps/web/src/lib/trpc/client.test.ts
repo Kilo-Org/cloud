@@ -84,8 +84,7 @@ describe('TRPCContext transport', () => {
     { label: 'with skipBatch=true', skipBatch: true },
   ])('sends 1,000 IDs per feature in a short POST request $label', async ({ skipBatch }) => {
     const input = {
-      experimental_byok: Array.from({ length: 1000 }, () => crypto.randomUUID()),
-      enkrypt_output_guardrail: Array.from({ length: 1000 }, () => crypto.randomUUID()),
+      byok_private_providers: Array.from({ length: 1000 }, () => crypto.randomUUID()),
       gateway_settings: Array.from({ length: 1000 }, () => crypto.randomUUID()),
       org_permission_policy: Array.from({ length: 1000 }, () => crypto.randomUUID()),
     };
@@ -120,6 +119,20 @@ describe('TRPCContext transport', () => {
     expect(options?.method).toBe('GET');
     expect(options?.body).toBeUndefined();
     expect(url.searchParams.get('batch')).toBe('1');
+  });
+
+  it('sends the request log project filter in the POST body', async () => {
+    const input = {
+      organizationId: crypto.randomUUID(),
+      projectId: 'Team/PrivateRepo_% ',
+    };
+    await client.organizations.requestLogs.list.query(input);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, options] = mockFetch.mock.calls[0];
+    expect(url).toBe('/api/trpc/organizations.requestLogs.list');
+    expect(options?.method).toBe('POST');
+    expect(JSON.parse(String(options?.body))).toEqual(input);
   });
 
   it('keeps skipBatch queries separate from normal batched GET requests', async () => {

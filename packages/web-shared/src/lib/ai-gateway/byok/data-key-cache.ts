@@ -4,7 +4,7 @@ import {
   byokDataKeyBinding,
   type ByokKmsContext,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { byokDataKeyRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
@@ -46,7 +46,8 @@ export async function getCachedByokDataKey(
   context: ByokKmsContext
 ): Promise<string | null> {
   try {
-    return (await redisClient.get<string>(cacheKey(envelope, context))) || null;
+    const redis = await getRedisClient();
+    return (await redis.get<string>(cacheKey(envelope, context))) || null;
   } catch (error) {
     warn('read', error);
     return null;
@@ -60,7 +61,8 @@ export async function cacheByokDataKey(
   dataKey: string
 ): Promise<void> {
   try {
-    await redisClient.set(cacheKey(envelope, context), dataKey, {
+    const redis = await getRedisClient();
+    await redis.set(cacheKey(envelope, context), dataKey, {
       ex: BYOK_DATA_KEY_CACHE_TTL_SECONDS,
     });
   } catch (error) {
@@ -73,7 +75,8 @@ export async function evictCachedByokDataKey(
   context: ByokKmsContext
 ): Promise<void> {
   try {
-    await redisClient.del(cacheKey(envelope, context));
+    const redis = await getRedisClient();
+    await redis.del(cacheKey(envelope, context));
   } catch (error) {
     warn('evict', error);
   }

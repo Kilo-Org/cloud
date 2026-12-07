@@ -3,8 +3,27 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { sql, eq, and, inArray, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
+  cli_session_retirements,
+  cli_sessions_v2,
+  organization_memberships,
+  organizations,
+  user_deletion_requests,
+  user_deletion_steps,
+} from '@kilocode/db/schema';
+import {
+  UserDeletionCloudSubjectResolution,
+  UserDeletionRequestStatus,
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+} from '@kilocode/db/schema-types';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+} from '@kilocode/sts-contracts';
+import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
+import {
+  cloudAgentSessionIdSchema,
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
   getSessionMessagesSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
@@ -15,11 +34,14 @@ import {
   sessionIdSchema,
   sessionShareOptionsSchema,
   storedSessionIdSchema,
+  SESSION_DELETE_RETRY,
+  WORKSPACE_IDENTITY_CONFLICT,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
+import { renameArm, type KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import {
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
@@ -29,18 +51,24 @@ import {
   parentOrganizationMembershipsTable,
   personalOrInheritedOrganizationCondition,
   zodJsonValidator,
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
+import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  type SessionEventExecutionContext,
+} from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { resolveAccessibleKiloSession } from '../services/session-access';
 import {
@@ -49,26 +77,62 @@ import {
   sessionTitleSchema,
 } from '../services/session-title';
 import { signSessionShareToken } from '../services/session-share-token';
+import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
+import { drainSessionErases } from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
+import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
+import {
+  runSessionDeleteTransaction,
+  SessionDeleteRaceError,
+} from '../services/session-delete-serialization';
+import { lockSessionRetirement } from '../services/session-row';
+import {
+  commitPersonalSessionErase,
+  type PersonalSessionEraseOutcome,
+} from '../services/personal-session-tree';
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
 } from '../services/hosted-workspace-session';
+import { lockScopedUploadAccess } from '../ingest/scoped-upload';
+import {
+  RUNTIME_SESSION_REFUSED,
+  runtimeSessionAllowed,
+  runtimeTenantCondition,
+} from '../runtime-ingest';
 
 export type ApiContext = {
   Bindings: Env;
-  Variables: {
-    user_id: string;
-    deletionAudience?: boolean;
-  };
+  Variables: KiloJwtAuthVariables;
 };
+
+export const accountErasureApi = new Hono<ApiContext>();
+const accountErasureRoute = {
+  label: 'account_erasure_leaf',
+  scope: STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-Secret',
+};
+const accountErasureReceiver = createInternalServiceReceiver({
+  receiver: 'session-ingest',
+  audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
+  routes: [accountErasureRoute],
+  resourcePath: '/internal/account-erasure',
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
+});
+const erasureTarget = z.strictObject({
+  requestId: z.uuid(),
+  claimToken: z.uuid(),
+  sessionId: sessionIdSchema,
+});
 
 export const api = new Hono<ApiContext>();
 
 type SessionEvent = Parameters<typeof notifyUserSessionEvent>[2];
-type SessionEventExecutionContext = NonNullable<Parameters<typeof notifyUserSessionEvent>[3]>;
 
 function getOptionalExecutionContext(
   c: Context<ApiContext>
@@ -96,9 +160,14 @@ function getRequestBodyStream(request: Request): ReadableStream<Uint8Array> {
 function notifyUserSessionEventFromContext(
   c: Context<ApiContext>,
   kiloUserId: string,
-  event: SessionEvent
+  event: SessionEvent,
+  retireSession?: true
 ): void {
   const executionContext = getOptionalExecutionContext(c);
+  if (retireSession) {
+    notifyUserSessionEvent(c.env, kiloUserId, event, executionContext, retireSession);
+    return;
+  }
   if (executionContext) {
     notifyUserSessionEvent(c.env, kiloUserId, event, executionContext);
     return;
@@ -120,84 +189,485 @@ function notifySessionDeleted(
     | 'git_branch'
     | 'created_on_platform'
   >,
-  deletedAt: string
+  deletedAt: string,
+  retireSession?: true
 ): void {
-  notifyUserSessionEventFromContext(c, kiloUserId, {
-    type: 'session.deleted',
-    data: {
-      source: 'v2',
-      sessionId: row.session_id,
-      parentSessionId: row.parent_session_id,
-      organizationId: row.organization_id,
-      gitUrl: row.git_url,
-      gitBranch: row.git_branch,
-      createdOnPlatform: row.created_on_platform,
-      deletedAt,
+  notifyUserSessionEventFromContext(
+    c,
+    kiloUserId,
+    {
+      type: 'session.deleted',
+      data: {
+        source: 'v2',
+        sessionId: row.session_id,
+        parentSessionId: row.parent_session_id,
+        organizationId: row.organization_id,
+        gitUrl: row.git_url,
+        gitBranch: row.git_branch,
+        createdOnPlatform: row.created_on_platform,
+        deletedAt,
+      },
     },
+    retireSession
+  );
+}
+
+function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: number) {
+  return sql`
+    WITH RECURSIVE tree AS (
+      SELECT
+        session_id,
+        parent_session_id,
+        kilo_user_id,
+        organization_id,
+        0 AS depth,
+        ARRAY[session_id] AS path
+      FROM ${cli_sessions_v2}
+      WHERE session_id = ${sessionId} AND kilo_user_id = ${kiloUserId}
+      UNION ALL
+      SELECT
+        c.session_id,
+        c.parent_session_id,
+        c.kilo_user_id,
+        c.organization_id,
+        t.depth + 1,
+        t.path || c.session_id
+      FROM ${cli_sessions_v2} c
+      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
+      WHERE NOT (c.session_id = ANY(t.path))
+        ${maxDepth === undefined ? sql`` : sql`AND t.depth < ${maxDepth}`}
+    )
+  `;
+}
+
+type SessionDeletedRow = Pick<
+  SessionDeleteRow,
+  | 'session_id'
+  | 'parent_session_id'
+  | 'organization_id'
+  | 'git_url'
+  | 'git_branch'
+  | 'created_on_platform'
+>;
+
+async function resumePersonalSessionEraseIfRetired(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  sessionId: string,
+  enterStage: RecordSessionDeleteStage
+) {
+  enterStage('retirement_lookup');
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const [retirement] = await db
+    .select({ rootSessionId: cli_session_retirements.erase_root_session_id })
+    .from(cli_session_retirements)
+    .where(
+      and(
+        eq(cli_session_retirements.kilo_user_id, kiloUserId),
+        eq(cli_session_retirements.session_id, sessionId)
+      )
+    )
+    .limit(1)
+    .for('key share');
+  if (!retirement) return null;
+  return finishPersonalSessionErase(c, kiloUserId, retirement.rootSessionId, enterStage);
+}
+
+async function finishPersonalSessionErase(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  rootSessionId: string,
+  enterStage: RecordSessionDeleteStage
+) {
+  try {
+    enterStage('erase_worklist');
+    if (await drainSessionErases(c.env, Date.now() + 3_000, { kiloUserId, rootSessionId })) {
+      return c.json({ success: true }, 200);
+    }
+  } catch (error) {
+    console.error('Failed to drain session erase worklist', { kiloUserId, rootSessionId, error });
+  }
+  return c.json({ success: true, cleanup: 'pending' }, 202);
+}
+
+async function deletePersonalSessionTree(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  sessionId: string,
+  enterStage: RecordSessionDeleteStage,
+  expectedCloudSessionId?: z.input<typeof cloudAgentSessionIdSchema>
+) {
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  let deleted: PersonalSessionEraseOutcome;
+  try {
+    enterStage('delete_transaction');
+    deleted = await commitPersonalSessionErase(db, kiloUserId, sessionId, expectedCloudSessionId);
+  } catch (error) {
+    if (error instanceof SessionDeleteRaceError) {
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
+    throw error;
+  }
+
+  if (deleted.kind === 'workspace_conflict') {
+    return c.json({ success: false, error: WORKSPACE_IDENTITY_CONFLICT }, 409);
+  }
+  if (deleted.kind === 'not_found') {
+    return (
+      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, sessionId, enterStage)) ??
+      c.json({ success: false, error: 'session_not_found' }, 404)
+    );
+  }
+  notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows, true);
+  return finishPersonalSessionErase(c, kiloUserId, sessionId, enterStage);
+}
+
+function notifyDeletedSessionRows(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[],
+  deletedRows: SessionDeletedRow[],
+  retireSession?: true
+): void {
+  const deletedAt = new Date().toISOString();
+  const deletedRowsBySessionId = new Map(deletedRows.map(row => [row.session_id, row]));
+  for (const sessionId of orderedSessionIds) {
+    const row = deletedRowsBySessionId.get(sessionId);
+    if (row) notifySessionDeleted(c, kiloUserId, row, deletedAt, retireSession);
+  }
+}
+
+// The delete rows are committed before cleanup starts. Before the caller is
+// told the delete succeeded, two guarantees stay on the response path: the
+// access cache must stop serving the session, and the ingest object must hold
+// its deleted marker so a same-ID registration cannot pass the creation
+// probes. Both are confirmed concurrently and bounded well inside the web
+// budget. Physical cleanup is handed to the request's waitUntil under a wider
+// bound, and `clear` writes the same marker again. Each call keeps its own
+// transient-error retry inside its bound.
+export const SESSION_DELETE_CONFIRM_BUDGET_MS = 4_000;
+export const SESSION_DELETE_CLEANUP_BUDGET_MS = 10_000;
+
+type SessionCleanupObject = 'access_cache' | 'ingest' | 'ingest_marker' | 'user_connection';
+type SessionCleanupFailureCode = 'deadline_exceeded' | 'do_error';
+type SessionCleanupFailure = { object: SessionCleanupObject; code: SessionCleanupFailureCode };
+
+const SESSION_DELETE_PENDING_CODE: Record<
+  'access_cache' | 'ingest_marker',
+  Record<SessionCleanupFailureCode, string>
+> = {
+  access_cache: { deadline_exceeded: 'eviction_budget_exceeded', do_error: 'eviction_failed' },
+  ingest_marker: { deadline_exceeded: 'marker_budget_exceeded', do_error: 'marker_failed' },
+};
+
+function sessionCleanupFailure(
+  object: SessionCleanupObject,
+  error: unknown
+): SessionCleanupFailure {
+  return {
+    object,
+    code: isDurableObjectRetryDeadline(error) ? 'deadline_exceeded' : 'do_error',
+  };
+}
+
+function collectSessionCleanupFailures(
+  tasks: ReadonlyArray<readonly [SessionCleanupObject, Promise<unknown>]>,
+  results: readonly PromiseSettledResult<unknown>[]
+): SessionCleanupFailure[] {
+  return results.flatMap((result, index) => {
+    const task = tasks[index];
+    return result.status === 'rejected' && task
+      ? [sessionCleanupFailure(task[0], result.reason)]
+      : [];
   });
+}
+
+function reportSessionCleanupFailures(
+  sessionCount: number,
+  failures: readonly SessionCleanupFailure[]
+): void {
+  if (failures.length === 0) return;
+  const grouped = new Map<string, SessionCleanupFailure & { count: number }>();
+  for (const failure of failures) {
+    const key = `${failure.object}:${failure.code}`;
+    const entry = grouped.get(key);
+    if (entry) entry.count += 1;
+    else grouped.set(key, { ...failure, count: 1 });
+  }
+  console.error(
+    JSON.stringify({
+      type: 'session_delete_cleanup_failed',
+      sessionCount,
+      failedCount: failures.length,
+      failures: [...grouped.values()],
+    })
+  );
+}
+
+function reportSessionCleanupPending(
+  sessionCount: number,
+  failures: readonly SessionCleanupFailure[]
+): void {
+  const codes = new Set(
+    failures.flatMap(failure =>
+      failure.object === 'access_cache' || failure.object === 'ingest_marker'
+        ? [SESSION_DELETE_PENDING_CODE[failure.object][failure.code]]
+        : []
+    )
+  );
+  for (const code of codes) {
+    console.warn(JSON.stringify({ type: 'session_delete_cleanup_pending', code, sessionCount }));
+  }
+}
+
+/**
+ * Confirms the deleted marker in every session's ingest object and evicts the
+ * access-cache entry for every deleted session before the delete answers.
+ * A failed eviction is retried by the waitUntil handoff; `clear` writes the
+ * marker again for every session.
+ */
+async function confirmDeletedSessionState(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[]
+): Promise<{ confirmed: boolean; evictionIncomplete: boolean }> {
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_CONFIRM_BUDGET_MS };
+  const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
+  for (const sessionId of orderedSessionIds) {
+    // Both calls mutate, so native retries never redeliver them: the scope only
+    // refuses to start after the deadline and abandons a late answer.
+    tasks.push([
+      'access_cache',
+      withCallScope(scope, () => getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)),
+    ]);
+    tasks.push([
+      'ingest_marker',
+      withCallScope(scope, () =>
+        getSessionIngestDO(c.env, { kiloUserId, sessionId }).markDeleted(kiloUserId, sessionId)
+      ),
+    ]);
+  }
+  const results = await Promise.allSettled(tasks.map(([, run]) => run));
+  const failures = collectSessionCleanupFailures(tasks, results);
+  reportSessionCleanupFailures(orderedSessionIds.length, failures);
+  reportSessionCleanupPending(orderedSessionIds.length, failures);
+  return {
+    confirmed: failures.length === 0,
+    evictionIncomplete: failures.some(failure => failure.object === 'access_cache'),
+  };
+}
+
+/**
+ * Clears ingest content and live-connection state for every deleted session,
+ * plus any access-cache eviction that missed its response-path budget.
+ *
+ * `allSettled` keeps the handed-off promise alive until every clear settles or
+ * its deadline aborts it: one early failure must not end the handoff while the
+ * other clears still run.
+ */
+async function finishSessionTreeDeletion(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[],
+  deletedRows: SessionDeletedRow[],
+  evictionIncomplete: boolean
+) {
+  notifyDeletedSessionRows(c, kiloUserId, orderedSessionIds, deletedRows);
+  const scope = { deadlineAt: Date.now() + SESSION_DELETE_CLEANUP_BUDGET_MS };
+  const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
+  for (const sessionId of orderedSessionIds) {
+    if (evictionIncomplete) {
+      tasks.push([
+        'access_cache',
+        withCallScope(scope, () =>
+          getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)
+        ),
+      ]);
+    }
+    tasks.push([
+      'ingest',
+      withCallScope(scope, () =>
+        getSessionIngestDO(c.env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId })
+      ),
+    ]);
+    tasks.push([
+      'user_connection',
+      withCallScope(scope, () =>
+        getUserConnectionDO(c.env, { kiloUserId }).clearSession(sessionId)
+      ),
+    ]);
+  }
+  const results = await Promise.allSettled(tasks.map(([, run]) => run));
+  reportSessionCleanupFailures(
+    orderedSessionIds.length,
+    collectSessionCleanupFailures(tasks, results)
+  );
+}
+
+/**
+ * Runs the remaining cleanup outside the delete response when the runtime
+ * offers an execution context. A caller without one still gets a complete
+ * cleanup.
+ */
+async function handOffSessionTreeDeletion(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  orderedSessionIds: string[],
+  deletedRows: SessionDeletedRow[],
+  evictionIncomplete: boolean
+): Promise<void> {
+  const cleanup = finishSessionTreeDeletion(
+    c,
+    kiloUserId,
+    orderedSessionIds,
+    deletedRows,
+    evictionIncomplete
+  );
+  const executionContext = getOptionalExecutionContext(c);
+  if (executionContext) {
+    executionContext.waitUntil(cleanup);
+    return;
+  }
+  await cleanup;
 }
 
 async function deleteOwnedLeafSession(
   c: Context<ApiContext>,
-  kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  authority: { userId: string } | { requestId: string; claimToken: string },
+  enterStage?: RecordSessionDeleteStage
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  // The worktree deletion owns its members' rows while it runs; deleting one
-  // here would race that delete and strand local session state.
-  if (await isWorktreeSessionDeleting(db, kiloUserId, sessionId)) {
-    return c.json({ success: false, error: 'worktree_deleting' }, 409);
+  async function loadCandidate(reader: Pick<typeof db, 'select'>, userId: string) {
+    if (await isWorktreeSessionDeleting(reader, userId, sessionId)) {
+      return { kind: 'worktree_deleting' } as const;
+    }
+    const [row] = await reader
+      .select()
+      .from(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId))
+      )
+      .limit(1);
+    return { kind: 'checked', row } as const;
   }
 
-  const existingRows = await db
-    .select()
-    .from(cli_sessions_v2)
-    .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-    )
-    .limit(1);
-  const existing = existingRows[0];
-
-  if (!existing) {
-    await clearSessionLocalState(c.env, kiloUserId, sessionId);
-    return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
+  let legacyRow: SessionDeleteRow | undefined;
+  if ('userId' in authority) {
+    enterStage?.('access_checks');
+    const candidate = await loadCandidate(db, authority.userId);
+    if (candidate.kind === 'worktree_deleting') {
+      return c.json({ success: false, error: 'worktree_deleting' }, 409);
+    }
+    if (!candidate.row) {
+      enterStage?.('durable_object_cleanup');
+      await clearSessionLocalState(c.env, authority.userId, sessionId);
+      return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
+    }
+    legacyRow = candidate.row;
   }
-
-  let outcome: 'deleted' | 'gone' | 'not_leaf';
   try {
-    outcome = await db.transaction(async (tx): Promise<'deleted' | 'gone' | 'not_leaf'> => {
-      if (existing.cloud_agent_session_scope_id) {
-        await tx
-          .select({ sessionId: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
+    enterStage?.('delete_transaction');
+    const result = await runSessionDeleteTransaction(db, async tx => {
+      const job = 'requestId' in authority ? authority : undefined;
+      let kiloUserId = 'userId' in authority ? authority.userId : null;
+      if (job) {
+        const [request] = await tx
+          .select({ owner: user_deletion_requests.user_id })
+          .from(user_deletion_requests)
+          .where(eq(user_deletion_requests.id, job.requestId));
+        kiloUserId = request?.owner ?? null;
+      }
+      if (!kiloUserId) return { kind: 'unauthorized' } as const;
+      await lockSessionRetirement(tx, kiloUserId, [sessionId]);
+
+      const candidate = job
+        ? await loadCandidate(tx, kiloUserId)
+        : ({ kind: 'checked', row: legacyRow } as const);
+      const ownedSession = and(
+        eq(cli_sessions_v2.session_id, sessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+      );
+      let leaf: SessionDeleteRow | undefined;
+      if (candidate.kind === 'checked') {
+        const existing = candidate.row;
+        if (existing?.cloud_agent_session_scope_id) {
+          await tx
+            .select({ sessionId: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.cloud_agent_session_id, existing.cloud_agent_session_scope_id),
+                eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+                isNull(cli_sessions_v2.parent_session_id)
+              )
+            )
+            .limit(1)
+            .for('update');
+        }
+        if (existing) {
+          [leaf] = await tx
+            .select()
+            .from(cli_sessions_v2)
+            .where(ownedSession)
+            .limit(1)
+            .for('update');
+        }
+      }
+
+      if (job) {
+        const [request] = await tx
+          .select({ id: user_deletion_requests.id })
+          .from(user_deletion_requests)
           .where(
             and(
-              eq(cli_sessions_v2.cloud_agent_session_id, existing.cloud_agent_session_scope_id),
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              isNull(cli_sessions_v2.parent_session_id)
+              eq(user_deletion_requests.id, job.requestId),
+              eq(user_deletion_requests.user_id, kiloUserId),
+              eq(user_deletion_requests.status, UserDeletionRequestStatus.InProgress),
+              eq(
+                user_deletion_requests.cloud_subject_resolution,
+                UserDeletionCloudSubjectResolution.CurrentUser
+              )
             )
           )
-          .limit(1)
-          .for('update');
-      }
-
-      const lockedRows = await tx
-        .select()
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          .for('share');
+        if (!request) return { kind: 'unauthorized' } as const;
+        const [step] = await tx
+          .select({ until: user_deletion_steps.claimed_until })
+          .from(user_deletion_steps)
+          .where(
+            and(
+              eq(user_deletion_steps.request_id, job.requestId),
+              eq(user_deletion_steps.step_key, UserDeletionStepKey.CliV2Sessions),
+              eq(user_deletion_steps.status, UserDeletionStepStatus.Running),
+              eq(user_deletion_steps.claim_token, job.claimToken)
+            )
           )
-        )
-        .limit(1)
-        .for('update');
-      if (!lockedRows[0]) {
-        return 'gone';
+          .for('share');
+        if (!step?.until) return { kind: 'unauthorized' } as const;
+        const {
+          rows: [lease],
+        } = await tx.execute<{ live: boolean }>(
+          sql`SELECT clock_timestamp() < ${step.until}::timestamptz AS live`
+        );
+        if (!lease?.live) return { kind: 'unauthorized' } as const;
       }
 
-      const childRows = await tx
-        .select({ session_id: cli_sessions_v2.session_id })
+      if (candidate.kind === 'worktree_deleting') return candidate;
+      if (!leaf) {
+        if (job) {
+          const [other] = await tx
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, sessionId))
+            .limit(1);
+          if (other) return { kind: 'owner_mismatch' } as const;
+        }
+        return { kind: 'gone', kiloUserId } as const;
+      }
+
+      const [child] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id })
         .from(cli_sessions_v2)
         .where(
           and(
@@ -206,139 +676,203 @@ async function deleteOwnedLeafSession(
           )
         )
         .limit(1);
-      if (childRows[0]) {
-        return 'not_leaf';
-      }
+      if (child) return { kind: 'not_leaf' } as const;
 
-      await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-          )
-        );
-      return 'deleted';
+      await tx.delete(cli_sessions_v2).where(ownedSession);
+      return { kind: 'deleted', kiloUserId, leaf } as const;
     });
+
+    switch (result.kind) {
+      case 'unauthorized':
+        return c.json({ error: 'erasure_job_not_authorized' }, 403);
+      case 'owner_mismatch':
+        return c.json({ error: 'session_owner_mismatch' }, 403);
+      case 'worktree_deleting':
+        return c.json({ success: false, error: 'worktree_deleting' }, 409);
+      case 'not_leaf':
+        return c.json({ success: false, error: 'session_not_leaf' }, 409);
+      case 'gone':
+        enterStage?.('durable_object_cleanup');
+        await clearSessionLocalState(c.env, result.kiloUserId, sessionId);
+        return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
+      case 'deleted':
+        notifySessionDeleted(c, result.kiloUserId, result.leaf, new Date().toISOString());
+        enterStage?.('durable_object_cleanup');
+        await clearSessionLocalState(c.env, result.kiloUserId, sessionId);
+        return c.json({ success: true }, 200);
+    }
   } catch (error) {
+    if (error instanceof SessionDeleteRaceError) {
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
     if (error instanceof HostedWorkspaceSessionDeleteError) {
       return c.json({ success: false, error: error.code }, 409);
     }
     throw error;
   }
-
-  if (outcome === 'not_leaf') {
-    return c.json({ success: false, error: 'session_not_leaf' }, 409);
-  }
-
-  if (outcome === 'gone') {
-    await clearSessionLocalState(c.env, kiloUserId, sessionId);
-    return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
-  }
-
-  notifySessionDeleted(c, kiloUserId, existing, new Date().toISOString());
-  await clearSessionLocalState(c.env, kiloUserId, sessionId);
-  return c.json({ success: true }, 200);
 }
+
+accountErasureApi.get(accountErasureReceiver.metadataPath, c => {
+  if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
+  return accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
+});
+accountErasureApi.post(
+  '/internal/account-erasure/delete-leaf',
+  async (c, next) => {
+    if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
+    const refusal = await accountErasureReceiver.admitSts(c.req.raw, c.env, accountErasureRoute, {
+      waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise),
+    });
+    if (refusal) return refusal;
+    return next();
+  },
+  bodyLimit({ maxSize: 512 }),
+  zodJsonValidator(erasureTarget),
+  async c => {
+    const { requestId, claimToken, sessionId } = c.req.valid('json');
+    try {
+      return await deleteOwnedLeafSession(c, sessionId, { requestId, claimToken });
+    } catch {
+      const code = 'session_erasure_unavailable';
+      console.error(code);
+      return c.json({ error: code }, 503);
+    }
+  }
+);
 
 const createSessionSchema = z.object({
   sessionId: sessionIdSchema,
+  parentSessionId: z.unknown().optional(),
 });
 
 const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
+/** Rolls back a runtime registration whose root stands in another tenant. */
+class RuntimeTenantRefused extends Error {}
+
+class SessionDeletedDuringCreate extends Error {}
+
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
-
-  // Reject known retired ids before inserting. If this initial probe fails,
-  // the required post-insert tombstone check must still confirm availability.
-  try {
-    const retired = await withDORetry(
-      () =>
-        getSessionIngestDO(c.env, {
-          kiloUserId: c.get('user_id'),
-          sessionId: body.sessionId,
-        }),
-      stub => stub.isDeleted(),
-      'SessionIngestDO.isDeleted'
-    );
-    if (retired) {
-      return c.json({ success: false, error: 'session_retired' }, 409);
-    }
-  } catch (error) {
-    console.error('Failed to probe session availability before create', {
-      kiloUserId: c.get('user_id'),
-      sessionId: body.sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
+  const runtime = c.get('runtimeSession');
+  if (!runtimeSessionAllowed(runtime, body.sessionId)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
   }
+  const personalOnly = c.get('userBearer') === 'uts' && runtime === undefined;
+  const parent = sessionIdSchema
+    .optional()
+    .safeParse(personalOnly ? body.parentSessionId : undefined);
+  if (!parent.success) return c.json({ success: false, error: 'Invalid parent session ID' }, 400);
 
   // Persist a placeholder session row.
   // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const parentSessionId = parent.data;
 
-  const result = await db.transaction(async tx => {
-    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-      return { status: 'not_admitted' } as const;
-    }
+  // Old clear and worktree deletion tombstones can exist without a SQL
+  // retirement. Refuse them before inserting a placeholder.
+  // Each probe gets its own 2-second budget: the second probe runs after the
+  // insert and must not inherit a deadline spent inside the Postgres transaction.
+  const probeTombstone = () => {
+    const deadlineAt = Date.now() + 2_000;
+    return withCallScope({ deadlineAt }, () =>
+      getSessionIngestDO(
+        c.env,
+        { kiloUserId, sessionId: body.sessionId },
+        { retry: stubRetryForDeadline(deadlineAt) }
+      ).isDeleted()
+    );
+  };
 
-    const [createdRow] = await tx
-      .insert(cli_sessions_v2)
-      .values({
-        session_id: body.sessionId,
-        kilo_user_id: kiloUserId,
-      })
-      .onConflictDoNothing({
-        target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
-      })
-      .returning();
+  const result = await db
+    .transaction(async tx => {
+      const retirement = await sessionRetirementForCreation(tx, {
+        kiloUserId,
+        sessionId: body.sessionId,
+      });
+      if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
+      if (await probeTombstone().catch(() => false)) return { status: 'session_deleted' } as const;
+      if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
+        return { status: 'not_admitted' } as const;
+      }
+      if (parentSessionId) {
+        if (parentSessionId === body.sessionId) return { status: 'session_not_found' } as const;
+        const [parent] = await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, parentSessionId),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              isNull(cli_sessions_v2.organization_id)
+            )
+          )
+          .limit(1)
+          .for('share');
+        if (!parent) return { status: 'session_not_found' } as const;
+      }
 
-    return { status: 'admitted', createdRow } as const;
-  });
+      const [createdRow] = await tx
+        .insert(cli_sessions_v2)
+        .values({
+          session_id: body.sessionId,
+          kilo_user_id: kiloUserId,
+          ...(runtime !== undefined && { organization_id: runtime.organizationId }),
+          ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+        })
+        .onConflictDoNothing({
+          target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+        })
+        .returning();
 
+      if (runtime !== undefined) {
+        // A runtime root registers only in its token's tenant, and an organization tenant needs
+        // the owner's live membership; otherwise nothing this statement wrote survives.
+        if (
+          !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, runtime.organizationId))
+        ) {
+          throw new RuntimeTenantRefused();
+        }
+      } else if (personalOnly && !createdRow) {
+        const [personal] = await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, body.sessionId),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              isNull(cli_sessions_v2.organization_id),
+              parentSessionId ? eq(cli_sessions_v2.parent_session_id, parentSessionId) : undefined
+            )
+          )
+          .limit(1);
+        if (!personal) return { status: 'session_not_found' } as const;
+      }
+
+      // A failed final probe rolls back the placeholder while the retirement fence
+      // is still held; a concurrent creator cannot adopt it before that decision.
+      if (await probeTombstone()) throw new SessionDeletedDuringCreate();
+      return { status: 'admitted', createdRow } as const;
+    })
+    .catch((error: unknown) => {
+      if (error instanceof SessionDeletedDuringCreate)
+        return { status: 'session_deleted' } as const;
+      if (error instanceof RuntimeTenantRefused) return { status: 'session_not_found' } as const;
+      throw error;
+    });
+
+  if (result.status === 'session_retired' || result.status === 'session_deleted') {
+    return c.json({ success: false, error: result.status }, 409);
+  }
   if (result.status === 'not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
   }
+  if (result.status === 'session_not_found') {
+    return c.json({ success: false, error: 'session_not_found' }, 404);
+  }
 
   const { createdRow } = result;
-
-  // Worktree deletion writes this tombstone before deleting rows. Checking after
-  // insertion prevents a still-running runtime from recreating deleted history.
-  let ingestDeleted: boolean;
-  try {
-    ingestDeleted = await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: body.sessionId }),
-      async sessionStub => sessionStub.isDeleted(),
-      'SessionIngestDO.isDeleted'
-    );
-  } catch (error) {
-    if (createdRow) {
-      await db
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, body.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-          )
-        );
-    }
-    throw error;
-  }
-
-  if (ingestDeleted) {
-    if (createdRow) {
-      await db
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, body.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-          )
-        );
-    }
-    return c.json({ success: false, error: 'session_deleted' }, 409);
-  }
 
   if (createdRow) {
     const session = mapSessionEventRow(createdRow);
@@ -352,16 +886,11 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
 
   if (createdRow) {
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(c.env, { kiloUserId }),
-        sessionCache =>
-          sessionCache.putValidated({
-            sessionId: body.sessionId,
-            organizationId: null,
-            cloudAgentSessionScopeId: null,
-          }),
-        'SessionAccessCacheDO.putValidated'
-      );
+      await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated({
+        sessionId: body.sessionId,
+        organizationId: runtime?.organizationId ?? null,
+        cloudAgentSessionScopeId: null,
+      });
     } catch (error) {
       console.error('Failed to warm session access cache after create', {
         kiloUserId,
@@ -380,6 +909,25 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   );
 });
 
+api.delete('/session/:sessionId/managed-personal', async c => {
+  const session = z
+    .object({ sessionId: sessionIdSchema, cloudAgentSessionId: cloudAgentSessionIdSchema })
+    .safeParse({
+      sessionId: c.req.param('sessionId'),
+      cloudAgentSessionId: c.req.query('cloudAgentSessionId'),
+    });
+  if (!session.success) return c.json({ success: false, error: 'Invalid session identity' }, 400);
+  const kiloUserId = c.get('user_id');
+  const { sessionId, cloudAgentSessionId } = session.data;
+  const enterStage = await observeSessionDelete(c.req.raw.headers);
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  enterStage('access_checks');
+  if (await isWorktreeSessionDeleting(db, kiloUserId, sessionId)) {
+    return c.json({ success: false, error: 'worktree_deleting' }, 409);
+  }
+  return deletePersonalSessionTree(c, kiloUserId, sessionId, enterStage, cloudAgentSessionId);
+});
+
 api.delete('/session/:sessionId', async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = sessionIdSchema.safeParse(rawSessionId);
@@ -387,11 +935,19 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
 
+  const enterStage = await observeSessionDelete(c.req.raw.headers);
+  // A scoped browser bearer carries the personal mutation: it owns only personal
+  // rows, never a workspace, and never another user's tree.
+  if (c.get('userBearer') === 'uts') {
+    return deletePersonalSessionTree(c, c.get('user_id'), parsed.data, enterStage);
+  }
+
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   if (c.get('deletionAudience')) {
-    return deleteOwnedLeafSession(c, kiloUserId, parsed.data);
+    return deleteOwnedLeafSession(c, parsed.data, { userId: kiloUserId }, enterStage);
   }
+  enterStage('access_checks');
   if (await isWorktreeSessionDeleting(db, kiloUserId, parsed.data)) {
     return c.json({ success: false, error: 'worktree_deleting' }, 409);
   }
@@ -415,35 +971,26 @@ api.delete('/session/:sessionId', async c => {
     if (existingRows[0]) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
+    const resumed = await resumePersonalSessionEraseIfRetired(
+      c,
+      kiloUserId,
+      parsed.data,
+      enterStage
+    );
+    if (resumed) return resumed;
+    enterStage('durable_object_cleanup');
     await clearSessionLocalState(c.env, kiloUserId, parsed.data);
     return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
   }
 
-  // Delete children first (FK is RESTRICT/NO ACTION).
-  // This only covers direct/indirect descendants (not arbitrary cycles).
-  const treeResult = await db.execute<{ session_id: string; has_access: boolean }>(sql`
-    WITH RECURSIVE tree AS (
-      SELECT
-        session_id,
-        parent_session_id,
-        kilo_user_id,
-        organization_id,
-        0 AS depth,
-        ARRAY[session_id] AS path
-      FROM ${cli_sessions_v2}
-      WHERE session_id = ${parsed.data} AND kilo_user_id = ${kiloUserId}
-      UNION ALL
-      SELECT
-        c.session_id,
-        c.parent_session_id,
-        c.kilo_user_id,
-        c.organization_id,
-        t.depth + 1,
-        t.path || c.session_id
-      FROM ${cli_sessions_v2} c
-      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
-      WHERE NOT (c.session_id = ANY(t.path)) AND t.depth < 10
-    )
+  let deleted;
+  try {
+    enterStage('delete_transaction');
+    deleted = await runSessionDeleteTransaction(db, async tx => {
+      // Delete children first (FK is RESTRICT/NO ACTION).
+      // This only covers direct/indirect descendants (not arbitrary cycles).
+      const treeResult = await tx.execute<{ session_id: string; has_access: boolean }>(sql`
+    ${ownedSessionTree(kiloUserId, parsed.data, 10)}
     SELECT
       tree.session_id,
       tree.organization_id IS NULL
@@ -476,27 +1023,26 @@ api.delete('/session/:sessionId', async c => {
     ORDER BY depth DESC
   `);
 
-  const treeRows = treeResult.rows;
-  if (treeRows.some(row => !row.has_access)) {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
-  const orderedSessionIds = treeRows.length > 0 ? treeRows.map(r => r.session_id) : [parsed.data];
-  const deletedRows = await db
-    .select()
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        inArray(cli_sessions_v2.session_id, orderedSessionIds),
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-      )
-    );
-  const deletionSessionScopeId = deletedRows.find(
-    row => row.session_id === parsed.data
-  )?.cloud_agent_session_scope_id;
-  const deletionTarget = deletedRows.find(row => row.session_id === parsed.data);
+      const treeRows = treeResult.rows;
+      if (treeRows.some(row => !row.has_access) || treeRows.length === 0) {
+        return null;
+      }
+      const orderedSessionIds = treeRows.map(r => r.session_id);
+      await lockSessionRetirement(tx, kiloUserId, orderedSessionIds);
+      const deletedRows = await tx
+        .select()
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            inArray(cli_sessions_v2.session_id, orderedSessionIds),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          )
+        );
+      const deletionSessionScopeId = deletedRows.find(
+        row => row.session_id === parsed.data
+      )?.cloud_agent_session_scope_id;
+      const deletionTarget = deletedRows.find(row => row.session_id === parsed.data);
 
-  try {
-    await db.transaction(async tx => {
       if (deletionTarget) {
         await lockAndAssertWorkspaceRootSurvives(tx, {
           kiloUserId,
@@ -534,29 +1080,35 @@ api.delete('/session/:sessionId', async c => {
             )
           );
       }
+      return { orderedSessionIds, deletedRows };
     });
   } catch (error) {
     if (error instanceof HostedWorkspaceSessionDeleteError) {
       return c.json({ success: false, error: error.code }, 409);
     }
+    if (error instanceof SessionDeleteRaceError) {
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
     throw error;
   }
-
-  const deletedAt = new Date().toISOString();
-  const deletedRowsBySessionId = new Map(deletedRows.map(row => [row.session_id, row]));
-  for (const sessionId of orderedSessionIds) {
-    const row = deletedRowsBySessionId.get(sessionId);
-    if (!row) {
-      continue;
-    }
-    notifySessionDeleted(c, kiloUserId, row, deletedAt);
+  if (!deleted) {
+    return (
+      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data, enterStage)) ??
+      c.json({ success: false, error: 'session_not_found' }, 404)
+    );
   }
-
-  for (const sessionId of orderedSessionIds) {
-    await clearSessionLocalState(c.env, kiloUserId, sessionId);
-  }
-
-  return c.json({ success: true }, 200);
+  enterStage('durable_object_cleanup');
+  const confirmation = await confirmDeletedSessionState(c, kiloUserId, deleted.orderedSessionIds);
+  await handOffSessionTreeDeletion(
+    c,
+    kiloUserId,
+    deleted.orderedSessionIds,
+    deleted.deletedRows,
+    confirmation.evictionIncomplete
+  );
+  return confirmation.confirmed
+    ? c.json({ success: true }, 200)
+    : c.json({ success: true, cleanupPending: true }, 200);
 });
 
 api.post('/session/:sessionId/ingest', async c => {
@@ -570,12 +1122,17 @@ api.post('/session/:sessionId/ingest', async c => {
   }
 
   const sessionId = sessionIdParseResult.data;
+  if (!runtimeSessionAllowed(c.get('runtimeSession'), sessionId)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
+  }
   const ingestedAt = Date.now();
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
+  const expectedOrganizationId = c.get('utsUploadOrganizationId');
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: sessionId,
+    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
   });
 
   if (!accessibleSession) {
@@ -593,6 +1150,7 @@ api.post('/session/:sessionId/ingest', async c => {
     ingestVersion,
     ingestedAt,
     ingestRequestId,
+    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
     executionContext: getOptionalExecutionContext(c),
   });
 
@@ -611,6 +1169,10 @@ api.get('/session/:sessionId/export', async c => {
   if (!parsed.success) {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
+  const runtime = c.get('runtimeSession');
+  if (!runtimeSessionAllowed(runtime, parsed.data)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
+  }
 
   // Optional inclusive cut: export only the transcript up to this message.
   const rawUpToMessageId = c.req.query('upToMessageId');
@@ -627,7 +1189,12 @@ api.get('/session/:sessionId/export', async c => {
   }
 
   const kiloUserId = c.get('user_id');
-  const result = await getSessionExport(c.env, parsed.data, kiloUserId, upToMessageId);
+  const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
+    upToMessageId,
+    ...(runtime === undefined
+      ? { personalOnly: c.get('userBearer') === 'uts' }
+      : { expectedOrganizationId: runtime.organizationId }),
+  });
 
   if (result.status !== 'ok') {
     return c.json({ success: false, error: result.status }, 404);
@@ -654,19 +1221,20 @@ api.get('/session/:sessionId/diff', async c => {
   }
 
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
   const session = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(personalOnly && { personalOnly }),
   });
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
 
-  const rawDiff = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-    () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-    stub => stub.readSessionDiff(),
-    'SessionIngestDO.readSessionDiff'
-  );
+  const rawDiff: unknown = await getSessionIngestDO(c.env, {
+    kiloUserId,
+    sessionId: parsed.data,
+  }).readSessionDiff();
   const read = sessionDiffReadSchema.safeParse(rawDiff);
   const diff: SessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
   console.log({
@@ -683,10 +1251,9 @@ api.get('/session/:sessionId/diff', async c => {
  * Deadline for the best-effort session-metadata read on the initial page.
  *
  * The read runs alongside the history read and the page is complete without
- * its result, so it may never extend the page. It is a `withDORetry` scope
- * rather than `withinBudget` because a retry scope also stops the remaining
- * attempts and aborts the in-flight one; abandoning only our wait would leave
- * the retry loop running for seconds after the page has already answered.
+ * its result, so it may never extend the page. It is a `withCallScope` bound
+ * rather than `withinBudget` because the bound also caps the stub's native
+ * retry window and abandons an answer the page can no longer use.
  * Comfortably above this read's normal cost and above the history read's own
  * p95, and far below the budget the control plane allows the page.
  */
@@ -705,6 +1272,7 @@ type SessionHistoryReadOutcome = 'ok' | 'none' | 'too_large' | 'retryable_failur
 type SessionHistoryRead = {
   history: KiloSdkMessageHistory | null;
   outcome: SessionHistoryReadOutcome;
+  invalidDataStage?: 'history_do_read' | 'history_page_contract';
 };
 
 /**
@@ -752,10 +1320,19 @@ function historyReadOutcome(history: KiloSdkMessageHistory | null): SessionHisto
 function classifyHistoryRead(rawHistory: unknown): SessionHistoryRead {
   const parsed = persistedKiloSdkMessageHistorySchema.nullable().safeParse(rawHistory);
   if (parsed.success) {
-    return { history: parsed.data, outcome: historyReadOutcome(parsed.data) };
+    const outcome = historyReadOutcome(parsed.data);
+    return {
+      history: parsed.data,
+      outcome,
+      ...(outcome === 'invalid_data' && { invalidDataStage: 'history_do_read' }),
+    };
   }
   return isPageShapedHistory(rawHistory)
-    ? { history: { kind: 'invalid_data' }, outcome: 'invalid_data' }
+    ? {
+        history: { kind: 'invalid_data' },
+        outcome: 'invalid_data',
+        invalidDataStage: 'history_page_contract',
+      }
     : TRANSIENT_HISTORY_READ;
 }
 
@@ -832,7 +1409,10 @@ api.get('/session/:sessionId/messages', async c => {
     .from(cli_sessions_v2)
     .leftJoin(
       organization_memberships,
-      organizationMembershipJoinCondition(kiloUserId, cli_sessions_v2.organization_id)
+      organizationMembershipJoinCondition({
+        kiloUserId,
+        organizationIdColumn: cli_sessions_v2.organization_id,
+      })
     )
     .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
     .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
@@ -844,7 +1424,9 @@ api.get('/session/:sessionId/messages', async c => {
       and(
         eq(cli_sessions_v2.session_id, inputParse.data.kiloSessionId),
         eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+        c.get('userBearer') === 'uts'
+          ? isNull(cli_sessions_v2.organization_id)
+          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
       )
     )
     .limit(1);
@@ -859,20 +1441,17 @@ api.get('/session/:sessionId/messages', async c => {
   // means a stalled RPC cannot hold the page open, and the rejection is
   // absorbed here so a failed metadata read can never fail the page — or
   // surface as an unhandled rejection when the history read throws first.
+  const sessionInfoDeadlineAt = Date.now() + SESSION_METADATA_READ_DEADLINE_MS;
   const sessionInfoPromise =
     inputParse.data.before === undefined
-      ? withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-          () =>
-            getSessionIngestDO(c.env, {
-              kiloUserId,
-              sessionId: inputParse.data.kiloSessionId,
-            }),
-          stub => stub.readKiloSdkSessionSnapshot(),
-          'SessionIngestDO.readKiloSdkSessionSnapshot',
-          {
-            ...DEFAULT_DO_RETRY_CONFIG,
-            scope: { deadlineAt: Date.now() + SESSION_METADATA_READ_DEADLINE_MS },
-          }
+      ? withCallScope(
+          { deadlineAt: sessionInfoDeadlineAt },
+          async () =>
+            await getSessionIngestDO(
+              c.env,
+              { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+              { retry: stubRetryForDeadline(sessionInfoDeadlineAt) }
+            ).readKiloSdkSessionSnapshot()
         ).catch((error: unknown) => {
           console.warn(
             `Failed to fetch session snapshot for session ${inputParse.data.kiloSessionId}:`,
@@ -889,39 +1468,34 @@ api.get('/session/:sessionId/messages', async c => {
 
   const readOnce = async (): Promise<SessionHistoryRead | 'transient'> => {
     try {
-      const rawHistory = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-        () =>
-          getSessionIngestDO(c.env, {
-            kiloUserId,
-            sessionId: inputParse.data.kiloSessionId,
-          }),
-        stub =>
-          stub.readKiloSdkMessages({
+      const rawHistory: unknown = await withCallScope(
+        { deadlineAt: readDeadlineAt },
+        async () =>
+          await getSessionIngestDO(
+            c.env,
+            { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+            { retry: stubRetryForDeadline(readDeadlineAt) }
+          ).readKiloSdkMessages({
             limit: inputParse.data.limit,
             before: inputParse.data.before,
-          }),
-        'SessionIngestDO.readKiloSdkMessages',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          scope: { deadlineAt: readDeadlineAt },
-        }
+          })
       );
       return classifyHistoryRead(rawHistory);
     } catch (error) {
+      const deadlineExceeded = isDurableObjectRetryDeadline(error);
+      const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
       // A DO isolate reset is `retryable:false` upstream and would otherwise
       // leave the read unattributable in production. Log it once.
       console.warn({
         event: 'kilo_sdk_history_read_failed',
-        sessionId: inputParse.data.kiloSessionId,
-        limit: inputParse.data.limit,
-        hasCursor: inputParse.data.before !== undefined,
-        error: error instanceof Error ? error.message : String(error),
-        durationMs: Date.now() - readStartedAt,
+        stage: 'history_do_read',
+        budget: 'session_history_read',
+        outcome: deadlineExceeded ? 'timeout' : retryable ? 'transient_failure' : 'rejected',
       });
       // The platform dropped the hop or the read outlived its budget: the read
       // never answered, which says nothing about the stored page. Answer the
       // retryable read failure instead of a 500 the caller cannot classify.
-      if (!isTransientDurableObjectFailure(error) && !isDurableObjectRetryDeadline(error)) {
+      if (!retryable) {
         throw error;
       }
       return 'transient';
@@ -951,6 +1525,7 @@ api.get('/session/:sessionId/messages', async c => {
     limit: inputParse.data.limit,
     hasCursor: inputParse.data.before !== undefined,
     outcome,
+    ...(read !== 'transient' && read.invalidDataStage && { stage: read.invalidDataStage }),
     messageCount: page?.messages.length ?? 0,
     omittedItemCount: page?.omittedItemCount ?? 0,
     hasNextCursor: page ? page.nextCursor !== null : false,
@@ -965,7 +1540,7 @@ api.get('/session/:sessionId/messages', async c => {
   // Best-effort: a snapshot read failure must not fail the message page; the
   // live session events still carry goal updates.
   let sessionMetadata: Record<string, unknown> | null = null;
-  const rawSessionInfo = await sessionInfoPromise;
+  const rawSessionInfo: unknown = await sessionInfoPromise;
   if (typeof rawSessionInfo === 'object' && rawSessionInfo !== null) {
     const info =
       'kind' in rawSessionInfo && rawSessionInfo.kind === 'value' && 'info' in rawSessionInfo
@@ -1006,32 +1581,36 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(personalOnly && { personalOnly }),
   });
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
 
   const publicId = crypto.randomUUID();
-  const removeSnapshot = () =>
-    withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(publicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(() => undefined);
+  const removeSnapshot = async () => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        publicId
+      );
+    } catch {
+      // Best-effort cleanup of the uncommitted snapshot.
+    }
+  };
 
   // Freeze the public info and mint the capability before mutating the row so
   // a snapshot or signing failure leaves the previous generation untouched.
   let sharedAt = Date.now();
   try {
     if (!shareOptions.data.include_new_messages) {
-      sharedAt = await withDORetry(
-        () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-        stub => stub.captureShareInfo(publicId, shareOptions.data.duration),
-        'SessionIngestDO.captureShareInfo'
-      );
+      sharedAt = await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).captureShareInfo(publicId, shareOptions.data.duration);
     }
   } catch (error) {
     await removeSnapshot();
@@ -1052,8 +1631,10 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         sessionId: parsed.data,
         publicId,
         ...shareOptions.data,
+        ...(personalOnly && { personalOnly }),
       },
-      { now: () => new Date(sharedAt) }
+      { now: () => new Date(sharedAt) },
+      requestContext(c)
     );
   } catch (error) {
     await removeSnapshot();
@@ -1071,7 +1652,8 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         .where(
           and(
             eq(cli_sessions_v2.session_id, parsed.data),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
           )
         )
         .limit(1)
@@ -1125,11 +1707,13 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
   const previousPublicId = sharedSession.publicId;
   if (previousPublicId) {
-    await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(previousPublicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(() => undefined);
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch {
+      // Best-effort cleanup of the retired share snapshot.
+    }
   }
 
   /* The capability it just wrote, not only the token: the app compares it with
@@ -1147,9 +1731,11 @@ api.post('/session/:sessionId/unshare', async c => {
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const personalOnly = c.get('userBearer') === 'uts';
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(personalOnly && { personalOnly }),
   });
 
   if (!accessibleSession) {
@@ -1163,7 +1749,8 @@ api.post('/session/:sessionId/unshare', async c => {
       .where(
         and(
           eq(cli_sessions_v2.session_id, parsed.data),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
         )
       )
       .limit(1)
@@ -1185,54 +1772,174 @@ api.post('/session/:sessionId/unshare', async c => {
   }
   const previousPublicId = previous.publicId;
   if (previousPublicId) {
-    await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(previousPublicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(error => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch (error) {
       console.warn('Failed to clear share snapshot after unshare', {
         sessionId: parsed.data,
         error: error instanceof Error ? error.message : String(error),
       });
-    });
+    }
   }
 
   return c.json({ success: true }, 200);
 });
 
-api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), async c => {
-  const rawSessionId = c.req.param('sessionId');
-  const parsed = sessionIdSchema.safeParse(rawSessionId);
-  if (!parsed.success) {
-    return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
-  }
+// A 200-UTF-16-unit title can serialize to 6 bytes per unit when every unit escapes, so the
+// cap covers that maximum plus the explicit committed-tenant field.
+const RENAME_NOTIFY_BODY_LIMIT_BYTES = 4096;
 
-  const bodyParse = z
-    .object({ title: sessionTitleSchema })
-    .safeParse(await c.req.json().catch(() => null));
-  if (!bodyParse.success) {
-    return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
-  }
+api.post(
+  '/session/:sessionId/rename-notify',
+  bodyLimit({ maxSize: RENAME_NOTIFY_BODY_LIMIT_BYTES }),
+  async c => {
+    const rawSessionId = c.req.param('sessionId');
+    const parsed = sessionIdSchema.safeParse(rawSessionId);
+    if (!parsed.success) {
+      return c.json(
+        { success: false, error: 'Invalid sessionId', issues: parsed.error.issues },
+        400
+      );
+    }
 
-  const kiloUserId = c.get('user_id');
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-  });
-  if (!accessibleSession) {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
+    const bodyParse = z
+      .object({
+        title: sessionTitleSchema,
+        // The tenant the rename committed under, as the sender observed it; null is personal.
+        organization_id: z.string().nullable().optional(),
+      })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!bodyParse.success) {
+      return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
+    }
+    const declaredOrganizationId = bodyParse.data.organization_id;
+    // A cutover or scoped rename must name the tenant it committed under; an older sender that
+    // omits it is refused before any admission, never defaulted to the current row.
+    if (c.get('userBearer') === 'uts' && declaredOrganizationId === undefined) {
+      return c.json({ success: false, error: 'tenant_required' }, 400);
+    }
 
-  const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
-  return c.json({ delivered }, 200);
-});
+    const kiloUserId = c.get('user_id');
+    if (c.get('userBearer') === 'uts') {
+      // A scoped bearer names one personal session, so an explicit organization tenant can only
+      // describe a session that moved after commit: refuse it without touching the committed title.
+      if (declaredOrganizationId !== null) {
+        return c.json({ success: false, error: 'tenant_changed' }, 409);
+      }
+      // The DO re-checks the committed title and the personal owner under its lock before any
+      // delivery or catch-up.
+      const stub = getUserConnectionDO(c.env, { kiloUserId });
+      const result = await stub.notifyPersonalSessionRenamed(
+        kiloUserId,
+        parsed.data,
+        bodyParse.data.title
+      );
+      return result === null
+        ? c.json({ success: false, error: 'session_not_found' }, 404)
+        : c.json(result, 200);
+    }
+
+    const stub = getUserConnectionDO(c.env, { kiloUserId });
+    if (renameArm(c.env) === 'ready') {
+      // The tenant used for admission comes from the primary SQL row; authorization is then
+      // resolved for exactly that tenant, and the Durable Object holds the same decision under
+      // its lock through the pending write and the send. A cached organization answer can never
+      // authorize one tenant while another is delivered. The sender's explicit committed tenant
+      // must still match that row: a session that moved tenants after commit is refused here,
+      // and the already-committed title stays committed.
+      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+      const [tenant] = await db
+        .select({ organizationId: cli_sessions_v2.organization_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, parsed.data),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          )
+        )
+        .limit(1);
+      if (tenant === undefined) {
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      }
+      // Only a sender that names its tenant is held to it; a legacy title-only payload keeps
+      // working, and the row's tenant is the one admission and delivery use.
+      if (
+        declaredOrganizationId !== undefined &&
+        declaredOrganizationId !== tenant.organizationId
+      ) {
+        return c.json({ success: false, error: 'tenant_changed' }, 409);
+      }
+      const accessible = await resolveAccessibleKiloSession(c.env, {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+        expectedOrganizationId: tenant.organizationId,
+      });
+      if (!accessible) {
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      }
+      if (tenant.organizationId === null) {
+        // A personal rename after cutover carries the scoped workload proof. A grandfathered
+        // server-minted internal assertion may still deliver, but only with the committed title
+        // and owner; an ordinary user bearer is refused rather than downgrading the policy.
+        if (c.get('internalAssertion') !== true) {
+          return c.json({ success: false, error: 'scoped_rename_required' }, 403);
+        }
+        const result = await stub.notifyPersonalSessionRenamed(
+          kiloUserId,
+          parsed.data,
+          bodyParse.data.title
+        );
+        return result === null
+          ? c.json({ success: false, error: 'session_not_found' }, 404)
+          : c.json(result, 200);
+      }
+      const result = await stub.notifyOrganizationSessionRenamed(
+        kiloUserId,
+        tenant.organizationId,
+        parsed.data,
+        bodyParse.data.title
+      );
+      return result === null
+        ? c.json({ success: false, error: 'session_not_found' }, 404)
+        : c.json(result, 200);
+    }
+
+    const accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+    });
+    if (!accessibleSession) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+    // A newly admitted legacy rename records the tenant it was verified under, so an offline CLI
+    // catch-up can replay it under that tenant. The DO re-checks the committed title and owner
+    // under its lock; an old unmarked record stays deferred.
+    const result =
+      accessibleSession.organizationId === null
+        ? await stub.notifyPersonalSessionRenamed(kiloUserId, parsed.data, bodyParse.data.title)
+        : await stub.notifyOrganizationSessionRenamed(
+            kiloUserId,
+            accessibleSession.organizationId,
+            parsed.data,
+            bodyParse.data.title
+          );
+    return result === null
+      ? c.json({ success: false, error: 'session_not_found' }, 404)
+      : c.json(result, 200);
+  }
+);
 
 api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const rawSessionId = c.req.param('sessionId');
   const parsed = sessionIdSchema.safeParse(rawSessionId);
   if (!parsed.success) {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
+  }
+  const runtime = c.get('runtimeSession');
+  if (!runtimeSessionAllowed(runtime, parsed.data)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
   }
 
   const bodyParse = reportSessionTitleSchema.safeParse(await c.req.json().catch(() => null));
@@ -1243,11 +1950,29 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
 
-  const result = await applyReportedSessionTitle(db, {
-    sessionId: parsed.data,
-    kiloUserId,
-    input: bodyParse.data,
-  });
+  // A scoped bearer names no organization, so it titles only the caller's personal rows. A
+  // runtime token titles its root in its own tenant, in the transaction that re-checks the
+  // owner's live access to that tenant, as its register, ingest and export do.
+  const result =
+    runtime === undefined
+      ? await applyReportedSessionTitle(db, {
+          sessionId: parsed.data,
+          kiloUserId,
+          input: bodyParse.data,
+          ...(c.get('userBearer') === 'uts' && {
+            scope: isNull(cli_sessions_v2.organization_id),
+          }),
+        })
+      : await db.transaction(async tx =>
+          (await lockScopedUploadAccess(tx, kiloUserId, parsed.data, runtime.organizationId))
+            ? await applyReportedSessionTitle(tx, {
+                sessionId: parsed.data,
+                kiloUserId,
+                input: bodyParse.data,
+                scope: runtimeTenantCondition(runtime),
+              })
+            : ({ kind: 'not_found' } as const)
+        );
   if (result.kind === 'not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -1366,6 +2091,38 @@ api.get('/sessions/active', async c => {
   return c.json({ sessions }, 200);
 });
 
+/**
+ * One exact tenant's live roster, for the Web picker. A UTS user token names
+ * the tenant (personal, or the organization whose claim the middleware matched
+ * to `?organizationId=`). There is no fallback: a legacy bearer or the
+ * account-wide `/api/sessions/active` arm is never consulted after this route
+ * is selected, so a scoped selection cannot silently widen to the account.
+ */
+api.get('/sessions/active/scoped', async c => {
+  if (!liveRosterEnabled(c.env)) return c.notFound();
+  if (c.get('userBearer') !== 'uts') {
+    return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  const kiloUserId = c.get('user_id');
+  const organizationId = c.get('utsOrganizationId') ?? null;
+  try {
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const sessions = await readLiveRoster(db, { kiloUserId, organizationId });
+    return c.json({ sessions }, 200, { 'cache-control': 'no-store' });
+  } catch (error) {
+    console.error('Scoped active-session roster read failed', {
+      organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
+});
+
 api.get('/instances/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
@@ -1381,13 +2138,16 @@ api.get('/user/cli', async c => {
 
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const wsUrl = new URL(c.req.url);
-  wsUrl.pathname = '/cli';
-  // The DO can't recover the user from its idFromName-derived id; it needs the
-  // authenticated user for the session-ready push.
-  wsUrl.searchParams.set('kiloUserId', kiloUserId);
-
-  return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
+  const url = new URL('https://internal/cli');
+  const connectionId = c.req.query('connectionId');
+  if (connectionId !== undefined) url.searchParams.set('connectionId', connectionId);
+  url.searchParams.set('kiloUserId', kiloUserId);
+  const deviceSessionId = c.get('device_session_id');
+  if (deviceSessionId) url.searchParams.set('deviceSessionId', deviceSessionId);
+  const headers = new Headers({ Upgrade: 'websocket' });
+  const grant = c.get('cliRelayGrant');
+  if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
+  return stub.fetch(new Request(url, { headers }));
 });
 
 // Web UI connects to /api/user/web without userId in the path — the websocket upgrade takes userId from the consumed ticket.
@@ -1398,11 +2158,26 @@ api.get('/user/web', async c => {
 
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const wsUrl = new URL(c.req.url);
-  wsUrl.pathname = '/web';
+  const wsUrl = new URL('/web', c.req.url);
+  const connectionId = c.req.query('connectionId');
+  if (connectionId !== undefined) wsUrl.searchParams.set('connectionId', connectionId);
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
+  const deviceSessionId = c.get('device_session_id');
+  if (deviceSessionId) wsUrl.searchParams.set('deviceSessionId', deviceSessionId);
+  // Set only from the consumed ticket; the DO request carries no client query.
+  if (c.get('webSubscriptionOnly') === true) wsUrl.searchParams.set('subscriptionOnly', 'true');
+  // The grant a UTS-minted ticket names, already re-checked against the live feed at
+  // redemption. The DO keeps it on the attachment and rechecks each control frame.
+  const ticketSession = c.get('ticketSession');
+  if (ticketSession) {
+    wsUrl.searchParams.set('sessionSub', ticketSession.sub);
+    wsUrl.searchParams.set('sessionSid', ticketSession.sid);
+    wsUrl.searchParams.set('sessionIssuedAt', String(ticketSession.issuedAt));
+    wsUrl.searchParams.set('sessionExpiresAt', String(ticketSession.expiresAt));
+    wsUrl.searchParams.set('sessionConfirmedAt', String(ticketSession.confirmedAt));
+  }
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
 });
@@ -1418,38 +2193,100 @@ api.get('/user/web', async c => {
 // attributable response.
 const WEB_TICKET_MINT_BUDGET_MS = 3_000;
 
-api.post('/user/web-ticket', async c => {
+api.post('/user/web-ticket', c => mintWebTicket(c, false));
+api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
+
+async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');
-  const { ticket, secret, getStub } = createConnectionTicket(c.env.CONNECTION_TICKET_DO);
-  const doExpiresAt = Date.now() + 60_000;
+  // A `live.connect` bearer's grant, or the verified grant Web's internal mint credential names.
+  const utsSession = c.get('utsSession');
+  const now = Date.now();
+  // The one-use ticket can never outlive the access token that authorized its issue.
+  const expiresAt = utsSession
+    ? Math.min(now + 60_000, utsSession.expiresAt * 1_000)
+    : now + 60_000;
+  if (expiresAt <= now) {
+    return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+      'cache-control': 'no-store',
+    });
+  }
+  const { ticket, secret, getStub } = createConnectionTicket(
+    c.env.CONNECTION_TICKET_DO,
+    subscriptionOnly
+  );
+  const mintId = crypto.randomUUID();
+  type MintAttemptTiming = { attempt: number; dispatchedAtMs: number; settledAtMs: number | null };
+  // The mint writes, so it runs exactly once: one attempt, recorded for the log.
+  const attempt: MintAttemptTiming = { attempt: 1, dispatchedAtMs: 0, settledAtMs: null };
+  const timing = (observedAtMs = Date.now()) => ({
+    mintId,
+    attempts: [attempt],
+    observedAtMs,
+  });
+  const startedAtMs = Date.now();
 
   try {
-    await withDORetry(
-      getStub,
-      stub => stub.mint({ userId: kiloUserId, expiresAt: doExpiresAt, secret }),
-      'ConnectionTicketDO.mint',
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt: Date.now() + WEB_TICKET_MINT_BUDGET_MS },
+    // `mint` writes a one-use ticket, so no native retry can redeliver it: one
+    // attempt inside the budget. The attempt record says when it was dispatched
+    // and settled.
+    await withCallScope({ deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS }, async () => {
+      attempt.dispatchedAtMs = Date.now();
+      try {
+        await getStub().mint(
+          {
+            tenant: 'account',
+            userId: kiloUserId,
+            ...(c.get('device_session_id') ? { deviceSessionId: c.get('device_session_id') } : {}),
+            expiresAt,
+            secret,
+            ...(utsSession
+              ? {
+                  session: {
+                    sub: kiloUserId,
+                    sid: utsSession.sid,
+                    issuedAt: utsSession.issuedAt,
+                    expiresAt: utsSession.expiresAt,
+                  },
+                }
+              : {}),
+          },
+          { mintId, attempt: attempt.attempt }
+        );
+      } finally {
+        attempt.settledAtMs = Date.now();
       }
-    );
+    });
   } catch (error) {
-    if (!isTransientDurableObjectFailure(error) && !isDurableObjectRetryDeadline(error)) {
-      throw error;
-    }
-    // The mint may not have run, so a retry can still succeed. It may also have
-    // committed: the retry scope re-checks its deadline after the operation
-    // resolves, so an attempt that committed can still be reported here as a
-    // timeout. That is safe because `createConnectionTicket` picks one object id
-    // and one secret before the retry, so every attempt re-mints the same
-    // ticket slot, and this response never returns that secret: an orphaned
+    const deadlineExceeded = isDurableObjectRetryDeadline(error);
+    const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
+    // The mint may not have run, so a later request can still succeed. It may
+    // also have committed: a call whose deadline passed is reported here as a
+    // timeout even when it settled. That is safe because `createConnectionTicket`
+    // picks one object id and one secret per request, the mint writes that one
+    // ticket slot, and this response never returns its secret: an orphaned
     // ticket is unreachable and expires with its own TTL.
     console.warn({
-      event: 'web_ticket_mint_unavailable',
-      error: error instanceof Error ? error.message : String(error),
+      event: retryable ? 'web_ticket_mint_unavailable' : 'web_ticket_mint_rejected',
+      stage: 'web_ticket_do_mint',
+      budget: 'session_ingest_web_ticket_mint',
+      outcome: deadlineExceeded ? 'timeout' : retryable ? 'transient_failure' : 'rejected',
+      ...timing(),
     });
+    if (!retryable) throw error;
     return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503);
   }
 
-  return c.json({ ticket, expiresAt: Math.floor(doExpiresAt / 1000) }, 200);
-});
+  const observedAtMs = Date.now();
+  if (observedAtMs - startedAtMs >= WEB_TICKET_MINT_BUDGET_MS / 2) {
+    console.info({ event: 'web_ticket_mint_slow', ...timing(observedAtMs) });
+  }
+
+  return c.json(
+    {
+      ticket,
+      expiresAt: Math.floor(expiresAt / 1000),
+      ...(utsSession ? { scope: 'account', sid: utsSession.sid } : {}),
+    },
+    200
+  );
+}

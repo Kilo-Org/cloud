@@ -9,6 +9,12 @@ type ToolCall = OpenAI.Chat.Completions.ChatCompletionMessageToolCall;
 
 export type BotToolResult = {
   content: string;
+  /**
+   * A reply the handler must deliver verbatim (for example a one-time link):
+   * the run ends with it as the final response and neither it nor `content`
+   * is ever sent back to the model.
+   */
+  directResponse?: string;
 };
 
 export type BotRunInput = {
@@ -104,7 +110,6 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
       'tool_calls:',
       message.tool_calls?.length || 0
     );
-    console.log(`${logPrefix} Message content preview:`, message.content?.slice(0, 200));
 
     if (message.tool_calls && message.tool_calls.length > 0) {
       console.log(`${logPrefix} Tool calls detected:`, message.tool_calls.length);
@@ -130,6 +135,10 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
 
         try {
           const toolResult = await input.toolExecutor(toolCall);
+          if (toolResult.directResponse !== undefined) {
+            finalResponse = toolResult.directResponse;
+            break;
+          }
           messages.push({
             role: 'tool',
             tool_call_id: toolCall.id,
@@ -163,7 +172,6 @@ export async function runBot(input: BotRunInput): Promise<BotRunResult> {
   }
 
   console.log(`${logPrefix} Final response length:`, finalResponse.length);
-  console.log(`${logPrefix} Final response preview:`, finalResponse.slice(0, 500));
 
   return {
     response: finalResponse,

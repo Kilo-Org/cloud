@@ -1,14 +1,15 @@
 import { NextRequest } from 'next/server';
-
-const mockFindFirst = jest.fn();
-let mockProbeSecret = 'test-probe-secret';
+import { SignJWT, exportJWK, generateKeyPair, type CryptoKey } from 'jose';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { JWKS_PATH, STS_ISSUERS, WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get UPTIME_PROBE_SECRET() {
-    return mockProbeSecret;
-  },
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  // Outside Vercel this process's STS environment is staging.
+  STS_URL: 'https://sts-staging.kiloapps.io',
 }));
+
+const mockFindFirst = jest.fn();
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -44,6 +45,35 @@ function makeRequest(token: string | null = 'test-probe-secret') {
 
 const UNHEALTHY = { database: false, recentAIActivity: false };
 
+const STS_ISSUER = STS_ISSUERS.staging;
+const STS_KID = 'web-health-route-test';
+
+function requestWith(authorization?: string) {
+  return new NextRequest('http://localhost:3000/api/up', {
+    method: 'GET',
+    headers: authorization === undefined ? {} : { Authorization: authorization },
+  });
+}
+
+async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
+  const iat = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({
+    client_id: 'web-health-check',
+    req: 'web-health-check',
+    env: 'staging',
+    scope,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
+    .setIssuer(STS_ISSUER)
+    .setSubject('service:web-health-check')
+    .setAudience('web')
+    .setJti(crypto.randomUUID())
+    .setIssuedAt(iat)
+    .setExpirationTime(iat + 300)
+    .sign(key);
+  return `Bearer ${token}`;
+}
+
 describe('GET /api/up', () => {
   let clock = Date.now();
 
@@ -51,7 +81,7 @@ describe('GET /api/up', () => {
     clock += 61_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
     mockFindFirst.mockReset();
-    mockProbeSecret = 'test-probe-secret';
+    process.env.UPTIME_PROBE_SECRET = 'test-probe-secret';
     jest.mocked(captureException).mockReset();
   });
 
@@ -68,6 +98,96 @@ describe('GET /api/up', () => {
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
+  it('keeps the legacy monitor credential in production and refuses both families', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    try {
+      mockFindFirst.mockResolvedValue({ id: 'usage-1' });
+      expect((await GET(makeRequest())).status).toBe(200);
+
+      const mixed = await GET(
+        new NextRequest('http://localhost:3000/api/up', {
+          method: 'GET',
+          headers: { Authorization: 'Bearer test-probe-secret', 'x-internal-api-key': 'fixture' },
+        })
+      );
+      expect(mixed.status).toBe(400);
+      await expect(mixed.json()).resolves.toEqual({ error: 'invalid_request' });
+
+      // A retired shared secret keeps the route's own answer, never an STS deployment verdict.
+      const stale = await GET(makeRequest('retired-monitor-secret'));
+      expect(stale.status).toBe(401);
+      await expect(stale.json()).resolves.toEqual(UNHEALTHY);
+    } finally {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    }
+  });
+
+  it('accepts a scoped STS token and states its verdict', async () => {
+    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+    const jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: STS_KID, alg: 'EdDSA' }] };
+    const vercel = process.env.VERCEL_ENV;
+    const target = process.env.VERCEL_TARGET_ENV;
+    const nativeFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      (input instanceof Request ? input.url : String(input)) === `${STS_ISSUER}${JWKS_PATH}`
+        ? Response.json(jwks)
+        : nativeFetch(input, init)) as typeof fetch;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    process.env.UPTIME_PROBE_RECEIVER_AUTH = 'dual';
+
+    try {
+      mockFindFirst.mockResolvedValue({ id: 'usage-1' });
+      const accepted = await GET(requestWith(await stsBearer(pair.privateKey, 'web:uptime.read')));
+      expect(accepted.status).toBe(200);
+      expect(accepted.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+
+      const wrongScope = await GET(
+        requestWith(await stsBearer(pair.privateKey, 'web:dispatch-health.read'))
+      );
+      expect(wrongScope.status).toBe(403);
+
+      const invalid = await GET(requestWith(`Bearer ${['invalid', 'token', 'value'].join('.')}`));
+      expect(invalid.status).toBe(401);
+      expect(invalid.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
+    } finally {
+      globalThis.fetch = nativeFetch;
+      if (vercel === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = vercel;
+      if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = target;
+      delete process.env.UPTIME_PROBE_RECEIVER_AUTH;
+    }
+  });
+
+  it('uses only the installed uptime key when the reader is selected', async () => {
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockResolvedValue('installed-probe-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'UPTIME_PROBE_SECRET' })
+    );
+    try {
+      expect((await GET(makeRequest(null))).status).toBe(401);
+      expect(read).not.toHaveBeenCalled();
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockFindFirst).not.toHaveBeenCalled();
+      mockFindFirst.mockResolvedValue({ id: 'usage-1' });
+      expect((await GET(makeRequest('installed-probe-key'))).status).toBe(200);
+      expect(read).toHaveBeenCalledWith('UPTIME_PROBE_SECRET', '');
+      read.mockRejectedValue(new Error('bundle denied'));
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockFindFirst).toHaveBeenCalledTimes(1);
+      read.mockResolvedValue('   ');
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockFindFirst).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   it('rejects a caller with a different credential', async () => {
     const response = await GET(makeRequest('different-secret'));
 
@@ -77,7 +197,7 @@ describe('GET /api/up', () => {
   });
 
   it('rejects every caller when the credential is not configured', async () => {
-    mockProbeSecret = '';
+    process.env.UPTIME_PROBE_SECRET = '';
     const response = await GET(makeRequest());
 
     expect(response.status).toBe(401);

@@ -5,18 +5,30 @@ import { kilocode_users, organization_memberships, organizations } from '@kiloco
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
+import { decodeJwt } from 'jose';
+import { waitUntil } from '@vercel/functions';
+import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   AI_ATTRIBUTION_AUDIENCE,
   CLOUD_AGENT_NEXT_AUDIENCE,
-  HTML_DEPLOY_AUDIENCE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+  bffAttributionResourceScopes,
+  resourceOriginOf,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
@@ -25,38 +37,72 @@ import {
   type VerifiedKiloAuthContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
-import {
-  isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { generateApiToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const ONE_HOUR_SECONDS = 60 * 60;
 /**
- * Lifetimes a device-bound credential may carry: the one-hour access lifetime
- * and the fixed long-term lifetime. Both require an active session.
+ * Lifetimes a device-bound credential may carry: the one-hour access lifetime,
+ * the 30-day long-term lifetime, and the five-year lifetime minted before the
+ * 30-day cap. All require an active session.
  */
 const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS: readonly number[] = [
   ONE_HOUR_SECONDS,
-  TOKEN_EXPIRY.default,
+  TOKEN_EXPIRY.thirtyDays,
+  157_680_000,
 ];
 
-export type DelegableResource =
-  | 'api'
-  | 'gateway'
-  | 'attribution'
-  | 'html-deploy'
-  | 'pages'
-  | 'pages-dev';
+export type DelegableResource = 'api' | 'gateway' | 'attribution' | 'pages' | 'pages-dev';
 type PagesResource = Extract<DelegableResource, 'pages' | 'pages-dev'>;
 const PAGES_TOKEN_MAX_SECONDS = 5 * 60;
 
 export function isPagesResource(resource: DelegableResource): resource is PagesResource {
   return resource === 'pages' || resource === 'pages-dev';
 }
+
+/** The exact organization scopes the organization resource-token route mints (G4-07a). */
+export const ORG_RESOURCE_SCOPES = BFF_ORG_RESOURCE_SCOPES;
+export type OrgResourceScope =
+  | (typeof BFF_ORG_RESOURCE_SCOPES)[number]
+  | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
+
+/**
+ * The attribution scopes join the route only when its receiver's origin is registered; staging
+ * registers none, so it never advertises them.
+ */
+export function orgResourceScopes(
+  environment: UtsEnvironment | null = browserSessionSetup(undefined, undefined, 'existing')
+    ?.environment ?? null
+): readonly OrgResourceScope[] {
+  const attribution = bffAttributionResourceScopes(
+    environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null
+  );
+  return attribution.length === 0
+    ? BFF_ORG_RESOURCE_SCOPES
+    : [...BFF_ORG_RESOURCE_SCOPES, ...BFF_ATTRIBUTION_RESOURCE_SCOPES];
+}
+
+export function isOrgResourceScope(value: unknown): value is OrgResourceScope {
+  return typeof value === 'string' && orgResourceScopes().some(scope => scope === value);
+}
+
+/**
+ * A literal set, so a registry addition cannot silently widen what the personal route issues. The
+ * list lives in the contracts package so the issuer's policy test can read the same one.
+ */
+export const PERSONAL_RESOURCE_SCOPES = BFF_PERSONAL_RESOURCE_SCOPES;
+export type PersonalResourceScope = (typeof BFF_PERSONAL_RESOURCE_SCOPES)[number];
+const PERSONAL_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(BFF_PERSONAL_RESOURCE_SCOPES);
+
+export function isPersonalResourceScope(value: unknown): value is PersonalResourceScope {
+  return typeof value === 'string' && PERSONAL_RESOURCE_SCOPE_SET.has(value);
+}
+
 export type ControlResource = 'cloud-agent-next';
 type Resource = DelegableResource | ControlResource;
 type CredentialKind = 'human-api' | 'device-access';
@@ -119,7 +165,6 @@ function resourceAudience(resource: Resource): string {
     api: KILO_API_AUDIENCE,
     gateway: KILO_GATEWAY_AUDIENCE,
     attribution: AI_ATTRIBUTION_AUDIENCE,
-    'html-deploy': HTML_DEPLOY_AUDIENCE,
     pages: PAGES_AUDIENCE,
     'pages-dev': PAGES_DEV_AUDIENCE,
     'cloud-agent-next': CLOUD_AGENT_NEXT_AUDIENCE,
@@ -131,7 +176,6 @@ export function isDelegableResource(value: unknown): value is DelegableResource 
     value === 'api' ||
     value === 'gateway' ||
     value === 'attribution' ||
-    value === 'html-deploy' ||
     value === 'pages' ||
     value === 'pages-dev'
   );
@@ -173,7 +217,7 @@ type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
  * failure policy: some return false, some throw unauthorized(), some rethrow.
  */
 async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
-  return await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
+  return await verifyKiloTokenForPolicy(bearer, await readNextAuthSecret(), {
     audience: KILO_API_AUDIENCE,
     mode: 'allow-legacy',
   });
@@ -219,8 +263,10 @@ function clampLifetimeSeconds(args: {
   return expiresIn;
 }
 
-function signModernPayload(payload: ModernKiloTokenClaims): string {
-  return jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: 'HS256' });
+async function signModernPayload(payload: ModernKiloTokenClaims): Promise<string> {
+  return jwt.sign(payload, await readNextAuthSecret(), {
+    algorithm: 'HS256',
+  });
 }
 
 function hasUnsafeLegacyClaims(claimNames: readonly string[]): boolean {
@@ -302,7 +348,7 @@ export async function getResourceDelegationAuthority(
     if (authorizationPresent) {
       unauthorized();
     }
-    const session = await getUserFromSessionForCredentialIssuance();
+    const session = await getUserFromSessionForCredentialIssuance({ requestHeaders });
     if (!session.user || session.user.id !== expectedUser.id) {
       unauthorized();
     }
@@ -408,12 +454,90 @@ async function createModernControlToken(
       runtimeAdmission: authority.runtimeAdmission,
     },
   });
-  const token = signModernPayload(payload);
+  const token = await signModernPayload(payload);
   return {
     token,
     expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
     user: authority.user,
     tokenSource: options?.tokenSource ?? authority.tokenSource,
+  };
+}
+
+/** The claim this forwarding reads before it verifies: the one Cloud Agent scope it expects. It
+ * selects the verification's expectation; a forged value fails that verification. */
+const utsControlClaimsSchema = z.object({
+  scope: z.enum([
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  ]),
+});
+
+/**
+ * Forward the caller's verified `kilo-api` Cloud Agent bearer to the Worker. The Worker admits
+ * exactly one Cloud Agent session scope per operation, so this credential is already the
+ * operation- and organization-bound control token; Web no longer mints one. The caller's token is
+ * verified here first (session-bound, same account), and a personal token may act for a target
+ * organization only through a real membership. A signed organization must equal that target.
+ */
+async function forwardUtsControlToken(
+  user: User,
+  bearer: string,
+  options?: CreateControlTokenOptions
+): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
+  let presented: z.infer<typeof utsControlClaimsSchema>;
+  try {
+    const parsed = utsControlClaimsSchema.safeParse(decodeJwt(bearer));
+    if (!parsed.success) unauthorized();
+    presented = parsed.data;
+  } catch {
+    unauthorized();
+  }
+
+  const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
+  const state = transport.kiloApiUserVerifier();
+  if (state.status !== 'ready') {
+    throw new TypedResourceDelegationError(
+      503,
+      'MIGRATION_UNAVAILABLE',
+      'UTS verification is unavailable'
+    );
+  }
+  // The organization is not a gate requirement here: a personal grant reaches an organization's
+  // session through the checks below, and a signed organization is compared with the target.
+  const verified = await transport.verifyKiloApiUtsBearer(
+    state.verifier,
+    `Bearer ${bearer}`,
+    { scope: presented.scope, requiresSession: true },
+    waitUntil
+  );
+  if (!verified.ok) {
+    if (verified.status === 401) unauthorized();
+    if (verified.status === 403) {
+      forbidden('Cloud Agent authority cannot broaden its organization');
+    }
+    throw new TypedResourceDelegationError(
+      503,
+      'MIGRATION_UNAVAILABLE',
+      'UTS verification is unavailable'
+    );
+  }
+  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') unauthorized();
+  if (verified.caller.subject !== user.id) unauthorized();
+
+  const tokenOrganizationId = verified.caller.org ?? undefined;
+  if (tokenOrganizationId !== undefined && tokenOrganizationId !== options?.organizationId) {
+    forbidden('Cloud Agent authority cannot broaden its resource or organization');
+  }
+  if (tokenOrganizationId === undefined && options?.organizationId !== undefined) {
+    // The extension and mobile hold personal grants. A server-named organization (a session row)
+    // is reachable only through a current membership, never a client header.
+    await assertCurrentOrganizationMembership(user.id, options.organizationId);
+  }
+  return {
+    token: bearer,
+    expiresAt: new Date(verified.claims.exp * 1000).toISOString(),
+    user,
+    tokenSource: options?.tokenSource ?? 'uts',
   };
 }
 
@@ -425,6 +549,10 @@ export async function createControlTokenForRequest(
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
   if (bearer) {
+    // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
+    if (kiloApiBearerFamily(bearer) === 'uts') {
+      return await forwardUtsControlToken(user, bearer, options);
+    }
     let verified: VerifiedBearer;
     try {
       verified = await verifyApiBearer(bearer);
@@ -463,13 +591,16 @@ export async function createControlTokenForRequest(
         },
       });
       return {
-        token: signModernPayload(payload),
+        token: await signModernPayload(payload),
         expiresAt: new Date(verified.claims.exp * 1000).toISOString(),
         user: current,
       };
     }
   }
-  const authority = await getResourceDelegationAuthority(user, options);
+  const authority = await getResourceDelegationAuthority(user, {
+    headers: requestHeaders,
+    organizationId: options?.organizationId,
+  });
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');
   }
@@ -484,8 +615,8 @@ export async function createControlTokenForRequest(
         'Shared resource token migration is unavailable'
       );
     }
-    const expiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.default;
-    const token = generateApiToken(
+    const expiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.thirtyDays;
+    const token = await generateApiToken(
       authority.user,
       {
         ...options?.extra,
@@ -518,9 +649,12 @@ export async function createDelegatedResourceToken(
   }
   let organizationRole = options?.organizationRole;
   if (options?.organizationId) {
-    // Explicit delegation follows REST organization access, including inherited and global-admin access.
+    // Explicit delegation follows real organization membership, direct or inherited; a platform-admin
+    // or support grant never stands in for the role a credential carries.
     // Control-token callers retain the direct-membership check in getResourceDelegationAuthority.
-    const context = await getAuthorizedOrgContext(options.organizationId);
+    const context = await getAuthorizedOrgContext(options.organizationId, undefined, {
+      membershipOnly: true,
+    });
     if (!context.success || context.data.user.id !== authority.user.id) {
       forbidden('Unauthorized organization resource delegation request');
     }
@@ -568,7 +702,7 @@ export async function createDelegatedResourceToken(
       credentialExchange: false,
     });
     return {
-      token: signModernPayload(payload),
+      token: await signModernPayload(payload),
       expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
       user: authority.user,
     };
@@ -589,7 +723,7 @@ export async function createDelegatedResourceToken(
     },
   });
   return {
-    token: signModernPayload(payload),
+    token: await signModernPayload(payload),
     expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
     user: authority.user,
     tokenSource: options?.tokenSource ?? authority.tokenSource,

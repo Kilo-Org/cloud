@@ -4,9 +4,6 @@ import type * as SessionModule from '@/lib/app-shell/session';
 import type * as TrpcRouteModule from './route';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-app-shell-signing-secret',
-}));
 jest.mock('@/lib/app-shell/session', () => ({
   requireAppShellUser: jest.fn(),
 }));

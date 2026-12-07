@@ -1,0 +1,34 @@
+# The git-token-service Worker (services/git-token-service/wrangler.jsonc). It reads its runtime
+# secrets over the STS SecretsBroker binding. NEXTAUTH_SECRET, GITHUB_APP_CLIENT_SECRET and
+# GITLAB_CLIENT_SECRET resolve from /shared; all other names resolve from /workloads/git-token-service.
+#
+# Public identifiers stay plain Worker vars/reads on `env` and are not granted here: GITHUB_APP_ID,
+# GITHUB_APP_CLIENT_ID, GITHUB_LITE_APP_ID, GITLAB_CLIENT_ID,
+# BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID, BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
+# USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID and USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY.
+#
+# Over the same binding it mints the two GitHub egress service tokens. They route only the
+# installation-token mint, the installation lookups, the task-resource REST and GraphQL reads, the
+# installation repository list and the legacy repository check, and only for an organization listed
+# in GITHUB_EGRESS_ORG_IDS. The routes that carry the App client secret stay direct.
+workload: git-token-service
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NEXTAUTH_SECRET
+  - SCM_SESSION_CAPABILITY_ENCRYPTION_KEY
+  - BITBUCKET_CLIENT_SECRET
+  - GITHUB_APP_PRIVATE_KEY
+  - GITHUB_LITE_APP_PRIVATE_KEY
+  - GITHUB_APP_CLIENT_SECRET
+  - GITLAB_CLIENT_SECRET
+  - BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY
+  - USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY
+audiences:
+  - github-egress-rest
+  - github-egress-git
+scopes:
+  - github-egress-rest:git-token-service
+  - github-egress-git:git-token-service

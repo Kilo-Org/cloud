@@ -18,7 +18,7 @@ Each environment also has a dedicated EU tagged pair for Enkrypt and Exa fallbac
 (`usage-ingest-enkrypt-eu` / `usage-ingest-enkrypt-dlq-eu` in production,
 `usage-ingest-enkrypt-staging-eu` / `usage-ingest-enkrypt-dlq-staging-eu` in staging),
 consumed by the same Worker at batch1 with cap 50 in production and 10 in staging (at most 50
-or 10 more writer calls). Tagged producers use it only when the cutover switch is on; the
+or 10 more writer calls). Tagged producers publish to it only; the
 consumer and preparation are always in place. See
 [Enkrypt usage queue](README.md#enkrypt-usage-queue).
 
@@ -91,15 +91,14 @@ existing source, and stops if the DLQ has any consumer, the source cannot be con
 to keep at least the default four-day retention, or its `delivery_paused` value is explicitly
 `true` or malformed. Preparation accepts an omitted `delivery_paused` response or explicit
 `false`; omission is API-shape compatibility, not proof of active delivery. Operator verification
-of attachment, staging processing and the production source stall alert still gates production
-cutover. Preparation changes none of these settings. After the other pairs it creates a missing
+of attachment and the production source stall alert still gate merging a tagged-routing change. Preparation changes none of these settings. After the other pairs it creates a missing
 DLQ (maximum retention) and
 then a missing source, each in EU and read back, raises the DLQ's retention like the
 others, and never detaches the tagged consumer. Any other tagged-pair shape fails the config
-check before API access. Because this revision's tagged ingress publishes to the pair whenever
-the cutover switch is on, and its consumer must keep draining after the switch is turned off,
-this helper requires it in every supported topology and rejects a config without it before
-API access. Earlier revisions deploy with their own copy of the helper, which does not know the
+check before API access. Because this revision's tagged ingress publishes to the pair only, and
+its consumer must keep draining, this helper requires it in every supported topology and rejects
+a config without it before API access. Earlier revisions deploy with their own copy of the helper,
+which does not know the
 pair and leaves it untouched. The pair is accepted beside either the EU or the global shared
 pair, so the routing rollback below keeps it and its consumer.
 

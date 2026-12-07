@@ -1,10 +1,22 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import {
+  cloudAgentWorktreeIdSchema,
+  sessionIdSchema as kiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
+import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { getWorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
 import type { SessionId, Env } from '../../types.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from '../../session/metadata.js';
-import { protectedProcedure } from '../auth.js';
+import {
+  cloudAgentManagedProcedure,
+  cloudAgentPendingInteractionsReadProcedure,
+  protectedProcedure,
+} from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
+import { readPendingInteractions } from '../../sandbox-session/session-rpc.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
 import type { ResolvedPayer } from '../../session/prompt-balance.js';
@@ -14,7 +26,12 @@ import {
 } from '../../session/queue-message.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import type { TRPCContext } from '../../types.js';
+
+const expectedOrgSession = z.object({
+  expectedKiloSessionId: kiloSessionIdSchema,
+  expectedWorktreeId: cloudAgentWorktreeIdSchema,
+});
 
 /**
  * Forwards one question/permission reply through the shared answer admission.
@@ -26,11 +43,12 @@ import { withDORetry } from '../../utils/do-retry.js';
 async function answerControlPlane(
   env: Env,
   userId: string,
-  authToken: string | undefined,
+  credential: Pick<TRPCContext, 'authToken' | 'utsWriteBearer' | 'personalRuntimeControl'>,
   sessionId: SessionId,
   reply: ControlPlaneAnswerReply,
   /** The payer the mutation's own access gate already resolved. */
-  resolvedPayer: ResolvedPayer
+  resolvedPayer: ResolvedPayer,
+  ctx?: SecretsExecutionContext
 ): Promise<{ success: boolean }> {
   const metadata = await fetchSessionMetadata(env, userId, sessionId);
   if (!metadata) {
@@ -38,8 +56,11 @@ async function answerControlPlane(
   }
   const outcome = await answerWithAdmission({
     env,
+    ctx,
     userId,
-    ...(authToken === undefined ? {} : { authToken }),
+    authToken: credential.authToken,
+    utsWriteBearer: credential.utsWriteBearer,
+    personalRuntimeControl: credential.personalRuntimeControl,
     cloudAgentSessionId: sessionId,
     resolvedPayer,
     reply,
@@ -91,11 +112,12 @@ async function answerControlPlane(
 
 export function createSessionQuestionHandlers() {
   return {
-    answerQuestion: protectedProcedure
+    answerQuestion: cloudAgentManagedProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema,
           questionId: z.string().min(1),
+          organizationId: z.string().optional(),
           answers: z.array(z.array(z.string())),
         })
       )
@@ -110,18 +132,23 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              ctx,
               sessionId,
               {
                 action: 'answer',
                 questionId: input.questionId,
                 answers: input.answers,
               },
-              { organizationId: access.organizationId }
+              { organizationId: access.organizationId },
+              ctx.executionCtx
             );
             logger
               .withFields({ questionId: input.questionId, success: result.success })
@@ -139,11 +166,12 @@ export function createSessionQuestionHandlers() {
         });
       }),
 
-    rejectQuestion: protectedProcedure
+    rejectQuestion: cloudAgentManagedProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema,
           questionId: z.string().min(1),
+          organizationId: z.string().optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
@@ -157,17 +185,22 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              ctx,
               sessionId,
               {
                 action: 'reject',
                 questionId: input.questionId,
               },
-              { organizationId: access.organizationId }
+              { organizationId: access.organizationId },
+              ctx.executionCtx
             );
             logger
               .withFields({ questionId: input.questionId, success: result.success })
@@ -205,18 +238,23 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              ctx,
               sessionId,
               {
                 action: 'permission',
                 permissionId: input.permissionId,
                 response: input.response,
               },
-              { organizationId: access.organizationId }
+              { organizationId: access.organizationId },
+              ctx.executionCtx
             );
             logger
               .withFields({ permissionId: input.permissionId, success: result.success })
@@ -239,8 +277,15 @@ export function createSessionQuestionHandlers() {
      * session: an unauthorized read fails rather than reporting an empty pending
      * set.
      */
-    getPendingInteractions: protectedProcedure
-      .input(z.object({ cloudAgentSessionId: sessionIdSchema }))
+    getPendingInteractions: cloudAgentPendingInteractionsReadProcedure
+      .input(
+        z.object({
+          cloudAgentSessionId: sessionIdSchema,
+          organizationId: z.string().optional(),
+          expectedKiloSessionId: z.unknown().optional(),
+          expectedWorktreeId: z.unknown().optional(),
+        })
+      )
       .output(
         z.object({
           questions: z.array(z.unknown()),
@@ -248,18 +293,46 @@ export function createSessionQuestionHandlers() {
         })
       )
       .query(async ({ input, ctx }) => {
-        const { userId, env } = ctx;
-        const sessionId = input.cloudAgentSessionId as SessionId;
-        await requireCurrentSessionAccess({
+        const {
           env,
-          kiloUserId: userId,
-          cloudAgentSessionId: sessionId,
-        });
-        return await withDORetry(
-          () => getSandboxSessionStub(env, userId, sessionId),
-          session => session.getPendingInteractions(),
-          'getPendingInteractions'
+          utsSessionReaderUserId,
+          utsOrgPendingInteractionsOrganizationId: organizationId,
+        } = ctx;
+        const userId = utsSessionReaderUserId ?? ctx.userId;
+        const sessionId = input.cloudAgentSessionId as SessionId;
+        if (utsSessionReaderUserId !== undefined && organizationId !== undefined) {
+          const expected = expectedOrgSession.safeParse(input);
+          if (!expected.success || input.organizationId !== organizationId) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+          const session = await queryOrgPendingInteractionsTarget(
+            getWorkerDb(env.HYPERDRIVE.connectionString),
+            { kiloUserId: userId, cloudAgentSessionId: sessionId, organizationId }
+          ).catch(cause => {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Session access is temporarily unavailable',
+              cause,
+            });
+          });
+          if (
+            session?.kiloSessionId !== expected.data.expectedKiloSessionId ||
+            session.worktreeId !== expected.data.expectedWorktreeId
+          ) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+        } else {
+          await requireCurrentSessionAccess({
+            env,
+            kiloUserId: userId,
+            cloudAgentSessionId: sessionId,
+            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+          });
+        }
+        const pending = await readPendingInteractions(
+          getSandboxSessionStub(env, userId, sessionId)
         );
+        return ctx.cloudAgentAuthority ? { ...pending, permissions: [] } : pending;
       }),
   };
 }

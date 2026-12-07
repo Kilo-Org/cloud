@@ -1,4 +1,6 @@
 import { enrolledByocVercelOwner } from './byoc/vercel-owner.js';
+import { enrolledByocOwner } from './byoc/owner.js';
+import { fetchAwsByocConnection } from './byoc/aws-credential-resolver.js';
 import {
   fetchByocVercelEnrollment,
   fetchByocVercelEnrollmentForUser,
@@ -7,6 +9,7 @@ import {
 import { vercelRuntimeBaseDigest } from './byoc/vercel-runtime-base.js';
 import { TRPCError } from '@trpc/server';
 import { billingModeSchema, type BillingMode } from '@kilocode/container-usage';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
@@ -32,12 +35,12 @@ type SelectionOwner = { userId: string; orgId?: string };
 export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
 
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
-  'This sandbox allocation has been retired. Choose Cloudflare Containers or Vercel BYOC.';
+  'This sandbox allocation has been retired. Choose one of the available allocations.';
 
 /**
  * Retired allocations a new session cannot choose. `cloudflare-shared` is gone
- * because every sandbox serves one workspace. `cloudflare-single` is not here:
- * it is the compatibility alias for the native containers default.
+ * because every sandbox serves one workspace. `cloudflare-single` is the
+ * compatibility alias for the native containers default.
  */
 export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boolean {
   return allocation === 'cloudflare-shared' || allocation === 'isolated-standard';
@@ -105,6 +108,10 @@ export function sandboxAllocationUnavailableReason(
   if (capabilityReason) return capabilityReason;
   const provider = getSandboxAllocationProvider(allocation);
   switch (provider) {
+    case 'aws-ec2':
+      return enrolledByocOwner(env.BYOC_AWS_IDS, owner) === undefined
+        ? 'Configure AWS BYOC in Cloud Agent settings to use AWS compute'
+        : undefined;
     case 'cloudflare':
       return undefined;
     case 'vercel':
@@ -128,18 +135,32 @@ export async function getSandboxSelectionCapabilities(
     repositoryType?: SessionRepositoryType;
     capability?: SandboxAllocationCapability;
     vercelUnavailableReason?: string;
+    /** The invocation's context, for a secret read's bundle revalidation. */
+    ctx?: SecretsExecutionContext;
   }
 ): Promise<SandboxSelectionCapabilities> {
   const selectionAllowed =
     isOrgInList(env.SANDBOX_SELECTION_IDS, owner.userId) ||
     isOrgInList(env.SANDBOX_SELECTION_IDS, owner.orgId) ||
-    enrolledByocVercelOwner(env, owner) !== undefined;
+    enrolledByocVercelOwner(env, owner) !== undefined ||
+    enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined;
 
   const capability = options?.capability;
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
+  const offered = SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+    allocation =>
+      getSandboxAllocationProvider(allocation) !== 'aws-ec2' ||
+      enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
+  );
+  // Every AWS size shares one connection, so read it once for the whole offer.
+  const awsReady = offered.some(
+    allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
+  )
+    ? await awsConnectionReady(env, owner, options?.ctx)
+    : true;
   const candidates = await Promise.all(
-    SELECTABLE_SANDBOX_ALLOCATIONS.map(async allocation => {
+    offered.map(async allocation => {
       let unavailableReason = sandboxAllocationUnavailableReason(
         env,
         owner,
@@ -147,6 +168,13 @@ export async function getSandboxSelectionCapabilities(
         capability,
         options?.vercelUnavailableReason
       );
+      if (
+        getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
+        unavailableReason === undefined &&
+        !awsReady
+      ) {
+        unavailableReason = 'AWS compute setup is not ready';
+      }
       const instance = getSandboxAllocationInstance(allocation);
       // Billing enrollment is service-scoped; use the same identity as usage recording.
       if (
@@ -169,6 +197,24 @@ export async function getSandboxSelectionCapabilities(
     defaultDestination: getDefaultSandboxDestination(env, owner),
     options: enabled ? candidates : [],
   };
+}
+
+async function awsConnectionReady(
+  env: Env,
+  owner: SelectionOwner,
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
+  try {
+    const connection = await fetchAwsByocConnection(
+      env,
+      owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
+      undefined,
+      ctx
+    );
+    return connection.setupStatus === 'ready';
+  } catch {
+    return false;
+  }
 }
 
 async function billingModeForOwner(
@@ -209,7 +255,8 @@ export type VercelSelectionReadiness = {
 export async function resolveVercelSelectionReadiness(
   env: Env,
   owner: SelectionOwner,
-  capability?: SandboxAllocationCapability
+  capability?: SandboxAllocationCapability,
+  ctx?: SecretsExecutionContext
 ): Promise<VercelSelectionReadiness> {
   const byocOwner = enrolledByocVercelOwner(env, owner);
   if (byocOwner === undefined) return {};
@@ -217,8 +264,8 @@ export async function resolveVercelSelectionReadiness(
   try {
     enrollment =
       byocOwner.organizationId !== undefined
-        ? await fetchByocVercelEnrollment(env, byocOwner.organizationId)
-        : await fetchByocVercelEnrollmentForUser(env, byocOwner.userId);
+        ? await fetchByocVercelEnrollment(env, byocOwner.organizationId, ctx)
+        : await fetchByocVercelEnrollmentForUser(env, byocOwner.userId, ctx);
   } catch {
     return { vercelUnavailableReason: VERCEL_NOT_READY_REASON };
   }
@@ -233,7 +280,8 @@ export async function assertSandboxAllocationAvailable(
   owner: SelectionOwner,
   allocation: SandboxAllocation,
   repositoryType?: SessionRepositoryType,
-  capability?: SandboxAllocationCapability
+  capability?: SandboxAllocationCapability,
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   // Retired explicit choices are rejected with a specific reason; a saved value
   // is skipped before this check and falls through to the default.
@@ -243,6 +291,7 @@ export async function assertSandboxAllocationAvailable(
   const capabilities = await getSandboxSelectionCapabilities(env, owner, {
     ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),
+    ...(ctx === undefined ? {} : { ctx }),
   });
   if (!capabilities.enabled) {
     throw new TRPCError({

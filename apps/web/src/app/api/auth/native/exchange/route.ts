@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -17,8 +18,14 @@ import {
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  auditAuthRoute,
+  authAuditRequestFromHeaders,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
 
 /**
  * Token exchange endpoint. Authenticates with the existing long-lived bearer
@@ -56,6 +63,26 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
  *         token stays valid and the client retries on its next launch
  */
 export const POST = withRestTiming('/api/auth/native/exchange', async (request: Request) => {
+  // One attempt per request: the success, or the refusal code the response carries.
+  const attempt: AuthAuditAttempt = {
+    action: 'auth.sign_in',
+    method: request.headers.has('authorization') ? 'human_bearer' : 'session',
+    metadata: { client: 'native', exchange: true },
+  };
+  return auditAuthRoute(
+    authAuditRequestFromHeaders(request.headers, '/api/auth/native/exchange'),
+    attempt,
+    () => exchangeForDeviceSession(request, attempt)
+  );
+});
+
+async function exchangeForDeviceSession(
+  request: Request,
+  attempt: AuthAuditAttempt
+): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   // Counted first, so the admission gate and attestation verification run
   // inside the caller's address budget. Both native credential endpoints
   // count this rule at this point. Only a rule that answered `allowed`
@@ -97,6 +124,8 @@ export const POST = withRestTiming('/api/auth/native/exchange', async (request: 
   if (!auth.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  attempt.userId = auth.user.id;
+  attempt.email = auth.user.google_user_email;
 
   const userAgent = request.headers.get('user-agent') ?? undefined;
 
@@ -118,7 +147,8 @@ export const POST = withRestTiming('/api/auth/native/exchange', async (request: 
         user: auth.user,
         verification,
       });
-      return NextResponse.json(
+      // The attested session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: combined.token,
           refreshToken: combined.refreshToken,
@@ -126,6 +156,11 @@ export const POST = withRestTiming('/api/auth/native/exchange', async (request: 
         },
         { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_exchange', returnedRefresh: true });
+      }
+      return response;
     } catch (error) {
       if (error instanceof KeyCollisionError) {
         reportAttestedKeyCollision();
@@ -144,7 +179,8 @@ export const POST = withRestTiming('/api/auth/native/exchange', async (request: 
     user: auth.user,
   });
 
-  return NextResponse.json(
+  // The device session and its signed pair are committed before this response exists.
+  const response = NextResponse.json(
     {
       token: credentials.token,
       refreshToken: credentials.refreshToken,
@@ -152,7 +188,12 @@ export const POST = withRestTiming('/api/auth/native/exchange', async (request: 
     },
     { status: 200, headers: { 'Cache-Control': 'no-store' } }
   );
-});
+  const record = credentialIssuanceRecorder();
+  if (record) {
+    await record({ route: 'native_exchange', returnedRefresh: true });
+  }
+  return response;
+}
 
 async function getSessionAuth(request: Request) {
   const origin = request.headers.get('origin');

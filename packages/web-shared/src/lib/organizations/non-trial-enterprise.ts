@@ -1,7 +1,7 @@
 import type { Organization } from '@kilocode/db/schema';
 import { organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { nonTrialEnterpriseRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
@@ -11,7 +11,8 @@ const CACHE_TTL_SECONDS = 60 * 60;
 
 async function readCachedResult(organizationId: string): Promise<boolean | null> {
   try {
-    const cached = await redisClient.get<string>(nonTrialEnterpriseRedisKey(organizationId));
+    const redis = await getRedisClient();
+    const cached = await redis.get<string>(nonTrialEnterpriseRedisKey(organizationId));
     if (cached === 'true') return true;
     if (cached === 'false') return false;
   } catch (error) {
@@ -22,7 +23,8 @@ async function readCachedResult(organizationId: string): Promise<boolean | null>
 
 async function writeCachedResult(organizationId: string, result: boolean): Promise<void> {
   try {
-    await redisClient.set(nonTrialEnterpriseRedisKey(organizationId), String(result), {
+    const redis = await getRedisClient();
+    await redis.set(nonTrialEnterpriseRedisKey(organizationId), String(result), {
       ex: CACHE_TTL_SECONDS,
     });
   } catch (error) {

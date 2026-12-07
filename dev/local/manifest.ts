@@ -66,16 +66,14 @@ export function alwaysOnSelection(): string[] {
  * The selection a restart rebuilds a service's command from: the services the
  * running stack recorded in its manifest. `dev:restart` takes it whole — a
  * relaunch or a recreate rebuilds the command from it, so it has to match the
- * one the start used, or the web app comes back without the Snowflake mock's
- * `NODE_EXTRA_CA_CERTS` export.
+ * one the start used.
  *
  * A running session with no manifest on disk (a start interrupted before the
  * write, or `clearDevLogs` during teardown) still gets a selection: the
  * always-on core group is what every start runs, and `cmdRestart` reaches this
  * only for a live session. A manifest with no services is just as unrecorded.
- * A selection the manifest would narrow — a start with
- * `--without=mock-snowflake` — keeps its record, because a manifest exists
- * whenever a start finished.
+ * A selection the manifest would narrow — a start with `--without=...` — keeps
+ * its record, because a manifest exists whenever a start finished.
  */
 export function restartSelection(repoRoot: string): string[] {
   const names = manifestServiceNames(readManifest(repoRoot));

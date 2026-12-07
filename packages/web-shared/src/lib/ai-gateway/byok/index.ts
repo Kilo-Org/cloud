@@ -1,11 +1,18 @@
 import { type db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { byok_api_keys } from '@kilocode/db/schema';
-import { ByokApiKeySettingsSchema } from '@kilocode/db/schema-types';
+import {
+  ByokApiKeySettingsSchema,
+  ByokPrivateProviderDefinitionSchema,
+  getCustomLlmClientApiKind,
+  isByokPrivateProviderId,
+  type ByokPrivateProviderDefinition,
+} from '@kilocode/db/schema-types';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
-import type { BYOKApiKeyEnvelope, ByokApiKeySettings } from '@kilocode/db/schema-types';
+import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
-import { decryptByokEnvelope } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import { readKmsCredential } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import {
   GatewayUserByokProviderIdSchema,
@@ -18,7 +25,12 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { isCodestralModel } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  AI_SDK_PROVIDER_FOR_CHAT_API,
+  type BYOKResult,
+  type GatewayChatApiKind,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
   getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
@@ -64,14 +76,14 @@ async function deriveModelInferenceUserByokProviders(
  * gateway catalog model, so callers that may see custom LLM ids exclude them
  * separately.
  */
-export function isGatewayUserByokEligibleModel(modelId: string): boolean {
-  return !isKiloFundedModel(modelId);
+export async function isGatewayUserByokEligibleModel(modelId: string): Promise<boolean> {
+  return !(await isKiloFundedModel(modelId));
 }
 
 export async function getModelGatewayUserByokProviders(
   modelId: string
 ): Promise<GatewayUserByokProviderId[]> {
-  if (!isGatewayUserByokEligibleModel(modelId)) {
+  if (!(await isGatewayUserByokEligibleModel(modelId))) {
     return [];
   }
   const [vercelModels, vercelModelId, isOpenRouterModel] = await Promise.all([
@@ -165,6 +177,17 @@ function ownerColumn(owner: ByokOwner): ByokOwnerColumn {
   return owner.type === 'organization' ? byok_api_keys.organization_id : byok_api_keys.kilo_user_id;
 }
 
+/** The private provider definition as stored, unparsed. */
+export const StoredPrivateProviderSettingsSchema = z.object({ private_provider: z.unknown() });
+
+/**
+ * The stored settings other than the private provider definition, which
+ * `readByokPrivateProviderDefinition` parses on its own so that an invalid one cannot hide the rest.
+ */
+const StoredByokSettingsSchema = ByokApiKeySettingsSchema.omit({ private_provider: true });
+
+export type StoredByokSettings = z.infer<typeof StoredByokSettingsSchema>;
+
 /** The owner scoping every read of that owner's keys shares; `enabledOnly` and `providerIds` narrow it. */
 function byokOwnerWhere(
   owner: ByokOwner,
@@ -181,18 +204,42 @@ function byokOwnerWhere(
 }
 
 /** Stored per-key settings, with invalid or missing settings read as empty. */
-export function parseByokSettings(settings: unknown): ByokApiKeySettings {
-  return ByokApiKeySettingsSchema.safeParse(settings).data ?? {};
+export function parseByokSettings(settings: unknown): StoredByokSettings {
+  return StoredByokSettingsSchema.safeParse(settings).data ?? {};
 }
 
 /** Whether stored key settings put the key in catalog mode. */
-export function servesCatalogModels(settings: ByokApiKeySettings): boolean {
+export function servesCatalogModels(settings: StoredByokSettings): boolean {
   return settings.serve_catalog_models === true;
 }
 
 /** The owner's chosen priority of a key, or undefined when the key keeps its default order. */
-export function getByokKeyPriority(settings: ByokApiKeySettings): number | undefined {
+export function getByokKeyPriority(settings: StoredByokSettings): number | undefined {
   return settings.priority;
+}
+
+/**
+ * The definition of an organization's private provider key, stored in its settings. Null for every other
+ * key, so a definition in the settings of a personal or provider key is never honoured, and for a
+ * definition that no longer parses, which is logged.
+ */
+export function readByokPrivateProviderDefinition(row: {
+  provider_id: string;
+  organization_id: string | null;
+  settings: unknown;
+}): ByokPrivateProviderDefinition | null {
+  if (!isByokPrivateProviderId(row.provider_id) || !row.organization_id) return null;
+  const parsed = ByokPrivateProviderDefinitionSchema.safeParse(
+    StoredPrivateProviderSettingsSchema.safeParse(row.settings).data?.private_provider
+  );
+  if (!parsed.success) {
+    console.error('[byok] Ignoring a private provider key with an invalid definition', {
+      providerId: row.provider_id,
+      issues: parsed.error.issues.map(issue => ({ path: issue.path, code: issue.code })),
+    });
+    return null;
+  }
+  return parsed.data;
 }
 
 const byokKeyPriority = sql`case when jsonb_typeof(${byok_api_keys.settings}->'priority') = 'number' then (${byok_api_keys.settings}->>'priority')::numeric end`;
@@ -209,6 +256,8 @@ export type EnabledByokProvider = {
   providerId: UserByokProviderId;
   /** Catalog mode as stored; only providers that support it can store true. */
   serveCatalogModels: boolean;
+  /** The definition of an organization's private provider key; set exactly for private provider ids. */
+  privateProvider?: ByokPrivateProviderDefinition;
 };
 
 export type ByokKeyState = EnabledByokProvider & { isEnabled: boolean; priority?: number };
@@ -241,24 +290,29 @@ function reportByokDecryptFailure(keyId: string, error: unknown): void {
 
 const byokKeyStateColumns = {
   provider_id: byok_api_keys.provider_id,
+  organization_id: byok_api_keys.organization_id,
   settings: byok_api_keys.settings,
   is_enabled: byok_api_keys.is_enabled,
 };
 
 function toByokKeyState(row: {
   provider_id: string;
+  organization_id: string | null;
   settings: unknown;
   is_enabled: boolean;
 }): ByokKeyState | null {
   const providerId = UserByokProviderIdSchema.safeParse(row.provider_id);
   if (!providerId.success) return null;
   const settings = parseByokSettings(row.settings);
-  return {
+  const state: ByokKeyState = {
     providerId: providerId.data,
     serveCatalogModels: servesCatalogModels(settings),
     isEnabled: row.is_enabled,
     priority: getByokKeyPriority(settings),
   };
+  if (!isByokPrivateProviderId(providerId.data)) return state;
+  const privateProvider = readByokPrivateProviderDefinition(row);
+  return privateProvider ? { ...state, privateProvider } : null;
 }
 
 async function selectByokKeyStates(
@@ -280,7 +334,11 @@ export async function getEnabledByokProviders(
   owner: ByokOwner
 ): Promise<EnabledByokProvider[]> {
   const keys = await selectByokKeyStates(fromDb, owner, { enabledOnly: true });
-  return keys.map(({ providerId, serveCatalogModels }) => ({ providerId, serveCatalogModels }));
+  return keys.map(({ providerId, serveCatalogModels, privateProvider }) => ({
+    providerId,
+    serveCatalogModels,
+    ...(privateProvider && { privateProvider }),
+  }));
 }
 
 /**
@@ -295,6 +353,17 @@ export async function getByokKeyStates(
   return selectByokKeyStates(fromDb, owner, { enabledOnly: false });
 }
 
+/**
+ * The decryption of a stored key. `unreadable`: the KMS service did not open it, such as during an
+ * outage. The key exists, so the request must fail rather than fall back to a route Kilo pays for.
+ */
+export type ByokDecryption = { kind: 'decrypted'; credential: BYOKResult } | ByokKeysUnreadable;
+
+/** The owner's keys exist, but the KMS service opened none of the ones the request needs. */
+export type ByokKeysUnreadable = { kind: 'unreadable' };
+
+export const BYOK_KEYS_UNREADABLE: ByokKeysUnreadable = { kind: 'unreadable' };
+
 export type StoredByokKeys = {
   /**
    * Every key the owner stored, enabled or not, in `getByokKeyStates` order; a row with an unknown
@@ -302,7 +371,7 @@ export type StoredByokKeys = {
    */
   keys: ByokKeyState[];
   /** Decrypts the enabled stored key of a provider in `keys`, from the same read. */
-  decrypt(providerId: UserByokProviderId): Promise<BYOKResult>;
+  decrypt(providerId: UserByokProviderId): Promise<ByokDecryption>;
 };
 
 /**
@@ -327,13 +396,35 @@ export async function getStoredByokKeys(
       const row = rows.find(candidate => candidate.provider_id === providerId);
       if (!row?.is_enabled) throw new Error(`No enabled BYOK key for ${providerId}`);
       try {
-        return await toByokResult(row, parseByokSettings(row.settings));
+        const read = await toByokResult(row, parseByokSettings(row.settings));
+        if (read.kind === 'unreadable') {
+          reportByokDecryptFailure(row.id, read.cause);
+          return BYOK_KEYS_UNREADABLE;
+        }
+        return { kind: 'decrypted', credential: read.credential };
       } catch (error) {
         reportByokDecryptFailure(row.id, error);
         throw error;
       }
     },
   };
+}
+
+/** The stored keys of a caller without a BYOK owner, such as an anonymous one. */
+export const NO_STORED_BYOK_KEYS: StoredByokKeys = {
+  keys: [],
+  async decrypt(providerId) {
+    throw new Error(`No enabled BYOK key for ${providerId}`);
+  },
+};
+
+/** The enabled keys among `stored`, in the order it lists them. */
+export function enabledStoredByokKeys(stored: StoredByokKeys): EnabledByokProvider[] {
+  return stored.keys.flatMap(({ providerId, serveCatalogModels, isEnabled, privateProvider }) =>
+    isEnabled
+      ? [{ providerId, serveCatalogModels, ...(privateProvider && { privateProvider }) }]
+      : []
+  );
 }
 
 export async function getUserByokProviderIds(
@@ -456,18 +547,57 @@ export function isInferenceProviderUserByok(userByok: readonly BYOKResult[] | nu
   );
 }
 
+/** A catalog-mode direct BYOK key that serves a catalog id: its APIs, and the one clients use. */
+export type DirectByokCatalogServingKey = {
+  chatApis: readonly GatewayChatApiKind[];
+  clientApi: GatewayChatApiKind;
+};
+
+/** The keys that serve each catalog id, by catalog id (see `getDirectByokCatalogServing`). */
+export type DirectByokCatalogServing = ReadonlyMap<string, readonly DirectByokCatalogServingKey[]>;
+
+/**
+ * The client API metadata of a catalog model only catalog-mode keys serve. When none of them
+ * serves the API the catalog tells clients to use, routing would refuse those requests instead of
+ * billing Kilo, so clients are told to use the client API of the first key instead.
+ */
+function withServedClientApi(
+  model: OpenRouterCatalogModel,
+  keys: readonly DirectByokCatalogServingKey[]
+): OpenRouterCatalogModel {
+  const catalogApi = getCustomLlmClientApiKind(model.opencode?.ai_sdk_provider);
+  if (keys.length === 0 || keys.some(key => key.chatApis.includes(catalogApi))) return model;
+  const ai_sdk_provider = AI_SDK_PROVIDER_FOR_CHAT_API[keys[0].clientApi];
+  const { ai_sdk_provider: _catalogProvider, ...opencode } = model.opencode ?? {};
+  return {
+    ...model,
+    opencode: {
+      ...opencode,
+      ...(ai_sdk_provider && { ai_sdk_provider }),
+      variants: opencode.reasoning_options
+        ? toLegacyVariants(opencode.reasoning_options, ai_sdk_provider)
+        : opencode.variants,
+    },
+  };
+}
+
 /**
  * Marks catalog models the caller's direct BYOK keys in catalog mode serve
- * (`getDirectByokCatalogModelIds`), alongside the gateway and Vercel BYOK availability.
+ * (`getDirectByokCatalogServing`), alongside the gateway and Vercel BYOK availability, which must
+ * already be marked.
  */
 export function addDirectByokCatalogAvailability(
   models: OpenRouterCatalogModel[],
-  directByokCatalogModelIds: ReadonlySet<string>
+  serving: DirectByokCatalogServing
 ): OpenRouterCatalogModel[] {
-  if (directByokCatalogModelIds.size === 0) return models;
-  return models.map(model =>
-    directByokCatalogModelIds.has(model.id) ? markByokAvailable(model) : model
-  );
+  if (serving.size === 0) return models;
+  return models.map(model => {
+    const keys = serving.get(model.id);
+    if (!keys) return model;
+    // A request over the catalog's API still reaches another BYOK key that serves the model.
+    const served = model.hasUserByokAvailable ? model : withServedClientApi(model, keys);
+    return markByokAvailable(served);
+  });
 }
 
 export function getByokKmsContext(row: ByokKmsContextRow): ByokKmsContext {
@@ -490,18 +620,34 @@ export function getByokKmsContext(row: ByokKmsContextRow): ByokKmsContext {
   throw new Error('BYOK row has no owner');
 }
 
-export async function decryptByokRow(row: ByokKeyRow) {
-  if (!row.encrypted_api_key_envelope) {
-    throw new Error(`BYOK key ${row.id} has no encryption envelope`);
-  }
-  const decryptedAPIKey = await decryptByokEnvelope(
-    row.encrypted_api_key_envelope,
-    getByokKmsContext(row)
-  );
+/** A stored key, decrypted, or the KMS failure that kept it closed. */
+type ByokRowRead =
+  | { kind: 'decrypted'; credential: BYOKResult }
+  | { kind: 'unreadable'; cause: unknown };
+
+/**
+ * Decrypts a stored key. A KMS failure is returned as `unreadable`; a row without an envelope
+ * throws, since every stored key has one.
+ */
+async function readByokRow(row: ByokKeyRow): Promise<ByokRowRead> {
+  const context = getByokKmsContext(row);
+  const read = await readKmsCredential(row.encrypted_api_key_envelope, () => context);
+  if (read.kind === 'absent') throw new Error(`BYOK key ${row.id} has no encryption envelope`);
+  if (read.kind === 'unreadable') return read;
   return {
-    decryptedAPIKey,
-    providerId: UserByokProviderIdSchema.parse(row.provider_id),
+    kind: 'decrypted',
+    credential: {
+      decryptedAPIKey: read.plaintext,
+      providerId: UserByokProviderIdSchema.parse(row.provider_id),
+    },
   };
+}
+
+/** Decrypts a stored key, throwing the KMS failure when it cannot. */
+export async function decryptByokRow(row: ByokKeyRow): Promise<BYOKResult> {
+  const read = await readByokRow(row);
+  if (read.kind === 'unreadable') throw read.cause;
+  return read.credential;
 }
 
 export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
@@ -510,19 +656,28 @@ export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
  * The one construction of a decrypted credential: the routing and list paths differ only in the
  * settings they add, so a new credential field needs one edit. An undefined priority is omitted.
  */
-async function toByokResult(row: ByokKeyRow, settings: ByokApiKeySettings): Promise<BYOKResult> {
+async function toByokResult(row: ByokKeyRow, settings: StoredByokSettings): Promise<ByokRowRead> {
+  const read = await readByokRow(row);
+  if (read.kind === 'unreadable') return read;
   const priority = getByokKeyPriority(settings);
-  return { ...(await decryptByokRow(row)), ...(priority !== undefined && { priority }) };
+  return {
+    kind: 'decrypted',
+    credential: { ...read.credential, ...(priority !== undefined && { priority }) },
+  };
 }
 
-/** The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. */
+/**
+ * The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. A key the KMS service does
+ * not open is skipped while another key opens; when none does, the result is `unreadable`, so
+ * the request never falls back to a route Kilo pays for.
+ */
 export async function getByokCredentials(
   fromDb: ByokSourceDb,
   owner: ByokOwner,
   providerIds: UserByokProviderId[]
-): Promise<ByokCredential[]> {
+): Promise<{ kind: 'credentials'; credentials: ByokCredential[] } | ByokKeysUnreadable> {
   if (providerIds.length === 0) {
-    return [];
+    return { kind: 'credentials', credentials: [] };
   }
   const rows = await fromDb
     .select({ ...encryptedByokKeyColumns, settings: byok_api_keys.settings })
@@ -530,48 +685,68 @@ export async function getByokCredentials(
     .where(byokOwnerWhere(owner, { enabledOnly: true, providerIds }))
     .orderBy(...BYOK_KEY_ORDER);
 
+  // Settled one by one, so a row that fails unexpectedly, such as one without an envelope, does not
+  // hide the keys that decrypt.
   const results = await Promise.allSettled(
     rows.map(async row => {
       const settings = parseByokSettings(row.settings);
-      return {
-        ...(await toByokResult(row, settings)),
-        serveCatalogModels: servesCatalogModels(settings),
-      };
+      return { settings, read: await toByokResult(row, settings) };
     })
   );
 
   const credentials: ByokCredential[] = [];
-  const failures: unknown[] = [];
+  let firstFailure: { kind: 'unreadable' } | { kind: 'error'; error: unknown } | undefined;
   for (const [index, result] of results.entries()) {
-    if (result.status === 'fulfilled') {
-      credentials.push(result.value);
+    const rowId = rows[index].id;
+    if (result.status === 'rejected') {
+      reportByokDecryptFailure(rowId, result.reason);
+      firstFailure ??= { kind: 'error', error: result.reason };
       continue;
     }
-    failures.push(result.reason);
-    reportByokDecryptFailure(rows[index].id, result.reason);
+    const { settings, read } = result.value;
+    if (read.kind === 'unreadable') {
+      reportByokDecryptFailure(rowId, read.cause);
+      firstFailure ??= { kind: 'unreadable' };
+      continue;
+    }
+    credentials.push({ ...read.credential, serveCatalogModels: servesCatalogModels(settings) });
   }
 
-  // Fail closed when no key could be decrypted so the request never falls back to Kilo-paid routing.
-  if (credentials.length === 0 && failures.length > 0) throw failures[0];
-  return credentials;
+  if (credentials.length === 0 && firstFailure) {
+    if (firstFailure.kind === 'error') throw firstFailure.error;
+    return BYOK_KEYS_UNREADABLE;
+  }
+  return { kind: 'credentials', credentials };
 }
+
+/**
+ * The owner's enabled keys for `providerIds`, empty when the owner has none, or `unreadable` when
+ * the owner has some but the KMS service opened none of them.
+ */
+export type ByokKeysForOwner =
+  | { kind: 'credentials'; credentials: BYOKResult[] }
+  | ByokKeysUnreadable;
 
 async function getByokRowsForOwner(
   fromDb: ByokSourceDb,
   owner: ByokOwner,
   providerIds: UserByokProviderId[]
-): Promise<BYOKResult[] | null> {
-  const credentials = await getByokCredentials(fromDb, owner, providerIds);
-  return credentials.length === 0
-    ? null
-    : credentials.map(({ serveCatalogModels: _serveCatalogModels, ...result }) => result);
+): Promise<ByokKeysForOwner> {
+  const read = await getByokCredentials(fromDb, owner, providerIds);
+  if (read.kind === 'unreadable') return read;
+  return {
+    kind: 'credentials',
+    credentials: read.credentials.map(
+      ({ serveCatalogModels: _serveCatalogModels, ...result }) => result
+    ),
+  };
 }
 
 export async function getBYOKforUser(
   fromDb: ByokSourceDb,
   userId: string,
   providerIds: UserByokProviderId[]
-): Promise<BYOKResult[] | null> {
+): Promise<ByokKeysForOwner> {
   return getByokRowsForOwner(fromDb, { type: 'user', id: userId }, providerIds);
 }
 
@@ -579,6 +754,6 @@ export async function getBYOKforOrganization(
   fromDb: ByokSourceDb,
   organizationId: string,
   providerIds: UserByokProviderId[]
-): Promise<BYOKResult[] | null> {
+): Promise<ByokKeysForOwner> {
   return getByokRowsForOwner(fromDb, { type: 'organization', id: organizationId }, providerIds);
 }

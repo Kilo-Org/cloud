@@ -1,7 +1,9 @@
 import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
+import { createWrapperWakeups } from './cloud-wakeups.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
+  SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import {
@@ -23,7 +25,7 @@ import {
   createControlFileLogUploader,
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
-import { logToFile } from '../utils.js';
+import { logToFile, wrapperLogPath } from '../utils.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
@@ -48,6 +50,7 @@ import { createControlPlaneKiloRequests } from './kilo-requests.js';
 import { createControlPlanePreviewServices } from './preview-services.js';
 import { createPreviewForwarder } from './preview-forwarder.js';
 import { createPreviewTunnelClient, type PreviewTunnelClient } from './preview-tunnel.js';
+import { controlProxyUrl } from './proxy-url.js';
 import { createHistoryRequests } from './history-requests.js';
 import { runtimeHarness } from './runtime-harness.js';
 import { readKiloCliVersion } from './runtime-versions.js';
@@ -77,7 +80,6 @@ import {
 } from '../../../src/shared/preview-tunnel-protocol.js';
 
 const DIAGNOSTICS_FINALIZE_TIMEOUT_MS = 4_000;
-const FILE_LOG_FINALIZE_TIMEOUT_MS = 5_000;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -204,7 +206,9 @@ export function createControlPlaneLifecycle(
       ...(detail ? { detail } : {}),
     });
     await settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    // The uploader owns its final deadline so archive collection and a slow
+    // storage write stay inside one bound.
+    await settle(() => deps.fileLogs.finalize());
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
   }
@@ -321,6 +325,7 @@ export function createControlPlaneSessionHost(options: {
  * construction order does not change behavior.
  */
 export type ControlPlaneFrameDispatcherDeps = {
+  wakeups?: ReturnType<typeof createWrapperWakeups>;
   preparation: { current?: PreparationManager };
   turns: { current?: TurnManager };
   terminals: { current?: ControlPlaneTerminalRuntime };
@@ -341,6 +346,12 @@ export function createControlPlaneFrameDispatcher(
 ): (frame: ControlPlaneWrapperFrame) => void {
   return function onFrame(frame: ControlPlaneWrapperFrame): void {
     switch (frame.type) {
+      case 'wakeup.result':
+        deps.wakeups?.result(frame);
+        return;
+      case 'wakeup.end':
+        void deps.wakeups?.end(frame.sessionId, frame.id);
+        return;
       case 'worktree.git':
         void deps.worktreeGit?.current?.handle(frame);
         return;
@@ -398,6 +409,7 @@ export function createControlPlaneFrameDispatcher(
         void deps.turns.current?.answer(frame.sessionId, frame.reply);
         return;
       case 'session.release':
+        deps.wakeups?.release(frame.sessionId);
         deps.turns.current?.release(frame.sessionId);
         deps.preparation.current?.release(frame.sessionId);
         void deps.terminals.current?.forgetSession(frame.sessionId);
@@ -453,6 +465,8 @@ async function main(
   const url = env.SANDBOX_CONTROL_URL;
   const credential = env.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = env[CONTROL_PLANE_ALLOCATION_ID_ENV];
+  const snapshotRestoreConfirmed = env[SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV] === allocationId;
+  delete env[SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV];
   // The runtime bootstrap exports inherited names as empty strings when the
   // launch did not set them, so an empty transfer configuration is absent.
   const transferUrl = env.SANDBOX_TRANSFER_URL || undefined;
@@ -506,11 +520,12 @@ async function main(
     uploadUrl,
     uploadGrant,
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
-    wrapperLogPath: env.WRAPPER_LOG_PATH,
+    wrapperLogPath: wrapperLogPath(env),
     environment: env,
     onDiagnostic: diagnostics.onDiagnostic,
     projector,
   });
+  const proxyUrl = controlProxyUrl(env, logToFile);
   delete env.SANDBOX_CONTROL_CREDENTIAL;
   delete env.CONTROL_LOG_UPLOAD_URL;
   delete env.CONTROL_LOG_UPLOAD_GRANT;
@@ -527,7 +542,7 @@ async function main(
     logToFile('control-plane wrapper is missing its launch environment');
     diagnostics.onDiagnostic('wrapper.lifecycle', { phase: 'start_failed' });
     await settle(() => diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    await settle(() => fileLogs.finalize());
     return undefined;
   }
 
@@ -595,6 +610,7 @@ async function main(
       log: logToFile,
       workload,
       onNativeDiagnostic: projector,
+      onTerminalDiagnostic: diagnostics.onDiagnostic,
     },
     turn: {
       emit: frame => connection.send(frame),
@@ -617,10 +633,20 @@ async function main(
   turnsRef.current = host.turns;
   const harness = runtimeHarness(env);
   const kiloCliVersion = await readKiloCliVersion(harness.cli);
+  const wakeups = createWrapperWakeups({
+    send: frame => connection.sendWakeupRequest(frame),
+    report: diagnostics.onDiagnostic,
+    clear: spec =>
+      liveRuntimeClient(runtimes.get(runtimeKey(spec)))?.clearWakeupInstruction?.(
+        spec.kiloSessionId
+      ),
+  });
   const connection = createControlPlaneConnection({
     url,
     credential,
+    proxyUrl,
     allocationId,
+    ...(snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
     runtimeHarness: harness.kind,
     runtimeVersions: { kiloCliVersion, wrapperVersion: WRAPPER_VERSION },
     wrapperId: wrapperInstanceId,
@@ -629,6 +655,7 @@ async function main(
     onNativeDiagnostic: projector,
     getHeartbeat: host.getHeartbeat,
     onFrame: createControlPlaneFrameDispatcher({
+      wakeups,
       preparation: preparationRef,
       turns: turnsRef,
       terminals: terminalsRef,
@@ -643,7 +670,9 @@ async function main(
       send: frame => connection.send(frame),
       log: logToFile,
     }),
-    onShutdown: reason => shutdownRef.current?.(reason),
+    onShutdown: reason => {
+      shutdownRef.current?.(reason);
+    },
     onConnected: () => {
       const canRenew = connection.supportsTransferGrants();
       transferClientRef.current?.setConnected(canRenew);
@@ -651,6 +680,7 @@ async function main(
       diagnostics.onDiagnostic('wrapper.lifecycle', { phase: 'ready', ok: true });
     },
     onDisconnected: reason => {
+      wakeups.disconnected();
       historyRequestsRef.current?.disconnected();
       transferGrantsRef.current?.disconnected();
       transferClientRef.current?.setConnected(false);
@@ -689,6 +719,7 @@ async function main(
   artifactSyncRef.current?.start();
   terminalsRef.current = createControlPlaneTerminals({
     controlUrl: url,
+    proxyUrl,
     wrapperId: connection.wrapperId,
     runtimes,
   });
@@ -696,8 +727,16 @@ async function main(
     timers,
     onNativeDiagnostic: projector,
     allocationId,
-    onPreparedRoute: spec => turnsRef.current?.registerRoute(spec),
-    onSupersededRoute: spec => turnsRef.current?.releaseSupersededRoute(spec),
+    onPreparedRoute: spec => {
+      turnsRef.current?.registerRoute(spec);
+      wakeups.register(spec, runtimeKey(spec));
+    },
+    onSupersededRoute: spec => {
+      wakeups.release(spec.sessionId);
+      turnsRef.current?.releaseSupersededRoute(spec);
+    },
+    runtimeEnvironment: (spec, runtimeEnv) =>
+      wakeups.environment(spec, runtimeKey(spec), runtimeEnv),
     runtimes: {
       ensure: input => runtimes.ensure(input),
       installCredentials: async (key, nextEnv, cloudAgentMcp) => {
@@ -768,6 +807,7 @@ async function main(
     preparedRoute: sessionId => preparationRef.current?.preparedRoute(sessionId) ?? null,
     clientFor: key => liveRuntimeClient(runtimes.get(key))?.reads ?? null,
     log: logToFile,
+    onDiagnostic: diagnostics.onDiagnostic,
   });
   previewServicesRef.current = createControlPlanePreviewServices({
     emit: frame => connection.send(frame),
@@ -779,10 +819,12 @@ async function main(
   previewTunnelRef.current = createPreviewTunnelClient({
     url: previewTunnelUrl(url),
     credential,
+    proxyUrl,
     forwarder: createPreviewForwarder({
       refusedPorts: () => [
         ...(sandboxProvider === undefined ? [] : reservedPreviewPorts(sandboxProvider)),
         ...runtimes.serverPorts(),
+        ...wakeups.ports(),
       ],
       headTimeoutMs: PREVIEW_TUNNEL_HEAD_TIMEOUT_MS,
       socketTimeoutMs: PREVIEW_TUNNEL_SOCKET_TIMEOUT_MS,
@@ -844,6 +886,7 @@ async function main(
       previewTunnelRef.current?.stop();
       turnsRef.current?.shutdown();
       terminalsRef.current?.shutdown();
+      await wakeups.stop();
       await runtimes.shutdown();
       closeControlWorkload(workload);
     },

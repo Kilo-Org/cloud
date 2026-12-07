@@ -166,6 +166,7 @@ const CLOUD_AGENT_PUBLIC_TUNNEL_KEYS = [
   'WORKER_URL',
   'KILOCODE_BACKEND_BASE_URL',
   'KILO_SESSION_INGEST_URL',
+  'CLOUD_AGENT_MCP_URL_OVERRIDE',
 ] as const;
 
 export function cloudAgentDevVarsPath(repoRoot: string): string {
@@ -186,6 +187,7 @@ export function snapshotCloudAgentPublicTunnelEnv(
       WORKER_URL: readEnvValue(envPath, 'WORKER_URL'),
       KILOCODE_BACKEND_BASE_URL: readEnvValue(envPath, 'KILOCODE_BACKEND_BASE_URL'),
       KILO_SESSION_INGEST_URL: readEnvValue(envPath, 'KILO_SESSION_INGEST_URL'),
+      CLOUD_AGENT_MCP_URL_OVERRIDE: readEnvValue(envPath, 'CLOUD_AGENT_MCP_URL_OVERRIDE'),
     },
     mtime: readEnvMtime(envPath),
   };

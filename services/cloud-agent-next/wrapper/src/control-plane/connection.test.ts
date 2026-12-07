@@ -8,6 +8,8 @@ import {
   WORKSPACE_CONFIGURATION_VERSION,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import { describe, expect, it } from 'bun:test';
 import { z } from 'zod';
@@ -62,6 +64,7 @@ class TestSocket {
   static OPEN = 1;
   static CONNECTING = 0;
   static instances: TestSocket[] = [];
+  static constructorError: Error | undefined;
   readyState = 1;
   onopen?: () => void;
   onmessage?: (event: { data: string }) => void;
@@ -73,8 +76,9 @@ class TestSocket {
   closes = 0;
   constructor(
     _url: string,
-    readonly options?: { headers?: Record<string, string> }
+    readonly options?: { headers?: Record<string, string>; proxy?: string }
   ) {
+    if (TestSocket.constructorError) throw TestSocket.constructorError;
     TestSocket.instances.push(this);
   }
   send(text: string): void {
@@ -183,6 +187,40 @@ async function withTestSocket(
   }
 }
 
+it('opens the control socket through the configured proxy', () => {
+  withControlledConnection(() => {
+    expect(TestSocket.instances.at(-1)?.options?.proxy).toBeUndefined();
+  });
+  withControlledConnection(
+    () => {
+      expect(TestSocket.instances.at(-1)?.options?.proxy).toBe('http://proxy.test:3128');
+    },
+    { proxyUrl: 'http://proxy.test:3128' }
+  );
+});
+
+it('logs the socket construction failure without proxy credentials', () => {
+  const proxy = new URL('http://proxy.test:3128');
+  proxy.username = 'kilo';
+  proxy.password = 'not-a-real-proxy-token';
+  const proxyUrl = proxy.href;
+  withControlledConnection(
+    ({ connection, logs }) => {
+      TestSocket.constructorError = new Error(`Cannot connect through ${proxyUrl}`);
+      try {
+        connection.recycle();
+        const failure = logs.find(line => line.startsWith('control-plane connection failed: '));
+        expect(failure).toContain('Cannot connect through http://');
+        expect(failure).toContain('proxy.test:3128');
+        expect(logs.join('\n')).not.toContain('not-a-real-proxy-token');
+      } finally {
+        TestSocket.constructorError = undefined;
+      }
+    },
+    { proxyUrl }
+  );
+});
+
 it('advertises worktree support without changing the strict legacy hello', () => {
   withControlledConnection(({ connection }) => {
     connection.start();
@@ -194,6 +232,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
     expect(socket.options?.headers?.[RUNTIME_INSTRUCTIONS_HEADER]).toBe(
       RUNTIME_INSTRUCTIONS_VERSION
     );
+    expect(socket.options?.headers?.[REVIEW_PUBLICATION_HEADER]).toBe(REVIEW_PUBLICATION_VERSION);
     socket.onopen?.();
     expect(socket.frames[0]).toEqual({
       type: 'hello',
@@ -265,6 +304,41 @@ it('still reports the wrapper version when the CLI version probe fails', () => {
     },
     { runtimeVersions: { kiloCliVersion: null, wrapperVersion: '2.4.0' } }
   );
+});
+
+it('does not replay a wakeup request that could not be written', () => {
+  withControlledConnection(({ connection, timeouts }) => {
+    const schedule = {
+      type: 'wakeup.request',
+      requestId: crypto.randomUUID(),
+      sessionId: 'cloud-chat',
+      kiloSessionId: 'native-chat',
+      command: { action: 'schedule', callId: 'one', delay: '20s', prompt: 'Read the report' },
+    } as const;
+    const cancel = {
+      ...schedule,
+      requestId: crypto.randomUUID(),
+      command: { action: 'cancel', id: 'wku_test' },
+    } as const;
+    const welcome = (socket: TestSocket) => {
+      socket.onopen?.();
+      socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+    };
+
+    expect(connection.sendWakeupRequest(schedule)).toBe(false);
+    const first = TestSocket.instances[0];
+    welcome(first);
+    expect(first.frames).not.toContainEqual(schedule);
+    first.failSendAt = first.sendCalls + 1;
+    expect(connection.sendWakeupRequest(cancel)).toBe(false);
+    expect(connection.snapshot().outboxBytes).toBe(0);
+    timeouts.findLast(timeout => !timeout.cleared && timeout.ms === 10)?.run();
+    const second = TestSocket.instances[1];
+    welcome(second);
+    expect(second.frames).not.toContainEqual(cancel);
+    expect(connection.sendWakeupRequest(schedule)).toBe(true);
+    expect(second.frames).toContainEqual(schedule);
+  });
 });
 
 describe('acknowledged heartbeat', () => {

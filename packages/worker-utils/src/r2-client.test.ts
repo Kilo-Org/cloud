@@ -43,4 +43,21 @@ describe('R2 presigned downloads', () => {
     );
     expect(signed.searchParams.get('response-content-type')).toBe('application/octet-stream');
   });
+
+  it('dates the signature with the caller-provided signing time', async () => {
+    const client = createR2Client({
+      accessKeyId: 'test-access-key',
+      secretAccessKey: 'test-secret-key',
+      endpoint: 'https://account.r2.cloudflarestorage.com',
+    });
+
+    const signed = new URL(
+      await client.getSignedURL('exports', 'exports/id/kilo-data-export.jsonl.gz', 90, {
+        signingTime: Date.parse('2026-08-09T03:03:20.750Z'),
+      })
+    );
+
+    expect(signed.searchParams.get('X-Amz-Date')).toBe('20260809T030320Z');
+    expect(signed.searchParams.get('X-Amz-Expires')).toBe('90');
+  });
 });

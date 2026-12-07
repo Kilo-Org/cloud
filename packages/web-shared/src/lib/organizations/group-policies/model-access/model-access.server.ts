@@ -13,7 +13,10 @@ import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  getProviderSlugsForModel,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   getEligibleProviderRoutes,
   getModelInferenceProviders,
@@ -22,6 +25,7 @@ import {
   type ProviderLookup,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   getOrganizationGroupPolicyContext,
   type OrganizationGroupPolicyContext,
@@ -30,6 +34,12 @@ import {
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
   organizationModelDenyList: string[];
+  /**
+   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, it
+   * alone decides which models the organization baseline admits, and `organizationModelDenyList`,
+   * which is derived from it, is not consulted; absent, the deny list decides.
+   */
+  organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:
     | { mode: 'unrestricted' }
@@ -71,11 +81,13 @@ export function evaluateEffectiveModelAccessPolicy(
     organizationRestrictionsEnabled && configuredProviderAllowList !== undefined
       ? normalizeInferenceProviderIds(configuredProviderAllowList)
       : undefined;
-  // `organizationModelDenyList` and `organizationProviderCeiling` set the default
-  // model and provider access for organization members. Group policies set the
-  // access of their own members. Organization admins manage both.
+  // `organizationModelAllowList`, `organizationModelDenyList` and
+  // `organizationProviderCeiling` set the default model and provider access for
+  // organization members. Group policies set the access of their own members.
+  // Organization admins manage both.
   const organizationFields = {
     organizationModelDenyList,
+    organizationModelAllowList: getEnforcedModelAllowList(context.organization),
     organizationProviderCeiling,
     dataCollection: context.organization.settings.data_collection,
     policyRevision: context.policyRevision,
@@ -138,9 +150,15 @@ export async function getEffectiveModelDecision(
     allowed: false,
     denialSource: 'organization_model',
   });
-  /** The organization deny list, checked before any provider is resolved and again in the baseline. */
+  /**
+   * The organization model list, checked before any provider is resolved and again in the
+   * baseline. A model new to the catalog stays off the allow list until a writer adds it, so a
+   * missed or failed provider sync leaves it denied.
+   */
   const isOrganizationModelDenied = () =>
-    policy.organizationModelDenyList.includes(normalizedModelId);
+    policy.organizationModelAllowList
+      ? !policy.organizationModelAllowList.has(normalizedModelId)
+      : policy.organizationModelDenyList.includes(normalizedModelId);
   /** A model that no provider serves cannot be routed, whichever list admitted it. */
   const hasNoProvider = (providers: ReadonlySet<string> | undefined) => providers?.size === 0;
   // An unrestricted grant admits every model, and `evaluateEffectiveModelAccessPolicy`
@@ -402,4 +420,35 @@ export async function getModelAccessPolicyEditorData(organizationId: string) {
     policyType: 'model_access' as const,
     catalog: catalog.data,
   };
+}
+
+export async function inspectOrganizationMemberModelAccess(
+  organizationId: string,
+  kiloUserId: string
+) {
+  const policy = await resolveOrganizationMemberModelPolicy({ organizationId, kiloUserId });
+  const { catalog } = await getModelAccessPolicyEditorData(organizationId);
+  const names = new Map<string, string>();
+  for (const provider of catalog.providers) {
+    for (const model of provider.models) {
+      if (model.endpoint && !names.has(model.slug)) names.set(model.slug, model.name);
+    }
+  }
+  if (names.size === 0) return [];
+
+  const providersByModel = await getProviderSlugsForModels([...names.keys()]);
+  const noProviders: ReadonlySet<string> = new Set();
+  const lookup: ProviderLookup = async modelId => providersByModel.get(modelId) ?? noProviders;
+  const models = await Promise.all(
+    [...names].map(async ([id, name]) => {
+      const { allowed } = await getEffectiveModelDecision(policy, id, lookup);
+      return { id, name, allowed };
+    })
+  );
+  return models.sort(
+    (a, b) =>
+      Number(b.allowed) - Number(a.allowed) ||
+      a.name.localeCompare(b.name) ||
+      a.id.localeCompare(b.id)
+  );
 }

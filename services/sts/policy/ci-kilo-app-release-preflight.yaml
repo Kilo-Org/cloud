@@ -1,0 +1,16 @@
+# Kilo-Org/cloud's kilo-app store release preflight: the `preflight` job of
+# kilo-app-release.yml in GitHub environment release-expo-preflight. It holds
+# EXPO_TOKEN alone, so the build job's `release` bundle can later carry the
+# release App key without the preflight receiving it.
+workload: ci-kilo-app-release-preflight
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release-expo-preflight
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main]
+  events: [push, schedule, workflow_dispatch]
+secrets: [EXPO_TOKEN]

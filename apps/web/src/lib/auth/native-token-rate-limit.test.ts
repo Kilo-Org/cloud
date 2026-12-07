@@ -1,11 +1,10 @@
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { createHmac } from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 jest.mock('@vercel/firewall', () => ({ checkRateLimit: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ NEXTAUTH_SECRET: 'test-secret' }));
 
 import {
   isNativeTokenAddressRateLimited,
@@ -104,7 +103,9 @@ describe('native token rate limits', () => {
 
   it('keys the account limit on an opaque digest of the user id', async () => {
     const request = createRequest();
-    const digest = createHmac('sha256', NEXTAUTH_SECRET).update('user-1').digest('base64url');
+    const digest = createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+      .update('user-1')
+      .digest('base64url');
 
     await isNativeTokenUserRateLimited(request, 'user-1');
 

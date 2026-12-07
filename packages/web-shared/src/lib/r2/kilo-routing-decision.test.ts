@@ -10,6 +10,10 @@ import type {
   EnkryptOutputGuardrailReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { createAiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 
@@ -55,8 +59,8 @@ const decision: ProviderRoutingDecision = {
   },
 };
 
-async function runScheduledUpload() {
-  const callback = mockedAfter.mock.calls[0]?.[0];
+async function runScheduledUpload(index = 0) {
+  const callback = mockedAfter.mock.calls[index]?.[0];
   if (typeof callback !== 'function') throw new Error('Expected an after callback');
   await callback();
 }
@@ -89,7 +93,7 @@ test.each([
   'R2_AI_PROVIDER_METADATA_BUCKET_NAME',
   'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
-])('does not archive without %s', name => {
+])('does not capture without %s', name => {
   delete process.env[name];
   expect(createAiProviderMetadataCapture(USAGE_ID)).toBeUndefined();
   expect(mockedAfter).not.toHaveBeenCalled();
@@ -103,6 +107,48 @@ test.each([
       accessKeyIdConfigured: name !== 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
       secretAccessKeyConfigured: name !== 'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
     }
+  );
+});
+
+test('reports a blank selected STS access key at upload time without uploading', async () => {
+  delete process.env.R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY;
+  const read: ServerSecretRead = async () => '';
+  read.fromSts = () => true;
+  installServerSecretRead(read);
+  try {
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    expect(capture).toBeDefined();
+    capture?.captureRoutingDecision(decision);
+    expect(mockedAfter).toHaveBeenCalledTimes(1);
+
+    await runScheduledUpload();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+
+  expect(fakeR2.send).not.toHaveBeenCalled();
+  expect(errorExceptInTest).toHaveBeenCalledTimes(1);
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    expect.objectContaining({ stage: 'upload', errorType: 'SecretUnavailableError' })
+  );
+});
+
+test('reports a failed key read as an upload failure without uploading', async () => {
+  installServerSecretRead(async () => {
+    throw new Error('STS unavailable');
+  });
+  try {
+    createAiProviderMetadataCapture(USAGE_ID)?.captureRoutingDecision(decision);
+    await runScheduledUpload();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+
+  expect(fakeR2.send).not.toHaveBeenCalled();
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    expect.objectContaining({ stage: 'upload', errorType: 'Error' })
   );
 });
 
@@ -135,6 +181,33 @@ test('uploads a route-only decision after the response, keyed by the usage id', 
     usageId: USAGE_ID,
     bucket: 'test-provider-metadata',
   });
+});
+
+test('signs each upload with the key pair read for it, so a rotated pair takes effect', async () => {
+  let accessKeyId = 'first-sts-key-id';
+  const read: ServerSecretRead = async name =>
+    name === 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret';
+  read.fromSts = () => true;
+  installServerSecretRead(read);
+  try {
+    createAiProviderMetadataCapture(USAGE_ID)?.captureRoutingDecision(decision);
+    await runScheduledUpload(0);
+    expect(fakeR2.credentials).toEqual({
+      accessKeyId: 'first-sts-key-id',
+      secretAccessKey: 'sts-secret',
+    });
+
+    // One capture schedules one archive, so the rotation is observed on a second capture.
+    accessKeyId = 'rotated-sts-key-id';
+    createAiProviderMetadataCapture(`${USAGE_ID}-rotated`)?.captureRoutingDecision(decision);
+    await runScheduledUpload(1);
+    expect(fakeR2.credentials).toEqual({
+      accessKeyId: 'rotated-sts-key-id',
+      secretAccessKey: 'sts-secret',
+    });
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
 });
 
 test('combines full metadata fidelity and routing fields in exactly one PutObject', async () => {

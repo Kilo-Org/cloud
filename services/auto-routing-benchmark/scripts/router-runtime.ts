@@ -31,6 +31,12 @@ import {
   type AutoRouter,
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
+import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+} from '../../auto-routing/src/test-support/sts-token-fixture';
 import {
   Headers,
   Miniflare,
@@ -57,6 +63,9 @@ const COMPATIBILITY_FLAGS = ['nodejs_compat'];
 const CLASSIFIER_URL = 'https://openrouter.ai/api/v1/systemone';
 const CLASSIFIER_PATH = '/api/v1/systemone';
 const USAGE_URL = 'http://benchmark-usage.invalid/api/internal/usage/record';
+const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+const FIXTURE_JWKS_URL = `${LOCAL_STS_ISSUER}/.well-known/jwks.json`;
+const FIXTURE_STS_ENVIRONMENT = 'staging';
 const MAX_BODY_BYTES = 64 * 1000 * 1000;
 
 const EGRESS_SCRIPT = `export default { fetch: (request, env) => env.BROKER.fetch(request) };`;
@@ -547,6 +556,7 @@ async function prepareExecution(
 type Instance = {
   mf: Miniflare;
   token: string;
+  scopedDecide: boolean;
   denials: string[];
   usageRecords: { id: string; costMicrodollars: number }[];
   inflight: Set<Promise<unknown>>;
@@ -574,6 +584,30 @@ async function createRuntime(options: {
   const snapshotSha256 = createHash('sha256').update(options.snapshotBytes).digest('hex');
   const instances = new Map<string, Promise<Instance>>();
   const closedRuns = new Set<string>();
+  const signer = await testSigner('isolated-router-replay');
+  let credential: { token: Promise<string>; renewAt: number } | undefined;
+
+  function decideToken(): Promise<string> {
+    const issuedAt = Math.floor(Date.now() / 1000);
+    if (credential === undefined || issuedAt >= credential.renewAt) {
+      const lifetimeSeconds = 120;
+      credential = {
+        token: signToken(
+          signer,
+          serviceClaims({
+            ...STS_AUTO_ROUTING_DECIDE,
+            issuer: LOCAL_STS_ISSUER,
+            workload: 'ai-gateway',
+            environment: FIXTURE_STS_ENVIRONMENT,
+            issuedAt,
+            lifetimeSeconds,
+          })
+        ),
+        renewAt: issuedAt + lifetimeSeconds - 10,
+      };
+    }
+    return credential.token;
+  }
 
   const instanceKey = (runId: string, version: Version, router: AutoRouter) =>
     `${runId}\u0000${version}\u0000${router}`;
@@ -587,6 +621,9 @@ async function createRuntime(options: {
     // The only network path out of the Worker. Anything but the exact classifier POST is denied
     // and recorded, which poisons the instance.
     async function egress(request: Request): Promise<Response> {
+      if (request.method === 'GET' && request.url === FIXTURE_JWKS_URL) {
+        return Response.json(signer.jwks);
+      }
       if (request.method === 'POST' && request.url === CLASSIFIER_URL) {
         const headers = new Headers(request.headers);
         for (const name of ['authorization', 'host', 'content-length', 'connection']) {
@@ -661,6 +698,8 @@ async function createRuntime(options: {
                 name: 'benchmark_local_metrics',
               },
               BENCHMARK_INTERNAL_TOKEN: { type: 'text', value: token },
+              STS_ENVIRONMENT: { type: 'text', value: FIXTURE_STS_ENVIRONMENT },
+              STS_ISSUER: { type: 'text', value: LOCAL_STS_ISSUER },
               O11Y_CF_ACCOUNT_ID: { type: 'text', value: 'benchmark-local' },
               KILO_WEB_API_BASE_URL: { type: 'text', value: new URL(USAGE_URL).origin },
               KILO_AI_GATEWAY_BASE_URL: { type: 'text', value: 'http://benchmark-gateway.invalid' },
@@ -684,6 +723,7 @@ async function createRuntime(options: {
       ],
     };
     const mf = new Miniflare(miniflareOptions);
+    let scopedDecide = false;
     try {
       await mf.ready;
       const kv = await mf.getKVNamespace('AUTO_ROUTING_CONFIG', 'router');
@@ -692,11 +732,29 @@ async function createRuntime(options: {
         headers: { authorization: `Bearer ${token}` },
       });
       if (!health.ok) fail(`Worker health check returned ${health.status}`);
+      // Older bundles do not advertise STS and still expect the exact shared fixture bearer.
+      const metadata = await mf.dispatchFetch(`http://router.local${RESOURCE_METADATA_PATH}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (metadata.ok) {
+        const advertised = z
+          .object({
+            authorization_servers: z.array(z.string()),
+            scopes_supported: z.array(z.string()),
+          })
+          .parse(await metadata.json());
+        scopedDecide =
+          advertised.authorization_servers.includes(LOCAL_STS_ISSUER) &&
+          advertised.scopes_supported.includes(STS_AUTO_ROUTING_DECIDE.scope);
+        if (!scopedDecide) fail('Worker advertised incompatible replay credentials');
+      } else if (metadata.status !== 404) {
+        fail(`Worker resource metadata returned ${metadata.status}`);
+      }
     } catch (error) {
       await mf.dispose();
       throw error;
     }
-    return { mf, token, denials, usageRecords, inflight: new Set(), poisoned: null };
+    return { mf, token, scopedDecide, denials, usageRecords, inflight: new Set(), poisoned: null };
   }
 
   function getInstance(runId: string, version: Version, router: AutoRouter): Promise<Instance> {
@@ -781,7 +839,7 @@ async function createRuntime(options: {
         const response = await instance.mf.dispatchFetch('http://router.local/decide', {
           method: 'POST',
           headers: {
-            authorization: `Bearer ${instance.token}`,
+            authorization: `Bearer ${instance.scopedDecide ? await decideToken() : instance.token}`,
             'content-type': 'application/json',
           },
           body: JSON.stringify(payload),

@@ -9,8 +9,7 @@
  * subset of `input_tokens` — the same relationship `prodCacheReadShare` uses —
  * so uncached input is the difference.
  *
- * Auth: shared internal secret over `Authorization: Bearer <secret>`, the
- * header services/auto-routing-benchmark sends.
+ * Production requires the benchmark worker's `web:auto-routing.production-profile.read` token.
  *
  * URL: GET /api/internal/auto-routing-benchmark/production-profile
  */
@@ -21,23 +20,48 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { auto_model, microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { eq, sql, and } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const AUTO_MODEL_ID = 'kilo-auto/efficient';
 // The usage tables are large: a multi-day scan times out on the replica, while
 // six hours aggregates in seconds and still covers thousands of requests.
 const WINDOW_HOURS = 6;
 
-export async function GET(req: NextRequest) {
+/** The route's legacy credential: the internal API secret as the bearer. */
+async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   const token = extractBearerToken(req.headers.get('authorization'));
-  if (!INTERNAL_API_SECRET || !token || !timingSafeEqual(token, INTERNAL_API_SECRET)) {
+  const expected = token ? await readInternalApiSecret() : '';
+  if (!expected || !token || !timingSafeEqual(token, expected)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  observeInternalAuth(
+    'web',
+    'auto_routing_benchmark_production_profile',
+    'legacy_shared_secret',
+    callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await authorizeInternalServiceRequest(
+    req,
+    'auto_routing_production_profile',
+    'auto_routing_benchmark_production_profile',
+    () => authorizeLegacy(req)
+  );
+  if (auth instanceof Response) return auth;
 
   const windowStart = sql`NOW() - make_interval(hours => ${WINDOW_HOURS}::int)`;
   const perSession = db

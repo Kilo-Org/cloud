@@ -9,8 +9,7 @@
  * (injected via `vercel env run`).
  *
  * NOTE: This script intentionally avoids importing from promoCreditEncryption or
- * config.server to prevent top-level env var validation (e.g. NEXTAUTH_SECRET)
- * from failing in a CLI context.
+ * config.server, so in a CLI context it reads only the environment variables above.
  */
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';

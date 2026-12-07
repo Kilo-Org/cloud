@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeAll, beforeEach, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as AdminClient from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
-import type * as ReceiptHandler from './benchmark-usage-receipts';
 import type { PaidBenchmarkWorkerResult } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { insertUsageRecord } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installAutoRoutingSender } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { defineMicrodollarUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -14,28 +14,39 @@ import {
   type PaidBenchmarkProgress,
 } from '@kilocode/auto-routing-contracts';
 
-/**
- * The pause client resolves its Worker origin at module load, and both the route and the client
- * read the internal secret at load too. Pinning both here keeps the file deterministic: loopback
- * origin, known secret, and no dependence on the ambient test env file.
- */
+// The pause client resolves its Worker origin at module load, so pin it to loopback.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-receipts-test-secret',
 }));
 
-let internalApiSecret: string;
+const internalApiSecret = 'benchmark-receipts-test-secret';
+const originalEnv = process.env;
 let pausePoolBenchmark: typeof AdminClient.pausePoolBenchmark;
-let handleBenchmarkUsageReceipts: typeof ReceiptHandler.handleBenchmarkUsageReceipts;
+/** The handler as the web route serves it under its legacy credential. */
+let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 
 beforeAll(async () => {
+  // The admin client's credential is the process-installed auto-routing sender; install a stub
+  // that returns the bearer this suite expects the transport to carry.
+  installAutoRoutingSender(async () => ({
+    kind: 'sts',
+    authorization: `Bearer ${internalApiSecret}`,
+  }));
   jest.resetModules();
-  ({ INTERNAL_API_SECRET: internalApiSecret } =
-    await import('@kilocode/web-shared/lib/config.server'));
   ({ pausePoolBenchmark } =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'));
-  ({ handleBenchmarkUsageReceipts } = await import('./benchmark-usage-receipts'));
+  const receipts = await import('./benchmark-usage-receipts');
+  handleBenchmarkUsageReceipts = request =>
+    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
+});
+
+beforeEach(() => {
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: internalApiSecret };
+});
+
+afterEach(() => {
+  process.env = originalEnv;
 });
 
 const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';

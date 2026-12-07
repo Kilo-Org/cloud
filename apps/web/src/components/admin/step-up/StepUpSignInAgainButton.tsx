@@ -2,7 +2,13 @@
 
 import React from 'react';
 import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import {
+  SignOutUnfinishedError,
+  signOutBrowser,
+  useBrowserSessionMode,
+  type BrowserSessionMode,
+  type BrowserSignOutOptions,
+} from '@/lib/auth/browser-sign-out';
 import { usePathname } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 
@@ -10,19 +16,34 @@ export function stepUpReauthCallbackUrl(pathname: string): string {
   return `/users/sign_in?callbackPath=${encodeURIComponent(pathname || '/admin')}`;
 }
 
-/** Revoke every web session, then sign out this browser into a fresh sign-in. */
+/**
+ * Revoke every web session, then sign out this browser into a fresh sign-in.
+ *
+ * `nextauth`: a failed revocation still signs this browser out, as before. `uts`: the sign-out
+ * itself revokes and must have the revocation confirmed before it ends this browser's session or
+ * leaves the page; an unconfirmed step throws with the page and every cookie in place.
+ */
 export async function performStepUpReauth(deps: {
+  mode: BrowserSessionMode;
   pathname: string;
   revoke: () => Promise<unknown>;
-  signOut: (options: { callbackUrl: string }) => Promise<unknown>;
+  signOut: (options: BrowserSignOutOptions) => Promise<unknown>;
 }): Promise<void> {
+  const callbackUrl = stepUpReauthCallbackUrl(deps.pathname);
+  if (deps.mode !== 'nextauth') {
+    await deps.signOut({ callbackUrl, revokeAllBrowsers: true });
+    return;
+  }
+  let scoped = false;
   try {
-    await deps.revoke();
+    const result = await deps.revoke();
+    scoped = result instanceof Response && result.status === 409;
   } catch {
     // The sign-out below still clears this browser; the pepper rotation is
     // only needed to invalidate other sessions.
   }
-  await deps.signOut({ callbackUrl: stepUpReauthCallbackUrl(deps.pathname) });
+  if (scoped) throw new SignOutUnfinishedError(null);
+  await deps.signOut({ callbackUrl });
 }
 
 /**
@@ -40,6 +61,7 @@ export function StepUpSignInAgainButton({
   className?: string;
 }) {
   const pathname = usePathname();
+  const mode = useBrowserSessionMode();
   const [isPending, setIsPending] = useState(false);
 
   async function handleClick() {
@@ -47,13 +69,14 @@ export function StepUpSignInAgainButton({
     setIsPending(true);
     try {
       await performStepUpReauth({
+        mode,
         pathname,
         revoke: () => fetch('/api/auth/revoke-web-session', { method: 'POST' }),
-        signOut,
+        signOut: options => signOutBrowser(mode, options),
       });
     } catch {
-      // Sign-out itself failed; leave the user on this page with a working
-      // button rather than a permanently disabled one.
+      // The sign-out did not finish; leave the user on this page with a
+      // working button rather than a permanently disabled one.
       setIsPending(false);
     }
   }

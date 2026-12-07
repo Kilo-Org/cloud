@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { AWS_EC2_INSTANCE_TYPES } from '@kilocode/worker-utils/aws-ec2';
 import {
   getSandboxProviderLabel,
   safeSandboxRuntimeVersion,
   SandboxRuntimeMetadataSchema,
+  SANDBOX_RUNTIME_AWS_INSTANCE_TYPES,
   SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   SandboxStatusSessionIdSchema,
@@ -258,6 +260,24 @@ describe('optional sandbox runtime metadata', () => {
       unknown
     );
     expect(SandboxStatusSnapshotSchema.parse({ ...snapshot, runtime }).runtime).toEqual(runtime);
+  });
+
+  it('keeps the local AWS instance type list equal to worker-utils', () => {
+    expect([...SANDBOX_RUNTIME_AWS_INSTANCE_TYPES]).toEqual([...AWS_EC2_INSTANCE_TYPES]);
+  });
+
+  it('accepts an approved AWS instance type and rejects any other', () => {
+    expect(
+      SandboxRuntimeMetadataSchema.safeParse({ ...runtime, instanceType: 'c7i.large' }).success
+    ).toBe(true);
+    expect(
+      SandboxRuntimeMetadataSchema.safeParse({ ...runtime, instanceType: 'x1e.32xlarge' }).success
+    ).toBe(false);
+  });
+
+  it('stays readable by a reader built before the AWS instance type', () => {
+    const previous = SandboxRuntimeMetadataSchema.omit({ instanceType: true });
+    expect(previous.parse({ ...runtime, instanceType: 'c7i.large' })).toEqual(runtime);
   });
 
   it.each(Object.keys(runtime))(

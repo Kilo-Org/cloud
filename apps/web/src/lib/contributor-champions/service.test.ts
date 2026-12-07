@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   contributor_champion_contributors,
@@ -15,9 +15,11 @@ import type * as serviceModule from './service';
 const mockedFetchWithBackoff = jest.fn() as jest.MockedFunction<typeof fetchWithBackoffType>;
 const mockedGrantCredit = jest.fn() as jest.MockedFunction<typeof grantCreditForCategoryType>;
 
+const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
-  GITHUB_ADMIN_STATS_TOKEN: 'test-github-token',
+  STS_URL: '',
+  isConfirmedProductionRuntime: () => false,
 }));
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
@@ -141,6 +143,7 @@ async function readMembership(contributorId: string) {
 describe('contributor champions service', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    process.env = { ...originalEnv, GITHUB_ADMIN_STATS_TOKEN: 'test-github-token' };
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_memberships);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -149,6 +152,10 @@ describe('contributor champions service', () => {
     await db.delete(contributor_champion_sync_state);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_contributors);
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
   });
 
   it('computes suggested tier boundaries for contributor, ambassador, and champion', async () => {
@@ -257,6 +264,65 @@ describe('contributor champions service', () => {
     expect(reviewQueueAfter.map(row => row.contributorId)).not.toContain(contributorId);
   });
 
+  it.each([
+    [
+      'HTTP search failure',
+      () =>
+        new Response('synthetic-provider-body', {
+          status: 503,
+          statusText: 'synthetic-provider-status',
+        }),
+      'GitHub search PRs failed: 503',
+    ],
+    [
+      'malformed search JSON',
+      () => new Response('synthetic-provider-body'),
+      'GitHub search PRs returned an invalid response',
+    ],
+    [
+      'invalid search schema',
+      () => Response.json('synthetic-provider-body'),
+      'GitHub search PRs returned an invalid response',
+    ],
+  ] as const)(
+    'does not expose %s or advance the checkpoint',
+    async (_case, makeResponse, message) => {
+      mockedFetchWithBackoff.mockResolvedValueOnce(makeResponse());
+      const sync = syncContributorChampionData();
+      await expect(sync).rejects.toHaveProperty('message', message);
+      await expect(sync).rejects.not.toHaveProperty('cause');
+      expect(await db.select().from(contributor_champion_sync_state)).toEqual([]);
+    }
+  );
+
+  it('fails the sync without advancing the checkpoint if the commit response is malformed', async () => {
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7101,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7101',
+              title: 'Synthetic contributor PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'fixture-external-contributor', id: 999001, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(new Response('synthetic-provider-body'));
+
+    const sync = syncContributorChampionData();
+    await expect(sync).rejects.toHaveProperty(
+      'message',
+      'GitHub list PR commits returned an invalid response'
+    );
+    await expect(sync).rejects.not.toHaveProperty('cause');
+    expect(await db.select().from(contributor_champion_sync_state)).toEqual([]);
+    expect(await db.select().from(contributor_champion_events)).toEqual([]);
+  });
+
   it('sync is idempotent, excludes team members, and updates rolling/all-time counts', async () => {
     mockedFetchWithBackoff.mockImplementation(async url => {
       const parsedUrl = toUrl(url);
@@ -324,6 +390,16 @@ describe('contributor champions service', () => {
     const firstSync = await syncContributorChampionData();
     expect(firstSync.insertedContributionEvents).toBe(1);
     expect(firstSync.fetchedMergedPullRequests).toBe(1);
+    expect(mockedFetchWithBackoff).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/search/issues'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer test-github-token' }),
+      }),
+      expect.objectContaining({
+        requestErrorMessage: 'GitHub contributor champions request failed',
+      })
+    );
 
     const firstEvents = await db.select().from(contributor_champion_events);
     expect(firstEvents).toHaveLength(1);

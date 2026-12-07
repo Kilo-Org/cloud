@@ -55,7 +55,7 @@ in_group() {
 lint_dirs=()
 mobile_lint_dirs=()
 if in_group apps/web && affects apps/web; then
-  lint_dirs+=(apps/web/src scripts/web-env)
+  lint_dirs+=(apps/web/src)
 fi
 
 # Resolve workspace directories using pnpm (handles glob expansion)

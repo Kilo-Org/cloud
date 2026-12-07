@@ -5,15 +5,27 @@ import {
   updateAutoRoutingClassifierModel,
   updateAutoRoutingMode,
 } from './auto-routing-admin-client';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { installAutoRoutingSender } from './auto-routing-sender';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
+
+beforeEach(() => {
+  // The receiver admits only its scoped STS token, so the sender supplies one.
+  installAutoRoutingSender(async () => ({
+    kind: 'sts',
+    authorization: 'Bearer admin-test-sts',
+  }));
+});
+
+afterEach(() => {
+  globalThis.__kilocodeAutoRoutingSender = undefined;
+  jest.restoreAllMocks();
+});
 
 const classifierModelResponse = {
   model: 'google/gemini-2.5-flash-lite',
@@ -62,8 +74,9 @@ describe('auto routing admin client', () => {
       {
         method: 'GET',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
         },
       }
     );
@@ -83,8 +96,9 @@ describe('auto routing admin client', () => {
       {
         method: 'PUT',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ model: 'google/gemini-2.5-flash-lite' }),
@@ -106,8 +120,9 @@ describe('auto routing admin client', () => {
       {
         method: 'PUT',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ model: null }),
@@ -129,8 +144,9 @@ describe('auto routing admin client', () => {
       {
         method: 'GET',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
         },
       }
     );
@@ -160,7 +176,8 @@ describe('platform routing mode admin client', () => {
         {
           method: 'GET',
           signal: expect.any(AbortSignal),
-          headers: { authorization: `Bearer ${INTERNAL_API_SECRET}` },
+          redirect: 'error',
+          headers: { authorization: 'Bearer admin-test-sts' },
         }
       );
     }
@@ -187,8 +204,9 @@ describe('platform routing mode admin client', () => {
         {
           method: 'PUT',
           signal: expect.any(AbortSignal),
+          redirect: 'error',
           headers: {
-            authorization: `Bearer ${INTERNAL_API_SECRET}`,
+            authorization: 'Bearer admin-test-sts',
             'content-type': 'application/json',
           },
           body: JSON.stringify({ ...owner, mode }),

@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
@@ -12,7 +12,7 @@ import {
 } from '@/lib/integrations/slack-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
@@ -45,7 +45,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // 2. Identify the caller: a web session, or the app shell's signed state
     // plus the flow cookie its connect route set for this exact attempt.
-    const verified = verifyOAuthState(state);
+    const verified = await verifyOAuthState(state);
     const actor = await resolveOAuthCallbackActor({ request, rawState: state, verified });
     if (actor.status === 'unauthenticated') {
       return NextResponse.redirect(
@@ -65,7 +65,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.SLACK,
             state,
             `error=${encodeURIComponent(error)}`
@@ -86,7 +86,11 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.SLACK, state, 'error=missing_code'),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.SLACK,
+            state,
+            'error=missing_code'
+          ),
           APP_URL
         )
       );
@@ -132,7 +136,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     // connection carries a shared bot token and model policy, so it needs
     // organization management authority, not just membership.
     if (owner.type === 'org') {
-      await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_MANAGE_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {
@@ -159,6 +163,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       throw new Error('Slack OAuth attempt is invalid, expired, or already used');
     }
 
+    const bot = await getBot(PLATFORM.SLACK);
     await bot.initialize();
     const slackAdapter = bot.getAdapter('slack');
 
@@ -172,7 +177,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     const conflictRedirect = NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.SLACK,
           state,
           'error=workspace_already_connected'
@@ -225,9 +230,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL(successPath, APP_URL));
     });
   } catch (error) {
-    console.error('Error handling Slack OAuth callback:', error);
-
-    // Capture error to Sentry with context for debugging
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
 
@@ -235,7 +237,11 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     if (denialCode) {
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.SLACK, state, `error=${denialCode}`),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.SLACK,
+            state,
+            `error=${denialCode}`
+          ),
           APP_URL
         )
       );
@@ -251,7 +257,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.SLACK,
           state,
           'error=installation_failed'

@@ -2,15 +2,29 @@ import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
+  checkRuntimeAuthorization,
   RuntimeAuthorizationExpiredError,
   RuntimeAuthorizationRevokedError,
   renewRuntimeAuthorization,
+  renewRuntimeToken,
   sealRuntimeAuthorization,
   unsealRuntimeAuthorization,
+  type RuntimeAuthorizationBindingRejectionReason,
 } from '@kilocode/worker-utils/runtime-authorization';
-import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
-import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
-import { resolveSecret } from '../../auth.js';
+import type {
+  RuntimeAuthorization,
+  RuntimeTokens,
+} from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  CLOUD_AGENT_STACK_TARGET_DENIED,
+  type CloudAgentAuthority,
+} from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  SIDEBAR_GRANT_PATH,
+  SidebarGrantProofSchema,
+  SidebarOperationSchema,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
+import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   WorkspaceAuthorityRecordSchema,
@@ -20,19 +34,28 @@ import {
   signWorkspaceMcpGrant,
   workspaceAuthorityFromAnchor,
   workspaceAuthorityUnavailableReason,
+  workspaceSessionIdForScope,
   workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
-  type WorkspaceAuthoritySeed,
+  type WorkspaceSpawnContext,
   type WorkspaceChildEntry,
-  type WorkspaceEgress,
   type WorkspaceMcpBinding,
 } from '../../cloud-agent-authority.js';
 import { logger } from '../../logger.js';
-import { getSandboxSessionStub, type SessionStub } from '../../sandbox-session/session-stub.js';
+import {
+  readSessionMetadata,
+  readWorkspaceAuthoritySeed,
+} from '../../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
+import {
+  issuedRuntimeTokens,
+  runtimeTokenAudienceMode,
+  type DelegatedRuntimeTokens,
+} from '../../session/runtime-authorization-persistence.js';
 import { sessionIdFromDoName } from '../../session-identity.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
@@ -83,7 +106,18 @@ export type WorkspaceAuthorityDescription = {
   organizationId: string | null;
 };
 
-type LiveAuthority = { record: WorkspaceAuthorityRecord; token: string };
+type LiveAuthority<T> = { record: WorkspaceAuthorityRecord; value: T };
+
+/**
+ * The live renewal checks of the stored delegation, as `renewLive` passes them.
+ * It carries no issuer mode: a check that signs nothing never reads it.
+ */
+type LiveRenewalInput = {
+  authorization: RuntimeAuthorization;
+  secret: string;
+  connectionString: string;
+  onBindingRejected: (reason: RuntimeAuthorizationBindingRejectionReason) => void;
+};
 
 function denied(): Error {
   return new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
@@ -114,6 +148,14 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     this.ownerId = workspaceSessionId.success && ownerId.length > 0 ? ownerId : null;
   }
 
+  /** The one token a workspace read needs: the web API's, for balance and MCP pepper. */
+  private readonly renewApiToken = (input: LiveRenewalInput): Promise<{ token: string }> =>
+    renewRuntimeToken({
+      ...input,
+      destination: 'kilo-api',
+      audienceMode: runtimeTokenAudienceMode(),
+    });
+
   /** Issues the workspace MCP credential, or nothing when the workspace cannot launch. */
   async issueMcpGrant(
     binding: WorkspaceMcpBinding
@@ -129,15 +171,15 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       this.diagnostic('mcp_grant', unavailable);
       return undefined;
     }
-    let live: LiveAuthority;
+    let live: LiveAuthority<{ token: string }>;
     try {
-      live = await this.renewLive(record);
+      live = await this.renewLive(record, this.renewApiToken);
     } catch (error) {
       if (isDenied(error)) return undefined;
       throw error;
     }
     const secret = await this.secret();
-    const verified = await verifyKiloTokenForPolicy(live.token, secret, {
+    const verified = await verifyKiloTokenForPolicy(live.value.token, secret, {
       audience: 'kilo-api',
       mode: 'required',
     });
@@ -152,21 +194,50 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
 
   /** Checks a presented authority against the stored grant and the live owner and organization. */
   async assertAuthority(authority: unknown): Promise<void> {
-    await this.liveAuthority(authority);
+    await this.liveAuthority(authority, checkRuntimeAuthorization);
+  }
+
+  async authorizeSidebar(input: {
+    authority: CloudAgentAuthority;
+    operation: unknown;
+    proof?: string;
+  }): Promise<{ proof: string } | { verified: true }> {
+    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    const parent = record.sidebarParent;
+    if (parent === undefined) throw denied();
+    const operation = SidebarOperationSchema.parse(input.operation);
+    if (operation.type === 'move') {
+      const child = await this.readChildMetadata(input.authority, operation.childSessionId);
+      if (
+        operation.childSessionId === record.workspaceSessionId ||
+        child?.workspace?.worktreeId !== operation.worktreeId
+      ) {
+        throw denied();
+      }
+    }
+    const response = await callWorkspaceUtsGrant(
+      this.env,
+      this.ctx,
+      SIDEBAR_GRANT_PATH,
+      input.proof === undefined
+        ? { action: 'derive', parent, operation }
+        : { action: 'verify', parent, operation, proof: input.proof }
+    );
+    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+    return input.proof === undefined
+      ? { proof: SidebarGrantProofSchema.parse(await response.json()).token }
+      : { verified: true };
   }
 
   /** Authority check for a launch, plus the workspace policy the child inherits. */
-  async getSpawnContext(authority: unknown): Promise<{
-    token: string;
-    createdOnPlatform: string | undefined;
-    egress: WorkspaceEgress | undefined;
-    environmentSetup: CloudAgentAuthority['environmentSetup'];
-  }> {
-    const live = await this.liveAuthority(authority);
+  async getSpawnContext(authority: unknown): Promise<WorkspaceSpawnContext> {
+    const live = await this.liveAuthority(authority, this.renewApiToken);
     return {
-      token: live.token,
+      // The caller presents it only to the web API's balance check.
+      token: live.value.token,
       createdOnPlatform: live.record.createdOnPlatform,
       egress: live.record.egress,
+      configuration: live.record.spawnConfiguration,
       environmentSetup: live.record.environmentSetup,
     };
   }
@@ -175,22 +246,82 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   async authorizeChild(input: {
     authority: CloudAgentAuthority;
     childSessionId: string;
-  }): Promise<{ token: string; seal: string }> {
-    // The Worker allocates the child session id, so this boundary refuses any other
-    // value and delegates authority only to a session id this service created.
+    stackOnWorktreeId?: string;
+  }): Promise<DelegatedRuntimeTokens & { seal: string }> {
     const childSessionId = serverAllocatedSessionId(input.childSessionId);
-    const record = await this.record();
-    assertWorkspaceAuthority(record, input.authority);
+    const record = (await this.liveAuthority(input.authority, checkRuntimeAuthorization)).record;
+    if (input.stackOnWorktreeId !== undefined) {
+      await this.checkStackTarget(input.authority, input.stackOnWorktreeId, record);
+    }
     return this.delegate(record, childSessionId, input.authority);
   }
 
+  async assertStackTarget(authority: CloudAgentAuthority, worktreeId: string): Promise<void> {
+    const { record } = await this.liveAuthority(authority, checkRuntimeAuthorization);
+    await this.checkStackTarget(authority, worktreeId, record);
+  }
+
+  private async checkStackTarget(
+    authority: CloudAgentAuthority,
+    worktreeId: string,
+    record: WorkspaceAuthorityRecord
+  ): Promise<void> {
+    if (record.worktreeId === worktreeId) return;
+    const registry = await this.ctx.storage.list<WorkspaceChildEntry>({ prefix: CHILD_PREFIX });
+    const anchorId = workspaceSessionIdForScope(worktreeId, '');
+    const childIds = new Set([
+      ...[...registry]
+        .filter(([, entry]) => entry.worktreeId === worktreeId)
+        .map(([key]) => key.slice(CHILD_PREFIX.length)),
+      ...(anchorId ? [anchorId] : []),
+    ]);
+    let readFailure: { error: unknown } | undefined;
+    for (const childId of childIds) {
+      try {
+        const metadata = await this.readChildMetadata(authority, childId);
+        if (metadata?.workspace?.worktreeId === worktreeId) return;
+      } catch (error) {
+        readFailure ??= { error };
+      }
+    }
+    if (readFailure) throw readFailure.error;
+    throw new Error(CLOUD_AGENT_STACK_TARGET_DENIED);
+  }
+
+  private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
+    const metadata = await readSessionMetadata(
+      getSandboxSessionStub(this.env, authority.ownerId, childSessionId)
+    );
+    return metadata?.identity.sessionId === childSessionId &&
+      metadata.identity.userId === authority.ownerId &&
+      (metadata.identity.orgId ?? null) === authority.organizationId &&
+      metadata.parentCloudAgentSessionId === authority.parentSessionId
+      ? metadata
+      : null;
+  }
+
+  async authorizeChildChat(input: {
+    authority: CloudAgentAuthority;
+    childSessionId: string;
+    chatSessionId: string;
+  }): Promise<DelegatedRuntimeTokens & { seal: string }> {
+    const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
+    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    if (
+      !(await this.readChildMetadata(input.authority, input.childSessionId))?.workspace?.worktreeId
+    )
+      throw denied();
+    return this.delegate(record, chatSessionId, input.authority);
+  }
+
   /** Delegates the workspace authority to a new chat in this workspace (a callback chat). */
-  async authorizeChat(input: { chatSessionId: string }): Promise<{
-    token: string;
-    seal: string;
-    worktreeId: string | null;
-    organizationId: string | null;
-  }> {
+  async authorizeChat(input: { chatSessionId: string }): Promise<
+    DelegatedRuntimeTokens & {
+      seal: string;
+      worktreeId: string | null;
+      organizationId: string | null;
+    }
+  > {
     const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
     const record = await this.record();
     if (record === undefined || workspaceAuthorityUnavailableReason(record, Date.now())) {
@@ -257,7 +388,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (unavailable === 'stored_authorization_revoked') return { status: 'denied' };
     if (unavailable === undefined) return { status: 'not-needed' };
     if (current.authorization.id !== input.expectedAuthorizationId) return { status: 'retry' };
-    const next = WorkspaceAuthorityRecordSchema.parse({ ...current, authorization: fresh });
+    const next = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: fresh,
+      sidebarParent: undefined,
+    });
     await this.ctx.storage.put(RECORD_KEY, next);
     logger
       .withFields({ workspaceSessionId: current.workspaceSessionId })
@@ -341,30 +476,35 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     }
   }
 
-  private async liveAuthority(authority: unknown): Promise<LiveAuthority> {
+  private async liveAuthority<T>(
+    authority: unknown,
+    renew: (input: LiveRenewalInput) => Promise<T>
+  ): Promise<LiveAuthority<T>> {
     const record = await this.record();
     assertWorkspaceAuthority(record, authority);
-    const live = await this.renewLive(record);
+    const live = await this.renewLive(record, renew);
     assertWorkspaceAuthority(live.record, authority);
     return live;
   }
 
   /**
-   * Renews the stored delegation, which rechecks the owner, organization
-   * membership, credential pepper and admitting device session in the
-   * database. A failed binding persists the revocation. The record must be
-   * unchanged after the check.
+   * Runs the stored delegation's renewal checks, which recheck the owner,
+   * organization membership, credential pepper and admitting device session in
+   * the database, and signs only what `renew` asks for. A failed binding
+   * persists the revocation. The record must be unchanged after the check.
    */
-  private async renewLive(record: WorkspaceAuthorityRecord): Promise<LiveAuthority> {
-    const secret = await this.secret();
-    let token: string;
+  private async renewLive<T>(
+    record: WorkspaceAuthorityRecord,
+    renew: (input: LiveRenewalInput) => Promise<T>
+  ): Promise<LiveAuthority<T>> {
+    let value: T;
     try {
-      ({ token } = await renewRuntimeAuthorization({
+      value = await renew({
         authorization: record.authorization,
-        secret,
+        secret: await this.secret(),
         connectionString: this.env.HYPERDRIVE.connectionString,
         onBindingRejected: reason => this.diagnostic('binding_check', reason),
-      }));
+      });
     } catch (error) {
       if (error instanceof RuntimeAuthorizationRevokedError) {
         await this.revokeIfCurrent(record.authorization.id);
@@ -373,23 +513,24 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       if (error instanceof RuntimeAuthorizationExpiredError) throw denied();
       throw error;
     }
-    return { record: await this.requireUnchanged(record), token };
+    return { record: await this.requireUnchanged(record), value };
   }
 
   private async delegate(
     record: WorkspaceAuthorityRecord,
     resourceId: string,
     authority?: CloudAgentAuthority
-  ): Promise<{ token: string; seal: string }> {
+  ): Promise<DelegatedRuntimeTokens & { seal: string }> {
     const now = Date.now();
     const delegated = deriveWorkspaceRuntimeAuthorization(record, resourceId, now);
     const secret = await this.secret();
-    let token: string;
+    let tokens: RuntimeTokens;
     try {
-      ({ token } = await renewRuntimeAuthorization({
+      ({ tokens } = await renewRuntimeAuthorization({
         authorization: delegated,
         secret,
         connectionString: this.env.HYPERDRIVE.connectionString,
+        audienceMode: runtimeTokenAudienceMode(),
         onBindingRejected: reason => this.diagnostic('binding_check', reason),
       }));
     } catch (error) {
@@ -402,7 +543,10 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     }
     const current = await this.requireUnchanged(record);
     if (authority !== undefined) assertWorkspaceAuthority(current, authority);
-    return { token, seal: await sealRuntimeAuthorization(delegated, secret) };
+    return {
+      ...issuedRuntimeTokens(tokens),
+      seal: await sealRuntimeAuthorization(delegated, secret),
+    };
   }
 
   private async requireUnchanged(
@@ -457,10 +601,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (this.ownerId === null || this.workspaceSessionId === null) return undefined;
     const ownerId = this.ownerId;
     const workspaceSessionId = this.workspaceSessionId;
-    const seed = await withDORetry<SessionStub, WorkspaceAuthoritySeed | null>(
-      () => getSandboxSessionStub(this.env, ownerId, workspaceSessionId),
-      stub => stub.exportWorkspaceAuthoritySeed(),
-      'exportWorkspaceAuthoritySeed'
+    const seed = await readWorkspaceAuthoritySeed(
+      getSandboxSessionStub(this.env, ownerId, workspaceSessionId)
     );
     const record = seed === null ? undefined : workspaceAuthorityFromAnchor(seed, Date.now());
     if (
@@ -520,7 +662,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   private async secret(): Promise<string> {
-    const secret = await resolveSecret(this.env.NEXTAUTH_SECRET);
+    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+      () => null
+    );
     if (!secret) throw new Error('Authentication unavailable');
     return secret;
   }

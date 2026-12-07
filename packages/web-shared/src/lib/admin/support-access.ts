@@ -262,7 +262,6 @@ export const SUPPORT_WRITE_ALLOWLIST: readonly SupportAllowEntry[] =
 export const SUPPORT_NEVER_KEYS: readonly string[] = [
   '/api/organizations/[id]/user-tokens',
   '/api/auth/resource-token',
-  '/api/cloud-agent/sessions/stream-ticket',
   '/api/claw/openclaw-export',
   '/data-exports',
   '/payments/topup',
@@ -277,19 +276,32 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'organizations.subscription.changeBillingCycle',
   'organizations.subscription.getCustomerPortalUrl',
   'organizations.subscription.getSubscriptionStripeUrl',
+  'organizations.billingDetails.get',
+  'organizations.billingDetails.updateCustomer',
+  'organizations.billingDetails.addTaxId',
+  'organizations.billingDetails.deleteTaxId',
   'organizations.kiloPass.createCheckout',
   'organizations.kiloPass.cancel',
   'organizations.admin.delete',
   'organizations.bitbucket.connect',
   'organizations.bitbucket.replaceToken',
   'organizations.sso.createConfig',
-  'organizations.sso.updateSsoDomain',
+  'organizations.sso.addSsoDomain',
+  'organizations.sso.removeSsoDomain',
   'organizations.sso.deleteConfig',
   'organizations.members.invite',
   'organizations.members.update',
   'organizations.members.remove',
   'organizations.members.setChildMemberships',
   'githubApps.cancelPendingInstallation',
+  'gitlab.connectWithPAT',
+  'dolthub.getInstallationCredentials',
+  'organizations.reviewAgent.rotateGitLabWebhookSecret',
+  'byok.create',
+  'byok.update',
+  'byok.delete',
+  'organizations.vercelCompute.add',
+  'organizations.vercelCompute.remove',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',
@@ -356,6 +368,7 @@ export function isSupportAccessEnabled(): boolean {
  */
 export type SupportStepUpCredential =
   | 'session'
+  | 'uts_session'
   | 'human_bearer'
   | 'delegated_workload'
   | 'service_assertion';

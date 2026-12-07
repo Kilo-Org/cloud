@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 import { verifyGitHubWebhookSignature } from './adapter';
 
@@ -37,64 +38,91 @@ afterEach(() => {
 });
 
 describe('verifyGitHubWebhookSignature', () => {
-  it('accepts a delivery signed with the configured secret', () => {
+  it('rejects when the selected signing secret is unavailable, even with an env key', async () => {
+    setSecrets(STANDARD_SECRET, LITE_SECRET);
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const unavailable = new Error('Selected signing secret unavailable');
+    const read = jest.fn(async () => {
+      throw unavailable;
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+    try {
+      await expect(
+        verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, LITE_SECRET), 'lite')
+      ).rejects.toThrow(unavailable);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith('GITHUB_LITE_APP_WEBHOOK_SECRET', '');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+  });
+
+  it('accepts a delivery signed with the configured secret', async () => {
     setSecrets(STANDARD_SECRET, LITE_SECRET);
 
     expect(
-      verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, STANDARD_SECRET), 'standard')
+      await verifyGitHubWebhookSignature(
+        PAYLOAD,
+        signatureFor(PAYLOAD, STANDARD_SECRET),
+        'standard'
+      )
     ).toBe('valid');
-    expect(verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, LITE_SECRET), 'lite')).toBe(
-      'valid'
-    );
+    expect(
+      await verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, LITE_SECRET), 'lite')
+    ).toBe('valid');
   });
 
-  it('reports an unconfigured secret and never accepts a signature made with an empty key', () => {
+  it('reports an unconfigured secret and never accepts a signature made with an empty key', async () => {
     setSecrets(undefined, undefined);
 
-    expect(verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, ''), 'standard')).toBe(
+    expect(await verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, ''), 'standard')).toBe(
       'unconfigured'
     );
-    expect(verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, ''), 'lite')).toBe(
+    expect(await verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, ''), 'lite')).toBe(
       'unconfigured'
     );
   });
 
-  it('treats an empty configured value as unconfigured', () => {
+  it('treats an empty configured value as unconfigured', async () => {
     setSecrets('', '');
 
-    expect(verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, ''), 'lite')).toBe(
+    expect(await verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, ''), 'lite')).toBe(
       'unconfigured'
     );
   });
 
-  it('rejects a signature made with a different key', () => {
+  it('rejects a signature made with a different key', async () => {
     setSecrets(STANDARD_SECRET, LITE_SECRET);
 
     expect(
-      verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, 'other-secret'), 'standard')
+      await verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, 'other-secret'), 'standard')
     ).toBe('invalid');
   });
 
-  it('does not accept the lite app signature for the standard app', () => {
+  it('does not accept the lite app signature for the standard app', async () => {
     setSecrets(STANDARD_SECRET, LITE_SECRET);
 
     expect(
-      verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, LITE_SECRET), 'standard')
+      await verifyGitHubWebhookSignature(PAYLOAD, signatureFor(PAYLOAD, LITE_SECRET), 'standard')
     ).toBe('invalid');
   });
 
-  it('rejects a delivery whose body changed after signing', () => {
+  it('rejects a delivery whose body changed after signing', async () => {
     setSecrets(STANDARD_SECRET, LITE_SECRET);
     const signature = signatureFor(PAYLOAD, STANDARD_SECRET);
 
-    expect(verifyGitHubWebhookSignature(`${PAYLOAD} `, signature, 'standard')).toBe('invalid');
+    expect(await verifyGitHubWebhookSignature(`${PAYLOAD} `, signature, 'standard')).toBe(
+      'invalid'
+    );
   });
 
-  it('rejects a missing or malformed signature header', () => {
+  it('rejects a missing or malformed signature header', async () => {
     setSecrets(STANDARD_SECRET, LITE_SECRET);
 
-    expect(verifyGitHubWebhookSignature(PAYLOAD, '', 'standard')).toBe('invalid');
-    expect(verifyGitHubWebhookSignature(PAYLOAD, 'sha256=not-hex', 'standard')).toBe('invalid');
-    expect(verifyGitHubWebhookSignature(PAYLOAD, 'sha1=abc', 'standard')).toBe('invalid');
+    expect(await verifyGitHubWebhookSignature(PAYLOAD, '', 'standard')).toBe('invalid');
+    expect(await verifyGitHubWebhookSignature(PAYLOAD, 'sha256=not-hex', 'standard')).toBe(
+      'invalid'
+    );
+    expect(await verifyGitHubWebhookSignature(PAYLOAD, 'sha1=abc', 'standard')).toBe('invalid');
   });
 });

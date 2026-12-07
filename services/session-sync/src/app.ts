@@ -1,16 +1,22 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 
-import { authorize, authorizeTranscript, exchange, type Principal } from './auth';
+import {
+  authorize,
+  authorizeTranscript,
+  exchange,
+  sessionSyncUserGate,
+  type Principal,
+} from './auth';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal } from './internal';
-import { isOverloaded, overloaded, rpcError, ServiceOverloaded } from './overload';
+import { internal, internalReceiver } from './internal';
+import { isOverloaded, overloaded } from './overload';
 import {
   ERROR_STATUS,
   LIMITS,
@@ -63,7 +69,7 @@ function invalid(error: z.ZodError): SyncError {
   return { code: 'invalid_request', message: z.prettifyError(error).slice(0, 2000) };
 }
 
-/** Calls the session object of the authenticated tenant with retries for transient failures. */
+/** Calls the session object of the authenticated tenant once; the runtime owns retrying. */
 async function call<T>(
   c: C,
   sessionID: string,
@@ -72,27 +78,21 @@ async function call<T>(
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
   return timed(c.req.raw, 'doMs', async () => {
-    const result = await withDORetry(
-      () => {
-        try {
-          return getSessionSyncDOStub(c.env, { tenant, sessionID });
-        } catch (error) {
-          diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-          throw rpcError(error);
-        }
-      },
-      async stub => {
-        try {
-          return await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
-        } catch (error) {
-          throw rpcError(error);
-        }
-      },
-      `SessionSyncDO.${name}`
-    ).catch((error: unknown) => {
-      if (error instanceof ServiceOverloaded) return overloaded();
+    let stub: DurableObjectStub<SessionSyncDO>;
+    try {
+      stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
+    } catch (error) {
+      diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
+      if (isOverloaded(error)) return overloaded();
       throw error;
-    });
+    }
+    let result: Result<T>;
+    try {
+      result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
+    } catch (error) {
+      if (isOverloaded(error)) return overloaded();
+      throw error;
+    }
     if (!result.ok) {
       diagnostic(c.env, {
         operation: name,
@@ -185,17 +185,26 @@ app.use('/v1/*', (c: C, next: Next) =>
   c.req.header('Upgrade')?.toLowerCase() === 'websocket' ? next() : browserCors(c, next)
 );
 
+// Account-erasure STS metadata lives at a separate resource from the UTS user routes.
+app.get(internalReceiver.metadataPath, c => {
+  return internalReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
+});
 app.route('/internal', internal);
 
-app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env));
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker's verifier is unconfigured.
+app.get('/.well-known/oauth-protected-resource', c =>
+  sessionSyncUserGate.metadata({ environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED })
+);
+
+app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, honoExecutionCtx(c)));
 app.route('/v1', live);
 app.route('/v1', notifications);
 
 app.use('/v1/sessions/*', async (c, next) => {
   const principal =
-    (await authorizeTranscript(c.req.raw, c.env)) ??
+    (await authorizeTranscript(c.req.raw, c.env, honoExecutionCtx(c))) ??
     (await authorizeCloudAgentUpload(c.req.raw, c.env)) ??
-    (await authorize(c.req.raw, c.env));
+    (await authorize(c.req.raw, c.env, honoExecutionCtx(c)));
   if (principal instanceof Response) return principal;
   c.set('principal', principal);
   const metrics = requestMetrics(c.req.raw);

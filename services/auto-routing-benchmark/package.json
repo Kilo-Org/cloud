@@ -6,7 +6,7 @@
   "scripts": {
     "deploy": "node scripts/deploy.mjs",
     "predev": "CI=1 wrangler d1 migrations apply auto-routing-benchmark --local",
-    "dev": "wrangler dev",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types --include-runtime=false --strict-vars=false",
     "typecheck": "tsgo --noEmit && tsgo --noEmit -p scripts/tsconfig.json",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/auto-routing-benchmark/src",
@@ -24,7 +24,11 @@
   "dependencies": {
     "@cloudflare/containers": "0.1.1",
     "@kilocode/auto-routing-contracts": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/usage-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

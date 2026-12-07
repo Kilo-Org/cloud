@@ -4,6 +4,7 @@ import {
   organization_audit_logs,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import {
@@ -11,7 +12,7 @@ import {
   workOSDirectoryEvents,
   type RecordedDispatcherCall,
 } from '@kilocode/scim-contracts/fixtures';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { NextRequest, type NextResponse } from 'next/server';
@@ -31,21 +32,33 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('@/lib/workos', () => ({
+  getWorkOsClient: jest.fn(async () => ({
+    organizations: {
+      getOrganization: jest.fn(async () => {
+        throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
+      }),
+    },
+  })),
+}));
+
 // WorkOS is unreachable in tests, and the domain gate asks it which domains
-// the organization verified through DNS. The recorded directory verified none
-// — its only domain is the Okta tenant hostname, verified by hand — so an
-// empty set is what the real run saw, and the user binds are refused for the
-// same reason there.
+// the organization verified. The recorded directory has one: the Okta tenant
+// hostname, which the app captured as the organization's SSO domain. It does
+// not cover the addresses the directory provisions — `gmail.com` and
+// `anaconda.com` — so the user binds are still refused, matching the recorded
+// run.
 jest.mock('@/lib/scim/directory-verified-domains', () => {
-  // Both classes: `directory-sync` branches on
-  // `instanceof VerifiedDomainOwnerMissingError`, and an omitted export is
-  // `undefined` there, which throws a TypeError for every rejected lookup.
-  class VerifiedDomainLookupError extends Error {}
-  class VerifiedDomainOwnerMissingError extends Error {}
+  // The recorded WorkOS organization shares no DNS-verified domain with an
+  // existing root, so adoption's pure filter would find none. That filter stays
+  // real because directory adoption uses it on the organization it already
+  // fetched; the account-bind lookup returns the captured tenant hostname.
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/scim/directory-verified-domains'
+  );
   return {
-    VerifiedDomainLookupError,
-    VerifiedDomainOwnerMissingError,
-    listDnsVerifiedDomains: jest.fn().mockResolvedValue([]),
+    ...actual,
+    listVerifiedDomains: jest.fn().mockResolvedValue(['integrator-6483000.okta.com']),
   };
 });
 
@@ -60,6 +73,8 @@ import {
 } from './sub-organizations/[directoryGroupId]/route';
 import { DELETE as revokeAllMemberships } from './users/[externalId]/memberships/route';
 import { PUT as putUser } from './users/[externalId]/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 /**
  * Consumer half of the cross-deployment seam pin.
@@ -171,7 +186,7 @@ async function replay(
     method: call.method,
     headers: {
       // The same header the Worker's `callApp` sends.
-      'x-internal-api-key': INTERNAL_API_SECRET ?? '',
+      'x-internal-api-key': internalApiSecret,
       ...(call.body === null ? {} : { 'content-type': 'application/json' }),
     },
     ...(call.body === null ? {} : { body: JSON.stringify(call.body) }),
@@ -311,7 +326,6 @@ describe('dispatcher contract replay', () => {
         parent: organizations.parent_organization_id,
         externalOrgId: organizations.external_org_id,
         directoryGroupId: organizations.directory_group_id,
-        ssoDomain: organizations.sso_domain,
       })
       .from(organizations)
       .where(and(eq(organizations.directory_id, DIRECTORY_ID), isNull(organizations.deleted_at)));
@@ -324,7 +338,11 @@ describe('dispatcher contract replay', () => {
     expect(parent.externalOrgId).toBe(WORKOS_ORGANIZATION_ID);
     // The Okta *tenant hostname*, which is what the directory captured — not an
     // email domain, which is why every user bind below is refused.
-    expect(parent.ssoDomain).toBe(CAPTURED_DOMAIN);
+    const parentDomains = await db
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, parent.id));
+    expect(parentDomains.map(row => row.domain)).toEqual([CAPTURED_DOMAIN]);
 
     const children = rows
       .filter(row => row.parent !== null)

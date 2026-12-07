@@ -41,6 +41,7 @@ export {
   computeDatabaseUrl,
   getDatabaseClientConfig,
   postgresConnectionTarget,
+  selectedPostgresUrlVariable,
   type PostgresConnectionTarget,
 } from './database-url';
 export {

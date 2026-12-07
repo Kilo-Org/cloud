@@ -14,6 +14,7 @@ import {
   deferChunk,
   deferNoModelCallChunk,
   deferThrottledChunk,
+  failChunk,
   finishChunk,
   failScheduledEntry,
   getPaidCasePromptRevision,
@@ -1942,6 +1943,48 @@ describe('scheduler (production migrations and real SQLite)', () => {
     recordFailure.run('high', 0, new Date(NOW).toISOString());
     expect(await recoverChunks(db, NOW)).toEqual([]);
     expect(storedChunks(sqlite).filter(row => row.status === 'failed')).toHaveLength(8);
+  });
+
+  it('settles the owned configuration stop without exposing a failed chunk to recovery', async () => {
+    insertRun(sqlite, 'configuration-stop');
+    await scheduleRunChunks(db, {
+      runId: 'configuration-stop',
+      entries: [{ model: 'vendor/model', variant: null }],
+      repetitions: 1,
+      caseIds: ['case-a'],
+      chunkSize: 1,
+    });
+    const [claim] = await claimMany(db, schedulerConfig('{}'), 1, 'configuration-stop');
+    if (!claim) throw new Error('Missing configuration stop claim');
+    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+
+    expect(await failChunk(db, claim.id, 'stale-token', 'server_misconfigured')).toBe(false);
+    expect(storedChunk(sqlite, claim.id).status).toBe('active');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
+
+    sqlite.exec(`
+      CREATE TRIGGER reject_failed_chunk BEFORE UPDATE OF status ON scheduler_chunks
+      WHEN NEW.status = 'failed'
+      BEGIN SELECT RAISE(ABORT, 'chunk write failed'); END
+    `);
+    await expect(failChunk(db, claim.id, claim.token, 'server_misconfigured')).rejects.toThrow(
+      'chunk write failed'
+    );
+    expect(storedChunk(sqlite, claim.id).status).toBe('active');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
+    sqlite.exec('DROP TRIGGER reject_failed_chunk');
+
+    const recoveries: Promise<SchedulerClaim[]>[] = [];
+    const observedDb = sqliteD1(sqlite, () => {
+      recoveries.push(recoverChunks(db, NOW));
+    });
+    expect(await failChunk(observedDb, claim.id, claim.token, 'server_misconfigured')).toBe(true);
+    expect((await Promise.all(recoveries)).flat()).toEqual([]);
+    expect(await recoverChunks(db, NOW)).toEqual([]);
+    expect(storedChunk(sqlite, claim.id).status).toBe('failed');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([
+      { failure_class: 'server_misconfigured' },
+    ]);
   });
 
   it('cools only the throttled model across runs, even where other models share its providers', async () => {

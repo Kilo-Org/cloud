@@ -1632,11 +1632,31 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       step: 'download',
     });
     expect(fs.existsSync(capturePath)).toBe(false);
+    expect(fs.existsSync(providedPath)).toBe(false);
     expect(fs.existsSync(path.join(workspace, 'from-other-session.txt'))).toBe(false);
     // No sanitized copy is produced: the refusal happens before sanitization.
     expect(fs.readdirSync(tmpDir).filter(entry => entry.startsWith('.kilo-sanitized-'))).toEqual(
       []
     );
+  });
+
+  it('deletes a provided snapshot file after a successful import', async () => {
+    const provided = makeSnapshot([
+      { file: 'provided.txt', after: 'provided content', status: 'modified' },
+    ]);
+    const providedPath = path.join(tmpDir, 'provided-success.json');
+    fs.writeFileSync(providedPath, provided);
+
+    const result = await restoreSession(SESSION_ID, workspace, providedPath);
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: false,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.existsSync(providedPath)).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'provided.txt'), 'utf8')).toBe('provided content');
   });
 
   it.each([

@@ -13,8 +13,8 @@ on:
         value: ${{ jobs.check.outputs.target_sha }}
       should_deploy:
         value: ${{ jobs.check.outputs.should_deploy }}
-      deploy_kiloclaw:
-        value: ${{ jobs.check.outputs.deploy_kiloclaw }}
+      github_app_relay_changed:
+        value: ${{ jobs.check.outputs.github_app_relay_changed }}
 
 permissions:
   contents: read
@@ -23,13 +23,15 @@ permissions:
 
 jobs:
   check:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Every deployment waits on this job. Allow for a cold partial clone of
+    # main and GitHub API paging below.
+    timeout-minutes: 10
     outputs:
       base_sha: ${{ steps.changes.outputs.base_sha }}
       target_sha: ${{ steps.changes.outputs.target_sha }}
       should_deploy: ${{ steps.changes.outputs.should_deploy }}
-      deploy_kiloclaw: ${{ steps.changes.outputs.deploy_kiloclaw }}
+      github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
     steps:
       # The caller admits the trigger. The `github` context belongs to the
       # caller workflow, so the trigger is available here for the run summary.
@@ -45,11 +47,21 @@ jobs:
       - name: Verify main branch
         run: test "$GITHUB_REF" = refs/heads/main
 
+      # Full history so the merge-base and the deploy-input diff below resolve
+      # the last deployed sha against the CI-green candidate, and no blobs up
+      # front: both compare trees only.
+      # Direct checkout leaves out the Blacksmith mirror's post step.
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
+          filter: blob:none
           ref: ${{ github.sha }}
+          # Nothing here pushes, and the repository is public: the lazy blob
+          # fetches below need no token.
+          persist-credentials: false
 
       - name: Check changes since last complete deployment
         id: changes
@@ -98,6 +110,7 @@ jobs:
             echo "::notice::No successful main CI candidate is available"
             echo "No successful main CI candidate is available for this run." >> "$GITHUB_STEP_SUMMARY"
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -131,6 +144,7 @@ jobs:
               echo "::notice::The most recent successful CI candidate is already deployed"
               echo "CI-green candidate \`$target_sha\` is already included in last completed release \`$base_sha\`." >> "$GITHUB_STEP_SUMMARY"
               echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "::error::Last deployed SHA and tested candidate have diverged"
@@ -161,7 +175,15 @@ jobs:
           # covers the docs tree; markdown in other package directories is
           # documentation by convention and the next real release absorbs a
           # skipped docs-only commit.
-          if git diff --quiet "$base_sha" "$target_sha" -- . \
+          # Rename detection is off so both sides of a move count: a module moved
+          # out of a deployed app still changes that app's inputs.
+          #
+          # `.github/` and `scripts/` are excluded above, but the files that build
+          # and stage the Vercel artifacts are themselves deploy inputs: the CLI
+          # pin and build flags, the decision workflow, and the selector scripts.
+          # A change to one of them reaches the admission even when nothing else
+          # changed, so a new pin or flag is not deployed by an older pipeline.
+          if git diff --no-renames --quiet "$base_sha" "$target_sha" -- . \
             ':(exclude)apps/mobile' \
             ':(exclude)apps/extension' \
             ':(exclude)apps/storybook' \
@@ -179,16 +201,35 @@ jobs:
             ':(exclude).cursor' \
             ':(exclude).husky' \
             ':(exclude).plans' \
-            ':(exclude,glob)*.md'; then
+            ':(exclude,glob)*.md' \
+            && git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
+            .github/workflows/stage-vercel-deployment.yml \
+            .github/workflows/install-vercel-cli.yml \
+            .github/workflows/decide-vercel-apps.yml \
+            scripts/vercel-live-commit.mjs \
+            scripts/vercel-app-decision.mjs \
+            scripts/affected-workspaces.mjs; then
             echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
           echo "should_deploy=true" >> "$GITHUB_OUTPUT"
-          if git diff --quiet "$base_sha" "$target_sha" -- services/kiloclaw pnpm-lock.yaml pnpm-workspace.yaml patches packages; then
-            echo "deploy_kiloclaw=false" >> "$GITHUB_OUTPUT"
+          if git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
+            services/github-app-relay \
+            packages/sts-contracts \
+            packages/verify \
+            pnpm-workspace.yaml \
+            pnpm-lock.yaml \
+            patches \
+            ':(exclude,glob)**/*.md' \
+            ':(exclude)services/github-app-relay/test' \
+            ':(exclude)packages/verify/test' \
+            ':(exclude,glob)packages/sts-contracts/**/*.test.ts' \
+            ':(exclude,glob)packages/verify/**/*.test.ts'; then
+            echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "deploy_kiloclaw=true" >> "$GITHUB_OUTPUT"
+            echo "github_app_relay_changed=true" >> "$GITHUB_OUTPUT"
           fi

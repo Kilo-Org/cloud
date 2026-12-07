@@ -259,15 +259,23 @@ export function resolveStackedWorkspaceAvailability({
   source,
   isPending,
   isError,
+  ipAllowListMessage,
   fallbackCanCreate,
   fallbackDisabledReason,
 }: {
   source: { basePushed: boolean; branch: string } | null | undefined;
   isPending: boolean;
   isError: boolean;
+  ipAllowListMessage?: string | null;
   fallbackCanCreate: boolean | undefined;
   fallbackDisabledReason: string | null | undefined;
 }): StackedWorkspaceAvailability {
+  if (ipAllowListMessage) {
+    return {
+      canCreateStackedWorkspace: false,
+      createStackedWorkspaceDisabledReason: ipAllowListMessage,
+    };
+  }
   if (source) {
     return source.basePushed
       ? { canCreateStackedWorkspace: true, createStackedWorkspaceDisabledReason: null }

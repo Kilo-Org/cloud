@@ -8,7 +8,7 @@ import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
 import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
 import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { cookies } from 'next/headers';
@@ -32,12 +32,20 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
+import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
-  const kiloToken = generateApiToken(user);
+  const sessionRef = await getCredentialCardReference(user.id);
+  // D54: released clients still read the legacy profile key, and a user needs self-service reset
+  // to invalidate one that leaked. It stays available beside the UTS credential card.
+  const legacyKiloToken = await generateApiToken(user, undefined, {
+    expiresIn: TOKEN_EXPIRY.thirtyDays,
+  });
   const params = await searchParams;
   const customerInfo = await getCustomerInfo(user, params);
 
@@ -118,7 +126,13 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       <CustomRoutersCard />
 
       {params.source && (
-        <SupportCard kiloToken={kiloToken} ideName={ideName} logoSrc={logoSrc} isProminent={true} />
+        <SupportCard
+          kiloToken={legacyKiloToken}
+          ideName={ideName}
+          logoSrc={logoSrc}
+          isProminent={true}
+          legacyApiKey
+        />
       )}
 
       <SurveyCredits {...customerInfo} />
@@ -127,12 +141,21 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
       {!params.source && (
         <SupportCard
-          kiloToken={kiloToken}
+          kiloToken={legacyKiloToken}
           ideName={ideName}
           logoSrc={logoSrc}
           isProminent={false}
+          legacyApiKey
         />
       )}
+
+      <AccountCredentialsCard
+        key={sessionRef ?? 'sign-in'}
+        sessionRef={sessionRef}
+        canSignIn={servesUtsBrowserSignIn()}
+        utsSetupAllowed
+        freshSetupPath="/api/auth/uts/start"
+      />
 
       {!user.personal_account_disabled && (
         <Card className="w-full rounded-xl border-destructive/40 shadow">

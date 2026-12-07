@@ -34,6 +34,10 @@ jest.mock('next/server', () => ({
   after: jest.fn(),
 }));
 
+jest.mock('./secure-proxy-sender', () => ({
+  secureProxyCredential: async () => ({ kind: 'ready', authorization: 'Bearer test-sts-token' }),
+}));
+
 const originalFetch = global.fetch;
 const originalEnv = {
   NODE_ENV: process.env.NODE_ENV,
@@ -60,7 +64,6 @@ function secureProxyProvider(proxyUrl: string, upstreamUrl: string) {
       type: 'secure_proxy',
       credentials: {
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: { url: upstreamUrl },
       },
     }

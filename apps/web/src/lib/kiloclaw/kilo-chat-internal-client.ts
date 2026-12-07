@@ -2,14 +2,24 @@ import 'server-only';
 import {
   postMessageAsUserResultSchema,
   type PostMessageAsUserParams,
-  type PostMessageAsUserResult,
+  type PostMessageAsUserOk,
 } from '@kilocode/kilo-chat';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { STS_KILO_CHAT_MESSAGES_POST_AS_USER } from '@kilocode/sts-contracts';
+import {
+  isConfirmedProductionRuntime,
+  KILO_CHAT_SENDER_AUTH,
+} from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import {
+  resolveServiceSenderAuth,
+  ServiceSenderCredentialError,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 
 // 5s is well above kilo-chat's expected p99 for postMessageAsUser
 // (~ a single DO RPC + a sendMessage) and well below Vercel's outer
 // serverless function timeout, so a stuck request fails fast with a
-// typed `internal` result instead of cascading into the wider request.
+// typed result instead of cascading into the wider request.
 const POST_MESSAGE_AS_USER_TIMEOUT_MS = 5_000;
 
 /**
@@ -17,141 +27,371 @@ const POST_MESSAGE_AS_USER_TIMEOUT_MS = 5_000;
  *
  * The cloud Next.js app runs on Vercel (not Cloudflare), so it can't reach
  * kilo-chat's `WorkerEntrypoint` RPC via service binding the way other
- * Workers do. This client POSTs over plain HTTPS instead, gated by an
- * `x-internal-api-key` header that kilo-chat's `internalApiMiddleware`
- * timing-safe compares against `INTERNAL_API_SECRET`.
+ * Workers do. This client POSTs over HTTPS using the selected service credential.
  *
  * Two env vars are required at runtime:
  * - `KILO_CHAT_INTERNAL_URL` — server-only destination for the internal
- *   call. Preferred so the key + prompt destination is never sourced from a
- *   browser-exposed `NEXT_PUBLIC_*` var. Falls back to
- *   `NEXT_PUBLIC_KILO_CHAT_URL` (with a warning) until the new var is
- *   provisioned on every project; a follow-up drops the fallback.
+ *   call. Required whenever `KILO_CHAT_SENDER_AUTH=sts`, so the key + prompt
+ *   destination is never sourced from a browser-exposed `NEXT_PUBLIC_*` var.
+ *   Legacy (`KILO_CHAT_SENDER_AUTH` unset or `legacy`) falls back to
+ *   `NEXT_PUBLIC_KILO_CHAT_URL` with a warning until the new var is
+ *   provisioned on every project; a follow-up drops that fallback.
  * - `INTERNAL_API_SECRET` — shared secret with kilo-chat's Secrets Store
- *   binding. Already used by other cloud → service integrations.
+ *   binding, used only by the legacy credential.
  */
 
-// Origins the internal API key may be sent to. The destination comes from
-// deploy config (KILO_CHAT_INTERNAL_URL, or the NEXT_PUBLIC_KILO_CHAT_URL
-// fallback), so this is defense in depth: a misconfigured or tampered value
-// must not be able to forward the key (and the prompt) to an unexpected host.
-// `chat.kiloapps.io` is the single deployed
-// kilo-chat origin (services/kilo-chat/wrangler.jsonc). Loopback covers local
-// dev on any port (KILO_PORT_OFFSET can shift it). Add new deployed origins
-// here if kilo-chat ever gains a staging domain.
+// Production custom domain in services/kilo-chat/wrangler.jsonc.
+const KILO_CHAT_PRODUCTION_ORIGIN = 'https://chat.kiloapps.io';
+
+/**
+ * How far one send got, which decides whether the caller may retry:
+ * - `refused`: nothing was sent and a retry cannot change that (configuration,
+ *   policy, or the receiver rejecting the request);
+ * - `retryable`: nothing was sent and a later attempt may succeed (no
+ *   credential was available yet);
+ * - `unconfirmed`: the request may have reached kilo-chat, so a blind retry
+ *   could post the message twice.
+ */
+export type KiloChatDelivery = 'refused' | 'retryable' | 'unconfirmed';
+
+/** Stable classification of a failed send for logs and RPC mapping; never response text. */
+export type KiloChatFailureCode =
+  | 'configuration'
+  | 'policy'
+  | 'credential_unavailable'
+  | 'transport'
+  | 'timeout'
+  | 'unreadable_response'
+  | 'inconsistent_response'
+  | 'invalid_request'
+  | 'no_conversation'
+  | 'forbidden'
+  | 'internal';
+
+export type KiloChatSendFailure = {
+  ok: false;
+  delivery: KiloChatDelivery;
+  code: KiloChatFailureCode;
+  /** Fixed operator text; never parser diagnostics or exception messages. */
+  error: string;
+  /** HTTP status when a response was received, `null` when none was. */
+  status: number | null;
+};
+
+export type KiloChatSendResult = PostMessageAsUserOk | KiloChatSendFailure;
+
+type KiloChatDestination =
+  | { ok: true; baseUrl: string }
+  | { ok: false; reason: 'missing_configuration' | 'invalid_url' | 'disallowed_origin' };
+
+function failure(
+  delivery: KiloChatDelivery,
+  code: KiloChatFailureCode,
+  error: string,
+  status: number | null = null
+): KiloChatSendFailure {
+  return { ok: false, delivery, code, error, status };
+}
+
 function isAllowedKiloChatOrigin(url: URL): boolean {
   if (url.protocol === 'https:' && url.hostname === 'chat.kiloapps.io') return true;
   if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true;
   return false;
 }
 
-function getKiloChatBaseUrl(): string {
-  // Prefer the server-only KILO_CHAT_INTERNAL_URL so the internal-call
-  // destination is never sourced from a browser-exposed NEXT_PUBLIC_* var.
-  // Migration-safe fallback to NEXT_PUBLIC_KILO_CHAT_URL (with a warning) so an
-  // environment that has not provisioned the new var yet keeps working rather
-  // than repeating a wrong-config outage; a follow-up removes the fallback once
-  // KILO_CHAT_INTERNAL_URL is confirmed on every project. Read process.env
-  // directly rather than importing from `@kilocode/web-shared/lib/constants`: those constants are
-  // marked required at import time, which crashes test setups if a var is
-  // unset. This server-only client should fail loudly only when actually called.
+/**
+ * Reads the internal-call destination. `requireInternalUrl` is set by the STS
+ * switch: STS never sources the destination from the browser-exposed
+ * `NEXT_PUBLIC_*` fallback, so a deployment with only the public var refuses
+ * instead of minting and sending to it.
+ */
+function readKiloChatDestination(requireInternalUrl: boolean): KiloChatDestination {
   let raw = process.env.KILO_CHAT_INTERNAL_URL;
-  let source = 'KILO_CHAT_INTERNAL_URL';
-  if (!raw) {
+  if (!raw && !requireInternalUrl) {
     raw = process.env.NEXT_PUBLIC_KILO_CHAT_URL;
-    source = 'NEXT_PUBLIC_KILO_CHAT_URL';
     if (raw) {
       console.warn(
         'KILO_CHAT_INTERNAL_URL is not set; falling back to NEXT_PUBLIC_KILO_CHAT_URL for the kilo-chat internal call. Set KILO_CHAT_INTERNAL_URL to remove this fallback.'
       );
     }
   }
-  if (!raw) {
-    throw new Error(
-      'Neither KILO_CHAT_INTERNAL_URL nor NEXT_PUBLIC_KILO_CHAT_URL is configured, cannot reach kilo-chat internal routes'
-    );
-  }
+  if (!raw) return { ok: false, reason: 'missing_configuration' };
+
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error(`${source} is not a valid URL: ${raw}`);
+    return { ok: false, reason: 'invalid_url' };
   }
-  if (!isAllowedKiloChatOrigin(parsed)) {
-    throw new Error(
-      `Refusing to send the internal API key: ${parsed.origin} is not an allowed kilo-chat origin`
-    );
-  }
-  return raw.replace(/\/$/, '');
+  if (!isAllowedKiloChatOrigin(parsed)) return { ok: false, reason: 'disallowed_origin' };
+  return { ok: true, baseUrl: raw };
 }
 
+type CredentialRead =
+  | { kind: 'headers'; headers: Record<string, string> }
+  | { kind: 'error'; error: unknown };
+
+type SettledCredential = CredentialRead | { kind: 'deadline' };
+
+async function settleBeforeDeadline(
+  credential: Promise<CredentialRead>,
+  deadline: number
+): Promise<SettledCredential> {
+  const expired = Promise.withResolvers<{ kind: 'deadline' }>();
+  const timer = setTimeout(
+    () => expired.resolve({ kind: 'deadline' }),
+    Math.max(0, deadline - Date.now())
+  );
+  try {
+    return await Promise.race([credential, expired.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The secret reader's `SecretUnavailableError` carries the policy answer: a
+ * non-retryable reason is a permanent refusal, a retryable one a transient
+ * outage. Read it structurally so the secrets client stays out of this bundle,
+ * and never copy its message.
+ */
+function secretReadRetryable(error: unknown): boolean | null {
+  if (!(error instanceof Error) || error.name !== 'SecretUnavailableError') return null;
+  if (!('retryable' in error)) return null;
+  return typeof error.retryable === 'boolean' ? error.retryable : null;
+}
+
+/** One send with its delivery classification; never rejects. */
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
-): Promise<PostMessageAsUserResult> {
-  if (!INTERNAL_API_SECRET) {
-    throw new Error(
-      'INTERNAL_API_SECRET is not configured — cannot authenticate to kilo-chat internal routes'
+): Promise<KiloChatSendResult> {
+  // Confirmed Vercel production always sends only the post-as-user STS token, so it also never
+  // sources the destination from the browser-exposed fallback. The switch governs the other
+  // deployments, where `legacy` keeps the shared secret and local development may opt into STS.
+  const usesSts = isConfirmedProductionRuntime() || KILO_CHAT_SENDER_AUTH === 'sts';
+  const destination = readKiloChatDestination(usesSts);
+  if (!destination.ok) {
+    if (destination.reason === 'disallowed_origin') {
+      return failure('refused', 'configuration', 'kilo-chat internal URL is not an allowed origin');
+    }
+    if (destination.reason === 'invalid_url') {
+      return failure('refused', 'configuration', 'kilo-chat internal URL is invalid');
+    }
+    return failure(
+      'refused',
+      'configuration',
+      usesSts
+        ? 'KILO_CHAT_INTERNAL_URL is not configured'
+        : 'Neither KILO_CHAT_INTERNAL_URL nor NEXT_PUBLIC_KILO_CHAT_URL is configured'
+    );
+  }
+  const baseUrl = destination.baseUrl;
+
+  // The switch keeps its rollback outside production; confirmed production always resolves `sts`.
+  // `webOnly` refuses `sts` outside the web build, and the production token goes to the receiver's
+  // own origin only.
+  const sender = resolveServiceSenderAuth({
+    auth: KILO_CHAT_SENDER_AUTH,
+    url: baseUrl,
+    productionOrigin: KILO_CHAT_PRODUCTION_ORIGIN,
+    runtime: process.env,
+    webOnly: true,
+  });
+  if (sender.kind === 'refused') {
+    return failure('refused', 'policy', `KILO_CHAT_SENDER_AUTH is refused: ${sender.reason}`);
+  }
+
+  const url = `${baseUrl.replace(/\/$/, '')}/internal/v1/post-message-as-user`;
+  const deadline = sender.kind === 'sts' ? Date.now() + POST_MESSAGE_AS_USER_TIMEOUT_MS : null;
+
+  // A settled promise, not a rejected one: a slow credential that rejects after
+  // the deadline must not surface as an unhandled rejection.
+  const credential = serviceSenderHeaders({
+    sender,
+    variable: 'KILO_CHAT_SENDER_AUTH',
+    label: 'kilo-chat internal client',
+    request: STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+    legacyHeaders: async () => {
+      let internalApiSecret: string;
+      try {
+        internalApiSecret = await readInternalApiSecret();
+      } catch (error) {
+        const retryable = secretReadRetryable(error);
+        if (retryable === null) throw error;
+        throw new ServiceSenderCredentialError({
+          kind: retryable ? 'unavailable' : 'refused',
+          reason: retryable ? 'internal_api_secret_unavailable' : 'internal_api_secret_denied',
+        });
+      }
+      if (!internalApiSecret) {
+        throw new ServiceSenderCredentialError({
+          kind: 'refused',
+          reason: 'internal_api_secret_missing',
+        });
+      }
+      return { 'x-internal-api-key': internalApiSecret };
+    },
+  }).then(
+    headers => ({ kind: 'headers' as const, headers }),
+    (error: unknown) => ({ kind: 'error' as const, error })
+  );
+
+  const settled =
+    deadline === null ? await credential : await settleBeforeDeadline(credential, deadline);
+  if (settled.kind === 'deadline') {
+    return failure(
+      'retryable',
+      'credential_unavailable',
+      'kilo-chat credential was not available before the deadline'
+    );
+  }
+  if (settled.kind === 'error') {
+    const refusal =
+      settled.error instanceof ServiceSenderCredentialError ? settled.error.failure : null;
+    return refusal?.kind === 'refused'
+      ? failure('refused', 'policy', 'kilo-chat sender configuration was refused')
+      : failure('retryable', 'credential_unavailable', 'kilo-chat credential is unavailable');
+  }
+  const headers = settled.headers;
+
+  const remainingMs = deadline === null ? POST_MESSAGE_AS_USER_TIMEOUT_MS : deadline - Date.now();
+  if (remainingMs <= 0) {
+    return failure(
+      'retryable',
+      'credential_unavailable',
+      'kilo-chat credential was not available before the deadline'
     );
   }
 
-  const url = `${getKiloChatBaseUrl()}/internal/v1/post-message-as-user`;
+  const signal = AbortSignal.timeout(remainingMs);
+
   let res: Response;
   try {
     res = await fetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': INTERNAL_API_SECRET,
+        ...headers,
       },
       body: JSON.stringify(params),
       // Internal-only call between services; no caching.
       cache: 'no-store',
-      // Never follow redirects on a request that carries the internal API key:
-      // a misconfigured or redirecting destination must not be able to forward
-      // the secret (and the prompt) to another origin. A redirect fails here
-      // and surfaces as a typed `internal` result below.
+      // Never forward the credential or the prompt, even on a same-origin redirect.
       redirect: 'error',
-      signal: AbortSignal.timeout(POST_MESSAGE_AS_USER_TIMEOUT_MS),
+      signal,
     });
   } catch (err) {
-    // AbortSignal.timeout fires with a TimeoutError DOMException. Map to a
-    // typed `internal` result so callers don't have to know about fetch's
-    // abort/network failure modes; same shape regardless of cause.
-    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-    return {
-      ok: false,
-      code: 'internal',
-      error: isTimeout
-        ? `kilo-chat /internal/v1/post-message-as-user timed out after ${POST_MESSAGE_AS_USER_TIMEOUT_MS}ms`
-        : `kilo-chat /internal/v1/post-message-as-user fetch failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    if ((err instanceof Error && err.name === 'TimeoutError') || signal.aborted) {
+      return failure('unconfirmed', 'timeout', 'kilo-chat did not answer before the deadline');
+    }
+    // The request may have reached kilo-chat before the connection failed, so
+    // the delivery is unknown rather than safely retryable.
+    return failure('unconfirmed', 'transport', 'kilo-chat could not be reached');
   }
 
-  // kilo-chat's internal route always returns a JSON body whether the
-  // outcome is ok:true (200) or ok:false (400/403/404/500). Parse first,
-  // then validate against the discriminated union so callers get a typed
-  // result regardless of HTTP status.
+  // kilo-chat's internal route returns a JSON body whether the outcome is
+  // ok:true (200) or ok:false (400/403/404/500). Parse first, then validate
+  // against the discriminated union so callers get a typed result regardless
+  // of HTTP status.
   let body: unknown;
   try {
     body = await res.json();
-  } catch (err) {
-    throw new Error(
-      `kilo-chat /internal/v1/post-message-as-user returned non-JSON response (HTTP ${res.status}): ${err instanceof Error ? err.message : String(err)}`
+  } catch {
+    if (signal.aborted) {
+      return failure(
+        'unconfirmed',
+        'timeout',
+        'kilo-chat did not answer before the deadline',
+        res.status
+      );
+    }
+    return failure(
+      'unconfirmed',
+      'unreadable_response',
+      'kilo-chat returned an unreadable response',
+      res.status
     );
   }
 
   const parsed = postMessageAsUserResultSchema.safeParse(body);
   if (!parsed.success) {
-    // Most likely: 403 from `internalApiMiddleware` before reaching the
-    // route handler, which returns `{ error: 'Forbidden' }`. Surface that
-    // as `forbidden` so callers don't need to know about middleware shapes.
-    if (res.status === 403) {
-      return { ok: false, code: 'forbidden', error: 'kilo-chat rejected the internal-api-key' };
+    // STS verification answers before the route's envelope.
+    if (sender.kind === 'sts' && typeof body === 'object' && body !== null && 'error' in body) {
+      if (res.status === 401 && body.error === 'invalid_token') {
+        return failure('refused', 'forbidden', 'kilo-chat rejected the STS service token', 401);
+      }
+      if (res.status === 503 && body.error === 'temporarily_unavailable') {
+        return failure(
+          'retryable',
+          'internal',
+          'kilo-chat STS verification is temporarily unavailable',
+          503
+        );
+      }
     }
-    throw new Error(
-      `kilo-chat /internal/v1/post-message-as-user returned unexpected payload (HTTP ${res.status}): ${parsed.error.message}`
+    if (res.status === 403) {
+      return failure(
+        'refused',
+        'forbidden',
+        sender.kind === 'sts'
+          ? 'kilo-chat rejected the STS service token'
+          : 'kilo-chat rejected the internal-api-key',
+        403
+      );
+    }
+    return failure(
+      'unconfirmed',
+      'unreadable_response',
+      'kilo-chat returned an unexpected payload',
+      res.status
     );
   }
 
-  return parsed.data;
+  if (parsed.data.ok) {
+    if (!res.ok) {
+      // A success envelope with a non-2xx status contradicts itself: the
+      // message may or may not have been created.
+      return failure(
+        'unconfirmed',
+        'inconsistent_response',
+        'kilo-chat returned a success envelope with a non-2xx status',
+        res.status
+      );
+    }
+    return parsed.data;
+  }
+
+  // The receiver's own typed refusal: nothing was delivered.
+  switch (parsed.data.code) {
+    case 'invalid_request':
+      return failure(
+        'refused',
+        'invalid_request',
+        'kilo-chat rejected the message as invalid',
+        res.status
+      );
+    case 'no_conversation':
+      return failure(
+        'refused',
+        'no_conversation',
+        'kilo-chat has no conversation for this user yet',
+        res.status
+      );
+    case 'forbidden':
+      return failure(
+        'refused',
+        'forbidden',
+        'kilo-chat rejected the request credential',
+        res.status
+      );
+    case 'internal':
+      // The envelope reports a handler failure; whether the message was
+      // created before it is not knowable here.
+      return failure(
+        'unconfirmed',
+        'internal',
+        'kilo-chat reported an internal failure',
+        res.status
+      );
+  }
 }

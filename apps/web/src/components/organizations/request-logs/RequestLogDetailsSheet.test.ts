@@ -59,6 +59,9 @@ function details(): RequestLogDetails {
       editor_name: null,
       mode: null,
       inference_region: null,
+      reasoning_setting: null,
+      parent_session_id: null,
+      auto_routing: null,
     },
     metadata: { status: 'not-configured' },
   };

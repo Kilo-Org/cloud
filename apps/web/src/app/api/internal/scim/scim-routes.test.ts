@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { NextRequest } from 'next/server';
 import { randomUUID } from 'node:crypto';
 
@@ -16,6 +16,8 @@ import {
 } from './sub-organizations/[directoryGroupId]/route';
 import { DELETE as revokeAllMemberships } from './users/[externalId]/memberships/route';
 import { PUT as putUser } from './users/[externalId]/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 // The routes are a transport shell over `@/lib/scim/directory-sync`, whose
 // behaviour is covered against a real database in
@@ -65,7 +67,7 @@ function request(body: unknown, { authenticated = true }: { authenticated?: bool
   return new NextRequest('https://kilocode.ai/api/internal/scim/test', {
     method: 'PUT',
     headers: authenticated
-      ? { 'x-internal-api-key': INTERNAL_API_SECRET ?? '', 'content-type': 'application/json' }
+      ? { 'x-internal-api-key': internalApiSecret, 'content-type': 'application/json' }
       : { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -166,7 +168,7 @@ describe('validation', () => {
   test('a non-JSON body is rejected rather than throwing', async () => {
     const malformed = new NextRequest('https://kilocode.ai/api/internal/scim/test', {
       method: 'PUT',
-      headers: { 'x-internal-api-key': INTERNAL_API_SECRET ?? '' },
+      headers: { 'x-internal-api-key': internalApiSecret },
       body: 'not-json',
     });
 
@@ -288,7 +290,7 @@ describe('success', () => {
     const malformed = new NextRequest('https://kilocode.ai/api/internal/scim/test', {
       method: 'PUT',
       headers: {
-        'x-internal-api-key': INTERNAL_API_SECRET ?? '',
+        'x-internal-api-key': internalApiSecret,
         'content-type': 'application/json',
       },
       body: '{"directoryId":',

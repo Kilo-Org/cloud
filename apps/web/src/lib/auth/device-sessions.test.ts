@@ -1,9 +1,13 @@
+import '@/tests/setup/mock-device-session-realtime';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   device_sessions,
   device_refresh_tokens,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   native_attested_keys,
@@ -29,8 +33,8 @@ import {
 } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
-import type * as TokensModule from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+import type * as TokensModule from '@/lib/auth/kilo-token-signing';
 import { getWorkOSOrganization } from '@/lib/user';
 
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -50,12 +54,12 @@ jest.mock('@/lib/user', () => ({
 
 // Token generation is the first step of minting a pair, so failing it proves a
 // mint failure rolls back the rows the transaction wrote before it.
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  ...(jest.requireActual('@kilocode/web-shared/lib/tokens') as object),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  ...(jest.requireActual('@/lib/auth/kilo-token-signing') as object),
   generateApiToken: jest.fn(),
 }));
 
-const actualTokens = jest.requireActual<typeof TokensModule>('@kilocode/web-shared/lib/tokens');
+const actualTokens = jest.requireActual<typeof TokensModule>('@/lib/auth/kilo-token-signing');
 
 const mockIsEmailBlacklisted = jest.mocked(isEmailBlacklisted);
 const mockIsBlockedTLD = jest.mocked(isBlockedTLD);
@@ -155,6 +159,9 @@ describe('device-sessions', () => {
       expect(live).toHaveLength(MAX_LIVE_APP_SESSIONS);
 
       const oldest = rows.find(row => row.id === oldestSessionId);
+      expect(scheduleDeviceSessionRealtimeClose).toHaveBeenLastCalledWith([
+        { kiloUserId: testUserId, deviceSessionId: oldestSessionId },
+      ]);
       expect(oldest?.revoked_reason).toBe('session_limit');
       expect(oldest?.revoked_at).not.toBeNull();
       expect(live.map(row => row.id)).toContain(sessionIds[sessionIds.length - 1]);
@@ -946,8 +953,12 @@ describe('device-sessions', () => {
 
       const [organization] = await db
         .insert(organizations)
-        .values({ name: 'Rotation SSO Organization', sso_domain: ssoDomain })
+        .values({ name: 'Rotation SSO Organization' })
         .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         mockGetWorkOSOrganization.mockResolvedValueOnce({
@@ -1000,8 +1011,12 @@ describe('device-sessions', () => {
 
       const [organization] = await db
         .insert(organizations)
-        .values({ name: 'Rotation Linked SSO Organization', sso_domain: ssoDomain })
+        .values({ name: 'Rotation Linked SSO Organization' })
         .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         mockGetWorkOSOrganization.mockResolvedValueOnce({
@@ -1036,13 +1051,18 @@ describe('device-sessions', () => {
         sessionId
       );
 
-      const organizationIds = await db
+      const [parent] = await db
         .insert(organizations)
-        .values([
-          { name: 'Rotation Ambiguous One', sso_domain: ssoDomain },
-          { name: 'Rotation Ambiguous Two', sso_domain: ssoDomain },
-        ])
+        .values({ name: 'Rotation Parent Organization' })
         .returning({ id: organizations.id });
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: 'Rotation Child Claim', parent_organization_id: parent!.id })
+        .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         await expect(rotateRefreshToken(refreshToken)).rejects.toThrow();
@@ -1060,9 +1080,8 @@ describe('device-sessions', () => {
         expect(tokens).toHaveLength(1);
         expect(tokens[0]!.consumed_at).toBeNull();
       } finally {
-        for (const organizationId of organizationIds) {
-          await db.delete(organizations).where(eq(organizations.id, organizationId.id));
-        }
+        await db.delete(organizations).where(eq(organizations.id, organization!.id));
+        await db.delete(organizations).where(eq(organizations.id, parent!.id));
       }
     });
 
@@ -1368,7 +1387,7 @@ describe('device-sessions', () => {
       // The mint generates the access token before it writes the refresh token,
       // so a failure here happens inside the transaction, after the session
       // insert.
-      mockGenerateApiToken.mockImplementationOnce(() => {
+      mockGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('synthetic mint failure');
       });
 

@@ -13,6 +13,7 @@ import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight'
 import { type User } from '@kilocode/db/schema';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
 
 import type { Span } from '@sentry/nextjs';
 import { debugSaveProxyResponseStream } from '@kilocode/web-shared/lib/debugUtils';
@@ -26,7 +27,10 @@ import type {
   GatewayRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { limitHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
+import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
+  limitHeaderValue,
+} from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { normalizeProjectId } from '@kilocode/web-shared/lib/normalizeProjectId';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { getXKiloCodeVersionNumber } from '@kilocode/web-shared/lib/userAgent';
@@ -64,23 +68,14 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import {
-  DIRECT_BYOK_PROVIDERS_META,
-  type DirectByokProviderMetaId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
 import {
   AUTO_DECISION_HEADER,
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
   type CustomRouterErrorCode,
 } from '@kilocode/auto-routing-contracts';
 import type { AutoDecisionRejection } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-decision';
-
-// FIM suffix markers for tracking purposes - used to wrap suffix in a fake system prompt format
-// This allows FIM requests to be tracked consistently with chat requests
-const fimSuffixFakeSysPrompMarkers = { begin: '[FIM_SUFFIX:', end: ']' } as const;
 
 const PAID_MODEL_AUTH_REQUIRED = 'PAID_MODEL_AUTH_REQUIRED';
 // Kilo clients show a sign-up prompt for this code and do not retry the request.
@@ -165,13 +160,24 @@ export function temporarilyUnavailableResponse() {
   );
 }
 
-export async function usageLimitExceededResponse(user: User, balance?: number) {
-  const payments = await summarizeUserPayments(user.id);
+export async function usageLimitExceededResponse(
+  user: User,
+  balance?: number,
+  organizationBot = false
+) {
+  // An organization bot key has no payment history of its own, and a member's history is personal:
+  // the organization's balance alone decides, so the answer names the organization.
+  const payments = organizationBot ? null : await summarizeUserPayments(user.id);
 
-  const title = !payments.payments_count ? 'Paid Model - Credits Required' : 'Low Credit Warning!';
+  const title = organizationBot
+    ? 'Insufficient Organization Credits'
+    : !payments?.payments_count
+      ? 'Paid Model - Credits Required'
+      : 'Low Credit Warning!';
 
-  const message =
-    !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
+  const message = organizationBot
+    ? 'Add credits to the organization to continue, or switch to a free model'
+    : !payments?.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
       ? `This is a paid model. To use paid models, you need to add credits. Get $${FIRST_TOPUP_BONUS_AMOUNT} free on your first topup!`
       : 'Add credits to continue, or switch to a free model';
 
@@ -226,14 +232,27 @@ export async function creditsBlockedResponse(params: {
   balance?: number;
   organizationId?: string;
   balanceLimitedByUserAllowance?: boolean;
+  /** An organization bot key never reads or resumes a member's own payments or top-up. */
+  organizationBot?: boolean;
 }) {
-  if (
-    !params.balanceLimitedByUserAllowance &&
-    (await isAutoTopUpInFlight({ userId: params.user.id, organizationId: params.organizationId }))
-  ) {
+  // An organization bot key still reports the organization's own in-flight top-up as retryable;
+  // only the member's personal lock is irrelevant to it.
+  const inFlight = params.organizationBot
+    ? params.organizationId !== undefined &&
+      (await isAutoTopUpInFlight({ organizationId: params.organizationId }))
+    : !params.balanceLimitedByUserAllowance &&
+      (await isAutoTopUpInFlight({
+        userId: params.user.id,
+        organizationId: params.organizationId,
+      }));
+  if (inFlight) {
     return topUpInProgressResponse();
   }
-  return await usageLimitExceededResponse(params.user, params.balance);
+  return await usageLimitExceededResponse(
+    params.user,
+    params.balance,
+    params.organizationBot === true
+  );
 }
 
 export function dataCollectionRequiredResponse() {
@@ -335,20 +354,13 @@ export function inferenceRegionRefusedResponse(region: OrganizationDataRegion) {
   );
 }
 
-const DIRECT_BYOK_PROVIDER_NAMES = new Map<string, string>(
-  Object.entries(DIRECT_BYOK_PROVIDERS_META)
-);
-
-/** `directByokProviderId` names the caller's direct BYOK key that serves the model. */
+/** `directByokKeyLabel` names the caller's direct BYOK key that serves the model. */
 export function apiKindNotSupportedResponse(
   apiKind: GatewayChatApiKind,
   supportedApiKinds: ReadonlyArray<GatewayChatApiKind>,
-  directByokProviderId?: string
+  directByokKeyLabel?: string
 ) {
-  const providerName =
-    directByokProviderId &&
-    (DIRECT_BYOK_PROVIDER_NAMES.get(directByokProviderId) ?? directByokProviderId);
-  const through = providerName ? ` through your ${providerName} key` : '';
+  const through = directByokKeyLabel ? ` through your ${directByokKeyLabel}` : '';
   const error = `This model does not support the ${apiKind} API${through}, please use any of: ${supportedApiKinds.join()}`;
   warnExceptInTest(`[apiKindNotSupportedResponse] ${error}`);
   return NextResponse.json(
@@ -620,6 +632,25 @@ export function chatGptReconnectResponse(message: string) {
 }
 
 /**
+ * Returned when the caller's BYOK key or ChatGPT connection, or the custom LLM's stored credentials,
+ * exist but the KMS service could not decrypt them, or could not seal a refreshed ChatGPT token,
+ * such as during an outage. The request was refused before any upstream call. A BYOK or ChatGPT
+ * request must not be served on Kilo credits instead, and a custom LLM owns its id.
+ */
+export function credentialUnreadableResponse(credential: 'byok' | 'chatgpt' | 'custom-llm') {
+  const subject = {
+    byok: 'Your BYOK API key',
+    chatgpt: 'Your ChatGPT connection',
+    'custom-llm': "This model's credentials",
+  }[credential];
+  const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.`;
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.temporarily_unavailable, message: error },
+    { status: 503, headers: { 'Retry-After': '30' } }
+  );
+}
+
+/**
  * Returned when the owner's Claude billing connection cannot bill. The request
  * was refused before any upstream call, and it must not be served on another
  * payer's allowance. Each caller-supplied message owns its complete text,
@@ -679,13 +710,13 @@ export function noFreeModelsAvailableResponse() {
 
 export function directByokCatalogOnlyMessage(params: {
   model: string;
-  providerId: DirectByokProviderMetaId;
+  keyLabel: string;
   catalogModelId: string | null;
 }) {
-  const reason = `'${params.model}' is disabled because the ${DIRECT_BYOK_PROVIDERS_META[params.providerId]} key uses Kilo catalog model IDs.`;
+  const reason = `'${params.model}' is disabled because the ${params.keyLabel} uses Kilo catalog model IDs.`;
   return params.catalogModelId
     ? `${reason} Use '${params.catalogModelId}' instead.`
-    : `${reason} This model has no catalog ID; turn off catalog mode for the key to use it.`;
+    : `${reason} This model has no catalog ID; turn off catalog mode for the ${params.keyLabel} to use it.`;
 }
 
 export function directByokCatalogOnlyResponse(message: string) {
@@ -908,6 +939,61 @@ function describeRequestFields(request: unknown): Record<string, string> {
   return fields;
 }
 
+const ERROR_BODY_DIAGNOSTIC_LIMIT = 16 * 1024;
+const UPSTREAM_ERROR_FIELD_LIMIT = 512;
+
+// The error fields that the common provider error schemas (OpenAI, Anthropic,
+// OpenRouter, Google) carry as short identifiers. Free-text fields such as the
+// message are left out: an upstream can echo request input or a credential there.
+const UPSTREAM_ERROR_FIELDS = {
+  type: 'upstreamErrorType',
+  code: 'upstreamErrorCode',
+  param: 'upstreamErrorParam',
+  status: 'upstreamErrorStatus',
+} as const;
+
+function describeUpstreamError(responseText: string): Record<string, string> {
+  const parsed = parseJson(responseText);
+  if (!('value' in parsed) || !isRecord(parsed.value) || !isRecord(parsed.value.error)) {
+    return {};
+  }
+  const error = parsed.value.error;
+  const fields: Record<string, string> = {};
+  for (const [field, name] of Object.entries(UPSTREAM_ERROR_FIELDS)) {
+    const value = error[field];
+    if (typeof value === 'string' || typeof value === 'number') {
+      fields[name] = String(value).slice(0, UPSTREAM_ERROR_FIELD_LIMIT);
+    }
+  }
+  // OpenRouter names the provider that failed behind its router.
+  const providerName = isRecord(error.metadata) ? error.metadata.provider_name : undefined;
+  if (typeof providerName === 'string') {
+    fields.upstreamProviderName = providerName.slice(0, UPSTREAM_ERROR_FIELD_LIMIT);
+  }
+  return fields;
+}
+
+// An upstream error body can be very large, so only the prefix the diagnostics
+// use is read and the rest of the stream is cancelled.
+async function readTextPrefix(response: Response, maxLength: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (text.length < maxLength) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+    return text;
+  } finally {
+    // Not awaited: the cancel of one branch of a cloned body settles only when
+    // the other branch, which the caller still owns, is consumed or cancelled.
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
 export async function captureProxyError(params: {
   errorMessage: string;
   user: { id: string };
@@ -946,21 +1032,22 @@ export async function captureProxyError(params: {
         ...describeRequestFields(request),
       };
 
-      const clonedReponse = response.clone();
+      // Only the length of the body and allowlisted error fields go to Sentry.
+      // The server log also gets a redacted prefix of the body.
+      let logOnlyFields: Record<string, string> = {};
       try {
-        const responseText = await clonedReponse.text();
-        extraErrorData.first4kOfResponse = responseText.slice(0, 4096);
-        const parsed = parseJson(responseText.slice(0, 16 * 1024));
-        if ('value' in parsed && isRecord(parsed.value) && isRecord(parsed.value.error)) {
-          const { param, code } = parsed.value.error;
-          if (typeof param === 'string') extraErrorData.upstreamErrorParam = param.slice(0, 512);
-          if (typeof code === 'string') extraErrorData.upstreamErrorCode = code.slice(0, 512);
-        }
+        const responseText = await readTextPrefix(response.clone(), ERROR_BODY_DIAGNOSTIC_LIMIT);
+        extraErrorData.responseBodyReadLength = responseText.length;
+        Object.assign(
+          extraErrorData,
+          describeUpstreamError(responseText.slice(0, ERROR_BODY_DIAGNOSTIC_LIMIT))
+        );
+        logOnlyFields = { first4kOfResponse: redactSecretValues(responseText, 4096) };
       } catch {
         // ignore errors when already handling errors...
       }
 
-      errorExceptInTest(errorMessage, extraErrorData);
+      errorExceptInTest(errorMessage, { ...extraErrorData, ...logOnlyFields });
       if (trackInSentry) {
         captureMessage(errorMessage, {
           level: 'error',
@@ -995,6 +1082,16 @@ export function extractHeaderAndLimitLength(request: NextRequest, name: string) 
   return limitHeaderValue(request.headers.get(name));
 }
 
+/**
+ * The Kilo client's parent task (session) id, sent by sub-agent sessions. An id longer than the
+ * header bound is unknown: truncating it could merge two parents that share a prefix.
+ */
+export function extractParentSessionId(request: NextRequest) {
+  const value = request.headers.get('x-kilocode-parent-taskid')?.trim();
+  if (!value || value.length > GATEWAY_HEADER_VALUE_MAX_LENGTH) return null;
+  return value;
+}
+
 export function extractFraudAndProjectHeaders(request: NextRequest) {
   return {
     fraudHeaders: getFraudDetectionHeaders(request.headers),
@@ -1017,17 +1114,10 @@ function untrustedProjectId(header: string | null): string | null {
   return projectId;
 }
 
-const wrapFimSuffixIntoSystemPrompt = (() => {
-  const { begin, end } = fimSuffixFakeSysPrompMarkers;
-  const wrapperLen = begin.length + end.length;
-  return (suffix: string) => begin + suffix.slice(0, 100 - wrapperLen) + end;
-})();
-
 export function extractFimPromptInfo(body: { prompt: string; suffix?: string | null }): PromptInfo {
   return {
-    system_prompt_prefix: wrapFimSuffixIntoSystemPrompt(body.suffix || ''), // suffix = context
     system_prompt_length: (body.suffix || '').length + body.prompt.length,
-    user_prompt_prefix: body.prompt.slice(0, 100), // prompt = user input
+    system_prompt_kind: null,
   };
 }
 
@@ -1204,12 +1294,6 @@ const fimResponseSchema = z.object({
   error: upstreamStreamErrorSchema.nullish(),
 });
 
-function computeInceptionFimMicrodollarCost(
-  usage: Pick<FimUsage, 'prompt_tokens' | 'completion_tokens'>
-): number {
-  return Math.round(usage.prompt_tokens * 0.25 + usage.completion_tokens * 0.75);
-}
-
 function computeFimMicrodollarCost(
   usage: Pick<FimUsage, 'prompt_tokens' | 'completion_tokens'>,
   provider: ProviderType
@@ -1217,8 +1301,6 @@ function computeFimMicrodollarCost(
   switch (provider) {
     case 'mistral':
       return Math.round(usage.prompt_tokens * 0.3 + usage.completion_tokens * 0.9);
-    case 'inception':
-      return computeInceptionFimMicrodollarCost(usage);
     default:
       console.error('Unknown provider for FIM cost calculation', provider);
       return 0;
@@ -1248,10 +1330,8 @@ function parseMistralFimUsageFromString(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -1338,10 +1418,8 @@ async function parseMistralFimUsageFromStream(
     cacheWriteTokens: 0,
     cost_mUsd: 0,
     is_byok: null,
-    upstream_id: null,
     finish_reason: null,
     latency: timing.latency,
-    moderation_latency: null,
     generation_time: timing.generation_time,
     streamed: null,
     cancelled: null,
@@ -1388,157 +1466,6 @@ export function countAndStoreFimUsage(
 
     if (usageContext.is_free || usageContext.user_byok) {
       usageStats.cost_mUsd = 0;
-      usageStats.cacheDiscount_mUsd = 0;
-    }
-
-    return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
-  });
-  after(usagePromise);
-  return { statsPromise: usageStatsPromise, usagePromise };
-}
-
-// ============================================================================
-// Edit-Specific Code
-// ============================================================================
-
-type EditMessage = { role: string; content: string };
-
-export function extractEditPromptInfo(body: { messages: EditMessage[] }): PromptInfo {
-  const lastUser = [...body.messages].reverse().find(m => m.role === 'user');
-  const content = lastUser?.content ?? '';
-  return {
-    system_prompt_prefix: '', // /v1/edit/completions bakes its system prompt in server-side
-    system_prompt_length: 0,
-    user_prompt_prefix: content.slice(0, 100),
-  };
-}
-
-const editUsageSchema = fimUsageSchema.extend({ cached_input_tokens: z.number().optional() });
-
-const editResponseSchema = z.object({
-  id: z.string().nullish(),
-  model: z.string().nullish(),
-  usage: editUsageSchema.nullish(),
-  choices: z
-    .array(z.object({ message: z.object({ content: z.string().nullish() }).nullish() }))
-    .nullish(),
-  error: upstreamStreamErrorSchema.nullish(),
-});
-
-type EditUsage = z.infer<typeof editUsageSchema>;
-
-function getEditCacheHitTokens(usage: EditUsage): number {
-  return Math.min(usage.prompt_tokens, Math.max(usage.cached_input_tokens ?? 0, 0));
-}
-
-function computeEditMicrodollarCost(usage: EditUsage, provider: ProviderType): number {
-  switch (provider) {
-    case 'inception': {
-      // Inception Mercury Edit 2 published rates (per 1M tokens):
-      //   $0.25 input  →  0.25 mUSD/token
-      //   $0.025 cached input  →  0.025 mUSD/token
-      //   $0.75 output  →  0.75 mUSD/token
-      // Sources:
-      //   https://www.inceptionlabs.ai/models
-      //   https://www.inceptionlabs.ai/blog/introducing-mercury-edit-2
-      // Mercury 2 (chat) shares the same per-token rates.
-      const cacheHitTokens = getEditCacheHitTokens(usage);
-      const uncachedInputTokens = usage.prompt_tokens - cacheHitTokens;
-      return Math.round(
-        uncachedInputTokens * 0.25 + cacheHitTokens * 0.025 + usage.completion_tokens * 0.75
-      );
-    }
-    default:
-      console.error('Unknown provider for edit cost calculation', provider);
-      return 0;
-  }
-}
-
-export function parseEditUsageFromResponse(
-  response: string,
-  provider: ProviderType,
-  statusCode: number
-): MicrodollarUsageStats {
-  const json = editResponseSchema.parse(parseUsageResponse(response, statusCode));
-  const stats = extractEditUsage(json, provider, statusCode);
-  priceEditUsage(stats, json.usage, provider);
-  return stats;
-}
-
-function extractEditUsage(
-  json: z.infer<typeof editResponseSchema>,
-  provider: ProviderType,
-  statusCode: number
-): MicrodollarUsageStats {
-  if (!json.model && !json.error && !json.usage && statusCode < 400) {
-    throw new Error('Unexpected edit response');
-  }
-  const usage = json.usage;
-  const cacheHitTokens = usage ? getEditCacheHitTokens(usage) : 0;
-  return {
-    messageId: json.id ?? null,
-    model: json.model ?? null,
-    responseContent: json.choices?.[0]?.message?.content || '',
-    hasError: !json.model || json.error != null || statusCode >= 400,
-    inference_provider: provider,
-    inputTokens: usage?.prompt_tokens ?? 0,
-    outputTokens: usage?.completion_tokens ?? 0,
-    cacheHitTokens,
-    cacheWriteTokens: 0,
-    cost_mUsd: 0,
-    is_byok: null,
-    upstream_id: null,
-    finish_reason: null,
-    latency: null,
-    moderation_latency: null,
-    generation_time: null,
-    streamed: null,
-    cancelled: null,
-    status_code: statusCode,
-  };
-}
-
-function priceEditUsage(
-  stats: MicrodollarUsageStats,
-  usage: EditUsage | null | undefined,
-  provider: ProviderType
-) {
-  stats.cost_mUsd = usage ? computeEditMicrodollarCost(usage, provider) : 0;
-  stats.cacheDiscount_mUsd =
-    usage && provider === 'inception'
-      ? Math.round(getEditCacheHitTokens(usage) * (0.25 - 0.025))
-      : undefined;
-}
-
-export function countAndStoreEditUsage(
-  clonedResponse: Response,
-  usageContext: MicrodollarUsageContext,
-  requestSpan: Span | undefined
-) {
-  debugSaveProxyResponseStream(clonedResponse, '.log.resp.json');
-
-  const statusCode = clonedResponse.status;
-  let usage: EditUsage | null | undefined;
-  const usageStatsPromise = parseUsageWithRecovery(clonedResponse, usageContext, async () => {
-    if (!clonedResponse.body) return null;
-    const { text, timing } = await readResponseText(
-      clonedResponse.body,
-      usageContext.requestStartedAt
-    );
-    const json = editResponseSchema.parse(parseUsageResponse(text, statusCode));
-    const stats = extractEditUsage(json, usageContext.provider, statusCode);
-    usage = json.usage;
-    return { ...stats, ...timing };
-  });
-
-  const usagePromise = usageStatsPromise.then(usageStats => {
-    requestSpan?.end();
-    priceEditUsage(usageStats, usage, usageContext.provider);
-    usageStats.market_cost = usageStats.cost_mUsd;
-
-    if (usageContext.is_free || usageContext.user_byok) {
-      usageStats.cost_mUsd = 0;
-      usageStats.cacheDiscount_mUsd = 0;
     }
 
     return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
@@ -1625,10 +1552,8 @@ function extractEmbeddingUsage(
     responseContent: '',
     hasError,
     inference_provider: json.provider ?? null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,
@@ -1697,10 +1622,8 @@ function extractTranscriptionUsage(
     responseContent: json.text ?? '',
     hasError: statusCode >= 400 || json.error != null || typeof json.text !== 'string',
     inference_provider: null,
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: false,
@@ -1729,20 +1652,8 @@ function priceTranscriptionUsage(
   Object.assign(stats, cost);
 }
 
-export function extractEmbeddingPromptInfo(body: { input: unknown }): PromptInfo {
-  const inputStr =
-    body.input == null
-      ? ''
-      : typeof body.input === 'string'
-        ? body.input
-        : Array.isArray(body.input) && typeof body.input[0] === 'string'
-          ? body.input[0]
-          : JSON.stringify(body.input).slice(0, 100);
-  return {
-    system_prompt_prefix: '',
-    system_prompt_length: 0,
-    user_prompt_prefix: inputStr.slice(0, 100),
-  };
+export function extractEmbeddingPromptInfo(): PromptInfo {
+  return { system_prompt_length: 0, system_prompt_kind: null };
 }
 
 /**
@@ -1783,7 +1694,7 @@ export function countAndStoreEmbeddingUsage(
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
-    applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+    applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
 

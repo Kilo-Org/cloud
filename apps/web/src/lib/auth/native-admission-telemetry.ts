@@ -102,7 +102,11 @@ export type NativeAdmissionRecord = {
  * did not parse; `invalid_request` is a body that parsed but did not match the
  * request schema; `address_rate_limited` is the client-address firewall rule.
  */
-export type RequestRejectionReason = 'invalid_json' | 'invalid_request' | 'address_rate_limited';
+export type RequestRejectionReason =
+  | 'invalid_json'
+  | 'invalid_request'
+  | 'address_rate_limited'
+  | 'legacy_credential_issuance_retired';
 
 type AdmissionState =
   | { state: 'none' }
@@ -117,10 +121,8 @@ type AdmissionState =
  * mobile cohort, so a call site does not need to know whether it is recorded.
  */
 export type NativeTokenTelemetry = {
-  /** The body was not JSON, or did not match the request schema. */
-  requestRejected(
-    reason: Extract<RequestRejectionReason, 'invalid_json' | 'invalid_request'>
-  ): void;
+  /** The exchange was retired or the body was rejected before admission. */
+  requestRejected(reason: Exclude<RequestRejectionReason, 'address_rate_limited'>): void;
   /** The client-address firewall rule refused before the admission gate. */
   addressRateLimited(): void;
   /** The admission gate refused a missing or malformed proof. */

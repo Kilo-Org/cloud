@@ -33,6 +33,33 @@ export type ManuallyAddedRepositoryInput = {
   private: boolean;
 };
 
+// Wire shape of a per-repository source-branch exclusion. Mirrors the tRPC
+// input/output contract (camelCase); the persisted snake_case shape lives in
+// RepositoryExcludedBaseBranchesSchema in @kilocode/db/schema-types.
+export type RepositoryExcludedBaseBranchesInput = {
+  repositoryId: number | string;
+  repoFullName: string;
+  branches: string[];
+};
+
+/**
+ * Providers whose Code Reviewer can resolve its own review threads with the
+ * integration credential this repository already uses to publish comments.
+ * Bitbucket Cloud is excluded on purpose: workspace access tokens are not tied
+ * to a user account, so the provider gives Kilo no immutable author identity to
+ * prove a comment is its own. Settings surfaces MUST offer the toggle only for a
+ * listed platform.
+ */
+export const AUTO_RESOLVE_FIXED_THREADS_PLATFORMS = ['github', 'gitlab'] as const;
+
+export type AutoResolveFixedThreadsPlatform = (typeof AUTO_RESOLVE_FIXED_THREADS_PLATFORMS)[number];
+
+export function supportsAutoResolveFixedThreads(
+  platform: string
+): platform is AutoResolveFixedThreadsPlatform {
+  return (AUTO_RESOLVE_FIXED_THREADS_PLATFORMS as readonly string[]).includes(platform);
+}
+
 // Wire shape of the Code Reviewer council config. Its keys are snake_case,
 // matching the route input and the persisted shape
 // (CodeReviewCouncilConfigSchema in @kilocode/db/schema-types). Kept loose on
@@ -71,10 +98,20 @@ export type CodeReviewConfigPatch = Partial<{
   repositorySelectionMode: 'all' | 'selected';
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
+  /** Source branches excluded from automatic reviews, owner-wide on this platform. The key is legacy. */
+  excludedBaseBranches: string[];
+  /** Source branches excluded from automatic reviews, per repository. The key is legacy. */
+  repositoryExcludedBaseBranches: RepositoryExcludedBaseBranchesInput[];
   disableReviewMd: boolean;
   reviewGuidelineSourceRepositories: string[];
   /** GitHub only: skip automated reviews of PRs opened by bot accounts. */
   skipBotPullRequests: boolean;
+  /**
+   * Default-off: resolve Kilo's own review threads when a later automatic review
+   * confirms the finding is fixed. Offered only where the provider can resolve
+   * threads with Kilo's own integration credential.
+   */
+  autoResolveFixedThreads: boolean;
 }>;
 
 // Field-merge PATCH surface. Extends the save patch with the org-only fields

@@ -2,9 +2,11 @@ import { z } from 'zod';
 import {
   cloudAgentChildSessionLineageSchema,
   cloudAgentSessionIdSchema,
+} from './cloud-agent-session-scope';
+import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
-} from './cloud-agent-session-scope';
+} from './cloud-agent-worktree-scope';
 import {
   KILO_SESSION_ID_LENGTH,
   KILO_SESSION_ID_PREFIX,
@@ -119,10 +121,17 @@ export type CanGenerateTitleForCloudAgentParams = z.infer<
 export const cloudAgentWorktreeLocationSchema = z
   .object({
     sandboxId: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
-    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers']),
+    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
   })
   .strict();
 export type CloudAgentWorktreeLocation = z.infer<typeof cloudAgentWorktreeLocationSchema>;
+
+/** Keep the Session Ingest provider value stable across independent Worker deployments. */
+export function cloudAgentWorktreeProvider(
+  provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
+): CloudAgentWorktreeLocation['provider'] {
+  return provider === 'aws-ec2' ? 'aws' : provider;
+}
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';
@@ -160,6 +169,9 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Begin-only precondition: the worktree must still have exactly one root
     // session and it must be this session. Descendants are allowed.
     onlyIfSoleSessionId: sessionIdSchema.optional(),
+    // Set only by the server-derived scoped delete. A completed tombstone must
+    // prove it belongs to this sole root before replaying success.
+    requireSoleRootProof: z.boolean().optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<
@@ -269,10 +281,17 @@ export type CanDestroyCloudAgentWorktreeSandboxResult = z.infer<
 /** The boundary name for the stored message-id rule; see `storedMessageIdSchema`. */
 export const messageIdSchema = storedMessageIdSchema;
 
+/**
+ * The stem every SDK part id starts with, declared once so the schema, the
+ * message-membership rule and the Durable Object's part-row reader cannot drift
+ * apart.
+ */
+export const PART_ID_PREFIX = 'prt';
+
 // Part ids become storage and item identities, so they refuse `/` and U+0000.
 export const partIdSchema = z
   .string()
-  .startsWith('prt')
+  .startsWith(PART_ID_PREFIX)
   .refine(id => !id.includes('/') && !id.includes('\u0000'), {
     message: 'part IDs must not contain / or U+0000',
   });
@@ -385,6 +404,12 @@ export const WORKSPACE_DELETING = 'workspace_deleting';
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
+export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
+/**
+ * Stable retryable conflict returned when a personal session delete lost two
+ * write-write races; the caller may retry the same request.
+ */
+export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
 export const deleteHostedWorkspaceSessionSchema = z
   .object({
@@ -392,6 +417,7 @@ export const deleteHostedWorkspaceSessionSchema = z
     workspaceId: cloudAgentWorktreeIdSchema,
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
+    requirePersonalSubtree: z.literal(true).optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;
@@ -413,10 +439,24 @@ export type AssertHostedWorkspaceSessionDeletableParams = z.input<
   typeof assertHostedWorkspaceSessionDeletableSchema
 >;
 
+export const managedPersonalSessionDeleteSchema =
+  assertHostedWorkspaceSessionDeletableSchema.extend({
+    generation: z.uuid().nullable(),
+  });
+export type ManagedPersonalSessionDeleteParams = z.input<typeof managedPersonalSessionDeleteSchema>;
+
 export type AssertHostedWorkspaceSessionDeletableResult = {
   /** The workspace whose final-root invariant was checked, if any. */
   workspaceId: CloudAgentWorktreeId | null;
 };
+
+/**
+ * The tenant a hosted CLI caller is bound to: an organization, or `null` for the caller's
+ * personal sessions only. The tenant-scoped RPC methods take it as their first argument, so a
+ * receiver without them fails the call instead of ignoring the tenant.
+ */
+export const hostedTenantOrganizationIdSchema = z.uuid().nullable();
+export type HostedTenantOrganizationId = z.input<typeof hostedTenantOrganizationIdSchema>;
 
 export const resolveCloudAgentRootSessionSchema = z.object({
   kiloUserId: z.string().min(1),
@@ -966,12 +1006,32 @@ export const kiloSdkMessageSchema = z.discriminatedUnion('role', [
 ]);
 export type KiloSdkMessageInfo = z.infer<typeof kiloSdkMessageSchema>;
 
+/**
+ * The native display part-id suffix grammar, declared once so every reader of a
+ * native part id — the full-tail check, the sliced-suffix check and the schema —
+ * cannot drift apart. A native part id is a stored message id, `_`, then this
+ * suffix: six digits, then an optional `_summary` or `_file_<n>` marker.
+ */
+const NATIVE_PART_ID_SUFFIX = '[0-9]{6}(?:_summary|_file_[0-9]+)?';
+
+/** The whole-part-id form: the message id, `_`, then the suffix. */
+const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
+/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
+const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
+
+/** A native v2 display part id: a stored message id plus the display suffix. */
+export const nativePartIdSchema = storedMessageIdSchema
+  .startsWith('msg_')
+  .regex(NATIVE_PART_ID_TAIL_PATTERN);
+
+/**
+ * The two id families a stored part can carry: the SDK's own `prt` id, and the
+ * native display id that the v2 projection retains from history and live replay.
+ */
+export const sdkPartIdSchema = z.union([partIdSchema, nativePartIdSchema]);
+
 const sdkPartBaseShape = {
-  // Native v2 display parts retain the identity shared by history and live replay.
-  id: z.union([
-    partIdSchema,
-    storedMessageIdSchema.startsWith('msg_').regex(/_[0-9]{6}(?:_summary|_file_[0-9]+)?$/),
-  ]),
+  id: sdkPartIdSchema,
   /** Same stored-session rule as the stored messages. */
   sessionID: storedSessionIdSchema,
   messageID: messageIdSchema,
@@ -979,13 +1039,13 @@ const sdkPartBaseShape = {
 const sdkPartBaseSchema = z.object(sdkPartBaseShape);
 export type KiloSdkPartBase = z.infer<typeof sdkPartBaseSchema>;
 
-function sdkPartIdMatchesMessage(part: KiloSdkPartBase): boolean {
-  if (part.id.startsWith('prt')) return true;
+export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'messageID'>): boolean {
+  if (part.id.startsWith(PART_ID_PREFIX)) return true;
   const prefix = `${part.messageID}_`;
   return (
     part.messageID.startsWith('msg_') &&
     part.id.startsWith(prefix) &&
-    /^[0-9]{6}(?:_summary|_file_[0-9]+)?$/.test(part.id.slice(prefix.length))
+    NATIVE_PART_ID_SUFFIX_PATTERN.test(part.id.slice(prefix.length))
   );
 }
 
@@ -1000,10 +1060,15 @@ function sdkPartIdMatchesMessage(part: KiloSdkPartBase): boolean {
  * well-formed persisted data whose body this contract's union may still not
  * understand.
  */
-const persistedSdkPartIdentitySchema = z.object({
-  id: partIdSchema,
-  messageID: sdkPartBaseShape.messageID,
-});
+const persistedSdkPartIdentitySchema = z
+  .object({
+    id: sdkPartIdSchema,
+    messageID: sdkPartBaseShape.messageID,
+  })
+  .refine(sdkPartIdMatchesMessage, {
+    message: 'Native display part ID must belong to its message',
+    path: ['id'],
+  });
 
 const sdkFilePartObjectSchema = z.object({
   ...sdkPartBaseShape,
@@ -1572,6 +1637,15 @@ export type SessionIngestRpcMethods = {
   assertHostedWorkspaceSessionDeletable: (
     params: AssertHostedWorkspaceSessionDeletableParams
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
+  prepareManagedPersonalSessionDelete: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
+  confirmManagedPersonalSessionTeardown: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<void>;
+  eraseManagedPersonalSession: (
+    params: AssertHostedWorkspaceSessionDeletableParams
+  ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
     params: ResolveCloudAgentRootSessionForKiloSessionParams
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
@@ -1585,6 +1659,22 @@ export type SessionIngestRpcMethods = {
     params: ListCloudAgentWorkspacesParams
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
+    params: GetCloudAgentWorkspaceParams
+  ) => Promise<GetCloudAgentWorkspaceResult>;
+  resolveTenantCloudAgentRootSession: (
+    organizationId: HostedTenantOrganizationId,
+    params: ResolveCloudAgentRootSessionForKiloSessionParams
+  ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
+  listTenantCloudAgentRootSessions: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentRootSessionsParams
+  ) => Promise<CloudAgentRootSessionsPage>;
+  listTenantCloudAgentWorkspaces: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentWorkspacesParams
+  ) => Promise<CloudAgentWorkspacesPage>;
+  getTenantCloudAgentWorkspace: (
+    organizationId: HostedTenantOrganizationId,
     params: GetCloudAgentWorkspaceParams
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (

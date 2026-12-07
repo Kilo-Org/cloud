@@ -25,11 +25,6 @@ jest.mock('next/headers', () => {
   };
 });
 
-// Mock config
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'test-secret-key-for-testing-purposes-only',
-}));
-
 // Mock sentry logger
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
@@ -54,7 +49,7 @@ describe('verifyTurnstileJWT', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env = { ...originalEnv };
+    process.env = { ...originalEnv, NEXTAUTH_SECRET: testSecret };
     // The test env file labels itself as a Vercel environment; clear the labels
     // so each case picks the platform branch it means to exercise.
     delete process.env.VERCEL;

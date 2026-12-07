@@ -10,7 +10,7 @@ import {
   socketProtocol,
   socketTicket,
 } from '../live/protocol';
-import { ticketSchema, verifyTicket, type LiveTicket } from '../live/ticket';
+import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 
@@ -30,6 +30,33 @@ const frameSchema = z.discriminatedUnion('type', [
 const publishSchema = z.strictObject({ userID: userIDSchema, event: sessionNotificationSchema });
 const encoder = new TextEncoder();
 
+/** A close frame carries at most 123 bytes of reason. */
+const CLOSE_REASON_MAX_BYTES = 123;
+
+/**
+ * A close code that may be sent. 1005, 1006 and 1015 only report a close that had no frame and
+ * `close()` refuses them, so 1000 stands in for those and for anything outside the ranges.
+ */
+export function sendableCloseCode(code: number): number {
+  if (code === 1000 || (code >= 1001 && code <= 1003) || (code >= 1007 && code <= 1014))
+    return code;
+  if (code >= 3000 && code <= 4999) return code;
+  return 1000;
+}
+
+/** A close reason cut to the 123 bytes a frame can carry, on a character boundary. */
+export function sendableCloseReason(reason: string): string {
+  if (encoder.encode(reason).byteLength <= CLOSE_REASON_MAX_BYTES) return reason;
+  let kept = '';
+  let bytes = 0;
+  for (const char of reason) {
+    bytes += encoder.encode(char).byteLength;
+    if (bytes > CLOSE_REASON_MAX_BYTES) break;
+    kept += char;
+  }
+  return kept;
+}
+
 function name(userID: string): string {
   return JSON.stringify(['notifications', userID]);
 }
@@ -40,7 +67,9 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
     const token = socketTicket(request);
-    const ticket = token ? await verifyTicket(token, this.env, 'session-notifications') : undefined;
+    const ticket = token
+      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx, 'upgrade')
+      : undefined;
     if (!ticket || ticket.role !== 'viewer' || !this.matches(ticket.userID)) {
       return new Response('Invalid notification ticket', { status: 401 });
     }
@@ -124,16 +153,17 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     if (frame.data.type === 'ping') this.control(ws, 'pong', {});
     else {
-      const ticket = await verifyTicket(frame.data.ticket, this.env, 'session-notifications');
+      const expected = state.ticket;
+      const ticket = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
       const current = this.attachment(ws);
+      if (!current || current.closed || current.ticket.exp > expected.exp) return;
       if (
         !ticket ||
-        !sameTicket(state.ticket, ticket) ||
-        !current ||
-        current.closed ||
-        current.ticket.exp * 1000 <= Date.now()
+        !sameTicket(current.ticket, ticket) ||
+        current.ticket.exp * 1000 <= Date.now() ||
+        ticket.exp * 1000 <= Date.now()
       ) {
-        this.close(ws, current ?? state, 1008, 'Invalid reauthorization');
+        this.close(ws, current, 1008, 'Invalid reauthorization');
       } else {
         const renewed = attachmentSchema.parse({ ...current, ticket });
         ws.serializeAttachment(renewed);
@@ -193,9 +223,15 @@ export class SessionNotificationsDO extends DurableObject<Env> {
 
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
     if (state.closed) return;
-    ws.serializeAttachment({ ...state, closed: true });
+    // Both calls can throw once the peer has closed: the marker is best effort, and a socket that
+    // is already going away is left as it is so one dead socket never fails its siblings' close.
     try {
-      ws.close(code, reason);
+      ws.serializeAttachment({ ...state, closed: true });
+    } catch {
+      // The peer can close before this handler runs.
+    }
+    try {
+      ws.close(sendableCloseCode(code), sendableCloseReason(reason));
     } catch {
       // The peer can close before this handler runs.
     }

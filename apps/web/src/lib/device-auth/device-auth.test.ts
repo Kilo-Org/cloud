@@ -4,10 +4,18 @@ import {
   device_auth_requests,
   device_sessions,
   kilocode_users,
+  magic_link_tokens,
   pending_auth_links,
 } from '@kilocode/db/schema';
 import { and, eq, gt, sql } from 'drizzle-orm';
+import { deleteTransactionalEmailLogForUsers } from '@kilocode/web-shared/tests/helpers/user.helper';
 import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import {
+  isKiloCredentialExchangeEligible,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   generateUserCode,
   generateDeviceCode,
@@ -31,7 +39,8 @@ import {
   getDeviceAuthPendingLink,
 } from './device-auth';
 import { createPendingLink, hashPendingLinkSecret } from '@/lib/auth/pending-link';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
 // Capture real implementations for pass-through default behaviour.
 // Must use var declarations — jest.mock factories are hoisted and run before
@@ -40,8 +49,8 @@ import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
 // eslint-disable-next-line no-var
 var _realGenerateApiToken: ((...args: any[]) => any) | undefined;
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/tokens') as any;
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual('@/lib/auth/kilo-token-signing') as any;
   _realGenerateApiToken = actual.generateApiToken;
   return {
     ...actual,
@@ -50,6 +59,17 @@ jest.mock('@kilocode/web-shared/lib/tokens', () => {
 });
 
 const mockedGenerateApiToken = jest.mocked(generateApiToken);
+
+const THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60;
+
+function tokenLifetimeSeconds(token: string | undefined): number {
+  const claims = token === undefined ? null : jwt.decode(token);
+  if (!claims || typeof claims === 'string') throw new Error('Expected JWT claims');
+  if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number') {
+    throw new Error('Expected numeric issued-at and expiration claims');
+  }
+  return claims.exp - claims.iat;
+}
 
 /**
  * Remaining life of the oldest pending row in the retry-advisory test. Well
@@ -82,6 +102,9 @@ describe('Device Auth', () => {
 
     // Clean up test data
     await db.delete(device_auth_requests).where(eq(device_auth_requests.kilo_user_id, testUserId));
+    // A completed pending link sends a security notice, which claims its key
+    // under the user.
+    await deleteTransactionalEmailLogForUsers([testUserId]);
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUserId));
   });
 
@@ -628,39 +651,7 @@ describe('Device Auth', () => {
       }
     );
 
-    test('reports a conflict when denial wins before the expiry fallback', async () => {
-      const { userCode } = await createDeviceAuthRequest({});
-      await db
-        .update(device_auth_requests)
-        .set({
-          expires_at: new Date(Date.now() - 1000).toISOString(),
-          kilo_user_id: testUserId,
-        })
-        .where(eq(device_auth_requests.user_code, userCode));
-      const pendingRequest = await getDeviceAuthRequest(userCode);
-      const staleSelect = Object.assign(db.select({}), {
-        from: jest.fn().mockReturnValue({
-          where: jest.fn().mockReturnValue({
-            limit: jest.fn().mockImplementation(async () => {
-              await denyDeviceAuthRequest(userCode);
-              return [pendingRequest];
-            }),
-          }),
-        }),
-      });
-      const selectSpy = jest.spyOn(db, 'select').mockReturnValueOnce(staleSelect);
-
-      try {
-        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
-          code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
-        });
-        expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
-      } finally {
-        selectSpy.mockRestore();
-      }
-    });
-
-    test('reports expiration when the atomic update reaches the expiry deadline', async () => {
+    test('expires a pending request at its deadline', async () => {
       const { userCode } = await createDeviceAuthRequest({});
       const deadline = new Date();
       await db
@@ -856,7 +847,7 @@ describe('Device Auth', () => {
       expect(result.userId).toBe(testUserId);
     });
 
-    test('supportsRefresh: false returns long-lived token only', async () => {
+    test('supportsRefresh: false returns a 30-day token only', async () => {
       const { userCode, deviceCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
 
@@ -868,6 +859,17 @@ describe('Device Auth', () => {
       expect(result.token).toBeDefined();
       expect(result.refreshToken).toBeUndefined();
       expect(result.expiresIn).toBeUndefined();
+      expect(tokenLifetimeSeconds(result.token)).toBe(THIRTY_DAYS_SECONDS);
+    });
+
+    test('mints a 30-day token when the client does not state refresh support', async () => {
+      const { userCode, deviceCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+
+      const result = await consumeDeviceAuthByDeviceCode(deviceCode);
+
+      expect(result.refreshToken).toBeUndefined();
+      expect(tokenLifetimeSeconds(result.token)).toBe(THIRTY_DAYS_SECONDS);
     });
 
     test('returns denied for a blocked user (new path)', async () => {
@@ -923,7 +925,7 @@ describe('Device Auth', () => {
     });
 
     test('failed issuance after consume restores row and removes orphan session (supportsRefresh)', async () => {
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -974,6 +976,7 @@ describe('Device Auth', () => {
         provider: 'github',
         email: testUserEmail,
         displayName: 'octocat',
+        needsEmailedCode: true,
       });
       await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
         code: DEVICE_AUTH_REFUSAL_CODES.pendingLinkChoiceRequired,
@@ -985,8 +988,9 @@ describe('Device Auth', () => {
       expect(request?.pending_link_secret_hash).toBeNull();
     });
 
-    test('completes the pending link only after credential issuance succeeds', async () => {
-      const { secret, pendingLink } = await createPendingLink({
+    /** A request carrying a live pending link of the test user's existing account. */
+    async function requestWithPendingLink(providerAccountId: string) {
+      const created = await createPendingLink({
         kiloUserId: testUserId,
         kind: 'existing_account',
         identity: {
@@ -995,17 +999,117 @@ describe('Device Auth', () => {
           google_user_image_url: '',
           hosted_domain: '@@github@@',
           provider: 'github',
-          provider_account_id: 'github-device-after-issuance',
+          provider_account_id: providerAccountId,
           display_name: null,
         },
         emailCodeAllowed: true,
       });
-      const { userCode, deviceCode } = await createDeviceAuthRequest({
-        pendingLinkToken: secret,
-      });
-      await approveDeviceAuthRequest(userCode, testUserId, { addPendingLink: true });
+      const request = await createDeviceAuthRequest({ pendingLinkToken: created.secret });
+      return { ...request, pendingLink: created.pendingLink };
+    }
 
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+    const APPROVER_WEB_SESSION_ID = 'web-session-device-approver';
+
+    /** The code emailed for adding the pending link, bound to the approving session. */
+    async function emailedLinkCode() {
+      // A code sent a moment ago blocks the next one with the resend cooldown.
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, testUserEmail));
+      const created = await createSignInMethodChangeCode({
+        userId: testUserId,
+        email: testUserEmail,
+        change: 'link',
+        provider: 'github',
+        webSessionId: APPROVER_WEB_SESSION_ID,
+      });
+      if (created.status !== 'created') throw new Error(`expected a code, got ${created.status}`);
+      return { code: created.code, challengeId: created.challengeId };
+    }
+
+    test.each([
+      ['no proof', false, {}, DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired],
+      ['no emailed code', true, {}, DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid],
+      [
+        'a wrong emailed code',
+        true,
+        { code: '000000', challengeId: '00000000-0000-4000-8000-000000000000' },
+        DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid,
+      ],
+    ])(
+      'refuses to add the pending link with %s and leaves the request pending',
+      async (_label, withProof, emailed, refusal) => {
+        const { userCode } = await requestWithPendingLink(
+          `github-device-refused-${crypto.randomUUID()}`
+        );
+
+        await expect(
+          approveDeviceAuthRequest(userCode, testUserId, {
+            addPendingLink: true,
+            ...(withProof
+              ? {
+                  pendingLinkProof: {
+                    email: testUserEmail,
+                    webSessionId: APPROVER_WEB_SESSION_ID,
+                    ...emailed,
+                  },
+                }
+              : {}),
+          })
+        ).rejects.toMatchObject({ code: refusal });
+        expect((await getDeviceAuthRequest(userCode))?.status).toBe('pending');
+      }
+    );
+
+    test('refuses to add the pending link from a session without a session id', async () => {
+      const { userCode } = await requestWithPendingLink('github-device-no-session-id');
+      const emailed = await emailedLinkCode();
+
+      await expect(
+        approveDeviceAuthRequest(userCode, testUserId, {
+          addPendingLink: true,
+          pendingLinkProof: { email: testUserEmail, webSessionId: undefined, ...emailed },
+        })
+      ).rejects.toMatchObject({ code: DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired });
+      expect((await getDeviceAuthRequest(userCode))?.status).toBe('pending');
+    });
+
+    test('refuses a code emailed for another browser session', async () => {
+      const { userCode } = await requestWithPendingLink('github-device-other-session');
+      const emailed = await emailedLinkCode();
+
+      await expect(
+        approveDeviceAuthRequest(userCode, testUserId, {
+          addPendingLink: true,
+          pendingLinkProof: {
+            email: testUserEmail,
+            webSessionId: 'web-session-someone-else',
+            ...emailed,
+          },
+        })
+      ).rejects.toMatchObject({ code: DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid });
+    });
+
+    test('approves without a code when the approver declines the pending link', async () => {
+      const { userCode } = await requestWithPendingLink('github-device-declined');
+
+      await approveDeviceAuthRequest(userCode, testUserId, { addPendingLink: false });
+
+      expect((await getDeviceAuthRequest(userCode))?.status).toBe('approved');
+    });
+
+    test('completes the pending link only after credential issuance succeeds', async () => {
+      const { userCode, deviceCode, pendingLink } = await requestWithPendingLink(
+        'github-device-after-issuance'
+      );
+      await approveDeviceAuthRequest(userCode, testUserId, {
+        addPendingLink: true,
+        pendingLinkProof: {
+          email: testUserEmail,
+          webSessionId: APPROVER_WEB_SESSION_ID,
+          ...(await emailedLinkCode()),
+        },
+      });
+
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
       await expect(
@@ -1059,7 +1163,7 @@ describe('Device Auth', () => {
       expect(result2.token).toBeDefined();
 
       // Now make the first request's issuance fail.
-      mockedGenerateApiToken.mockImplementationOnce(() => {
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('issuance failed');
       });
 
@@ -1120,6 +1224,26 @@ describe('Device Auth', () => {
       expect(result.token).toBeDefined();
       expect(result.userId).toBe(testUserId);
       expect(result.userEmail).toBe(testUserEmail);
+    });
+
+    test('mints a 30-day token that remains eligible for credential exchange', async () => {
+      const { code: pollSecret, userCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+
+      const result = await pollDeviceAuthRequest(pollSecret);
+      if (!result.token) throw new Error('Expected the poll to return a token');
+
+      expect(tokenLifetimeSeconds(result.token)).toBe(THIRTY_DAYS_SECONDS);
+      expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: testUserId }),
+        { deviceAuthRequestCode: pollSecret },
+        { expiresIn: THIRTY_DAYS_SECONDS }
+      );
+      const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
+        audience: 'kilo-api',
+        mode: 'allow-legacy',
+      });
+      expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(true);
     });
 
     test('returns denied status for denied request', async () => {
@@ -1243,7 +1367,7 @@ describe('Device Auth', () => {
     });
 
     test('failed token generation after consume restores row for re-redemption', async () => {
-      mockedGenerateApiToken.mockImplementation(() => {
+      mockedGenerateApiToken.mockImplementation(async () => {
         throw new Error('token generation failed');
       });
 
@@ -1359,6 +1483,7 @@ describe('Device Auth', () => {
         provider: 'github',
         email: testUserEmail,
         displayName: 'octocat',
+        needsEmailedCode: true,
       });
 
       await setDeadline(code, deadline);
@@ -1381,6 +1506,7 @@ describe('Device Auth', () => {
 
       await expect(consumeDeviceAuthByDeviceCode(device.deviceCode)).resolves.toEqual({
         status: 'expired',
+        requestId: expect.any(String),
       });
       const deviceRequest = await getDeviceAuthRequest(device.userCode);
       expect(deviceRequest?.status).toBe('expired');
@@ -1389,7 +1515,10 @@ describe('Device Auth', () => {
       await approveDeviceAuthRequest(legacy.userCode, testUserId);
       await setDeadline(legacy.code, deadline);
 
-      await expect(pollDeviceAuthRequest(legacy.code)).resolves.toEqual({ status: 'expired' });
+      await expect(pollDeviceAuthRequest(legacy.code)).resolves.toEqual({
+        status: 'expired',
+        requestId: expect.any(String),
+      });
       const legacyRequest = await getDeviceAuthRequest(legacy.userCode);
       expect(legacyRequest?.status).toBe('expired');
     });

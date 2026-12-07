@@ -1,9 +1,18 @@
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from '@kilocode/db';
+import {
+  fenceInstallationWorkGrants,
+  removedWorkGrantRepositories,
+} from '@kilocode/db/unattended-work-grants';
 import { eq, and, or, isNull, inArray, asc, desc, sql, ne } from 'drizzle-orm';
 import type {
   GitHubRequester,
@@ -31,6 +40,10 @@ import {
   type CancelledReviewRow,
 } from '@/lib/code-reviews/db/code-reviews';
 import { getPostgresErrorCode, RETRYABLE_TRANSACTION_SQLSTATES } from '@/lib/db-errors';
+import {
+  buildGitLabPlatformRepositoryId,
+  GitLabInstanceUrlError,
+} from '../platforms/gitlab/instance-url';
 
 /**
  * Exact app-type scope. The writers below must not reach a row whose app type
@@ -262,8 +275,11 @@ export async function getIntegrationForOrganization(
  * that is the organization's real installation, so a Security Agent operation
  * serves the same installation its entry gate reports.
  */
-export async function getPrimaryGitHubIntegrationForOrganization(organizationId: string) {
-  const [integration] = await db
+export async function getPrimaryGitHubIntegrationForOrganization(
+  organizationId: string,
+  connection: DrizzleConnection = db
+) {
+  const [integration] = await connection
     .select()
     .from(platform_integrations)
     .where(
@@ -425,6 +441,7 @@ export async function updateRepositoriesForIntegration(
             state: github_app_installations.lifecycle_state,
             suspendedAt: github_app_installations.suspended_at,
             deletedAt: github_app_installations.deleted_at,
+            repositories: github_app_installations.repositories,
           })
           .from(github_app_installations)
           .where(
@@ -487,7 +504,7 @@ export async function updateRepositoriesForIntegration(
           .update(github_app_installations)
           .set({ repositories, repositories_synced_at: now, observed_at: now, updated_at: now })
           .where(eq(github_app_installations.id, canonical.id));
-        await tx
+        const affected = await tx
           .update(platform_integrations)
           .set({
             repositories,
@@ -503,10 +520,26 @@ export async function updateRepositoriesForIntegration(
               isNull(platform_integrations.github_disconnected_at),
               isNull(platform_integrations.suspended_at)
             )
-          );
+          )
+          .returning({ id: platform_integrations.id });
+        await fenceInstallationWorkGrants(
+          tx,
+          affected.map(row => row.id),
+          removedWorkGrantRepositories(canonical.repositories, repositories)
+        );
         return;
       }
 
+      const [previous] = await tx
+        .select({
+          repositories: platform_integrations.repositories,
+          gitLabInstance: sql<
+            string | null
+          >`${platform_integrations.metadata} ->> 'gitlab_instance_url'`,
+        })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integrationId))
+        .for('update');
       await tx
         .update(platform_integrations)
         .set({
@@ -517,6 +550,27 @@ export async function updateRepositoriesForIntegration(
           updated_at: now,
         })
         .where(eq(platform_integrations.id, integrationId));
+      if (
+        previous &&
+        (identity.platform === PLATFORM.GITLAB || identity.platform === PLATFORM.BITBUCKET)
+      ) {
+        let removed = removedWorkGrantRepositories(previous.repositories, repositories);
+        if (identity.platform === PLATFORM.GITLAB) {
+          try {
+            removed = removed.map(id =>
+              buildGitLabPlatformRepositoryId({
+                instanceUrl: previous.gitLabInstance ?? undefined,
+                projectId: Number(id),
+              })
+            );
+          } catch (error) {
+            if (!(error instanceof GitLabInstanceUrlError)) throw error;
+            await fenceInstallationWorkGrants(tx, [integrationId]);
+            return;
+          }
+        }
+        await fenceInstallationWorkGrants(tx, [integrationId], removed);
+      }
     });
   } catch (error) {
     const code = getPostgresErrorCode(error);
@@ -676,7 +730,9 @@ export async function deleteGitHubInstallationRecords(
           eq(platform_integrations.platform_installation_id, installationId),
           effectiveAppTypeCondition(githubAppType)
         )
-      );
+      )
+      .orderBy(platform_integrations.id)
+      .for('update');
     const cancelled: CancelledReviewRow[] = [];
     for (const association of associations) {
       cancelled.push(
@@ -691,12 +747,10 @@ export async function deleteGitHubInstallationRecords(
       );
     }
     if (associations.length > 0) {
-      await tx.delete(platform_integrations).where(
-        inArray(
-          platform_integrations.id,
-          associations.map(association => association.id)
-        )
-      );
+      const ids = associations.map(association => association.id);
+      await fenceInstallationWorkGrants(tx, ids);
+      await tx.delete(platform_integrations).where(inArray(platform_integrations.id, ids));
+      await retireInstallationBotGrants(tx, ids);
     }
     return cancelled;
   });
@@ -720,9 +774,11 @@ export async function deleteGitHubInstallationRecords(
 export async function getIntegrationsByOrganization(
   organizationId: string,
   platform: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
+  purpose: 'workflow' | 'agent' | 'management' | 'code_review' = 'workflow'
 ) {
   const isGithubWorkflow = platform === PLATFORM.GITHUB && purpose === 'workflow';
+  const includesAgentOnly =
+    platform === PLATFORM.GITHUB && (purpose === 'agent' || purpose === 'code_review');
   return await db
     .select()
     .from(platform_integrations)
@@ -732,7 +788,7 @@ export async function getIntegrationsByOrganization(
         eq(platform_integrations.platform, platform),
         isGithubWorkflow
           ? organizationWorkflowGitHubConnectionSql()
-          : platform === PLATFORM.GITHUB && purpose === 'agent'
+          : includesAgentOnly
             ? or(
                 eq(platform_integrations.github_connection_role, 'workflow'),
                 eq(platform_integrations.github_connection_role, 'agent_only')
@@ -1090,10 +1146,11 @@ export function personalGitHubIntegrationOrder() {
 export async function getIntegrationForOwner(
   owner: Owner,
   platform: string,
-  status?: IntegrationStatus
+  status?: IntegrationStatus,
+  connection: DrizzleConnection = db
 ) {
   if (owner.type === 'org' && platform === PLATFORM.GITHUB) {
-    return getPrimaryGitHubIntegrationForOrganization(owner.id);
+    return getPrimaryGitHubIntegrationForOrganization(owner.id, connection);
   }
   const ownershipCondition = ownerCondition(owner);
 
@@ -1104,7 +1161,7 @@ export async function getIntegrationForOwner(
     conditions.push(eq(platform_integrations.integration_status, status));
   }
 
-  const [integration] = await db
+  const [integration] = await connection
     .select()
     .from(platform_integrations)
     .where(and(...conditions))
@@ -1187,7 +1244,25 @@ export async function deleteIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  await db.delete(platform_integrations).where(and(...conditions));
+  await db.transaction(async tx => {
+    const matches = await tx
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(and(...conditions))
+      .orderBy(platform_integrations.id)
+      .for('update');
+    const ids = matches.map(row => row.id);
+    if (!ids.length) return;
+    if (
+      platform === PLATFORM.GITHUB ||
+      platform === PLATFORM.GITLAB ||
+      platform === PLATFORM.BITBUCKET
+    ) {
+      await fenceInstallationWorkGrants(tx, ids);
+    }
+    await tx.delete(platform_integrations).where(inArray(platform_integrations.id, ids));
+    await retireInstallationBotGrants(tx, ids);
+  });
 }
 
 /**
@@ -1206,15 +1281,27 @@ export async function suspendIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  await db
-    .update(platform_integrations)
-    .set({
-      integration_status: INTEGRATION_STATUS.SUSPENDED,
-      suspended_at: new Date().toISOString(),
-      suspended_by: suspendedBy,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
+  await db.transaction(async tx => {
+    const suspended = await tx
+      .update(platform_integrations)
+      .set({
+        integration_status: INTEGRATION_STATUS.SUSPENDED,
+        suspended_at: new Date().toISOString(),
+        suspended_by: suspendedBy,
+        updated_at: new Date().toISOString(),
+      })
+      .where(and(...conditions))
+      .returning({ id: platform_integrations.id });
+    const ids = suspended.map(({ id }) => id);
+    if (
+      platform === PLATFORM.GITHUB ||
+      platform === PLATFORM.GITLAB ||
+      platform === PLATFORM.BITBUCKET
+    ) {
+      await fenceInstallationWorkGrants(tx, ids);
+    }
+    await retireInstallationBotGrants(tx, ids);
+  });
 }
 
 /**
@@ -1456,10 +1543,14 @@ export async function upsertPlatformIntegrationForOwner(
     return transaction ? execute(transaction) : db.transaction(execute);
   }
 
-  // Non-GitHub platforms use the existing per-owner pattern.
+  // Non-GitHub platforms use the existing per-owner pattern. The client is the
+  // caller's transaction when it supplied one, so its read, write and any
+  // work it does beside them commit or roll back together; otherwise each
+  // statement runs on the shared handle as before.
+  const client: typeof db | DrizzleTransaction = transaction ?? db;
   const ownershipCondition = ownerCondition(owner);
 
-  const [existing] = await db
+  const [existing] = await client
     .select()
     .from(platform_integrations)
     .where(
@@ -1472,7 +1563,7 @@ export async function upsertPlatformIntegrationForOwner(
     .limit(1);
 
   if (existing) {
-    await db
+    await client
       .update(platform_integrations)
       .set({
         ...reactivatedIntegrationSetSql(),
@@ -1490,7 +1581,7 @@ export async function upsertPlatformIntegrationForOwner(
       })
       .where(eq(platform_integrations.id, existing.id));
   } else {
-    await db.insert(platform_integrations).values(values);
+    await client.insert(platform_integrations).values(values);
   }
 
   return { ok: true };

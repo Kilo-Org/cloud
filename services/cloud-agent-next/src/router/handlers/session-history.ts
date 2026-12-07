@@ -1,9 +1,8 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { protectedProcedure } from '../auth.js';
+import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import {
   decodeSessionHistoryCursor,
   sessionHistoryPageInputSchema,
@@ -12,20 +11,55 @@ import {
   toolPartDetailInputSchema,
   type ToolPartDetail,
 } from '../../control-plane/session/tool-detail.js';
+import type { TRPCContext } from '../../types.js';
 
-export const getSessionMessagesPage = protectedProcedure
+/**
+ * The tenant a history read must match. A legacy bearer bound to an organization must not name
+ * another one, and reaches only sessions of its own organization.
+ */
+function historyTenant(
+  ctx: Pick<TRPCContext, 'legacyTokenOrganizationId'>,
+  requestedOrganizationId: string | undefined,
+  scopedPersonal: boolean
+): { expectedOrganizationId?: string | null } {
+  if (scopedPersonal) return { expectedOrganizationId: null };
+  const tokenOrganizationId = ctx.legacyTokenOrganizationId;
+  if (tokenOrganizationId === undefined) return {};
+  if (requestedOrganizationId !== undefined && requestedOrganizationId !== tokenOrganizationId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  return { expectedOrganizationId: tokenOrganizationId };
+}
+
+export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   .input(
-    sessionHistoryPageInputSchema
-      .omit({ expectedRootKiloSessionId: true })
-      .extend({ sessionId: z.templateLiteral(['workspace_', z.uuid()]) })
+    sessionHistoryPageInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
+      sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+      organizationId: z.string().optional(),
+    })
   )
   .query(async ({ input, ctx }) => {
+    // Both reads may import stored history, so the session must match the caller's tenant: a
+    // scoped personal caller names none, and a legacy bearer bound to an organization only reaches
+    // that organization's sessions. A scoped personal caller reads the root session only.
+    const scopedPersonal = ctx.utsSessionReaderUserId !== undefined;
+    if (scopedPersonal && input.organizationId !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
     const access = await requireCurrentSessionAccess({
       env: ctx.env,
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
+      ...historyTenant(ctx, input.organizationId, scopedPersonal),
     });
+    if (
+      scopedPersonal &&
+      input.kiloSessionId !== undefined &&
+      input.kiloSessionId !== access.kiloSessionId
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
     if (input.cursor !== undefined) {
       let cursor: ReturnType<typeof decodeSessionHistoryCursor>;
       try {
@@ -45,18 +79,17 @@ export const getSessionMessagesPage = protectedProcedure
       }
     }
     try {
-      return await withDORetry(
-        () => getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId),
-        stub =>
-          stub.getSessionMessagesPage({
-            cursor: input.cursor,
-            limit: input.limit,
-            kiloSessionId: input.kiloSessionId,
-            expectedRootKiloSessionId: access.kiloSessionId,
-            toolDisplay: input.toolDisplay,
-          }),
-        'getSessionMessagesPage'
-      );
+      return await getSandboxSessionStub(
+        ctx.env,
+        ctx.userId,
+        input.sessionId
+      ).getSessionMessagesPage({
+        cursor: input.cursor,
+        limit: input.limit,
+        kiloSessionId: input.kiloSessionId,
+        expectedRootKiloSessionId: access.kiloSessionId,
+        toolDisplay: input.toolDisplay,
+      });
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({
@@ -70,11 +103,12 @@ export const getSessionMessagesPage = protectedProcedure
  * Complete stored details for one tool call shown as a preview. Authorized on
  * every read like a history page; a client's cached marker is only a lookup hint.
  */
-export const getSessionToolPartDetail = protectedProcedure
+export const getSessionToolPartDetail = cloudAgentManagedProcedure
   .input(
-    toolPartDetailInputSchema
-      .omit({ expectedRootKiloSessionId: true })
-      .extend({ sessionId: z.templateLiteral(['workspace_', z.uuid()]) })
+    toolPartDetailInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
+      sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+      organizationId: z.string().optional(),
+    })
   )
   .query(async ({ input, ctx }) => {
     const access = await requireCurrentSessionAccess({
@@ -82,24 +116,20 @@ export const getSessionToolPartDetail = protectedProcedure
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
+      ...historyTenant(ctx, input.organizationId, false),
     });
     let detail: ToolPartDetail | null;
     try {
       // Stored JSON values do not narrow through the RPC stub's serializable types.
-      detail = await withDORetry(
-        () => getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId),
-        async stub => {
-          const result: unknown = await stub.getSessionToolPartDetail({
-            kiloSessionId: input.kiloSessionId,
-            expectedRootKiloSessionId: access.kiloSessionId,
-            messageId: input.messageId,
-            partId: input.partId,
-            callId: input.callId,
-          });
-          return result as ToolPartDetail | null;
-        },
-        'getSessionToolPartDetail'
-      );
+      const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId);
+      const result: unknown = await stub.getSessionToolPartDetail({
+        kiloSessionId: input.kiloSessionId,
+        expectedRootKiloSessionId: access.kiloSessionId,
+        messageId: input.messageId,
+        partId: input.partId,
+        callId: input.callId,
+      });
+      detail = result as ToolPartDetail | null;
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({

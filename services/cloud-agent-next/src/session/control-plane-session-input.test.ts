@@ -6,8 +6,10 @@ import {
   buildControlPlaneMessagePayload,
   buildControlPlaneRegisterInput,
   buildControlPlanePromptPayload,
+  buildControlPlaneSandboxSelection,
 } from './control-plane-session-input.js';
 import { buildControlPlaneSessionRegistration } from '../control-plane/session/registration.js';
+import { controlPlaneSandboxSelectionSchema } from '../control-plane/session/sandbox-selection.js';
 
 const FULL_MODEL = 'kilo/fake-deterministic';
 const MODERN_KILO_TOKEN =
@@ -190,6 +192,54 @@ describe('buildControlPlaneCreateInput', () => {
       byoc: { ...owner, credentialId: source.credentialId },
     });
   });
+
+  it.each([false, true])(
+    'selects the Vercel egress policy that registration checks (audit %s)',
+    async egressAudit => {
+      const source = {
+        kind: 'byoc' as const,
+        userId: 'usr_1',
+        credentialId: '22222222-2222-4222-8222-222222222222',
+      };
+      const command = {
+        generatedBranch: 'kilo/eager-hub-j9o',
+        identity: { sessionId: 'workspace_12345678-1234-1234-1234-123456789abc', userId: 'usr_1' },
+        auth: { kiloSessionId: 'ses_12345678901234567890123456', kilocodeToken: MODERN_KILO_TOKEN },
+        message: {
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          turn: { type: 'prompt' as const, prompt: 'hi' },
+        },
+        agent: { mode: 'code', model: FULL_MODEL },
+        workspace: {
+          sandboxId: 'ses-0123456789abcdef' as const,
+          sandboxProvider: 'vercel' as const,
+          sandboxProviderBinding: { kind: 'vercel' as const, source },
+          egressMode: 'allowlist' as const,
+          egressAllowlist: ['example.com'],
+          egressAudit,
+        },
+      };
+      const created = await buildControlPlaneCreateInput({
+        command,
+        env: {} as Env,
+        attachments: [],
+        agent: command.agent,
+      });
+      const registered = await buildControlPlaneRegisterInput({ command, env: {} as Env });
+      for (const input of [created, registered]) {
+        const selection = controlPlaneSandboxSelectionSchema.parse(input.sandboxSelection);
+        expect(selection).toMatchObject({
+          provider: 'vercel',
+          egressMode: 'allowlist',
+          egressAllowlist: ['example.com'],
+          egressAudit,
+        });
+        expect(
+          buildControlPlaneSessionRegistration(input.metadata, selection).sandboxSelection
+        ).toMatchObject(selection);
+      }
+    }
+  );
 
   it.each(
     [
@@ -452,5 +502,38 @@ describe('buildControlPlaneCreateInput', () => {
 
     expect(input.metadata.agent?.model).toBe(FULL_MODEL);
     expect(input.message.agent.model).toBe('fake-deterministic');
+  });
+});
+
+describe('buildControlPlaneSandboxSelection AWS size', () => {
+  function metadataFor(allocation: 'aws-ec2-8g' | 'aws-ec2-8g-4vcpu' | 'aws-ec2-16g') {
+    return {
+      workspace: {
+        sandboxProvider: 'aws-ec2',
+        sandboxAllocation: allocation,
+        sandboxProviderBinding: {
+          kind: 'aws-ec2',
+          source: { kind: 'byoc', userId: 'user-1', credentialId: 'cred-1' },
+        },
+      },
+    } as unknown as SessionMetadata;
+  }
+
+  const selection = (allocation: 'aws-ec2-8g' | 'aws-ec2-8g-4vcpu' | 'aws-ec2-16g') =>
+    buildControlPlaneSandboxSelection(metadataFor(allocation), {} as Env, 'sbx-test' as never);
+
+  it('omits the legacy template default so a stored selection and a retry agree', () => {
+    expect(selection('aws-ec2-8g').configuration).toEqual({ provider: 'aws-ec2' });
+  });
+
+  it('pins a non-default size', () => {
+    expect(selection('aws-ec2-8g-4vcpu').configuration).toEqual({
+      provider: 'aws-ec2',
+      instanceType: 'c7i.xlarge',
+    });
+    expect(selection('aws-ec2-16g').configuration).toEqual({
+      provider: 'aws-ec2',
+      instanceType: 'm7i.xlarge',
+    });
   });
 });

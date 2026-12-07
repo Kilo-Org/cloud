@@ -1,0 +1,29 @@
+{
+  "name": "@kilocode/github-egress-client",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./contract": "./src/contract.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit && tsgo --noEmit -p tsconfig.workers.json",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/github-egress-client/src packages/github-egress-client/test",
+    "test": "vitest run && vitest run --config vitest.workers.config.ts"
+  },
+  "dependencies": {
+    "@kilocode/service-token-client": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:vitest5"
+  }
+}

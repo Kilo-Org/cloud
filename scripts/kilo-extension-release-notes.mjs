@@ -42,11 +42,10 @@ import {
 
 export const CHANGELOG = 'apps/extension/CHANGELOG.md';
 
-// What the store build ships: the extension plus the sources of every workspace
-// package its bundle carries. Keep the packages in step with the
-// `packages/*/src/**` entries of includeSources in apps/extension/wxt.config.ts.
-// Only sources ship, so a change to a package's manifests, tests or tooling is
-// not a release reason.
+// What the default store executable ships: the extension and the workspace sources it bundles.
+// The Firefox source archive also includes packages needed to rebuild opt-in code, such as
+// uts-contracts. A change confined to those packages is not a change to the store executable.
+// Package manifests, tests and tooling are not release reasons either.
 export const NOTES_PATHS = [
   'apps/extension/',
   'packages/app-shared/src/',

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { Button } from '@/components/ui/button';
 import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-in-navigation';
 
@@ -11,6 +11,7 @@ type InviteSignOutButtonProps = {
 };
 
 export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutButtonProps) {
+  const mode = useBrowserSessionMode();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
 
@@ -18,16 +19,13 @@ export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutB
     setIsSigningOut(true);
     setSignOutFailed(false);
     try {
-      try {
-        await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-      } finally {
-        const searchParams = { callbackPath };
-        await signOut({
-          callbackUrl: requireSso
-            ? buildEnterpriseSsoHref(searchParams)
-            : buildNormalSignInHref(searchParams),
-        });
-      }
+      const searchParams = { callbackPath };
+      await signOutBrowser(mode, {
+        callbackUrl: requireSso
+          ? buildEnterpriseSsoHref(searchParams)
+          : buildNormalSignInHref(searchParams),
+        revokeAllBrowsers: true,
+      });
     } catch {
       setIsSigningOut(false);
       setSignOutFailed(true);

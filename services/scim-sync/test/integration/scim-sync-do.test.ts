@@ -20,7 +20,8 @@ import {
   SEED_CURSOR_KEY,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
-import { resolveSecret } from '../../src/util/secret';
+import { testBundle } from '../../../sts/test/worker-bundle-fixture';
+import { scimTestSecrets } from './secrets';
 import {
   activationWithNonListDomains,
   activationWithRejectedBody,
@@ -110,6 +111,45 @@ describe('cursor', () => {
     expect(io.cursors).toEqual([null]);
     expect(result.cursor).toBeNull();
     expect(result.cursorSource).toBe('none');
+  });
+
+  it('uses the rotated WorkOS key on the next poll after the STS bundle expires', async () => {
+    const target = stub('rotated-workos-key');
+    harness({ pages: [[], []] });
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const clock = steppingClock(0);
+    const configured = env as Env;
+    const originalSts = configured.STS;
+    let apiKey = 'first-workos-key';
+    configured.STS = {
+      async getBundle() {
+        return {
+          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          etag: `"${apiKey}"`,
+        };
+      },
+      async mintTokens() {
+        throw new Error('WorkOS polling does not mint service tokens');
+      },
+      fetch: async () => new Response(null),
+      connect: () => {
+        throw new Error('the fake STS binding has no sockets');
+      },
+    };
+    try {
+      await runInDurableObject(target, async instance => {
+        await instance.poll();
+        apiKey = 'rotated-workos-key';
+        clock.advanceBy(60 * 60_000);
+        await instance.poll();
+      });
+
+      expect(
+        fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+      ).toEqual(['Bearer first-workos-key', 'Bearer rotated-workos-key']);
+    } finally {
+      configured.STS = originalSts;
+    }
   });
 });
 
@@ -202,13 +242,7 @@ describe('event mapping', () => {
       directoryGroupId: 'dir_grp_01',
       externalId: 'dir_usr_01',
     });
-    // Every call carries the internal secret; the endpoints refuse without it.
-    // Compared against the binding rather than a literal: `.dev.vars` overrides
-    // `wrangler.test.jsonc`'s vars, so a developer who has run `pnpm dev:env`
-    // supplies their real secret here and a hardcoded expectation would fail
-    // for them and pass in CI.
-    const configured = await resolveSecret(env.INTERNAL_API_SECRET, 'INTERNAL_API_SECRET');
-    expect(io.calls.every(c => c.apiKey === configured)).toBe(true);
+    expect(io.calls.every(c => c.apiKey === scimTestSecrets.INTERNAL_API_SECRET)).toBe(true);
   });
 
   it('revokes every membership for a deletion and for an inactive update', async () => {
@@ -326,8 +360,13 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual([]);
   });
 
-  it('parks a terminal conflict code immediately and moves the cursor past it', async () => {
-    const target = stub('terminal-409');
+  it.each([
+    'sub_organization_cannot_nest',
+    'held_organization_rebind_unsupported',
+    'held_membership_removal_limit_exceeded',
+    'held_mailbox_requires_captured_domain',
+  ])('parks %s immediately and moves the cursor past it', async code => {
+    const target = stub(`terminal-409-${code}`);
     harness({
       pages: [[groupEvent('evt_1'), groupEvent('evt_2')]],
       routes: [
@@ -335,7 +374,7 @@ describe('response classes', () => {
           method: 'PUT',
           path: '/sub-organizations/dir_grp_01',
           replies: [
-            { status: 409, code: 'sub_organization_cannot_nest' },
+            { status: 409, code },
             { status: 200, body: { id: 'org_2', created: true } },
           ],
         },
@@ -575,6 +614,102 @@ describe('response classes', () => {
     } finally {
       delete configured.SCIM_PROTECTION_BYPASS;
     }
+  });
+
+  describe('WEB_INTERNAL_AUTH=sts', () => {
+    // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
+    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
+      WEB_INTERNAL_AUTH?: string;
+      STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
+        mintTokens?(request: unknown): Promise<unknown>;
+      };
+    };
+    const minted: unknown[] = [];
+    const fakeSts = {
+      getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
+      async mintTokens(request: unknown) {
+        minted.push(request);
+        return {
+          status: 'ok',
+          tokens: [
+            {
+              status: 'issued',
+              audience: 'web',
+              scope: 'web:scim.sync',
+              token: 'sts-scim-token',
+              jti: 'jti-scim',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            },
+          ],
+        };
+      },
+    };
+
+    it('sends a web:scim.sync STS token and never the internal secret', async () => {
+      const target = stub('sts-credential');
+      const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
+      const configured = env as StsEnv;
+      const originalSts = configured.STS;
+      configured.WEB_INTERNAL_AUTH = 'sts';
+      configured.STS = fakeSts;
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(result.eventsApplied).toBe(1);
+        expect(io.calls.length).toBeGreaterThan(0);
+        expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
+        expect(io.calls.every(c => c.apiKey === null)).toBe(true);
+        // Several calls of one event share the one held token.
+        expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
+      } finally {
+        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS = originalSts;
+      }
+    });
+
+    it('sends a web:scim.sync STS token in production whatever WEB_INTERNAL_AUTH says', async () => {
+      const target = stub('sts-production-pin');
+      const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
+      const configured = env as StsEnv;
+      const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      configured.ENVIRONMENT = 'production';
+      configured.WEB_INTERNAL_AUTH = 'legacy';
+      configured.STS = fakeSts;
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(result.eventsApplied).toBe(1);
+        expect(io.calls.length).toBeGreaterThan(0);
+        expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
+        expect(io.calls.every(c => c.apiKey === null)).toBe(true);
+      } finally {
+        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.ENVIRONMENT = originalEnvironment;
+        configured.STS = originalSts;
+      }
+    });
+
+    it('holds the cursor without calling the app when STS cannot mint', async () => {
+      const target = stub('sts-no-binding');
+      const io = harness({ pages: [[directoryEvent('evt_1')]] });
+      const configured = env as StsEnv;
+      const originalSts = configured.STS;
+      configured.STS = { getBundle: fakeSts.getBundle };
+      configured.WEB_INTERNAL_AUTH = 'sts';
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(io.calls).toEqual([]);
+        expect(result.heldFailure).toMatchObject({ lastClass: 'unavailable', lastStatus: null });
+        expect(result.eventsParked).toBe(0);
+        expect(result.eventsApplied).toBe(0);
+      } finally {
+        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS = originalSts;
+      }
+    });
   });
 
   it('never parks a network failure', async () => {
@@ -1020,6 +1155,83 @@ describe('scheduling', () => {
 });
 
 /**
+ * `getStatus` is marked retryable, which permits the runtime to run it a
+ * second time after an ambiguous delivery. That is only safe while the whole
+ * read leaves no effect behind: the same answer, the same rows, the same KV
+ * entries, and the same alarm.
+ */
+describe('getStatus', () => {
+  it('repeats identically on an empty object and writes nothing', async () => {
+    const target = stub('status-empty');
+    const before = await storageSnapshot(target);
+
+    const first = await target.getStatus();
+    const second = await target.getStatus();
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      cursor: null,
+      cursorSource: 'none',
+      eventFailure: null,
+      parkedCount: 0,
+      nextAlarmAt: null,
+      lastPoll: null,
+    });
+    expect(await storageSnapshot(target)).toEqual(before);
+  });
+
+  it('repeats identically on populated state and writes nothing', async () => {
+    const target = stub('status-populated');
+    harness({ pages: [[directoryEvent('evt_1')]] });
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const before = await storageSnapshot(target);
+    const first = await target.getStatus();
+    const second = await target.getStatus();
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      cursor: 'evt_1',
+      cursorSource: 'stored',
+      eventFailure: null,
+      parkedCount: 0,
+      nextAlarmAt: expect.any(Number),
+    });
+    expect(first.lastPoll?.cursor).toBe('evt_1');
+    expect(await storageSnapshot(target)).toEqual(before);
+  });
+
+  it('reports seeded state under a differing cursor var without resetting it', async () => {
+    const target = stub('status-seeded');
+    const now = Date.now();
+    await seedStatusRows(target, now);
+    await target.ensureScheduled();
+
+    // The var differs from the stored seed, which is the operator-reset path:
+    // `resolveCursor` would rewrite both cursor rows, drop the held failure and
+    // clear every directory window, while `pruneParkedEvents` would delete the
+    // expired row. This read only reports them.
+    await withCursorVar('evt_override', async () => {
+      const before = await storageSnapshot(target);
+
+      const first = await target.getStatus();
+      const second = await target.getStatus();
+
+      expect(second).toEqual(first);
+      expect(first).toMatchObject({
+        cursor: 'evt_override',
+        cursorSource: 'var',
+        eventFailure: { eventId: 'evt_held', attempts: 2, lastClass: 'conflict' },
+        parkedCount: 1,
+        nextAlarmAt: expect.any(Number),
+        lastPoll: null,
+      });
+      expect(await storageSnapshot(target)).toEqual(before);
+    });
+  });
+});
+
+/**
  * Retention is decided by `parked_at`, so these tests seed rows through the
  * Durable Object's own drizzle handle: only a seeded date puts a row outside
  * the window without waiting 30 days, and the loop's park path always writes
@@ -1344,4 +1556,84 @@ async function withCursorVar(value: string, body: () => Promise<void>): Promise<
   } finally {
     vars.WORKOS_EVENT_CURSOR = previous;
   }
+}
+
+/**
+ * Everything a status read must not change: the alarm, the KV entries (which
+ * carry `lastPoll`), and every table. SQLite-backed storage keeps the tables
+ * outside `list()`, so both are read through the object's own handle.
+ */
+async function storageSnapshot(target: DurableObjectStub<ScimSyncDO>) {
+  return runInDurableObject(target, async (_instance, state) => {
+    const db = drizzle(state.storage);
+    const keys = [...(await state.storage.list()).entries()].sort(([a], [b]) => a.localeCompare(b));
+    return {
+      alarm: await state.storage.getAlarm(),
+      keys,
+      sync: db.select().from(syncState).all(),
+      failures: db.select().from(eventFailures).all(),
+      parked: db.select().from(parkedEvents).all(),
+      conflicts: db.select().from(directoryConflicts).all(),
+      activations: db.select().from(parkedActivations).all(),
+    };
+  });
+}
+
+/**
+ * A held event, its directory's conflict window, and one parked row on each
+ * side of the retention cutoff, so a status read that resolved the cursor or
+ * pruned would visibly change stored state.
+ */
+async function seedStatusRows(target: DurableObjectStub<ScimSyncDO>, now: number): Promise<void> {
+  await runInDurableObject(target, (_instance, state) => {
+    const db = drizzle(state.storage);
+
+    db.insert(syncState)
+      .values([
+        { key: CURSOR_KEY, value: 'evt_stored' },
+        { key: SEED_CURSOR_KEY, value: 'evt_seed' },
+      ])
+      .run();
+    db.insert(eventFailures)
+      .values({
+        event_id: 'evt_held',
+        event_type: 'dsync.user.created',
+        attempts: 2,
+        last_class: 'conflict',
+        last_status: 409,
+        last_error: 'directory not found',
+        first_failed_at: now - 1_000,
+        last_attempt_at: now,
+      })
+      .run();
+    db.insert(directoryConflicts)
+      .values({
+        directory_id: 'directory_01',
+        event_id: 'evt_held',
+        first_conflict_at: now - 60_000,
+      })
+      .run();
+    db.insert(parkedEvents)
+      .values([
+        {
+          event_id: 'evt_retained',
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: 'parked',
+          attempts: 1,
+          parked_at: now,
+        },
+        {
+          event_id: 'evt_expired',
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: 'parked',
+          attempts: 1,
+          parked_at: now - PARKED_EVENT_RETENTION_MS - 1,
+        },
+      ])
+      .run();
+  });
 }

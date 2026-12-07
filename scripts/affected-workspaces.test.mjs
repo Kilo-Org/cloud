@@ -37,7 +37,12 @@ const references = [
 ];
 const select = (changedFiles, dependencyDirs = []) =>
   selectAffected({ items, changedFiles, dependencyDirs, references });
-const noTests = { test_only_dirs: [], test_only_packages: [], test_only_files: [] };
+const noTests = {
+  test_only_dirs: [],
+  test_only_packages: [],
+  test_only_files: [],
+  own_test_only_dirs: [],
+};
 
 test('a leaf change selects only the leaf', () => {
   assert.deepEqual(select(['services/leaf/src/index.ts']), {
@@ -58,6 +63,28 @@ test('a web .env change selects ai-gateway, which builds with those files', () =
     references: [],
   });
   assert.ok(result.packages.includes('ai-gateway'));
+});
+
+test('a Worker config change in any workspace selects the STS and UTS repository suites', () => {
+  const workers = [
+    ...items,
+    workspace('cloudflare-sts', 'services/sts'),
+    workspace('cloudflare-uts', 'services/uts'),
+    workspace('o11y', 'services/o11y'),
+  ];
+  const run = changedFiles =>
+    selectAffected({ items: workers, changedFiles, dependencyDirs: [], references: [] });
+  for (const file of [
+    'services/o11y/wrangler.jsonc',
+    'services/o11y/worker/wrangler.jsonc',
+    'services/o11y/wrangler.test.jsonc',
+    'services/leaf/wrangler.json',
+    'services/agent/wrapper/wrangler.toml',
+  ]) {
+    assert.ok(run([file]).dirs.includes('services/sts'), file);
+    assert.ok(run([file]).dirs.includes('services/uts'), file);
+  }
+  assert.deepEqual(run(['services/o11y/src/index.ts']).dirs, ['services/o11y']);
 });
 
 test('a change reaches workspace dependents and relative-import readers', () => {
@@ -95,11 +122,6 @@ test('documentation and unchecked root paths select nothing', () => {
 
 test('a root path read by a workspace selects its reader', () => {
   assert.deepEqual(select(['tools/shared/setup.ts']).packages, ['leaf']);
-  assert.deepEqual(select(['scripts/web-env/plan.ts']).packages, [
-    '@kilocode/trpc',
-    'kilo-app',
-    'web',
-  ]);
 });
 
 test('the shared tool helpers are attributed to the app that runs them', () => {
@@ -114,8 +136,8 @@ test('the shared tool helpers are attributed to the app that runs them', () => {
 test('the dev scripts the web typecheck reads select the web workspace', () => {
   // `dev/tsconfig.json` is one of the programs the web typecheck group runs, so a
   // change to the program or to a file it includes selects that group. The shared
-  // fixture's readers widen `dirs`, as they do for the `scripts/web-env` entry, so
-  // the attribution itself is checked against the web workspace alone.
+  // fixture's readers widen `dirs`, so the attribution itself is checked
+  // against the web workspace alone.
   const attributed = file =>
     selectAffected({
       items: [workspace('web', 'apps/web')],
@@ -492,6 +514,8 @@ test('a file inside a workspace selects it, including a test file', () => {
     // workspace keeps its own checks and selects no reader.
     assert.deepEqual(result.dirs, [dir], file);
     assert.deepEqual(result.test_only_dirs, [], file);
+    // Nothing but its own test files changed, so a build consumer can skip it.
+    assert.deepEqual(result.own_test_only_dirs, [dir], file);
   }
 });
 
@@ -510,6 +534,9 @@ test('a test-only change keeps the full selection for a workspace without tests'
     references: [],
   });
   assert.deepEqual(result.packages, ['consumer', 'host', 'host-part']);
+  // A workspace without a test script keeps the fan-out, so it is not a
+  // skip-able test-only workspace either.
+  assert.deepEqual(result.own_test_only_dirs, []);
 });
 
 test('a test file beside a source file in the same workspace keeps the fan-out', () => {
@@ -536,6 +563,9 @@ test('a test-only workspace that reads a changed workspace still selects its rea
     references: [],
   });
   assert.deepEqual(result.packages, ['a', 'b', 'c']);
+  // `b` entered the selection through its test file but reads a changed
+  // workspace, so its build is not test-only.
+  assert.deepEqual(result.own_test_only_dirs, []);
 });
 
 test('a test-only change does not run a reader test that reads other files', () => {
@@ -548,6 +578,7 @@ test('a test-only change does not run a reader test that reads other files', () 
   });
   assert.deepEqual(testOnly.dirs, ['apps/mobile']);
   assert.deepEqual(testOnly.test_only_dirs, []);
+  assert.deepEqual(testOnly.own_test_only_dirs, ['apps/mobile']);
   // The workspace-level read rule stays for a change that is not test-only.
   const source = selectAffected({
     items: dataItems,
@@ -608,6 +639,8 @@ test('a test that reads another workspace as data runs only its tests', () => {
     test_only_dirs: ['services/leaf'],
     test_only_packages: ['leaf'],
     test_only_files: ['services/leaf/src/slash-commands.test.ts'],
+    // apps/mobile changed a source file, so it is not a test-only workspace.
+    own_test_only_dirs: [],
   });
   for (const file of ['services/leaf/src/__tests__/copy.ts', 'services/leaf/src/copy.spec.tsx']) {
     const result = selectData(['apps/mobile/README.md'], [[file, 'apps/mobile/README.md', true]]);

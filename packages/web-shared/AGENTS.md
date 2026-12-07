@@ -36,16 +36,19 @@ work, work after the upstream request starts, and exceptional paths may use it.
   acceptable for auth. Shared helpers keep their `fromDb = db` default for the
   web app; gateway callers must pass `readDb`, since omitting it selects the
   primary.
-- The web-session revocation stamp is the one auth read a replica cannot answer:
-  `revokeWebSessions` commits it on the primary, so `resolveUserFromSession` reads
-  `web_session_pepper` from the primary (`readWebSessionPepper`) before it admits a
-  browser session, and only when the caller's connection is a replica. Bearer
-  authentication is unaffected. This is the one exception to the rule above
-  against `db` before the upstream inference request starts: it is a single
-  indexed primary-key lookup of `web_session_pepper`, taken only when the session
-  is resolved from a browser cookie (a bearer or inference-token request returns
-  before `resolveUserFromSession`), and the primary connection is held for that
-  one statement.
+- Settings that pick a request's route or payer (BYOK keys, Claude billing
+  links, ChatGPT connections and the like) are read through `readDb` too. A
+  settings change taking effect a moment late because of replica lag is an
+  accepted tradeoff. Without explicit approval, do not force the primary or add
+  a synchronous `sfo1` -> `fra1` call (web app or primary) before the upstream
+  request to avoid that lag.
+- Do not put a token mint, or any call that can fail on a cold instance, on the
+  path of every request when the usual answer is "nothing configured".
+- The gateway authenticates by bearer token only. Its `next.config.mjs` inlines
+  `KILO_BROWSER_SESSIONS=disabled` at build time, so `lib/user/server` never
+  reads the NextAuth session cookie there; a request without a bearer is
+  anonymous. Only `apps/web` resolves browser sessions, and with them the
+  primary `web_session_pepper` read (`readWebSessionPepper`).
 - `lib/model-stats/model-stats-cache` keeps one snapshot per read client, so the
   gateway's replica load and the web app's primary load never answer for each
   other; `invalidateModelStatsCache` expires both. The gateway callers that load
@@ -73,11 +76,16 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - Unselected accounting from Frankfurt is written locally. Direct accounting
   also remains for deployments matching neither label branch (staging or
   production).
-- Selected queue usage falls back to a direct write only in the two
-  pre-publication cases where nothing was sent: missing or unparseable publisher
-  configuration and failed lifetime registration. It does not fall back after
-  any publication attempt, including a timeout or an ambiguous failure, because
-  the event may already be queued.
+- Selected queue usage falls back to a direct write only in the pre-publication
+  cases where nothing was sent: missing or unparseable publisher configuration
+  (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
+  lifetime registration, and, under `USAGE_PUBLISHER_AUTH=sts`, `not_sent` (STS
+  denied the token or gave none in time: within 1 second for a single attempt or
+  2 seconds with retries, always leaving the first request at least 1 second,
+  before any request). It does not fall back after any publication attempt,
+  including a timeout or an ambiguous failure, because the event may already be
+  queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
+  and never falls back to it; see `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
@@ -108,8 +116,14 @@ truth for which function regions actually run those deployments.
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
 apply only to enterprise organizations in the `gateway_settings` feature, and only to
 Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
-OpenRouter off. BYOK, ChatGPT and Claude billing routes, FIM and edit are exempt.
+OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
+
+With OpenRouter off, directly or through a region, the classifier tiers and custom routers
+deny candidates no Kilo-paid route can serve (through Vercel, pinned to the region when set),
+unless a route the caller pays for serves them, and `kilo-auto/free` skips them
+(`gateway-settings-candidates.ts`). Fixed targets (`kilo-auto/small`, concrete Organization
+Auto routes, static fallbacks) are not filtered and get the refusal.
 
 Deliberate limitations until users ask:
 
@@ -118,10 +132,23 @@ Deliberate limitations until users ask:
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.
 
+## Providers Kilo does not route to
+
+`ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists
+providers Kilo never routes a model to on routes it pays for; only the caller's
+own key serves the model there. Rules match the requested chat model id by
+substring. Null means `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. Read it only through
+the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
+
+Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
+`routeRejection`, `gateway-settings-candidates.ts`,
+`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
+Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+
 ## Autocomplete routes
 
-The edit and FIM (autocomplete) handlers intentionally skip the account rate
-limit and Enkrypt guardrails: their small models are not attack targets in
+The FIM (autocomplete) handler intentionally skips the account rate
+limit and Enkrypt guardrails: its small models are not attack targets in
 practice, and the added latency makes no sense for autocomplete.
 
 ## Data collection versus ZDR
@@ -132,6 +159,20 @@ for feedback or training; they may still store prompts for compliance. Only
 Policy maps to `data_collection`, never `zdr`. Provider `training` and
 `retainsPrompts` follow the same split. See
 [OpenRouter's ZDR guide](https://openrouter.ai/docs/guides/features/zdr).
+
+## R2 request logs and provider metadata
+
+The API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
+`api_request_log_2` rows) and the AI provider metadata bucket
+(`R2_AI_PROVIDER_METADATA_BUCKET_NAME`) each have an R2 object lifecycle rule
+that deletes objects 30 days after upload. The rules are bucket configuration in
+Cloudflare, not repository code, so a deploy does not change them.
+
+- Code never deletes these objects. The `cleanup-api-request-log` cron deletes
+  only `api_request_log_2` rows, and an object whose row insert failed is left
+  to the rule.
+- The cron's 30-day row retention matches the rule; change both together.
+- Readers must handle a missing object (`NoSuchKey`), since it may have expired.
 
 ## Runtime files
 

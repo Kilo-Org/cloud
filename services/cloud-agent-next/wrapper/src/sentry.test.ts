@@ -56,6 +56,7 @@ describe('wrapper Sentry reporter', () => {
       providerInstanceId: 'sandbox_one',
       wrapperInstanceId: '65a7e4f8-df0f-4004-9439-226575a28c3c',
       exitCode: 1,
+      errorClass: 'TypeError',
     });
     expect(event).not.toHaveProperty('request');
     expect(event).not.toHaveProperty('user');
@@ -89,6 +90,7 @@ describe('wrapper Sentry reporter', () => {
       component: 'wrapper',
       operation: 'unhandled_rejection',
       allocationId: 'allocation_two',
+      errorClass: 'Error',
     });
   });
 
@@ -102,6 +104,43 @@ describe('wrapper Sentry reporter', () => {
     expect(events).toHaveLength(1);
     expect(JSON.stringify(events)).not.toContain('private-token');
     expect(JSON.stringify(events)).not.toContain('private-prompt');
+  });
+
+  it('sends class, cause chain, and SQLSTATE facts without the raw message', async () => {
+    // The wrapper bundles the shared sanitizer without the database driver, so a
+    // fixture with the pg and Drizzle shapes is the boundary this test covers.
+    class DatabaseError extends Error {
+      readonly code: string;
+
+      constructor(code: string) {
+        super('private-database-message');
+        this.name = 'error';
+        this.code = code;
+      }
+    }
+    class DrizzleQueryError extends Error {
+      constructor(cause: unknown) {
+        super('Failed query: select private-column\nparams: private-param');
+        this.cause = cause;
+      }
+    }
+
+    const { reporter, events } = await memoryReporter();
+    reporter.capture(new DrizzleQueryError(new DatabaseError('40001')), {
+      operation: 'unhandled_rejection',
+    });
+    await reporter.flush();
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'wrapper',
+      operation: 'unhandled_rejection',
+      errorClass: 'DrizzleQueryError',
+      causeClasses: 'DatabaseError',
+      sqlState: '40001',
+    });
+    expect(events[0]?.fingerprint).toEqual(['pg', '40001', 'unhandled_rejection']);
+    expect(JSON.stringify(events)).not.toContain('private-');
   });
 
   it('does not install global crash handlers or send a duplicate original Error', async () => {
@@ -271,6 +310,7 @@ describe('control-plane wrapper crash capture', () => {
         supportsTransferGrants: () => false,
         start: () => {},
         send: () => {},
+        sendWakeupRequest: () => false,
         recycle: () => {},
         close: () => {},
       },
@@ -308,6 +348,7 @@ describe('control-plane wrapper crash capture', () => {
         component: 'wrapper',
         operation,
         ...(operation === 'uncaught_exception' ? { exitCode: 1 } : {}),
+        errorClass: 'TypeError',
       });
       expect(finalizes).toBe(operation === 'uncaught_exception' ? 1 : 0);
       logsFinalized.resolve();
@@ -353,6 +394,7 @@ describe('wrapper fatal startup capture', () => {
       component: 'wrapper',
       operation: 'startup',
       exitCode: 1,
+      errorClass: 'TypeError',
     });
     expect(events[0]?.exception?.values?.[0]?.stacktrace?.frames?.length).toBeGreaterThan(0);
   });
@@ -380,6 +422,7 @@ describe('wrapper fatal startup capture', () => {
       allocationId: 'allocation_startup',
       providerInstanceId: 'sandbox_startup',
       wrapperInstanceId: '65a7e4f8-df0f-4004-9439-226575a28c3c',
+      errorClass: 'TypeError',
     });
   });
 });

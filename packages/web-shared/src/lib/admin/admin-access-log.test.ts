@@ -3,6 +3,7 @@ import {
   authViaTokenFromHeaders,
   clientIpFromHeaders,
   elevateViaKiloAdmin,
+  emitAdminAccessEvent,
   emitPrivilegedAccessEvent,
   organizationTarget,
   organizationsTarget,
@@ -207,6 +208,37 @@ describe('kilo admin elevation telemetry', () => {
       issuanceId: null,
     });
   });
+
+  test.each(['admin.utsAccount.importAccount', 'admin.utsAccount.checkAccount'])(
+    '%s keeps guard and denial events but redacts email and IP',
+    route => {
+      const user = defineTestUser({
+        is_admin: true,
+        is_super_admin: true,
+        google_user_email: 'operator@example.test',
+      });
+      const request = {
+        surface: 'trpc',
+        user,
+        tokenSource: null,
+        route,
+        method: 'mutation',
+        ip: '203.0.113.7',
+      } as const;
+      emitAdminAccessEvent({ ...request, kind: 'admin_guard', authViaToken: false });
+      emitPrivilegedAccessEvent({
+        ...request,
+        credential: 'human_bearer',
+        outcome: 'denied',
+        actionClass: 'sensitive_write',
+      });
+
+      expect(events.map(({ kind, route, email, ip }) => ({ kind, route, email, ip }))).toEqual([
+        { kind: 'admin_guard', route, email: '[redacted]', ip: null },
+        { kind: 'privileged_access', route, email: '[redacted]', ip: null },
+      ]);
+    }
+  );
 
   test('carries the token discriminator so a stolen admin token is separable', async () => {
     await recordKiloAdminElevation(ctxFor({ authViaToken: true, tokenSource: 'cloud-agent' }), {

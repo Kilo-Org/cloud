@@ -1,16 +1,15 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageDailyPartitions,
+  provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 /**
  * Usage Ledger Partition Maintenance
@@ -20,8 +19,9 @@ if (!CRON_SECRET) {
  * depends on the full history of each usage ledger.
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -29,13 +29,29 @@ export async function GET(request: Request) {
     { created: exaCreated, errors: exaErrors },
     { created: chargeCreated, errors: chargeErrors },
     { created: enkryptCreated, errors: enkryptErrors },
+    { created: usageHourlyCreated, errors: usageHourlyErrors },
+    { created: usageDailyCreated, errors: usageDailyErrors },
   ] = await Promise.all([
     provisionExaUsageLogPartitions(db),
     provisionComputeUsageChargePartitions(db),
     provisionEnkryptUsagePartitions(db),
+    provisionUsageHourlyPartitions(db),
+    provisionUsageDailyPartitions(db),
   ]);
-  const created = [...exaCreated, ...chargeCreated, ...enkryptCreated];
-  const partitionErrors = [...exaErrors, ...chargeErrors, ...enkryptErrors];
+  const created = [
+    ...exaCreated,
+    ...chargeCreated,
+    ...enkryptCreated,
+    ...usageHourlyCreated,
+    ...usageDailyCreated,
+  ];
+  const partitionErrors = [
+    ...exaErrors,
+    ...chargeErrors,
+    ...enkryptErrors,
+    ...usageHourlyErrors,
+    ...usageDailyErrors,
+  ];
   const errors: string[] = [];
 
   for (const { name, error } of partitionErrors) {

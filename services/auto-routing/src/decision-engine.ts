@@ -2,6 +2,7 @@ import {
   rankCandidates,
   taxonomyRouteKey,
   DEFAULT_AUTO_ROUTING_MODE,
+  MAX_ROUTING_RECORD_CANDIDATES,
   isVirtualAutoModelId,
   type AutoRoutingDecision,
   type AutoRoutingMode,
@@ -282,6 +283,21 @@ export function isLowConfidence(
   );
 }
 
+/** What the fresh pick of one engine run chose from, as the engine saw it. */
+export type DecisionSelection = {
+  effectiveMode: AutoRoutingMode;
+  modeOverride: 'low_confidence' | 'no_candidate_meets_threshold' | null;
+  freshPick: BenchmarkPair;
+  candidates: Array<{
+    model: string;
+    variant: string | null;
+    accuracy: number;
+    avgCostUsd: number;
+    estimatedRequestCostUsd: number | null;
+  }>;
+  candidateCount: number;
+};
+
 export function computeDecision(
   classification: ClassifierOutput,
   table: RoutingTable | null,
@@ -297,6 +313,8 @@ export function computeDecision(
     // True only for custom-pool tables: drop candidates whose capability row
     // is missing or isActive !== true. Platform tables leave this unset.
     failClosedOnInactive?: boolean;
+    // Receives the fresh pick's selection when the engine reaches one.
+    onSelection?: (selection: DecisionSelection) => void;
   } = {}
 ): AutoRoutingDecision | null {
   if (!table) return null;
@@ -356,6 +374,28 @@ export function computeDecision(
       )
     : finalCandidates;
   const pickedSelection = pickFreshCandidate(selectionCandidates, effectiveMode);
+  if (options.onSelection) {
+    const fellThrough =
+      effectiveMode === 'cheapest' && !selectionCandidates.some(c => c.meetsThreshold);
+    options.onSelection({
+      effectiveMode: fellThrough ? 'best_accuracy' : effectiveMode,
+      modeOverride:
+        effectiveMode !== mode
+          ? 'low_confidence'
+          : fellThrough
+            ? 'no_candidate_meets_threshold'
+            : null,
+      freshPick: pairOf(pickedSelection),
+      candidates: selectionCandidates.slice(0, MAX_ROUTING_RECORD_CANDIDATES).map(c => ({
+        model: c.model,
+        variant: candidateVariant(c),
+        accuracy: c.accuracy,
+        avgCostUsd: c.avgCostUsd,
+        estimatedRequestCostUsd: c.estimatedRequestCostUsd ?? null,
+      })),
+      candidateCount: selectionCandidates.length,
+    });
+  }
   // Selection copies may carry cold request estimates. Sticky economics and
   // the decision keep the published candidate, so the horizon cache-loss
   // term below is counted once, against published estimates.

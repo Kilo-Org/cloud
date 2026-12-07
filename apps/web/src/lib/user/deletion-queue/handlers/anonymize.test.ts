@@ -133,7 +133,7 @@ describe('handleAnonymize', () => {
   it('does not emit user.deleted when the Cloud subject is authoritatively absent', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const email = `absent-${crypto.randomUUID()}@example.com`;
-    const hmac = hmacDeletionEmail(email);
+    const hmac = await hmacDeletionEmail(email);
     const [created] = await db
       .insert(user_deletion_requests)
       .values({

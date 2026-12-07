@@ -266,21 +266,35 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
     release,
   });
   const output = buildE2eWorkerConfig(prepared, {
-    workerUrl: 'https://e2e.example.test',
-    kiloOpenRouterBase: 'https://fake.example.test/api/openrouter',
+    fakeLlmHostname: 'fake.example.test',
   });
   expect(output.vars).toMatchObject({
     RUNTIME_STARTUP_MODE: 'downloaded',
     NATIVE_RUNTIME_IMAGE: 'runtime-free',
     RUNTIME_RELEASE_DESCRIPTOR: release.descriptorSha256,
   });
+  expect(prepared.vars).toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED', 'true');
+  expect(output.vars).not.toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED');
   expect(output.containers[0].images).toEqual({
     'runtime-free': { image: release.baseImage, dockerfile: undefined },
   });
-  expect(output.r2_buckets).toContainEqual({
-    binding: 'RUNTIME_RELEASE_BUCKET',
-    bucket_name: release.bucket,
-  });
+  // The runtime bucket is production's publication bucket, so the e2e Worker
+  // never binds it.
+  expect(output).not.toHaveProperty('r2_buckets');
+  // The E2E Worker is renamed, so it may not keep the broker binding whose props.caller names the
+  // production Worker, and it may not inherit a later flip to the `sts` source.
+  expect(output.services ?? []).not.toContainEqual(expect.objectContaining({ binding: 'STS' }));
+  expect(output.vars).toMatchObject({ SECRETS_SOURCE: 'secrets-store' });
+  expect(prepared.vars).toHaveProperty('CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST', 'sts');
+  // The E2E Worker cannot mint STS credentials for outbound calls.
+  for (const name of [
+    'CALLBACK_SENDER_AUTH_WEB',
+    'CALLBACK_SENDER_AUTH_CODE_REVIEW',
+    'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
+    'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
+  ]) {
+    expect(output.vars).not.toHaveProperty(name);
+  }
 });
 
 it('rebases only the runtime-free base for local HTTP E2E startup', () => {

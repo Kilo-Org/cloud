@@ -1,0 +1,402 @@
+import {
+  isDurableObjectRetryDeadline,
+  stubRetryForDeadline,
+  withCallScope,
+} from '@kilocode/worker-utils';
+import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import {
+  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_TYPE,
+  MintRequestSchema,
+  SERVICE_TOKEN_LIFETIME_SECONDS,
+  StsEnvironmentSchema,
+  WorkloadNameSchema,
+  serviceSubject,
+  type IssuedToken,
+  type MintRequest,
+} from '@kilocode/sts-contracts';
+import { DurableObject } from 'cloudflare:workers';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { calculateJwkThumbprint, SignJWT } from 'jose';
+import { z } from 'zod';
+import migrations from '../../drizzle.token-signer/migrations';
+import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import {
+  MIN_TOKEN_LIFETIME_SECONDS,
+  RELAY_DELAY_MS,
+  TOKEN_AUDIT_PRUNE_INTERVAL_MS,
+  TOKEN_AUDIT_RETENTION_MS,
+  TOKEN_KEY_SET_NOTIFY_DEADLINE_MS,
+  TOKEN_SIGNER_SHARDS,
+} from '../constants';
+import * as schema from '../db/token-signer-schema';
+import { readConfig, type Env, type StsConfig } from '../env';
+import {
+  advanceKeyRing,
+  keyRingDueAt,
+  keepLatestSignedExp,
+  publishedKeys,
+  readStoredKeyRing,
+  recordSignedExp,
+  type GeneratedKey,
+  type KeyRing,
+  type TokenJwk,
+  type TokenKey,
+} from '../tokens/key-ring';
+import { errorName } from './common';
+import { getTokenKeySetStub, getTokenSignerId } from './stubs';
+
+/** KV storage key of the key ring (see `crypto/key-store.ts`). */
+const KEY_RING_NAME = 'token-key-ring';
+
+/** What STS asks the signer for, after its policy check allowed every listed token. */
+export type TokenSignRequest = {
+  environment: string;
+  workload: string;
+  /** How the caller proved its identity: `worker-binding` or the OIDC provider. */
+  identity: string;
+  /** The source attestation's `exp` in seconds, or null for a worker binding (no attestation). */
+  attestationExp: number | null;
+  request: MintRequest;
+};
+
+const TokenSignRequestSchema = z.strictObject({
+  environment: StsEnvironmentSchema,
+  workload: WorkloadNameSchema,
+  identity: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
+  attestationExp: z.number().int().positive().nullable(),
+  request: MintRequestSchema,
+});
+
+export type TokenSignResult =
+  /** One token per requested entry, in request order, and their audit row committed. */
+  | { status: 'signed'; tokens: IssuedToken[] }
+  /** The attestation's `exp` leaves under `MIN_TOKEN_LIFETIME_SECONDS`; nothing was signed. */
+  | { status: 'attestation_expiring' }
+  /** Nothing was signed or nothing returned: the audit append failed, or the call was misaddressed. */
+  | { status: 'unavailable' };
+
+export type TokenJwks = { keys: TokenJwk[] };
+
+const PublicJwkSchema = z.object({
+  kty: z.literal('OKP'),
+  crv: z.literal('Ed25519'),
+  x: z.string(),
+});
+
+/**
+ * A fresh Ed25519 key. Generated extractable only so its PKCS#8 can be stored in this object's own
+ * storage; signing uses a non-extractable import of those bytes, the same key a restarted object
+ * loads.
+ */
+async function generateTokenKey(): Promise<GeneratedKey> {
+  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  if (!('privateKey' in pair)) throw new Error('Ed25519 key generation returned a single key');
+  const pkcs8 = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
+  if (!(pkcs8 instanceof ArrayBuffer)) throw new Error('PKCS#8 export returned a JWK');
+  const { x } = PublicJwkSchema.parse(await crypto.subtle.exportKey('jwk', pair.publicKey));
+  return {
+    kid: await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x }),
+    pkcs8: bytesToBase64url(new Uint8Array(pkcs8)),
+    x,
+  };
+}
+
+/**
+ * One shard of the environment's token signers (`TOKEN_SIGNER_SHARDS`): its own service-token key
+ * ring and its `sts:<environment>:tokens:<shard>` audit stream (design 5.7, 6.1). STS picks a shard
+ * per call, so any shard signs for any workload. A mint signs every token of the call and appends
+ * one audit row listing them before it returns; a failed append returns no token. Relayed rows
+ * are deleted after `TOKEN_AUDIT_RETENTION_MS`, so the table stays bounded at any call rate.
+ * Rotation runs on this object's alarm and, should the alarm be late, at the start of the next
+ * call, so no cron is involved. Callers do not retry a mint: a retry after a committed append
+ * would audit tokens the caller never got. A stub can call every prototype method, so everything
+ * but `mint`, `getJwks` and `alarm` is ECMAScript-private: no caller reaches the key ring.
+ */
+export class TokenSignerDO extends DurableObject<Env> {
+  readonly #config: StsConfig;
+  readonly #audit: AuditLog;
+  readonly #stream: string;
+  readonly #shard: number;
+  #ring: KeyRing = { keys: [] };
+  /** Non-extractable signing keys by kid, imported once per instance. */
+  readonly #signingKeys = new Map<string, CryptoKey>();
+  #advancing: Promise<void> | null = null;
+  #needsAlarm = true;
+  #servicingAlarm = false;
+  /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
+  #notifying: Promise<void> | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const config = readConfig(env);
+    this.#config = config;
+    let shard = 0;
+    while (shard < TOKEN_SIGNER_SHARDS && !ctx.id.equals(getTokenSignerId(env, config, shard))) {
+      shard += 1;
+    }
+    // Addressed by a name that is no shard of this environment: every call fails.
+    if (shard === TOKEN_SIGNER_SHARDS) throw new Error('token signer addressed by an unknown name');
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE, {
+      retentionMs: TOKEN_AUDIT_RETENTION_MS,
+      pruneIntervalMs: TOKEN_AUDIT_PRUNE_INTERVAL_MS,
+    });
+    this.#stream = `sts:${config.environment}:tokens:${shard}`;
+    this.#shard = shard;
+    const stored: unknown = ctx.storage.kv.get(KEY_RING_NAME);
+    if (stored !== undefined) {
+      const { ring, cleaned } = readStoredKeyRing(stored);
+      // Stored with a retired key's private key by an earlier build: remove it from storage now.
+      if (cleaned) ctx.storage.kv.put(KEY_RING_NAME, ring);
+      this.#ring = ring;
+    }
+    void ctx.blockConcurrencyWhile(async () => {
+      await migrate(drizzle(ctx.storage, { schema }), migrations);
+    });
+  }
+
+  async mint(raw: TokenSignRequest): Promise<TokenSignResult> {
+    const input = TokenSignRequestSchema.parse(raw);
+    if (input.environment !== this.#config.environment) {
+      // Meant for another environment: refuse rather than sign for it.
+      return { status: 'unavailable' };
+    }
+    await this.#advanceIfDue();
+
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const lifetimeCap = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS;
+    const expiresAt =
+      input.attestationExp === null ? lifetimeCap : Math.min(lifetimeCap, input.attestationExp);
+    if (expiresAt - issuedAt < MIN_TOKEN_LIFETIME_SECONDS) {
+      if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+      return { status: 'attestation_expiring' };
+    }
+
+    const key = this.#currentKey();
+    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+    const signingKey = await this.#signingKey(key);
+    const tokens = await Promise.all(
+      input.request.tokens.map(async ({ audience, scope }): Promise<IssuedToken> => {
+        const jti = crypto.randomUUID();
+        const token = await new SignJWT({
+          client_id: input.workload,
+          req: input.workload,
+          env: this.#config.environment,
+          scope,
+        })
+          .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid: key.kid })
+          .setIssuer(this.#config.issuer)
+          .setSubject(serviceSubject(input.workload))
+          .setAudience(audience)
+          .setJti(jti)
+          .setIssuedAt(issuedAt)
+          .setExpirationTime(expiresAt)
+          .sign(signingKey);
+        return { status: 'issued', audience, scope, token, jti, expiresAt };
+      })
+    );
+
+    try {
+      await this.#audit.append(
+        this.#stream,
+        tokenIssuedEvent({
+          environment: this.#config.environment,
+          workload: input.workload,
+          identity: input.identity,
+          kid: key.kid,
+          issuedAt,
+          expiresAt,
+          attestationCapped: expiresAt < lifetimeCap,
+          tokens,
+        })
+      );
+    } catch (error) {
+      console.error('sts: token audit append failed; no token is returned', {
+        workload: input.workload,
+        reason: errorName(error),
+      });
+      return { status: 'unavailable' };
+    }
+    // A mint suspended through this key's removal must not return a token without a public key.
+    if (!this.#ring.keys.some(candidate => candidate.kid === key.kid)) {
+      return { status: 'unavailable' };
+    }
+    // In the same output gate as the audit row: the retired key stays published past this exp.
+    if (recordSignedExp(this.#ring, key.kid, expiresAt)) {
+      this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
+    }
+    await this.#scheduleRelay();
+    return { status: 'signed', tokens };
+  }
+
+  /**
+   * Next, current and retired-in-grace public keys; never private material. Waits for an
+   * in-flight change note first, so the key-set object counts a change of this shard before it
+   * sees an answer that holds it (its build-race check relies on that order).
+   */
+  async getJwks(): Promise<TokenJwks> {
+    await this.#advanceIfDue();
+    if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
+    while (this.#notifying !== null) await this.#notifying;
+    return { keys: publishedKeys(this.#ring) };
+  }
+
+  async alarm(): Promise<void> {
+    let relayFailed = false;
+    this.#servicingAlarm = true;
+    try {
+      const now = Date.now();
+      await this.#advanceIfDue();
+      try {
+        await this.#audit.relay(this.#stream);
+      } catch (error) {
+        relayFailed = true;
+        console.warn('sts: token audit relay failed; rows stay for the next alarm', {
+          reason: errorName(error),
+        });
+      }
+      this.#audit.pruneIfDue(now);
+    } finally {
+      this.#servicingAlarm = false;
+    }
+    await this.#scheduleAlarm(Date.now(), relayFailed);
+  }
+
+  #currentKey(): TokenKey {
+    const current = this.#ring.keys.find(key => key.state === 'current');
+    if (current === undefined) throw new Error('the token key ring has no current key');
+    return current;
+  }
+
+  async #signingKey(key: TokenKey): Promise<CryptoKey> {
+    const cached = this.#signingKeys.get(key.kid);
+    if (cached !== undefined) return cached;
+    if (key.pkcs8 === null) throw new Error('a retired token key keeps no private key');
+    const imported = await crypto.subtle.importKey(
+      'pkcs8',
+      new Uint8Array(base64urlToBytes(key.pkcs8)),
+      { name: 'Ed25519' },
+      false,
+      ['sign']
+    );
+    if (this.#currentKey().kid === key.kid) this.#signingKeys.set(key.kid, imported);
+    return imported;
+  }
+
+  /** Only callers that need the ring wait for its local transition; no request-wide gate. */
+  async #advanceIfDue(): Promise<void> {
+    for (;;) {
+      if (this.#advancing === null) {
+        const now = Date.now();
+        if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now) > now) return;
+        this.#advancing = this.#advance(now).finally(() => {
+          this.#advancing = null;
+        });
+      }
+      await this.#advancing;
+    }
+  }
+
+  #startKeySetNotification(): void {
+    const notifying = this.#notifyKeySet().finally(() => {
+      if (this.#notifying === notifying) this.#notifying = null;
+    });
+    this.#notifying = notifying;
+    this.ctx.waitUntil(notifying);
+  }
+
+  /**
+   * Tells the key-set object the published keys changed, so it rebuilds its documents before the
+   * next read instead of serving them to their expiry. A call that fails or runs past its deadline
+   * is only logged: the documents then expire on their own, `TOKEN_JWKS_CACHE_MS` after their
+   * build.
+   */
+  async #notifyKeySet(): Promise<void> {
+    const deadlineAt = Date.now() + TOKEN_KEY_SET_NOTIFY_DEADLINE_MS;
+    try {
+      // Repeated invalidation only marks documents stale; it cannot publish or extend a key.
+      await withCallScope({ deadlineAt }, async () => {
+        await getTokenKeySetStub(this.env, this.#config, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).invalidate(this.#shard);
+      });
+    } catch (error) {
+      const deadline = isDurableObjectRetryDeadline(error);
+      console.warn(
+        'sts: token key set not told of a ring change; its document expires on its own',
+        {
+          outcome: deadline ? 'deadline' : 'failed',
+          reason: deadline ? 'none' : errorName(error),
+        }
+      );
+    }
+  }
+
+  /** Commits the resulting ring and its audit rows together, then notifies outside storage. */
+  async #advance(now: number): Promise<void> {
+    const result = await advanceKeyRing(this.#ring, {
+      now,
+      revokedKids: this.#config.revokedTokenKids,
+      generate: generateTokenKey,
+    });
+    if (result.changes.length === 0 && result.revocations.length === 0) return;
+    const { environment } = this.#config;
+    const append = await this.#audit.prepareAppend(this.#stream, [
+      ...result.revocations.map(revocation => tokenKeyRevokedEvent({ environment, revocation })),
+      ...result.changes.map(change => tokenKeyRotatedEvent({ environment, change })),
+    ]);
+    // A mint already past its key read can record a later exp during preparation. If that was
+    // a removal candidate, rebuild the transition from the updated ring before committing it.
+    if (
+      result.changes.some(
+        change =>
+          change.change === 'removed' &&
+          this.#ring.keys.some(key => key.kid === change.kid && key.maxExp > change.lastTokenExp)
+      )
+    ) {
+      return;
+    }
+    keepLatestSignedExp(result.ring, this.#ring);
+    this.ctx.storage.transactionSync(() => {
+      append();
+      this.ctx.storage.kv.put(KEY_RING_NAME, result.ring);
+    });
+    this.#ring = result.ring;
+    this.#needsAlarm = true;
+    for (const kid of this.#signingKeys.keys()) {
+      if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
+        this.#signingKeys.delete(kid);
+      }
+    }
+    for (const revocation of result.revocations) {
+      console.warn('sts: token-signing key removed in an emergency', { ...revocation });
+    }
+    this.#startKeySetNotification();
+  }
+
+  /** Sets the relay alarm unless one is already due sooner. */
+  async #scheduleRelay(): Promise<void> {
+    // The running alarm will check the audit rows and choose the next wake with its relay result.
+    if (this.#servicingAlarm) return;
+    try {
+      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+    } catch (error) {
+      // The row is committed; the next mint or alarm relays it.
+      console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
+    }
+  }
+
+  /** The earliest of: the next ring change, a relay of unsent rows, the next prune. */
+  async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
+    const ring = this.#ring;
+    const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
+    await scheduleAlarmAt(
+      this.ctx.storage,
+      Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000)
+    );
+    if (this.#ring === ring) this.#needsAlarm = false;
+  }
+}

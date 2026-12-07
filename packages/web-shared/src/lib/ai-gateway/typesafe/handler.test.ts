@@ -10,6 +10,13 @@ import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-t
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import {
+  createUtsFixture,
+  emptyRevocationList,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -66,7 +73,6 @@ import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
 import type * as BouncerInference from '@kilocode/web-shared/lib/bouncer/inference';
 import type { DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
-import type { CustomPricingConfig } from '@kilocode/db/schema-types';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { handleSystemOneRequest } from './handler';
@@ -101,6 +107,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/domain-gates'),
+  isUserBlacklistedByDomain: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/uts-environment-transport'
+  ),
+  utsEnvironmentTransport: jest.fn(() => ({ status: 'unconfigured', reason: 'test' })),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
@@ -291,10 +308,8 @@ const reconciledStats = {
   responseContent: '',
   hasError: false,
   inference_provider: 'TypeSafe upstream',
-  upstream_id: null,
   finish_reason: null,
   latency: null,
-  moderation_latency: null,
   generation_time: null,
   streamed: false,
   cancelled: null,
@@ -305,23 +320,6 @@ const reconciledStats = {
   cacheWriteTokens: 0,
   cacheHitTokens: 0,
   is_byok: false,
-};
-
-const customPricingTier = {
-  start_context_length: 0,
-  pricing: {
-    prompt_per_million: 2,
-    completion_per_million: 10,
-    input_cache_read_per_million: null,
-    input_cache_write_per_million: null,
-  },
-};
-/** Both System One models billed at $2/M input and $10/M output tokens. */
-const systemOneCustomPricingConfig: CustomPricingConfig = {
-  models: [
-    { model: TYPESAFE_MODEL, pricing: [customPricingTier] },
-    { model: OTHER_SYSTEM_ONE_MODEL, pricing: [customPricingTier] },
-  ],
 };
 
 function makeRequest(
@@ -387,12 +385,16 @@ function mockMeteredClock() {
 describe('handleSystemOneRequest', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    // The OAuth-discovery challenge asks the transport for its deployment; unconfigured here.
+    jest
+      .mocked(utsEnvironmentTransport)
+      .mockReturnValue({ status: 'unconfigured', reason: 'test' });
     globalThis.fetch = mockedFetch;
     setAuth();
     mockVerdict(null);
     jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({ balance: 1_000_000 });
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
-    jest.mocked(gatewayRateLimitKey).mockReturnValue('test-rate-limit-key');
+    jest.mocked(gatewayRateLimitKey).mockResolvedValue('test-rate-limit-key');
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     jest.mocked(resolveOrganizationMemberModelDecision).mockResolvedValue(memberDecision);
     jest
@@ -645,41 +647,6 @@ describe('handleSystemOneRequest', () => {
     }
   );
 
-  it('reports the custom-priced cost the ledger row bills', async () => {
-    const customPricing: CustomPricingConfig = {
-      models: [
-        {
-          model: TYPESAFE_MODEL,
-          pricing: [
-            {
-              start_context_length: 0,
-              pricing: {
-                prompt_per_million: 2,
-                completion_per_million: 10,
-                input_cache_read_per_million: null,
-                input_cache_write_per_million: null,
-              },
-            },
-          ],
-        },
-      ],
-    };
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(customPricing);
-
-    const response = await handleSystemOneRequest(makeRequest());
-
-    // 23 input tokens at $2/M plus 7 output tokens at $10/M.
-    expect(await response.json()).toEqual({
-      ...billedBody,
-      usage: { ...billedBody.usage, cost: 0.000116 },
-    });
-    await runAfter();
-    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
-      expect.objectContaining({ cost_mUsd: 116, market_cost: 124 }),
-      expect.anything()
-    );
-  });
-
   it('reports the provider cost the ledger row bills even when the body claims BYOK', async () => {
     const usage = {
       ...upstreamBody.usage,
@@ -771,6 +738,46 @@ describe('handleSystemOneRequest', () => {
     expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
     expect(mockedFetch).not.toHaveBeenCalled();
     expect(deferredUsageCallbacks()).toHaveLength(0);
+  });
+
+  it('accepts both a verified UTS bearer and a legacy bearer', async () => {
+    const fixture = await createUtsFixture([]);
+    jest.mocked(utsEnvironmentTransport).mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...fixture.transport({ list: emptyRevocationList(), available: true }),
+        environment: 'staging',
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === 'kilo-gateway:inference'
+            ? { requiresSession: false, patEligible: false }
+            : null,
+      },
+    });
+    jest.mocked(findUserById).mockResolvedValue(user);
+    jest.mocked(isUserBlacklistedByDomain).mockResolvedValue(false);
+
+    // A legacy bearer keeps the legacy path: `getUserFromAuth` still authenticates it.
+    const legacy = await handleSystemOneRequest(
+      makeRequest(requestBody, { Authorization: 'Bearer legacy-kilo-token' })
+    );
+    expect(legacy.status).toBe(200);
+    expect(getUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
+
+    // A UTS access token is verified by the gateway bearer and admitted under its own subject.
+    const token = await fixture.token({
+      sub: user.id,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: 'kilo-gateway:inference',
+      env: 'staging',
+    });
+    const uts = await handleSystemOneRequest(
+      makeRequest(requestBody, { Authorization: `Bearer ${token}` })
+    );
+    expect(uts.status).toBe(200);
+    expect(await uts.json()).toEqual(billedBody);
   });
 
   it('answers a rejected credential with INVALID_TOKEN', async () => {
@@ -1668,76 +1675,6 @@ describe('handleSystemOneRequest', () => {
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
       expect.objectContaining({ cost_mUsd: 0, market_cost: 124, hasError: true }),
       expect.objectContaining({ is_free: true })
-    );
-  });
-
-  it('bills and reports custom pricing for an answered request', async () => {
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(systemOneCustomPricingConfig);
-
-    const response = await handleSystemOneRequest(makeRequest());
-
-    expect(response.status).toBe(200);
-    // 23 input tokens at $2/M plus 7 output tokens at $10/M.
-    expect(await response.json()).toEqual({
-      ...billedBody,
-      usage: { ...billedBody.usage, cost: 0.000116 },
-    });
-    await runAfter();
-    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
-      expect.objectContaining({ cost_mUsd: 116, market_cost: 124, hasError: false }),
-      expect.objectContaining({ requested_model: TYPESAFE_MODEL, is_free: false })
-    );
-  });
-
-  it('bills custom pricing from the generation tokens when the body is unusable', async () => {
-    mockMeteredClock();
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(systemOneCustomPricingConfig);
-    mockedFetch.mockResolvedValue(Response.json({ ...upstreamBody, usage: undefined }));
-    jest.mocked(fetchGeneration).mockResolvedValue({
-      data: { id: upstreamBody.id },
-    } as OpenRouterGeneration);
-    jest
-      .mocked(mapToUsageStats)
-      .mockReturnValue({ ...reconciledStats, inputTokens: 50, outputTokens: 10 });
-
-    expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
-
-    await runAfter();
-    // 50 input tokens at $2/M plus 10 output tokens at $10/M.
-    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        messageId: upstreamBody.id,
-        model: TYPESAFE_MODEL,
-        hasError: true,
-        status_code: 200,
-        latency: METERED_LATENCY_MS,
-        inputTokens: 50,
-        outputTokens: 10,
-        cost_mUsd: 200,
-        market_cost: 124,
-      }),
-      expect.objectContaining({ requested_model: TYPESAFE_MODEL, is_free: false })
-    );
-  });
-
-  it('charges a custom-priced free model nothing when the body is unusable', async () => {
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(systemOneCustomPricingConfig);
-    mockedFetch.mockResolvedValue(
-      Response.json({ ...upstreamBody, model: OTHER_SYSTEM_ONE_MODEL, usage: undefined })
-    );
-    jest.mocked(fetchGeneration).mockResolvedValue({
-      data: { id: upstreamBody.id },
-    } as OpenRouterGeneration);
-
-    expect(
-      (await handleSystemOneRequest(makeRequest({ ...requestBody, model: OTHER_SYSTEM_ONE_MODEL })))
-        .status
-    ).toBe(502);
-
-    await runAfter();
-    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
-      expect.objectContaining({ cost_mUsd: 0, market_cost: 124, hasError: true }),
-      expect.objectContaining({ requested_model: OTHER_SYSTEM_ONE_MODEL, is_free: true })
     );
   });
 

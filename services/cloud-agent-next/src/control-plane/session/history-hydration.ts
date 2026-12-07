@@ -219,7 +219,8 @@ export async function hydrateSessionHistory(input: {
   kiloSessionId: string;
   rootKiloSessionId?: string;
   userId: string;
-  internalSecret?: string;
+  /** Credential headers of the export call; empty for the service binding. */
+  ingestCredential?: Readonly<Record<string, string>>;
   isCurrent: () => boolean;
   broadcast: (event: StoredEvent) => void;
 }): Promise<void> {
@@ -312,7 +313,7 @@ export async function hydrateSessionHistory(input: {
         `https://session-ingest/internal/session/${encodeURIComponent(input.kiloSessionId)}/export`,
         {
           headers: {
-            'X-Internal-Secret': input.internalSecret ?? '',
+            ...input.ingestCredential,
             'X-Kilo-User-Id': input.userId,
           },
           signal: AbortSignal.timeout(CHILD_EXPORT_MS),
@@ -419,17 +420,19 @@ export async function hydrateSessionHistory(input: {
         'Session message hydration timed out'
       );
       checkCurrent();
+      // Any reply must name this session before it may decide anything, including "no transcript".
+      if (
+        result !== null &&
+        (result.kiloSessionId !== input.kiloSessionId ||
+          result.cloudAgentSessionId !== input.sessionId)
+      )
+        throw new Error('Session history identity mismatch');
       if (result === null || result.history === null) {
         // Ingest holds no transcript; apply what is staged and finish.
         state = { ...state, phase: 'applying' };
         input.storage.kv.put(key, state);
         continue;
       }
-      if (
-        result.kiloSessionId !== input.kiloSessionId ||
-        result.cloudAgentSessionId !== input.sessionId
-      )
-        throw new Error('Session history identity mismatch');
       const page = persistedKiloSdkMessageHistorySchema.parse(result.history);
       if ('kind' in page) {
         if (page.kind !== 'too_large' || state.pageSize === 1)

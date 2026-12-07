@@ -1,38 +1,26 @@
-import { TRPCError } from '@trpc/server';
-import {
-  ensureOrganizationAccess,
-  ensureOrganizationsAccess,
-} from '@kilocode/web-shared/routers/organizations/utils';
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
-  const { initTRPC } = jest.requireActual('@trpc/server');
-  const t = initTRPC.create();
-  return { baseProcedure: t.procedure, createTRPCRouter: t.router };
-});
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {}, db: {} }));
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({ getEnvVariable: jest.fn() }));
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
-  ensureOrganizationsAccess: jest.fn(),
-  getOrganizationsAccessRoles: jest.fn(),
-}));
-
-jest.mock('@kilocode/web-shared/lib/redis', () => ({ redisClient: {} }));
-jest.mock('@/lib/snowflake', () => ({
-  resolveSnowflakeConfig: jest.fn(),
-  executeSnowflakeStatement: jest.fn(),
-}));
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { eq, sql } from 'drizzle-orm';
 
 import {
-  executeSnowflakeStatement,
-  resolveSnowflakeConfig,
-  type SnowflakeConfig,
-} from '@/lib/snowflake';
-import { USAGE_SOURCE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/usage-source';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-
-const mockResolveSnowflakeConfig = jest.mocked(resolveSnowflakeConfig);
-const mockExecuteSnowflakeStatement = jest.mocked(executeSnowflakeStatement);
-
+  organization_membership_removals,
+  organization_memberships,
+  organizations,
+  usage_hourly_hours,
+} from '@kilocode/db/schema';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  insertTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
+import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
+import {
+  insertUsageHourly,
+  recordUsageHours,
+  type UsageHourlyFixture,
+} from '@/tests/helpers/usage-hourly.helper';
 import {
   BreakdownInputSchema,
   CostSourceSchema,
@@ -42,143 +30,1421 @@ import {
   TableInputSchema,
   TimeseriesInputSchema,
   UsageAnalyticsFiltersSchema,
-  WhereBuilder,
-  buildScopeConditions,
-  costColumnFor,
-  costSumExprSql,
-  dimensionColumn,
-  resolveTier,
   usageAnalyticsRouter,
 } from './usage-analytics-router';
 
-const baseFilters = {
-  startDate: '2026-06-04T00:00:00.000Z',
-  endDate: '2026-06-05T00:00:00.000Z',
+const createCaller = createCallerFactory(usageAnalyticsRouter);
+
+type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
+
+// 'Now' for coverage: every hour from the rollup start up to 12:00 is built,
+// and the current hour after it is read live.
+const NOW = '2026-12-15T12:30:00.000Z';
+const BUILT_FROM = '2026-11-01T00:00:00.000Z';
+const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
+const LIVE_UNTIL = '2026-12-15T13:00:00.000Z';
+
+const HOUR_10 = '2026-11-10T10:00:00.000Z';
+const baseInput = {
+  startDate: '2026-11-10T00:00:00.000Z',
+  endDate: '2026-11-11T00:00:00.000Z',
   granularity: 'day' as const,
 };
 
-const CTX_USER = 'user-1';
-const PARENT_ORG = '11111111-1111-4111-8111-111111111111';
-const CHILD_ORG_A = '22222222-2222-4222-8222-222222222222';
-const CHILD_ORG_B = '33333333-3333-4333-8333-333333333333';
-const SNOWFLAKE_CONFIG = {
-  accountHost: 'account.snowflakecomputing.com',
-  jwtAccountIdentifier: 'ACCOUNT',
-  username: 'user',
-  role: 'role',
-  warehouse: 'warehouse',
-  database: 'database',
-  schema: 'schema',
-  privateKeyPem: 'key',
-  publicKeyFingerprint: 'SHA256:fingerprint',
-} satisfies SnowflakeConfig;
+let user: TestUser;
+let other: TestUser;
 
-function caller() {
-  return usageAnalyticsRouter.createCaller({ user: defineTestUser({ id: CTX_USER }) });
+function numericId(testUser: TestUser): number {
+  return testUser.user_numeric_id as number;
 }
 
-function scopeSql(rawFilters: Record<string, unknown>) {
-  const filters = UsageAnalyticsFiltersSchema.parse({ ...baseFilters, ...rawFilters });
-  const where = new WhereBuilder();
-  buildScopeConditions(where, filters, CTX_USER);
-  return { sql: where.sql(), bindings: where.bindings.map(b => b.value) };
+function callerFor(testUser: TestUser = user) {
+  return createCaller({ user: testUser });
 }
 
-describe('usage analytics cost source', () => {
-  it('defaults to billable cost for existing clients', () => {
-    expect(UsageAnalyticsFiltersSchema.parse(baseFilters).costSource).toBe('cost');
-    expect(costColumnFor('cost')).toBe('total_cost_microdollars');
-    expect(costSumExprSql('cost')).toBe('COALESCE(SUM(total_cost_microdollars), 0)');
+/** A usage row of `user` in the personal scope, at 10:00 on Nov 10 unless overridden. */
+function usage(overrides: Partial<UsageHourlyFixture> = {}): Promise<void> {
+  return insertUsageHourly({ hour: HOUR_10, userNumericId: numericId(user), ...overrides });
+}
+
+async function summaryRequests(input: Record<string, unknown>, as: TestUser = user) {
+  const summary = await callerFor(as).getSummary({ ...baseInput, ...input });
+  return summary.requestCount;
+}
+
+async function breakdownOf(
+  dimension: Parameters<ReturnType<typeof callerFor>['getBreakdown']>[0]['dimension'],
+  input: Record<string, unknown> = {},
+  as: TestUser = user
+) {
+  const { breakdown } = await callerFor(as).getBreakdown({
+    ...baseInput,
+    dimension,
+    metric: 'requests',
+    limit: 100,
+    ...input,
+  });
+  return Object.fromEntries(breakdown.map(item => [item.key, item.value]));
+}
+
+beforeEach(async () => {
+  await cleanupDbForTest();
+  jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
+  clearUsageCoverageCacheForTest();
+  await recordUsageHours(BUILT_FROM, BUILT_UNTIL);
+  user = await insertTestUser();
+  other = await insertTestUser();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  clearUsageCoverageCacheForTest();
+});
+
+describe('getCoverage', () => {
+  test('reports the built window, through the current hour read live', async () => {
+    await expect(callerFor().getCoverage()).resolves.toEqual({
+      startDate: BUILT_FROM,
+      endDate: LIVE_UNTIL,
+      historyIncomplete: false,
+    });
   });
 
-  it('uses the estimated market cost rollup when selected', () => {
-    expect(
-      UsageAnalyticsFiltersSchema.parse({ ...baseFilters, costSource: 'market' }).costSource
-    ).toBe('market');
-    expect(costColumnFor('market')).toBe('total_market_cost_microdollars');
-    expect(costSumExprSql('market')).toBe('COALESCE(SUM(total_market_cost_microdollars), 0)');
+  test('starts after the latest missing hour', async () => {
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T05:00:00Z'`);
+
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
+      startDate: '2026-11-20T06:00:00.000Z',
+      endDate: LIVE_UNTIL,
+    });
   });
 
-  it('rejects arbitrary cost source values', () => {
-    expect(
-      CostSourceSchema.safeParse('total_cost_microdollars); DROP TABLE usage; --').success
-    ).toBe(false);
+  test('reports every hour from the rollup start, read live, before any hour is built', async () => {
+    await db.delete(usage_hourly_hours).where(sql`true`);
+
+    await expect(callerFor().getCoverage()).resolves.toEqual({
+      startDate: USAGE_HOURLY_START,
+      endDate: LIVE_UNTIL,
+      historyIncomplete: false,
+    });
+  });
+
+  test('flags an account created before coverage starts', async () => {
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ historyIncomplete: false });
+
+    await db.execute(
+      sql`UPDATE kilocode_users SET created_at = '2026-10-15T00:00:00Z' WHERE id = ${user.id}`
+    );
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ historyIncomplete: true });
+  });
+
+  test('flags an organization created before coverage starts, for its members', async () => {
+    const org = await createTestOrganization('History org', other.id, 0);
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: org.id, kilo_user_id: user.id, role: 'member' });
+    await expect(callerFor().getCoverage({ organizationId: org.id })).resolves.toMatchObject({
+      historyIncomplete: false,
+    });
+
+    await db.execute(
+      sql`UPDATE organizations SET created_at = '2026-10-15T00:00:00Z' WHERE id = ${org.id}`
+    );
+    await expect(callerFor().getCoverage({ organizationId: org.id })).resolves.toMatchObject({
+      historyIncomplete: true,
+    });
+  });
+
+  test('uses the earliest organization of an aggregate', async () => {
+    const parent = await createTestOrganization('History parent', user.id, 0);
+    const child = await createTestOrganization('History child', user.id, 0);
+    await db.execute(
+      sql`UPDATE organizations SET created_at = '2026-10-15T00:00:00Z' WHERE id = ${child.id}`
+    );
+
+    await expect(
+      callerFor().getCoverage({ organizationIds: [parent.id, child.id] })
+    ).resolves.toMatchObject({ historyIncomplete: true });
+  });
+
+  test('requires access to the organizations it checks', async () => {
+    const org = await createTestOrganization('Other org', other.id, 0);
+    await expect(callerFor().getCoverage({ organizationId: org.id })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: org.id, kilo_user_id: user.id, role: 'member' });
+    await expect(callerFor().getCoverage({ organizationIds: [org.id] })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  test('is cached for a few minutes', async () => {
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+    await recordUsageHours('2026-10-20T00:00:00.000Z', BUILT_FROM);
+
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 6 * 60 * 1000);
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
+      startDate: '2026-10-20T00:00:00.000Z',
+    });
+  });
+
+  test('ends after the current hour, whatever the cached built window is', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 60 * 60 * 1000);
+
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
+      endDate: '2026-12-15T14:00:00.000Z',
+    });
   });
 });
 
-describe('usage analytics scope conditions', () => {
-  it('pins a single org to the caller in self view', () => {
-    const { sql, bindings } = scopeSql({ organizationId: PARENT_ORG, viewAs: 'self' });
-    expect(sql).toContain('organization_id = ?');
-    expect(sql).toContain('kilo_user_id = ?');
-    expect(bindings).toEqual([PARENT_ORG, CTX_USER]);
+describe('coverage clamping', () => {
+  test('does not count rollup rows of hours after the latest recorded hour', async () => {
+    await usage({ hour: '2026-12-15T11:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-12-15T12:00:00.000Z', requestCount: 10 });
+
+    await expect(
+      summaryRequests({
+        startDate: '2026-12-15T00:00:00.000Z',
+        endDate: '2026-12-16T00:00:00.000Z',
+        granularity: 'hour',
+      })
+    ).resolves.toBe(1);
   });
 
-  it('does not pin to the caller in org-wide view', () => {
-    const { sql, bindings } = scopeSql({ organizationId: PARENT_ORG, viewAs: 'org-wide' });
-    expect(sql).toContain('organization_id = ?');
-    expect(sql).not.toContain('kilo_user_id');
-    expect(bindings).toEqual([PARENT_ORG]);
+  test('does not count hours before a gap in the built hours', async () => {
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour = '2026-11-20T05:00:00Z'`);
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-11-20T04:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-11-20T06:00:00.000Z', requestCount: 10 });
+    await usage({ hour: '2026-12-10T10:00:00.000Z', requestCount: 100 });
+
+    await expect(
+      summaryRequests({
+        startDate: '2026-11-01T00:00:00.000Z',
+        endDate: '2026-12-16T00:00:00.000Z',
+        granularity: 'month',
+      })
+    ).resolves.toBe(110);
   });
 
-  it('aggregates org-wide across all orgs when organizationIds is set', () => {
-    const { sql, bindings } = scopeSql({
-      organizationIds: [PARENT_ORG, CHILD_ORG_A, CHILD_ORG_B],
+  test('clamps a window that starts before coverage', async () => {
+    await usage({ hour: '2026-11-01T00:00:00.000Z', requestCount: 10 });
+
+    await expect(
+      summaryRequests({
+        startDate: '2026-10-31T00:00:00.000Z',
+        endDate: '2026-11-02T00:00:00.000Z',
+        granularity: 'hour',
+      })
+    ).resolves.toBe(10);
+  });
+
+  test.each([
+    ['before coverage', '2026-10-01T00:00:00.000Z', '2026-10-31T00:00:00.000Z'],
+    ['after coverage', '2026-12-20T00:00:00.000Z', '2026-12-21T00:00:00.000Z'],
+  ])('returns empty results for a window entirely %s', async (_name, startDate, endDate) => {
+    await usage({ requestCount: 5 });
+    const input = { startDate, endDate, granularity: 'day' as const };
+
+    await expect(callerFor().getSummary(input)).resolves.toMatchObject({
+      requestCount: 0,
+      costMicrodollars: 0,
+      avgLatencyMs: 0,
+      effectiveGranularity: 'day',
     });
-    expect(sql).toContain('organization_id IN (?, ?, ?)');
-    expect(sql).not.toContain('kilo_user_id');
-    expect(bindings).toEqual([PARENT_ORG, CHILD_ORG_A, CHILD_ORG_B]);
-  });
-
-  it('honors explicit user filters in the all-orgs aggregate', () => {
-    const { sql, bindings } = scopeSql({
-      organizationIds: [PARENT_ORG, CHILD_ORG_A],
-      userIds: [CTX_USER],
+    await expect(callerFor().getTimeseries({ ...input, metric: 'cost' })).resolves.toEqual({
+      timeseries: [],
+      effectiveGranularity: 'day',
     });
-    expect(sql).toContain('organization_id IN (?, ?)');
-    expect(sql).toContain('kilo_user_id IN (?)');
-    expect(bindings).toEqual([PARENT_ORG, CHILD_ORG_A, CTX_USER]);
-  });
-
-  it('takes precedence over a single organizationId', () => {
-    const { sql, bindings } = scopeSql({
-      organizationId: CHILD_ORG_B,
-      organizationIds: [PARENT_ORG, CHILD_ORG_A],
+    await expect(
+      callerFor().getBreakdown({ ...input, dimension: 'model', metric: 'cost' })
+    ).resolves.toEqual({ breakdown: [], totalValue: 0, effectiveGranularity: 'day' });
+    await expect(callerFor().getTable({ ...input, groupBy: ['model'] })).resolves.toEqual({
+      rows: [],
+      effectiveGranularity: 'day',
     });
-    expect(sql).toContain('organization_id IN (?, ?)');
-    expect(bindings).toEqual([PARENT_ORG, CHILD_ORG_A]);
   });
 
-  it('falls back to personal scope with no org', () => {
-    const { sql, bindings } = scopeSql({});
-    expect(sql).toContain('kilo_user_id = ?');
-    expect(sql).toContain('organization_id = ?');
-    // personal-only pins kilo_user_id to caller and org to the empty-string sentinel
-    expect(bindings).toEqual([CTX_USER, '']);
-  });
+  test('does not count rollup rows when nothing is built', async () => {
+    await db.delete(usage_hourly_hours).where(sql`true`);
+    await usage({ requestCount: 5 });
 
-  it('caps organizationIds at the boundary to bound auth fan-out', () => {
-    const makeIds = (n: number) =>
-      Array.from({ length: n }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
-    expect(
-      UsageAnalyticsFiltersSchema.safeParse({
-        ...baseFilters,
-        organizationIds: makeIds(MAX_SCOPE_ORGANIZATION_IDS),
-      }).success
-    ).toBe(true);
-    expect(
-      UsageAnalyticsFiltersSchema.safeParse({
-        ...baseFilters,
-        organizationIds: makeIds(MAX_SCOPE_ORGANIZATION_IDS + 1),
-      }).success
-    ).toBe(false);
+    await expect(
+      callerFor().getSummary({ ...baseInput, allowPartialHistory: true })
+    ).resolves.toMatchObject({ requestCount: 0 });
   });
 });
 
-describe('usage analytics filter bounds', () => {
+describe('partial history', () => {
+  const beforeCoverage = {
+    startDate: '2026-10-25T00:00:00.000Z',
+    endDate: '2026-11-15T00:00:00.000Z',
+    granularity: 'day' as const,
+  };
+
+  async function backdate(table: 'kilocode_users' | 'organizations', id: string) {
+    await db.execute(
+      sql`UPDATE ${sql.identifier(table)} SET created_at = '2026-10-01T00:00:00Z' WHERE id = ${id}`
+    );
+  }
+
+  test.each([
+    ['getSummary', (input: typeof beforeCoverage) => callerFor().getSummary(input)],
+    [
+      'getTimeseries',
+      (input: typeof beforeCoverage) => callerFor().getTimeseries({ ...input, metric: 'cost' }),
+    ],
+    [
+      'getBreakdown',
+      (input: typeof beforeCoverage) =>
+        callerFor().getBreakdown({ ...input, dimension: 'model', metric: 'cost' }),
+    ],
+    ['getTable', (input: typeof beforeCoverage) => callerFor().getTable({ ...input, groupBy: [] })],
+    [
+      'getBenchmarkCharges',
+      (input: typeof beforeCoverage) => callerFor().getBenchmarkCharges(input),
+    ],
+  ])(
+    '%s refuses a window that starts before coverage for an older account',
+    async (_name, call) => {
+      await backdate('kilocode_users', user.id);
+
+      await expect(call(beforeCoverage)).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining(BUILT_FROM),
+      });
+    }
+  );
+
+  test('logs the refusal without identifiers', async () => {
+    await backdate('kilocode_users', user.id);
+    const log = jest.mocked(console.log);
+
+    await expect(callerFor().getSummary(beforeCoverage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    const entry = log.mock.calls
+      .map(([line]) => String(line))
+      .find(line => line.includes('usage_query_rejected'));
+    expect(entry && JSON.parse(entry)).toEqual({
+      type: 'usage_query_rejected',
+      route: 'usageAnalytics.getSummary',
+      scope: 'user',
+      reason: 'partial_history',
+      coverageStart: BUILT_FROM,
+    });
+  });
+
+  test('returns the covered part when the caller accepts partial history', async () => {
+    await backdate('kilocode_users', user.id);
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 7 });
+
+    await expect(summaryRequests({ ...beforeCoverage, allowPartialHistory: true })).resolves.toBe(
+      7
+    );
+  });
+
+  test('allows a window that starts at coverage, even if it ends after the latest built hour', async () => {
+    await backdate('kilocode_users', user.id);
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 7 });
+
+    await expect(
+      summaryRequests({ startDate: BUILT_FROM, endDate: '2026-12-31T00:00:00.000Z' })
+    ).resolves.toBe(7);
+  });
+
+  test('allows any window for an account created after coverage starts', async () => {
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 7 });
+
+    await expect(summaryRequests(beforeCoverage)).resolves.toBe(7);
+  });
+
+  test('checks the organization, not the caller, in an organization scope', async () => {
+    const org = await createTestOrganization('Partial history org', user.id, 0);
+    const orgInput = { ...beforeCoverage, organizationId: org.id, viewAs: 'org-wide' as const };
+    await backdate('kilocode_users', user.id);
+
+    await expect(callerFor().getSummary(orgInput)).resolves.toMatchObject({ requestCount: 0 });
+
+    await backdate('organizations', org.id);
+    await expect(callerFor().getSummary(orgInput)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+  });
+
+  test('says there is no covered part when the range ends before coverage', async () => {
+    await backdate('kilocode_users', user.id);
+
+    await expect(
+      callerFor().getSummary({
+        ...beforeCoverage,
+        startDate: '2026-10-01T00:00:00.000Z',
+        endDate: '2026-10-20T00:00:00.000Z',
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('this range ends before it'),
+    });
+  });
+
+  test('rechecks cached coverage before refusing', async () => {
+    await backdate('kilocode_users', user.id);
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ startDate: BUILT_FROM });
+    // The backfill reaches back past the requested start after coverage was cached.
+    await recordUsageHours('2026-10-20T00:00:00.000Z', BUILT_FROM);
+    await usage({ hour: '2026-10-26T10:00:00.000Z', requestCount: 3 });
+
+    await expect(summaryRequests(beforeCoverage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 60 * 1000);
+    await expect(summaryRequests(beforeCoverage)).resolves.toBe(3);
+  });
+
+  test('refuses only a window before the rollup start when nothing is built', async () => {
+    await db.delete(usage_hourly_hours).where(sql`true`);
+    await backdate('kilocode_users', user.id);
+
+    await expect(callerFor().getSummary(beforeCoverage)).resolves.toMatchObject({
+      requestCount: 0,
+    });
+
+    await db.execute(
+      sql`UPDATE kilocode_users SET created_at = '2025-01-01T00:00:00Z' WHERE id = ${user.id}`
+    );
+    await expect(
+      callerFor().getSummary({ ...beforeCoverage, startDate: '2025-03-01T00:00:00.000Z' })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining(USAGE_HOURLY_START),
+    });
+  });
+});
+
+describe('getSummary measures', () => {
+  beforeEach(async () => {
+    await usage({
+      requestCount: 4,
+      errorCount: 1,
+      cancelledCount: 1,
+      inputTokens: 1000,
+      outputTokens: 500,
+      cacheWriteTokens: 50,
+      cacheHitTokens: 200,
+      cost: 300,
+      marketCost: 700,
+      latencyMsSum: 400,
+      latencyCount: 4,
+      generationTimeMsSum: 3000,
+      generationTimeCount: 3,
+    });
+    await usage({
+      hour: '2026-11-10T11:00:00.000Z',
+      requestCount: 2,
+      isFree: true,
+      inputTokens: 100,
+      outputTokens: 50,
+      marketCost: 20,
+      latencyMsSum: 200,
+      latencyCount: 2,
+    });
+    await usage({
+      hour: '2026-11-10T12:00:00.000Z',
+      requestCount: 3,
+      isUserByok: true,
+      inputTokens: 10,
+      outputTokens: 5,
+      cost: 5,
+    });
+  });
+
+  test('sums the measures and derives the ratios', async () => {
+    await expect(callerFor().getSummary(baseInput)).resolves.toEqual({
+      costMicrodollars: 305,
+      requestCount: 9,
+      inputTokens: 1110,
+      outputTokens: 555,
+      cacheWriteTokens: 50,
+      cacheHitTokens: 200,
+      errorCount: 1,
+      cancelledCount: 1,
+      freeRequestCount: 2,
+      byokRequestCount: 3,
+      totalLatencyMs: 600,
+      totalGenerationTimeMs: 3000,
+      latencyCount: 6,
+      generationTimeCount: 3,
+      totalTokens: 1665,
+      distinctUsers: 1,
+      errorRate: 1 / 9,
+      avgLatencyMs: 100,
+      avgGenerationTimeMs: 1000,
+      costPerRequest: 305 / 9,
+      tokensPerRequest: 1665 / 9,
+      cacheHitRatio: 200 / 1310,
+      outputInputRatio: 555 / 1110,
+      effectiveGranularity: 'day',
+    });
+  });
+
+  test('uses the market cost when selected', async () => {
+    const summary = await callerFor().getSummary({ ...baseInput, costSource: 'market' });
+
+    expect(summary.costMicrodollars).toBe(720);
+    expect(summary.costPerRequest).toBe(720 / 9);
+  });
+
+  test('is all zeros for a window with no usage', async () => {
+    const summary = await callerFor().getSummary({
+      startDate: '2026-11-20T00:00:00.000Z',
+      endDate: '2026-11-21T00:00:00.000Z',
+      granularity: 'day',
+    });
+
+    expect(summary).toMatchObject({
+      requestCount: 0,
+      totalTokens: 0,
+      distinctUsers: 0,
+      errorRate: 0,
+      avgLatencyMs: 0,
+      cacheHitRatio: 0,
+    });
+  });
+
+  test.each([
+    ['cost', 305],
+    ['requests', 9],
+    ['tokens', 1665],
+    ['inputTokens', 1110],
+    ['outputTokens', 555],
+    ['errorRate', 1 / 9],
+    ['avgLatencyMs', 100],
+    ['avgGenerationTimeMs', 1000],
+    ['costPerRequest', 305 / 9],
+    ['tokensPerRequest', 1665 / 9],
+    ['cacheHitRatio', 200 / 1310],
+    ['outputInputRatio', 555 / 1110],
+  ] as const)('timeseries metric %s', async (metric, expected) => {
+    const { timeseries } = await callerFor().getTimeseries({ ...baseInput, metric });
+
+    expect(timeseries).toHaveLength(1);
+    expect(timeseries[0].datetime).toBe('2026-11-10');
+    expect(timeseries[0].value).toBeCloseTo(expected, 9);
+  });
+});
+
+describe('getTimeseries buckets', () => {
+  async function bucketRequests(input: Record<string, unknown>) {
+    const { timeseries } = await callerFor().getTimeseries({
+      ...baseInput,
+      metric: 'requests',
+      ...input,
+    });
+    return timeseries.map(point => [point.datetime, point.value]);
+  }
+
+  test('hour buckets use the exact window and a timestamp format', async () => {
+    await usage({ hour: '2026-11-10T09:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-11-10T11:00:00.000Z', requestCount: 4 });
+    await usage({ hour: '2026-11-10T12:00:00.000Z', requestCount: 8 });
+
+    await expect(
+      bucketRequests({
+        startDate: '2026-11-10T10:00:00.000Z',
+        endDate: '2026-11-10T12:00:00.000Z',
+        granularity: 'hour',
+      })
+    ).resolves.toEqual([
+      ['2026-11-10 10:00:00', 2],
+      ['2026-11-10 11:00:00', 4],
+    ]);
+  });
+
+  test('day buckets widen the window to whole UTC days', async () => {
+    await usage({ hour: '2026-11-09T23:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-11-10T03:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-11-11T10:00:00.000Z', requestCount: 4 });
+    await usage({ hour: '2026-11-12T00:00:00.000Z', requestCount: 8 });
+
+    await expect(
+      bucketRequests({
+        startDate: '2026-11-10T12:00:00.000Z',
+        endDate: '2026-11-11T06:00:00.000Z',
+        granularity: 'day',
+      })
+    ).resolves.toEqual([
+      ['2026-11-10', 2],
+      ['2026-11-11', 4],
+    ]);
+  });
+
+  test('week buckets start on Monday', async () => {
+    await usage({ hour: '2026-11-04T10:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-11-08T23:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-11-09T00:00:00.000Z', requestCount: 4 });
+
+    await expect(
+      bucketRequests({
+        startDate: '2026-11-02T00:00:00.000Z',
+        endDate: '2026-11-16T00:00:00.000Z',
+        granularity: 'week',
+      })
+    ).resolves.toEqual([
+      ['2026-11-02', 3],
+      ['2026-11-09', 4],
+    ]);
+  });
+
+  test('month buckets widen the window to whole UTC months', async () => {
+    await usage({ hour: '2026-11-01T00:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-11-30T23:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-12-01T00:00:00.000Z', requestCount: 4 });
+    await usage({ hour: '2026-12-15T11:00:00.000Z', requestCount: 8 });
+
+    await expect(
+      bucketRequests({
+        startDate: '2026-11-20T00:00:00.000Z',
+        endDate: '2026-12-05T00:00:00.000Z',
+        granularity: 'month',
+      })
+    ).resolves.toEqual([
+      ['2026-11-01', 3],
+      ['2026-12-01', 12],
+    ]);
+  });
+
+  test.each(['hour', 'day', 'week', 'month'] as const)(
+    'echoes the requested %s granularity for a window older than eight days',
+    async granularity => {
+      await usage();
+      const input = { ...baseInput, granularity };
+
+      await expect(callerFor().getSummary(input)).resolves.toMatchObject({
+        effectiveGranularity: granularity,
+      });
+      await expect(callerFor().getTimeseries({ ...input, metric: 'cost' })).resolves.toMatchObject({
+        effectiveGranularity: granularity,
+      });
+      await expect(
+        callerFor().getBreakdown({ ...input, dimension: 'model', metric: 'cost' })
+      ).resolves.toMatchObject({ effectiveGranularity: granularity });
+      await expect(callerFor().getTable({ ...input, groupBy: [] })).resolves.toMatchObject({
+        effectiveGranularity: granularity,
+      });
+    }
+  );
+
+  test('splits by a dimension, ordered by bucket then label', async () => {
+    await usage({ hour: '2026-11-10T10:00:00.000Z', feature: 'cli', requestCount: 1 });
+    await usage({ hour: '2026-11-10T10:00:00.000Z', feature: 'slack', requestCount: 2 });
+    await usage({ hour: '2026-11-11T10:00:00.000Z', feature: 'cli', requestCount: 4 });
+
+    const { timeseries } = await callerFor().getTimeseries({
+      ...baseInput,
+      endDate: '2026-11-12T00:00:00.000Z',
+      metric: 'requests',
+      splitBy: 'feature',
+    });
+
+    expect(timeseries).toEqual([
+      { datetime: '2026-11-10', label: 'cli', value: 1 },
+      { datetime: '2026-11-10', label: 'kilo_bot', value: 2 },
+      { datetime: '2026-11-11', label: 'cli', value: 4 },
+    ]);
+  });
+});
+
+describe('canonical features', () => {
+  const RAW_FEATURES = [
+    'vscode-extension',
+    'slack',
+    'bot',
+    'discord',
+    'kilo-claw',
+    'kiloclaw',
+    'cloud-agent',
+    'cloud-agent-web',
+    'direct-gateway',
+    'openclaw',
+    'gas-town',
+    'gastown',
+    'cli',
+    null,
+  ];
+
+  beforeEach(async () => {
+    for (const feature of RAW_FEATURES) await usage({ feature });
+  });
+
+  test('breakdown reports canonical names and merges aliases', async () => {
+    await expect(breakdownOf('feature')).resolves.toEqual({
+      vscode: 1,
+      kilo_bot: 3,
+      kilo_claw: 2,
+      cloud_agents: 2,
+      kilo_gateway: 2,
+      gas_town: 2,
+      cli: 1,
+      unknown: 1,
+    });
+  });
+
+  test('table rows report canonical names', async () => {
+    const { rows } = await callerFor().getTable({ ...baseInput, groupBy: ['feature'] });
+
+    expect(rows.map(row => row.dimensions.feature).sort()).toEqual(
+      [
+        'vscode',
+        'kilo_bot',
+        'kilo_claw',
+        'cloud_agents',
+        'kilo_gateway',
+        'gas_town',
+        'cli',
+        'unknown',
+      ].sort()
+    );
+  });
+
+  test('a canonical filter value matches every raw alias', async () => {
+    await expect(summaryRequests({ features: ['kilo_bot'] })).resolves.toBe(3);
+    await expect(summaryRequests({ features: ['vscode'] })).resolves.toBe(1);
+    await expect(summaryRequests({ features: ['gas_town', 'cli'] })).resolves.toBe(3);
+  });
+
+  test('an alias name matches nothing', async () => {
+    await expect(summaryRequests({ features: ['vscode-extension'] })).resolves.toBe(0);
+    await expect(summaryRequests({ features: ['slack'] })).resolves.toBe(0);
+  });
+
+  test('excluding a canonical value excludes every raw alias and keeps unknown usage', async () => {
+    await expect(summaryRequests({ excludedFeatures: ['kilo_bot'] })).resolves.toBe(11);
+  });
+
+  test('excluding an alias name excludes nothing', async () => {
+    await expect(summaryRequests({ excludedFeatures: ['slack'] })).resolves.toBe(14);
+  });
+
+  test('unknown matches usage without a feature', async () => {
+    await expect(summaryRequests({ features: ['unknown'] })).resolves.toBe(1);
+    await expect(summaryRequests({ features: ['unknown', 'cli'] })).resolves.toBe(2);
+    await expect(summaryRequests({ excludedFeatures: ['unknown'] })).resolves.toBe(13);
+  });
+});
+
+describe('dimension placeholders', () => {
+  // Rows: one with named values, one with every dimension missing, and one that
+  // stores the placeholder itself.
+  beforeEach(async () => {
+    await usage({
+      model: 'acme/model',
+      provider: 'acme-gateway',
+      inferenceProvider: 'acme-cloud',
+      mode: 'code',
+      project: 'my-project',
+      autoModel: 'auto/smart',
+    });
+    await usage({});
+    await usage({
+      feature: 'unknown',
+      model: 'unknown',
+      provider: 'unknown',
+      inferenceProvider: 'unknown',
+      mode: 'unknown',
+      project: '',
+      autoModel: '',
+    });
+  });
+
+  test.each([
+    ['model', 'models', 'excludedModels', 'acme/model', 'unknown'],
+    ['provider', 'providers', 'excludedProviders', 'acme-gateway', 'unknown'],
+    [
+      'inferenceProvider',
+      'inferenceProviders',
+      'excludedInferenceProviders',
+      'acme-cloud',
+      'unknown',
+    ],
+    ['mode', 'modes', 'excludedModes', 'code', 'unknown'],
+    ['project', 'projects', 'excludedProjects', 'my-project', ''],
+    ['autoModel', 'autoModels', 'excludedAutoModels', 'auto/smart', ''],
+  ] as const)(
+    '%s: missing values read as the placeholder in breakdowns and filters',
+    async (dimension, includeKey, excludeKey, named, placeholder) => {
+      await expect(breakdownOf(dimension)).resolves.toEqual({ [named]: 1, [placeholder]: 2 });
+
+      await expect(summaryRequests({ [includeKey]: [named] })).resolves.toBe(1);
+      // The placeholder matches both the missing row and a stored identical value.
+      await expect(summaryRequests({ [includeKey]: [placeholder] })).resolves.toBe(2);
+      // Excluding a named value keeps the missing row.
+      await expect(summaryRequests({ [excludeKey]: [named] })).resolves.toBe(2);
+      // Excluding the placeholder removes the missing row and the stored value.
+      await expect(summaryRequests({ [excludeKey]: [placeholder] })).resolves.toBe(1);
+    }
+  );
+
+  test('table rows carry the placeholders', async () => {
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      groupBy: ['model', 'project'],
+    });
+
+    expect(rows.map(row => row.dimensions).sort((a, b) => a.model.localeCompare(b.model))).toEqual([
+      { model: 'acme/model', project: 'my-project' },
+      { model: 'unknown', project: '' },
+    ]);
+  });
+});
+
+describe('model and provider dimensions', () => {
+  beforeEach(async () => {
+    await usage({
+      model: 'served/model',
+      requestedModel: 'requested/model',
+      provider: 'gateway-provider',
+      inferenceProvider: 'serving-provider',
+    });
+  });
+
+  test('model is the requested model, provider the gateway provider and inferenceProvider the serving one', async () => {
+    await expect(breakdownOf('model')).resolves.toEqual({ 'requested/model': 1 });
+    await expect(breakdownOf('provider')).resolves.toEqual({ 'gateway-provider': 1 });
+    await expect(breakdownOf('inferenceProvider')).resolves.toEqual({ 'serving-provider': 1 });
+  });
+
+  test('filters read the matching column', async () => {
+    await expect(summaryRequests({ models: ['requested/model'] })).resolves.toBe(1);
+    await expect(summaryRequests({ models: ['served/model'] })).resolves.toBe(0);
+    await expect(summaryRequests({ providers: ['gateway-provider'] })).resolves.toBe(1);
+    await expect(summaryRequests({ providers: ['serving-provider'] })).resolves.toBe(0);
+    await expect(summaryRequests({ inferenceProviders: ['serving-provider'] })).resolves.toBe(1);
+    await expect(summaryRequests({ inferenceProviders: ['gateway-provider'] })).resolves.toBe(0);
+  });
+
+  test('timeseries split and table group use the same dimensions', async () => {
+    const { timeseries } = await callerFor().getTimeseries({
+      ...baseInput,
+      metric: 'requests',
+      splitBy: 'inferenceProvider',
+    });
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      groupBy: ['provider', 'inferenceProvider'],
+    });
+
+    expect(timeseries).toEqual([{ datetime: '2026-11-10', label: 'serving-provider', value: 1 }]);
+    expect(rows[0].dimensions).toEqual({
+      provider: 'gateway-provider',
+      inferenceProvider: 'serving-provider',
+    });
+  });
+});
+
+describe('model dimension', () => {
+  test('reports the model the gateway response reports', async () => {
+    await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
+    // Routed models report the model that served them, like the gateway response.
+    await usage({ requestedModel: 'openrouter/auto', model: 'acme/routed-a', requestCount: 2 });
+    await usage({ requestedModel: '~acme/latest', model: 'acme/routed-b', requestCount: 3 });
+    await usage({ requestedModel: 'nvidia/switchyard', model: 'acme/routed-c', requestCount: 4 });
+    await usage({ requestedModel: 'typesafe/jev-1.13', model: 'acme/routed-d', requestCount: 5 });
+    // Kilo Auto inference is recorded under its resolved model; only classifier
+    // overhead keeps the router id as its requested model.
+    await usage({ requestedModel: 'acme/resolved', model: 'acme/resolved', requestCount: 8 });
+    await usage({
+      requestedModel: 'kilo-auto/balanced',
+      model: 'auto-routing/classifier',
+      requestCount: 9,
+    });
+    // Rows missing one of the two fall back to the other.
+    await usage({ requestedModel: null, model: 'acme/served-only', requestCount: 6 });
+    await usage({ requestedModel: 'openrouter/auto', model: null, requestCount: 7 });
+
+    await expect(breakdownOf('model')).resolves.toEqual({
+      'kilo/alias': 1,
+      'acme/routed-a': 2,
+      'acme/routed-b': 3,
+      'acme/routed-c': 4,
+      'typesafe/jev-1.13': 5,
+      'acme/served-only': 6,
+      'openrouter/auto': 7,
+      'acme/resolved': 8,
+      'auto-routing/classifier': 9,
+    });
+  });
+
+  test('filters, splits and groups by the reported model', async () => {
+    await usage({ requestedModel: 'kilo/alias', model: 'acme/concrete', requestCount: 1 });
+    await usage({ requestedModel: 'openrouter/auto', model: 'acme/concrete', requestCount: 2 });
+
+    await expect(summaryRequests({ models: ['acme/concrete'] })).resolves.toBe(2);
+    await expect(summaryRequests({ models: ['kilo/alias'] })).resolves.toBe(1);
+    await expect(summaryRequests({ models: ['openrouter/auto'] })).resolves.toBe(0);
+    await expect(summaryRequests({ excludedModels: ['acme/concrete'] })).resolves.toBe(1);
+
+    const { timeseries } = await callerFor().getTimeseries({
+      ...baseInput,
+      metric: 'requests',
+      splitBy: 'model',
+    });
+    const { rows } = await callerFor().getTable({ ...baseInput, groupBy: ['model'] });
+
+    expect(timeseries.sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''))).toEqual([
+      { datetime: '2026-11-10', label: 'acme/concrete', value: 2 },
+      { datetime: '2026-11-10', label: 'kilo/alias', value: 1 },
+    ]);
+    expect(
+      rows.map(row => [row.dimensions.model, row.requestCount] as const).sort((a, b) => b[1] - a[1])
+    ).toEqual([
+      ['acme/concrete', 2],
+      ['kilo/alias', 1],
+    ]);
+  });
+});
+
+describe('breakdown and table limits', () => {
+  test('breakdown limit keeps the largest values in descending order', async () => {
+    await usage({ model: 'small', requestCount: 1 });
+    await usage({ model: 'large', requestCount: 30 });
+    await usage({ model: 'medium', requestCount: 20 });
+    await usage({ model: 'tiny', requestCount: 1, hour: '2026-11-10T11:00:00.000Z' });
+
+    const result = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'model',
+      metric: 'requests',
+      limit: 2,
+    });
+
+    expect(result.breakdown.map(item => [item.key, item.label, item.value])).toEqual([
+      ['large', 'large', 30],
+      ['medium', 'medium', 20],
+    ]);
+    expect(result.totalValue).toBe(50);
+    expect(result.breakdown.map(item => item.percentage)).toEqual([60, 40]);
+  });
+
+  test('breakdown supports the cost and token metrics', async () => {
+    await usage({ model: 'a', cost: 10, inputTokens: 100, outputTokens: 50 });
+    await usage({ model: 'b', cost: 30, inputTokens: 10, outputTokens: 5 });
+
+    const byCost = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'model',
+      metric: 'cost',
+    });
+    const byTokens = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'model',
+      metric: 'tokens',
+    });
+
+    expect(byCost.breakdown.map(item => [item.key, item.value])).toEqual([
+      ['b', 30],
+      ['a', 10],
+    ]);
+    expect(byTokens.breakdown.map(item => [item.key, item.value])).toEqual([
+      ['a', 150],
+      ['b', 15],
+    ]);
+  });
+
+  test('table limit keeps the latest rows', async () => {
+    await usage({ hour: '2026-11-10T10:00:00.000Z', requestCount: 1 });
+    await usage({ hour: '2026-11-11T10:00:00.000Z', requestCount: 2 });
+    await usage({ hour: '2026-11-12T10:00:00.000Z', requestCount: 4 });
+
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      endDate: '2026-11-13T00:00:00.000Z',
+      groupBy: [],
+      limit: 2,
+    });
+
+    expect(rows.map(row => [row.datetime, row.requestCount])).toEqual([
+      ['2026-11-12', 4],
+      ['2026-11-11', 2],
+    ]);
+  });
+
+  test('table rows carry every measure per bucket and group', async () => {
+    await usage({
+      feature: 'cli',
+      model: 'a',
+      requestCount: 3,
+      errorCount: 1,
+      inputTokens: 10,
+      outputTokens: 20,
+      cacheWriteTokens: 30,
+      cacheHitTokens: 40,
+      cost: 50,
+    });
+    await usage({
+      hour: '2026-11-10T11:00:00.000Z',
+      feature: 'cli',
+      model: 'a',
+      requestCount: 1,
+      inputTokens: 1,
+      cost: 5,
+    });
+
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      groupBy: ['feature', 'model'],
+    });
+
+    expect(rows).toEqual([
+      {
+        datetime: '2026-11-10',
+        dimensions: { feature: 'cli', model: 'a' },
+        costMicrodollars: 55,
+        requestCount: 4,
+        inputTokens: 11,
+        outputTokens: 20,
+        cacheWriteTokens: 30,
+        cacheHitTokens: 40,
+        errorCount: 1,
+      },
+    ]);
+  });
+});
+
+describe('scopes', () => {
+  let orgA: Awaited<ReturnType<typeof createTestOrganization>>;
+  let orgB: Awaited<ReturnType<typeof createTestOrganization>>;
+  let orgC: Awaited<ReturnType<typeof createTestOrganization>>;
+
+  async function orgUsage(
+    testUser: TestUser | null,
+    organization: { organization_numeric_id: number | null } | null,
+    requestCount: number
+  ) {
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: testUser ? numericId(testUser) : null,
+      organizationNumericId: organization?.organization_numeric_id ?? null,
+      requestCount,
+    });
+  }
+
+  // `user` owns A and B and is only a member of C, which `other` owns. Every
+  // row has its own power-of-two request count, so a sum names the rows read.
+  beforeEach(async () => {
+    orgA = await createTestOrganization('Scope A', user.id, 0);
+    orgB = await createTestOrganization('Scope B', user.id, 0);
+    orgC = await createTestOrganization('Scope C', other.id, 0);
+    await db.insert(organization_memberships).values([
+      { organization_id: orgA.id, kilo_user_id: other.id, role: 'member' },
+      { organization_id: orgC.id, kilo_user_id: user.id, role: 'member' },
+    ]);
+
+    await orgUsage(user, null, 1);
+    await orgUsage(user, orgA, 2);
+    await orgUsage(user, orgB, 4);
+    await orgUsage(other, orgA, 8);
+    await orgUsage(null, null, 16);
+    await orgUsage(null, orgA, 32);
+    await orgUsage(other, null, 64);
+    await orgUsage(user, orgC, 128);
+  });
+
+  test('personal-only reads the caller usage without an organization', async () => {
+    await expect(summaryRequests({})).resolves.toBe(1);
+    await expect(summaryRequests({ personalScope: 'personal-only' }, other)).resolves.toBe(64);
+  });
+
+  test('include-orgs reads all of the caller usage', async () => {
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+  });
+
+  test('an organization in self view reads only the caller usage in it', async () => {
+    await expect(summaryRequests({ organizationId: orgA.id })).resolves.toBe(2);
+    await expect(summaryRequests({ organizationId: orgC.id })).resolves.toBe(128);
+    await expect(summaryRequests({ organizationId: orgA.id }, other)).resolves.toBe(8);
+  });
+
+  test('an organization in org-wide view reads every member but never anonymous usage', async () => {
+    const summary = await callerFor().getSummary({
+      ...baseInput,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+
+    expect(summary.requestCount).toBe(10);
+    expect(summary.distinctUsers).toBe(2);
+  });
+
+  test('a billing manager may read org-wide', async () => {
+    await db
+      .update(organization_memberships)
+      .set({ role: 'billing_manager' })
+      .where(sql`kilo_user_id = ${other.id} AND organization_id = ${orgA.id}`);
+
+    await expect(
+      summaryRequests({ organizationId: orgA.id, viewAs: 'org-wide' }, other)
+    ).resolves.toBe(10);
+  });
+
+  test('org-wide view filters to or excludes users', async () => {
+    const orgWide = { organizationId: orgA.id, viewAs: 'org-wide' };
+
+    await expect(summaryRequests({ ...orgWide, userIds: [other.id] })).resolves.toBe(8);
+    await expect(summaryRequests({ ...orgWide, excludedUserIds: [other.id] })).resolves.toBe(2);
+    await expect(summaryRequests({ ...orgWide, userIds: [user.id, other.id] })).resolves.toBe(10);
+  });
+
+  test('user ids that do not exist match nothing', async () => {
+    const orgWide = { organizationId: orgA.id, viewAs: 'org-wide' };
+
+    await expect(summaryRequests({ ...orgWide, userIds: ['no-such-user'] })).resolves.toBe(0);
+    await expect(summaryRequests({ ...orgWide, excludedUserIds: ['no-such-user'] })).resolves.toBe(
+      10
+    );
+  });
+
+  test('organizationIds aggregate org-wide across the organizations', async () => {
+    const summary = await callerFor().getSummary({
+      ...baseInput,
+      organizationIds: [orgA.id, orgB.id],
+    });
+
+    expect(summary.requestCount).toBe(14);
+    expect(summary.distinctUsers).toBe(2);
+  });
+
+  test('organizationIds take precedence over organizationId and honor user filters', async () => {
+    await expect(
+      summaryRequests({ organizationId: orgC.id, organizationIds: [orgA.id, orgB.id] })
+    ).resolves.toBe(14);
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], excludedUserIds: [user.id] })
+    ).resolves.toBe(8);
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], userIds: [user.id] })
+    ).resolves.toBe(6);
+  });
+
+  test('breakdown keys are the text user and organization ids', async () => {
+    await expect(
+      breakdownOf('user', { organizationId: orgA.id, viewAs: 'org-wide' })
+    ).resolves.toEqual({ [other.id]: 8, [user.id]: 2 });
+    await expect(breakdownOf('user', { personalScope: 'include-orgs' })).resolves.toEqual({
+      [user.id]: 135,
+    });
+    await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual({
+      '': 1,
+      [orgA.id]: 2,
+      [orgB.id]: 4,
+      [orgC.id]: 128,
+    });
+  });
+
+  test('table groups by user', async () => {
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      organizationIds: [orgA.id, orgB.id],
+      groupBy: ['user'],
+    });
+
+    expect(Object.fromEntries(rows.map(row => [row.dimensions.user, row.requestCount]))).toEqual({
+      [user.id]: 6,
+      [other.id]: 8,
+    });
+  });
+
+  describe('authorization', () => {
+    const procedures = {
+      getSummary: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getSummary({ ...baseInput, ...input }),
+      getTimeseries: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getTimeseries({ ...baseInput, metric: 'cost', ...input }),
+      getBreakdown: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getBreakdown({ ...baseInput, dimension: 'model', metric: 'cost', ...input }),
+      getTable: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getTable({ ...baseInput, groupBy: [], ...input }),
+      getBenchmarkCharges: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getBenchmarkCharges({ ...baseInput, ...input }),
+    };
+
+    function queriesRun(): number {
+      return jest
+        .mocked(console.log)
+        .mock.calls.filter(([line]) => String(line).includes('"type":"usage_query"')).length;
+    }
+
+    describe.each(Object.entries(procedures))('%s', (_name, run) => {
+      test('rejects org-wide view for a plain member before querying', async () => {
+        await expect(run({ organizationId: orgC.id, viewAs: 'org-wide' })).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+        expect(queriesRun()).toBe(0);
+      });
+
+      test('rejects an organization the caller does not belong to', async () => {
+        const stranger = await insertTestUser();
+        await expect(run({ organizationId: orgA.id }, stranger)).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+        expect(queriesRun()).toBe(0);
+      });
+
+      test('rejects organizationIds that the caller cannot all administer', async () => {
+        await expect(run({ organizationIds: [orgA.id, orgC.id] })).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+        expect(queriesRun()).toBe(0);
+      });
+
+      test('rejects another user in the personal scope', async () => {
+        await expect(run({ userIds: [other.id] })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(run({ excludedUserIds: [other.id] })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(queriesRun()).toBe(0);
+      });
+
+      test('rejects another user in the self view of an organization', async () => {
+        await expect(run({ organizationId: orgA.id, userIds: [other.id] })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(queriesRun()).toBe(0);
+      });
+    });
+
+    test('allows the caller own id in the personal scope', async () => {
+      await expect(summaryRequests({ userIds: [user.id] })).resolves.toBe(1);
+    });
+  });
+});
+
+describe('resolveOrgUsers', () => {
+  async function createChildOrganization(name: string, parentId: string) {
+    const child = await createTestOrganization(name, user.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parentId })
+      .where(eq(organizations.id, child.id));
+    return child;
+  }
+
+  function legacyId(testUser: TestUser): string {
+    return `oauth/google:google-${testUser.id}`;
+  }
+
+  function resolvedUser(testUser: TestUser, id = testUser.id) {
+    return { id, name: testUser.google_user_name, email: testUser.google_user_email };
+  }
+
+  test('returns current child members and former child members who still belong to its parent', async () => {
+    const parent = await createTestOrganization('Parent', user.id, 0);
+    const child = await createChildOrganization('Selected child', parent.id);
+    const currentMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Current member' });
+    const formerMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Former member' });
+    await db.insert(organization_memberships).values([
+      { organization_id: child.id, kilo_user_id: currentMember.id, role: 'member' },
+      { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+      { organization_id: parent.id, kilo_user_id: other.id, role: 'billing_manager' },
+    ]);
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+
+    await expect(
+      callerFor(other).resolveOrgUsers({
+        organizationIds: [child.id],
+        userIds: [
+          currentMember.id,
+          legacyId(formerMember),
+          formerMember.id,
+          legacyId(currentMember),
+        ],
+      })
+    ).resolves.toEqual({
+      users: [
+        resolvedUser(currentMember),
+        resolvedUser(formerMember, legacyId(formerMember)),
+        resolvedUser(formerMember),
+        resolvedUser(currentMember, legacyId(currentMember)),
+      ],
+    });
+    await expect(
+      callerFor().resolveOrgUsers({
+        organizationIds: [child.id],
+        userIds: [legacyId(formerMember)],
+      })
+    ).resolves.toEqual({ users: [resolvedUser(formerMember, legacyId(formerMember))] });
+  });
+
+  test('requires a removal from a selected child and current membership in its own parent', async () => {
+    const firstParent = await createTestOrganization('First parent', user.id, 0);
+    const secondParent = await createTestOrganization('Second parent', user.id, 0);
+    const firstChild = await createChildOrganization('First selected child', firstParent.id);
+    const secondChild = await createChildOrganization('Second selected child', secondParent.id);
+    const sibling = await createChildOrganization('Unselected sibling', firstParent.id);
+    const parentOnly = await insertTestUserAndGoogleAuth();
+    const removedFromSibling = await insertTestUserAndGoogleAuth();
+    const wrongParent = await insertTestUserAndGoogleAuth();
+    const formerMember = await insertTestUserAndGoogleAuth();
+    await db.insert(organization_memberships).values([
+      { organization_id: firstParent.id, kilo_user_id: parentOnly.id, role: 'member' },
+      { organization_id: firstParent.id, kilo_user_id: removedFromSibling.id, role: 'member' },
+      { organization_id: secondParent.id, kilo_user_id: wrongParent.id, role: 'member' },
+    ]);
+    await db.insert(organization_membership_removals).values([
+      { organization_id: sibling.id, kilo_user_id: removedFromSibling.id, previous_role: 'member' },
+      { organization_id: firstChild.id, kilo_user_id: wrongParent.id, previous_role: 'member' },
+      { organization_id: firstChild.id, kilo_user_id: formerMember.id, previous_role: 'member' },
+    ]);
+
+    await expect(
+      callerFor().resolveOrgUsers({
+        organizationIds: [firstChild.id, secondChild.id],
+        userIds: [parentOnly, removedFromSibling, wrongParent, formerMember].flatMap(member => [
+          member.id,
+          legacyId(member),
+        ]),
+      })
+    ).resolves.toEqual({ users: [] });
+  });
+
+  test('does not resolve a former member through a deleted parent', async () => {
+    const parent = await createTestOrganization('Deleted parent', other.id, 0);
+    const child = await createChildOrganization('Live child', parent.id);
+    const formerMember = await insertTestUserAndGoogleAuth();
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: formerMember.id,
+      role: 'member',
+    });
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+    const input = {
+      organizationIds: [child.id],
+      userIds: [formerMember.id, legacyId(formerMember)],
+    };
+    await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({
+      users: [resolvedUser(formerMember), resolvedUser(formerMember, legacyId(formerMember))],
+    });
+
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
+
+    await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
+  });
+
+  test.each(['admin', 'member'] as const)(
+    'returns only the caller when they are an owner in one org but %s in another',
+    async role => {
+      const parent = await createTestOrganization('Parent', user.id, 0);
+      const child = await createChildOrganization('Selected child', parent.id);
+      const anotherOrg = await createTestOrganization('Another selected org', other.id, 0);
+      const formerMember = await insertTestUserAndGoogleAuth();
+      await db.insert(organization_memberships).values([
+        { organization_id: anotherOrg.id, kilo_user_id: user.id, role },
+        { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+      ]);
+      await db.insert(organization_membership_removals).values({
+        organization_id: child.id,
+        kilo_user_id: formerMember.id,
+        previous_role: 'member',
+      });
+
+      await expect(
+        callerFor().resolveOrgUsers({
+          organizationIds: [child.id, anotherOrg.id],
+          userIds: [user.id, other.id, formerMember.id, legacyId(formerMember)],
+        })
+      ).resolves.toEqual({ users: [resolvedUser(user)] });
+    }
+  );
+
+  test('requires access to every selected organization', async () => {
+    const org = await createTestOrganization('Caller organization', user.id, 0);
+    const inaccessibleOrg = await createTestOrganization('Inaccessible organization', other.id, 0);
+
+    await expect(
+      callerFor().resolveOrgUsers({
+        organizationIds: [org.id, inaccessibleOrg.id],
+        userIds: [user.id],
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('does not use legacy aliases for self-only lookups', async () => {
+    const parent = await createTestOrganization('Parent', user.id, 0);
+    const child = await createChildOrganization('Selected child', parent.id);
+    const formerMember = await insertTestUserAndGoogleAuth();
+    const viewer = await insertTestUser({ id: legacyId(formerMember) });
+    await db.insert(organization_memberships).values([
+      { organization_id: parent.id, kilo_user_id: viewer.id, role: 'admin' },
+      { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+    ]);
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+
+    await expect(
+      callerFor(viewer).resolveOrgUsers({ organizationIds: [child.id], userIds: [viewer.id] })
+    ).resolves.toEqual({ users: [] });
+  });
+});
+
+describe('query failures', () => {
+  const originalTimeout = process.env.USAGE_QUERY_TIMEOUT_USER_MS;
+
+  afterEach(() => {
+    if (originalTimeout === undefined) delete process.env.USAGE_QUERY_TIMEOUT_USER_MS;
+    else process.env.USAGE_QUERY_TIMEOUT_USER_MS = originalTimeout;
+  });
+
+  test('a statement timeout surfaces a generic error and logs it without the database message', async () => {
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    process.env.USAGE_QUERY_TIMEOUT_USER_MS = '200';
+
+    // Another connection holds the table, so the usage statement waits for its lock until it times out.
+    await db.transaction(async tx => {
+      await tx.execute(sql`LOCK TABLE usage_hourly IN ACCESS EXCLUSIVE MODE`);
+      await expect(callerFor().getSummary(baseInput)).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Usage data temporarily unavailable',
+      });
+    });
+
+    const entries = errorLog.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(entries).toEqual([
+      expect.objectContaining({
+        type: 'usage_query_error',
+        route: 'usageAnalytics.getSummary',
+        queryLabel: 'summary',
+        scope: 'user',
+        reason: 'timeout',
+      }),
+    ]);
+    expect(entries[0]).not.toHaveProperty('message');
+  });
+});
+
+describe('input validation', () => {
+  const makeValues = (n: number) => Array.from({ length: n }, (_, i) => `value-${i}`);
   const FILTER_KEYS = [
     'features',
     'models',
+    'autoModels',
     'modes',
     'userIds',
     'providers',
@@ -186,6 +1452,7 @@ describe('usage analytics filter bounds', () => {
     'projects',
     'excludedFeatures',
     'excludedModels',
+    'excludedAutoModels',
     'excludedModes',
     'excludedUserIds',
     'excludedProviders',
@@ -193,18 +1460,24 @@ describe('usage analytics filter bounds', () => {
     'excludedProjects',
   ] as const;
 
-  const makeValues = (n: number) => Array.from({ length: n }, (_, i) => `value-${i}`);
-
-  it.each(FILTER_KEYS)('caps %s element count at the boundary', key => {
+  test('cost source defaults to billable cost and rejects arbitrary values', () => {
+    expect(UsageAnalyticsFiltersSchema.parse(baseInput).costSource).toBe('cost');
     expect(
-      UsageAnalyticsFiltersSchema.safeParse({
-        ...baseFilters,
-        [key]: makeValues(MAX_FILTER_VALUES),
-      }).success
+      UsageAnalyticsFiltersSchema.parse({ ...baseInput, costSource: 'market' }).costSource
+    ).toBe('market');
+    expect(
+      CostSourceSchema.safeParse('cost_microdollars); DROP TABLE usage_hourly; --').success
+    ).toBe(false);
+  });
+
+  test.each(FILTER_KEYS)('caps %s element count at the boundary', key => {
+    expect(
+      UsageAnalyticsFiltersSchema.safeParse({ ...baseInput, [key]: makeValues(MAX_FILTER_VALUES) })
+        .success
     ).toBe(true);
 
     const rejected = UsageAnalyticsFiltersSchema.safeParse({
-      ...baseFilters,
+      ...baseInput,
       [key]: makeValues(MAX_FILTER_VALUES + 1),
     });
     expect(rejected.success).toBe(false);
@@ -213,16 +1486,16 @@ describe('usage analytics filter bounds', () => {
     ]);
   });
 
-  it.each(FILTER_KEYS)('caps %s value length at the boundary', key => {
+  test.each(FILTER_KEYS)('caps %s value length at the boundary', key => {
     expect(
       UsageAnalyticsFiltersSchema.safeParse({
-        ...baseFilters,
+        ...baseInput,
         [key]: ['x'.repeat(MAX_FILTER_VALUE_LENGTH)],
       }).success
     ).toBe(true);
 
     const rejected = UsageAnalyticsFiltersSchema.safeParse({
-      ...baseFilters,
+      ...baseInput,
       [key]: ['x'.repeat(MAX_FILTER_VALUE_LENGTH + 1)],
     });
     expect(rejected.success).toBe(false);
@@ -230,848 +1503,100 @@ describe('usage analytics filter bounds', () => {
       expect.objectContaining({ code: 'too_big', path: [key, 0] }),
     ]);
   });
-});
 
-describe('usage analytics organization breakdown', () => {
-  const breakdownInput = {
-    ...baseFilters,
-    dimension: 'organization',
-    metric: 'cost',
-  };
+  test('caps organizationIds at the scope limit', () => {
+    const makeIds = (n: number) =>
+      Array.from({ length: n }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
 
-  it('allows organization only as a breakdown dimension', () => {
-    expect(BreakdownInputSchema.safeParse(breakdownInput).success).toBe(true);
     expect(
-      TimeseriesInputSchema.safeParse({
-        ...baseFilters,
-        metric: 'cost',
-        splitBy: 'organization',
+      UsageAnalyticsFiltersSchema.safeParse({
+        ...baseInput,
+        organizationIds: makeIds(MAX_SCOPE_ORGANIZATION_IDS),
+      }).success
+    ).toBe(true);
+    expect(
+      UsageAnalyticsFiltersSchema.safeParse({
+        ...baseInput,
+        organizationIds: makeIds(MAX_SCOPE_ORGANIZATION_IDS + 1),
       }).success
     ).toBe(false);
+  });
+
+  test('allows organization only as a breakdown dimension', () => {
+    const breakdown = { ...baseInput, dimension: 'organization', metric: 'cost' };
+
+    expect(BreakdownInputSchema.safeParse(breakdown).success).toBe(true);
+    expect(
+      TimeseriesInputSchema.safeParse({ ...baseInput, metric: 'cost', splitBy: 'organization' })
+        .success
+    ).toBe(false);
+    expect(TableInputSchema.safeParse({ ...baseInput, groupBy: ['organization'] }).success).toBe(
+      false
+    );
+  });
+
+  test('allows organization breakdown limits up to the scope cap and others up to 100', () => {
+    const breakdown = { ...baseInput, dimension: 'organization', metric: 'cost' };
+
+    expect(
+      BreakdownInputSchema.safeParse({ ...breakdown, limit: MAX_SCOPE_ORGANIZATION_IDS }).success
+    ).toBe(true);
+    expect(
+      BreakdownInputSchema.safeParse({ ...breakdown, limit: MAX_SCOPE_ORGANIZATION_IDS + 1 })
+        .success
+    ).toBe(false);
+    expect(
+      BreakdownInputSchema.safeParse({ ...breakdown, dimension: 'model', limit: 100 }).success
+    ).toBe(true);
+    expect(
+      BreakdownInputSchema.safeParse({ ...breakdown, dimension: 'model', limit: 101 }).success
+    ).toBe(false);
+  });
+
+  test('caps groupBy at three dimensions', () => {
     expect(
       TableInputSchema.safeParse({
-        ...baseFilters,
-        groupBy: ['organization'],
-      }).success
-    ).toBe(false);
-  });
-
-  it('allows organization breakdown limits up to the organization scope cap', () => {
-    expect(
-      BreakdownInputSchema.safeParse({
-        ...breakdownInput,
-        limit: MAX_SCOPE_ORGANIZATION_IDS,
+        ...baseInput,
+        groupBy: ['provider', 'inferenceProvider', 'project'],
       }).success
     ).toBe(true);
-    expect(
-      BreakdownInputSchema.safeParse({
-        ...breakdownInput,
-        limit: MAX_SCOPE_ORGANIZATION_IDS + 1,
-      }).success
-    ).toBe(false);
-  });
-
-  it('keeps other breakdown dimensions capped at 100', () => {
-    expect(
-      BreakdownInputSchema.safeParse({ ...breakdownInput, dimension: 'model', limit: 100 }).success
-    ).toBe(true);
-    expect(
-      BreakdownInputSchema.safeParse({ ...breakdownInput, dimension: 'model', limit: 101 }).success
-    ).toBe(false);
-  });
-
-  it('maps the organization dimension to the Snowflake organization column', () => {
-    expect(dimensionColumn('organization')).toBe('organization_id');
-  });
-});
-
-describe('usage analytics inference provider dimension', () => {
-  it('keeps provider mapped to the adapter column', () => {
-    expect(dimensionColumn('provider')).toBe('provider');
-  });
-
-  it('maps inferenceProvider to the underlying inference_provider column', () => {
-    expect(dimensionColumn('inferenceProvider')).toBe('inference_provider');
-  });
-
-  it('accepts inferenceProvider as a timeseries split and table group', () => {
-    expect(
-      TimeseriesInputSchema.safeParse({
-        ...baseFilters,
-        metric: 'cost',
-        splitBy: 'inferenceProvider',
-      }).success
-    ).toBe(true);
-    expect(
-      TableInputSchema.safeParse({ ...baseFilters, groupBy: ['inferenceProvider'] }).success
-    ).toBe(true);
-  });
-
-  it('caps groupBy at three dimensions even with inferenceProvider', () => {
     expect(
       TableInputSchema.safeParse({
-        ...baseFilters,
+        ...baseInput,
         groupBy: ['provider', 'inferenceProvider', 'project', 'feature'],
       }).success
     ).toBe(false);
   });
-});
 
-describe('usage analytics date window', () => {
-  const dateWindowFilters = {
-    startDate: '2026-06-04T00:00:00.000Z',
-    endDate: '2026-06-05T00:00:00.000Z',
-    granularity: 'day' as const,
-  };
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
-    mockExecuteSnowflakeStatement.mockResolvedValue([]);
-  });
-
-  it('requires an ordered date window on every procedure', async () => {
+  test('requires an ordered date window on every procedure', async () => {
     const unordered = {
-      ...dateWindowFilters,
-      startDate: dateWindowFilters.endDate,
-      endDate: dateWindowFilters.startDate,
+      ...baseInput,
+      startDate: baseInput.endDate,
+      endDate: baseInput.startDate,
     };
 
-    await expect(caller().getSummary(unordered)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-    });
-    await expect(caller().getTimeseries({ ...unordered, metric: 'cost' })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-    });
+    await expect(callerFor().getSummary(unordered)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(callerFor().getTimeseries({ ...unordered, metric: 'cost' })).rejects.toMatchObject(
+      { code: 'BAD_REQUEST' }
+    );
     await expect(
-      caller().getBreakdown({ ...unordered, dimension: 'model', metric: 'cost' })
+      callerFor().getBreakdown({ ...unordered, dimension: 'model', metric: 'cost' })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(caller().getTable({ ...unordered, groupBy: [] })).rejects.toMatchObject({
+    await expect(callerFor().getTable({ ...unordered, groupBy: [] })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
-
-    expect(mockExecuteSnowflakeStatement).not.toHaveBeenCalled();
   });
 
-  it('accepts equal start and end timestamps', async () => {
+  test('equal start and end widen to the containing bucket', async () => {
+    await usage({ requestCount: 3 });
     const instant = {
-      ...dateWindowFilters,
-      startDate: '2026-06-04T12:00:00.000Z',
-      endDate: '2026-06-04T12:00:00.000Z',
+      startDate: '2026-11-10T10:00:00.000Z',
+      endDate: '2026-11-10T10:00:00.000Z',
     };
 
-    expect(UsageAnalyticsFiltersSchema.safeParse(instant).success).toBe(true);
-    await expect(caller().getSummary(instant)).resolves.toMatchObject({ requestCount: 0 });
-
-    // The daily tier rounds the pair out to the UTC day that contains it.
-    const bindings = mockExecuteSnowflakeStatement.mock.calls[0][0].bindings ?? [];
-    const values = bindings.map(binding => binding.value);
-    expect(values).toEqual(expect.arrayContaining(['2026-06-04', '2026-06-05']));
+    // A day window spans the whole UTC day; an hour window is exact and empty.
+    await expect(summaryRequests({ ...instant, granularity: 'day' })).resolves.toBe(3);
+    await expect(summaryRequests({ ...instant, granularity: 'month' })).resolves.toBe(3);
+    await expect(summaryRequests({ ...instant, granularity: 'hour' })).resolves.toBe(0);
   });
-
-  it('derives the aggregation tier from the window boundaries', () => {
-    const older = '2024-01-01T00:00:00.000Z';
-    const recent = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-
-    // Pairs an old boundary with a fresh one so the assertion keeps failing if
-    // the clamp ever reads only one side of the window, whatever today's date.
-    expect(resolveTier('hour', older, recent)).toEqual(resolveTier('hour', recent, older));
-    expect(resolveTier('hour', older, recent).effectiveGranularity).toBe('day');
-    expect(resolveTier('hour', recent, older).effectiveGranularity).toBe('day');
-
-    const current = new Date().toISOString();
-    expect(resolveTier('hour', recent, current)).toEqual(resolveTier('hour', current, recent));
-    expect(resolveTier('hour', recent, current).effectiveGranularity).toBe('hour');
-  });
-});
-
-describe('usage analytics procedures', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
-    mockExecuteSnowflakeStatement.mockResolvedValue([]);
-  });
-
-  it('keeps include-orgs personal usage scoped to the caller without the personal sentinel', async () => {
-    mockExecuteSnowflakeStatement.mockResolvedValue([
-      ['100', '2', '3', '4', '5', '6', '0', '0', '0', '7', '8', '9', '2', '1', '7', '1'],
-    ]);
-
-    await expect(
-      caller().getSummary({ ...baseFilters, personalScope: 'include-orgs', features: ['chat'] })
-    ).resolves.toMatchObject({
-      costMicrodollars: 100,
-      byokRequestCount: 7,
-      effectiveGranularity: 'day',
-    });
-
-    const request = mockExecuteSnowflakeStatement.mock.calls[0][0];
-    expect(request.statement).toContain('COALESCE(SUM(user_byok_request_count), 0)');
-    expect(request.statement).toContain('MICRODOLLAR_USAGE_DAILY');
-    expect(request.bindings).toEqual([
-      { type: 'TEXT', value: '2026-06-04' },
-      { type: 'TEXT', value: '2026-06-05' },
-      { type: 'TEXT', value: CTX_USER },
-      { type: 'TEXT', value: 'chat' },
-    ]);
-  });
-
-  it('uses the user BYOK rollup in the hourly summary tier', async () => {
-    const endDate = new Date().toISOString();
-    const startDate = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-
-    await caller().getSummary({ ...baseFilters, startDate, endDate, granularity: 'hour' });
-
-    expect(mockExecuteSnowflakeStatement.mock.calls[0][0].statement).toContain(
-      'COALESCE(SUM(user_byok_request_count), 0)'
-    );
-    expect(mockExecuteSnowflakeStatement.mock.calls[0][0].statement).toContain(
-      'MICRODOLLAR_USAGE_HOURLY'
-    );
-  });
-
-  it('maps timeseries, breakdown, and table Snowflake rows', async () => {
-    mockExecuteSnowflakeStatement
-      .mockResolvedValueOnce([['2026-06-04', '12', 'model-a']])
-      .mockResolvedValueOnce([
-        ['model-a', '3'],
-        ['model-b', '1'],
-      ])
-      .mockResolvedValueOnce([
-        ['2026-06-04', 'chat', '', '', '', '', '', '10', '2', '3', '4', '5', '6', '7'],
-      ]);
-
-    await expect(
-      caller().getTimeseries({ ...baseFilters, metric: 'requests', splitBy: 'model' })
-    ).resolves.toEqual({
-      timeseries: [{ datetime: '2026-06-04', value: 12, label: 'model-a' }],
-      effectiveGranularity: 'day',
-    });
-    await expect(
-      caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'requests' })
-    ).resolves.toEqual({
-      breakdown: [
-        { key: 'model-a', label: 'model-a', value: 3, percentage: 75 },
-        { key: 'model-b', label: 'model-b', value: 1, percentage: 25 },
-      ],
-      totalValue: 4,
-      effectiveGranularity: 'day',
-    });
-    await expect(caller().getTable({ ...baseFilters, groupBy: ['feature'] })).resolves.toEqual({
-      rows: [
-        {
-          datetime: '2026-06-04',
-          dimensions: { feature: 'chat' },
-          costMicrodollars: 10,
-          requestCount: 2,
-          inputTokens: 3,
-          outputTokens: 4,
-          cacheWriteTokens: 5,
-          cacheHitTokens: 6,
-          errorCount: 7,
-        },
-      ],
-      effectiveGranularity: 'day',
-    });
-
-    expect(mockExecuteSnowflakeStatement.mock.calls[0][0].statement).toContain('GROUP BY 1, 3');
-    expect(mockExecuteSnowflakeStatement.mock.calls[1][0].statement).toContain('GROUP BY 1');
-    expect(mockExecuteSnowflakeStatement.mock.calls[2][0].statement).toContain('dim_feature');
-  });
-
-  it('keeps the default table SELECT free of the inference provider column', async () => {
-    await caller().getTable({ ...baseFilters, groupBy: ['provider'] });
-
-    const statement = mockExecuteSnowflakeStatement.mock.calls[0][0].statement;
-    expect(statement).toContain('dim_provider');
-    expect(statement).not.toContain('dim_inference_provider');
-    expect(statement).toContain('COALESCE(SUM(error_count), 0)');
-  });
-
-  it('appends the inference provider column and groups by it when requested', async () => {
-    mockExecuteSnowflakeStatement.mockResolvedValueOnce([
-      ['2026-06-04', '', '', '', '', 'vercel', '', '10', '2', '3', '4', '5', '6', '7', 'bedrock'],
-    ]);
-
-    await expect(
-      caller().getTable({ ...baseFilters, groupBy: ['provider', 'inferenceProvider'] })
-    ).resolves.toEqual({
-      rows: [
-        {
-          datetime: '2026-06-04',
-          dimensions: { provider: 'vercel', inferenceProvider: 'bedrock' },
-          costMicrodollars: 10,
-          requestCount: 2,
-          inputTokens: 3,
-          outputTokens: 4,
-          cacheWriteTokens: 5,
-          cacheHitTokens: 6,
-          errorCount: 7,
-        },
-      ],
-      effectiveGranularity: 'day',
-    });
-
-    const request = mockExecuteSnowflakeStatement.mock.calls[0][0];
-    expect(request.statement).toContain('inference_provider AS dim_inference_provider');
-    expect(request.statement).toContain('provider AS dim_provider');
-    expect(request.statement).toContain('GROUP BY 1, provider, inference_provider');
-  });
-
-  it('composes autoModel and inferenceProvider trailing offsets without collision', async () => {
-    mockExecuteSnowflakeStatement.mockResolvedValueOnce([
-      [
-        '2026-06-04',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '',
-        '10',
-        '2',
-        '3',
-        '4',
-        '5',
-        '6',
-        '7',
-        'balanced',
-        'bedrock',
-      ],
-    ]);
-
-    await expect(
-      caller().getTable({ ...baseFilters, groupBy: ['autoModel', 'inferenceProvider'] })
-    ).resolves.toEqual({
-      rows: [
-        {
-          datetime: '2026-06-04',
-          dimensions: { autoModel: 'balanced', inferenceProvider: 'bedrock' },
-          costMicrodollars: 10,
-          requestCount: 2,
-          inputTokens: 3,
-          outputTokens: 4,
-          cacheWriteTokens: 5,
-          cacheHitTokens: 6,
-          errorCount: 7,
-        },
-      ],
-      effectiveGranularity: 'day',
-    });
-
-    const request = mockExecuteSnowflakeStatement.mock.calls[0][0];
-    expect(request.statement).toContain('auto_model AS dim_auto_model');
-    expect(request.statement).toContain('inference_provider AS dim_inference_provider');
-    expect(request.statement).toContain('GROUP BY 1, auto_model, inference_provider');
-  });
-
-  it('binds inference provider filters to the inference_provider column while provider stays adapter', async () => {
-    mockExecuteSnowflakeStatement.mockResolvedValueOnce([
-      ['2026-06-04', '', '', '', '', 'vercel', '', '10', '2', '3', '4', '5', '6', '7'],
-    ]);
-
-    await caller().getTable({
-      ...baseFilters,
-      groupBy: ['provider'],
-      providers: ['vercel'],
-      inferenceProviders: ['bedrock'],
-    });
-
-    const request = mockExecuteSnowflakeStatement.mock.calls[0][0];
-    const values = (request.bindings ?? []).map(binding => binding.value);
-    expect(values).toEqual(expect.arrayContaining(['bedrock', 'vercel']));
-    expect(request.statement).toContain('\n  AND provider IN (?)');
-    expect(request.statement).toContain('\n  AND inference_provider IN (?)');
-  });
-
-  it('retains NULL inference_provider rows when excluding named serving providers', async () => {
-    mockExecuteSnowflakeStatement.mockResolvedValueOnce([]);
-
-    await caller().getTable({
-      ...baseFilters,
-      groupBy: [],
-      excludedInferenceProviders: ['bedrock'],
-    });
-
-    const request = mockExecuteSnowflakeStatement.mock.calls[0][0];
-    expect(request.statement).toContain(
-      '(inference_provider NOT IN (?) OR inference_provider IS NULL)'
-    );
-  });
-
-  it('allows successful empty results for every Snowflake procedure', async () => {
-    await expect(caller().getSummary(baseFilters)).resolves.toMatchObject({ requestCount: 0 });
-    await expect(caller().getTimeseries({ ...baseFilters, metric: 'cost' })).resolves.toMatchObject(
-      {
-        timeseries: [],
-      }
-    );
-    await expect(
-      caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'cost' })
-    ).resolves.toMatchObject({ breakdown: [], totalValue: 0 });
-    await expect(caller().getTable({ ...baseFilters, groupBy: [] })).resolves.toMatchObject({
-      rows: [],
-    });
-  });
-
-  it.each([
-    () => caller().getSummary(baseFilters),
-    () => caller().getTimeseries({ ...baseFilters, metric: 'cost' }),
-    () => caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'cost' }),
-    () => caller().getTable({ ...baseFilters, groupBy: [] }),
-  ])('rejects missing usage-source configuration with the terminal message', async invoke => {
-    mockResolveSnowflakeConfig.mockReturnValue(null);
-
-    // "Not configured" is permanent and must be distinguishable on the wire
-    // from a configured warehouse that failed, which is retryable.
-    await expect(invoke()).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: USAGE_SOURCE_NOT_CONFIGURED_MESSAGE,
-    });
-    expect(mockExecuteSnowflakeStatement).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    () => caller().getSummary(baseFilters),
-    () => caller().getTimeseries({ ...baseFilters, metric: 'cost' }),
-    () => caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'cost' }),
-    () => caller().getTable({ ...baseFilters, groupBy: [] }),
-  ])('rejects a configured but failing warehouse with the retryable message', async invoke => {
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
-    mockExecuteSnowflakeStatement.mockRejectedValue(new Error('upstream response body'));
-    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
-
-    try {
-      await expect(invoke()).rejects.toMatchObject({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Usage data temporarily unavailable',
-      });
-      expect(mockResolveSnowflakeConfig).toHaveBeenCalledTimes(1);
-    } finally {
-      errorLog.mockRestore();
-      mockExecuteSnowflakeStatement.mockReset();
-    }
-  });
-
-  it.each([
-    () => caller().getSummary(baseFilters),
-    () => caller().getTimeseries({ ...baseFilters, metric: 'cost' }),
-    () => caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'cost' }),
-    () => caller().getTable({ ...baseFilters, groupBy: [] }),
-  ])('sanitizes Snowflake query failures in responses and logs', async invoke => {
-    mockExecuteSnowflakeStatement.mockRejectedValue(new Error('upstream response body'));
-    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
-
-    try {
-      await expect(invoke()).rejects.toMatchObject({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Usage data temporarily unavailable',
-      });
-      expect(mockExecuteSnowflakeStatement).toHaveBeenCalledTimes(1);
-      expect(errorLog).toHaveBeenCalledTimes(1);
-      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('"reason":"query_failed"'));
-      expect(errorLog).not.toHaveBeenCalledWith(expect.stringContaining('upstream response body'));
-    } finally {
-      errorLog.mockRestore();
-    }
-  });
-
-  it.each([
-    () =>
-      caller().getSummary({
-        ...baseFilters,
-        features: Array.from({ length: MAX_FILTER_VALUES + 1 }, (_, i) => `feature-${i}`),
-      }),
-    () =>
-      caller().getTable({
-        ...baseFilters,
-        groupBy: [],
-        excludedProjects: ['y'.repeat(MAX_FILTER_VALUE_LENGTH + 1)],
-      }),
-  ])('rejects out-of-bounds filters with a bad request', async invoke => {
-    await expect(invoke()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mockExecuteSnowflakeStatement).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    () => caller().getSummary({ ...baseFilters, userIds: ['other-user'] }),
-    () => caller().getTimeseries({ ...baseFilters, metric: 'cost', userIds: ['other-user'] }),
-    () =>
-      caller().getBreakdown({
-        ...baseFilters,
-        dimension: 'model',
-        metric: 'cost',
-        userIds: ['other-user'],
-      }),
-    () => caller().getTable({ ...baseFilters, groupBy: [], userIds: ['other-user'] }),
-  ])('rejects another personal user before querying Snowflake', async invoke => {
-    await expect(invoke()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(mockExecuteSnowflakeStatement).not.toHaveBeenCalled();
-  });
-});
-
-// These seams exercise the router and SQL generation without a database or warehouse.
-describe('autoModel analytics', () => {
-  beforeEach(() => {
-    jest.resetAllMocks();
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
-    mockExecuteSnowflakeStatement.mockResolvedValue([]);
-  });
-
-  const invokeAll = async (
-    filters: Omit<typeof baseFilters, 'granularity'> & { granularity: 'hour' | 'day' } & Record<
-        string,
-        unknown
-      >
-  ) => {
-    await caller().getSummary(filters);
-    await caller().getTimeseries({ ...filters, metric: 'cost' });
-    await caller().getBreakdown({ ...filters, dimension: 'model', metric: 'cost' });
-    await caller().getTable({ ...filters, groupBy: [] });
-  };
-
-  it.each(['hour', 'day'] as const)(
-    'binds alias and model filters on all %s endpoints',
-    async granularity => {
-      const startDate = new Date(Date.now() - 3600_000).toISOString();
-      const endDate = new Date().toISOString();
-      const alias = "custom'); DROP TABLE usage; --";
-      await invokeAll({
-        ...baseFilters,
-        startDate,
-        endDate,
-        granularity,
-        autoModels: [alias, 'Balanced'],
-        excludedAutoModels: ['unknown'],
-        models: ['classifier/model'],
-        excludedModels: ['inference/model'],
-        costSource: 'market',
-      });
-      expect(mockExecuteSnowflakeStatement).toHaveBeenCalledTimes(4);
-      for (const [request] of mockExecuteSnowflakeStatement.mock.calls) {
-        expect(request.statement).toContain(
-          granularity === 'hour' ? 'MICRODOLLAR_USAGE_HOURLY' : 'MICRODOLLAR_USAGE_DAILY'
-        );
-        expect(request.statement).toContain('auto_model IN (?, ?)');
-        expect(request.statement).toContain('auto_model NOT IN (?)');
-        expect(request.statement).toContain('model IN (?)');
-        expect(request.statement).toContain('model NOT IN (?)');
-        expect(request.statement).toContain('kilo_user_id = ?');
-        expect(request.statement).toContain('organization_id = ?');
-        expect(request.statement).toContain('total_market_cost_microdollars');
-        expect(request.statement).not.toContain(alias);
-        expect(request.bindings?.map(b => b.value).slice(2)).toEqual([
-          CTX_USER,
-          '',
-          'classifier/model',
-          alias,
-          'Balanced',
-          'inference/model',
-          'unknown',
-        ]);
-        expect(request.statement).toContain(
-          granularity === 'hour'
-            ? 'usage_hour >= ? AND usage_hour < ?'
-            : 'usage_date >= ? AND usage_date < ?'
-        );
-      }
-    }
-  );
-
-  it.each(['hour', 'day'] as const)(
-    'retains untagged aliases without widening any scope in all %s endpoints',
-    async granularity => {
-      const startDate = new Date(Date.now() - 3600_000).toISOString();
-      const endDate = new Date().toISOString();
-      const excludedAlias = "custom') OR 1=1 --";
-      const scopes = [
-        { filters: {}, values: [CTX_USER, ''] },
-        { filters: { personalScope: 'include-orgs' as const }, values: [CTX_USER] },
-        {
-          filters: { organizationId: PARENT_ORG, viewAs: 'self' as const },
-          values: [PARENT_ORG, CTX_USER],
-        },
-        {
-          filters: {
-            organizationId: PARENT_ORG,
-            viewAs: 'org-wide' as const,
-            userIds: ['org-user'],
-          },
-          values: [PARENT_ORG, 'org-user'],
-        },
-        {
-          filters: { organizationIds: [PARENT_ORG, CHILD_ORG_A], userIds: ['org-user'] },
-          values: [PARENT_ORG, CHILD_ORG_A, 'org-user'],
-        },
-      ];
-      for (const scope of scopes) {
-        for (const autoModels of [undefined, ['Balanced']]) {
-          mockExecuteSnowflakeStatement.mockClear();
-          await invokeAll({
-            ...baseFilters,
-            startDate,
-            endDate,
-            granularity,
-            ...scope.filters,
-            autoModels,
-            excludedAutoModels: ['Efficient', excludedAlias],
-            excludedModels: ['classifier/model'],
-            excludedProviders: ['vercel'],
-          });
-          expect(mockExecuteSnowflakeStatement).toHaveBeenCalledTimes(4);
-          for (const [request] of mockExecuteSnowflakeStatement.mock.calls) {
-            const timeColumn = granularity === 'hour' ? 'usage_hour' : 'usage_date';
-            const dateValues =
-              granularity === 'hour'
-                ? [startDate, endDate]
-                : [
-                    startDate.slice(0, 10),
-                    new Date(new Date(endDate).setUTCHours(24, 0, 0, 0)).toISOString().slice(0, 10),
-                  ];
-            expect(request.statement).toContain(`${timeColumn} >= ? AND ${timeColumn} < ?`);
-            expect(request.statement).toContain(
-              'userIds' in scope.filters ? 'kilo_user_id IN (?)' : 'kilo_user_id = ?'
-            );
-            if ('organizationIds' in scope.filters)
-              expect(request.statement).toContain('organization_id IN (?, ?)');
-            else if ('organizationId' in scope.filters || !('personalScope' in scope.filters))
-              expect(request.statement).toContain('organization_id = ?');
-            expect(request.statement).toContain(
-              '\n  AND (auto_model NOT IN (?, ?) OR auto_model IS NULL)'
-            );
-            expect(request.statement.match(/\bOR\b/g)).toHaveLength(1);
-            expect(request.statement).toContain('\n  AND model NOT IN (?)');
-            expect(request.statement).toContain('\n  AND provider NOT IN (?)');
-            expect(request.statement).not.toContain(excludedAlias);
-            expect(request.statement.includes('auto_model IN (?)')).toBe(Boolean(autoModels));
-            expect(request.bindings?.map(b => b.value)).toEqual([
-              ...dateValues,
-              ...scope.values,
-              ...(autoModels ?? []),
-              'classifier/model',
-              'Efficient',
-              excludedAlias,
-              'vercel',
-            ]);
-          }
-        }
-      }
-    }
-  );
-
-  it.each(['hour', 'day'] as const)(
-    'maps %s alias labels and table metric positions without normalization',
-    async granularity => {
-      const filters = {
-        ...baseFilters,
-        granularity,
-        startDate: new Date(Date.now() - 3600_000).toISOString(),
-        endDate: new Date().toISOString(),
-      };
-      // SQL NULL fixtures exercise runtime behavior beyond the client's string-only cell type.
-      mockExecuteSnowflakeStatement
-        .mockResolvedValueOnce([
-          ['bucket', '12', 'BaLaNcEd'],
-          ['bucket', '3', null],
-        ] as string[][])
-        .mockResolvedValueOnce([
-          ['unknown', '3'],
-          [null, '1'],
-        ] as string[][])
-        .mockResolvedValueOnce([
-          [
-            'bucket',
-            '',
-            'classifier/model',
-            '',
-            '',
-            '',
-            '',
-            '10',
-            '2',
-            '3',
-            '4',
-            '5',
-            '6',
-            '7',
-            'BaLaNcEd',
-          ],
-          ['bucket', '', '', '', '', '', '', '20', '12', '13', '14', '15', '16', '17', null],
-        ] as string[][]);
-      expect(
-        (await caller().getTimeseries({ ...filters, metric: 'requests', splitBy: 'autoModel' }))
-          .timeseries
-      ).toEqual([
-        { datetime: 'bucket', value: 12, label: 'BaLaNcEd' },
-        { datetime: 'bucket', value: 3, label: undefined },
-      ]);
-      expect(
-        (await caller().getBreakdown({ ...filters, dimension: 'autoModel', metric: 'requests' }))
-          .breakdown
-      ).toEqual([
-        { key: 'unknown', label: 'unknown', value: 3, percentage: 75 },
-        { key: '', label: '', value: 1, percentage: 25 },
-      ]);
-      expect(
-        (await caller().getTable({ ...filters, groupBy: ['model', 'autoModel'] })).rows
-      ).toEqual([
-        {
-          datetime: 'bucket',
-          dimensions: { model: 'classifier/model', autoModel: 'BaLaNcEd' },
-          costMicrodollars: 10,
-          requestCount: 2,
-          inputTokens: 3,
-          outputTokens: 4,
-          cacheWriteTokens: 5,
-          cacheHitTokens: 6,
-          errorCount: 7,
-        },
-        {
-          datetime: 'bucket',
-          dimensions: { model: '', autoModel: '' },
-          costMicrodollars: 20,
-          requestCount: 12,
-          inputTokens: 13,
-          outputTokens: 14,
-          cacheWriteTokens: 15,
-          cacheHitTokens: 16,
-          errorCount: 17,
-        },
-      ]);
-      expect(mockExecuteSnowflakeStatement.mock.calls[0][0].statement).toContain(
-        'auto_model AS label'
-      );
-      expect(mockExecuteSnowflakeStatement.mock.calls[1][0].statement).toContain(
-        'auto_model AS key'
-      );
-      expect(mockExecuteSnowflakeStatement.mock.calls[2][0].statement).toContain(
-        'GROUP BY 1, model, auto_model'
-      );
-    }
-  );
-
-  it.each(['personal', 'include-orgs', 'self', 'org-wide', 'multi-org'] as const)(
-    'preserves %s authorization and scope with aliases',
-    async scope => {
-      const scoped =
-        scope === 'personal'
-          ? {}
-          : scope === 'include-orgs'
-            ? { personalScope: 'include-orgs' as const }
-            : scope === 'multi-org'
-              ? { organizationIds: [PARENT_ORG, CHILD_ORG_A] }
-              : { organizationId: PARENT_ORG, viewAs: scope };
-      await invokeAll({ ...baseFilters, ...scoped, autoModels: ['Balanced'] });
-      for (const [r] of mockExecuteSnowflakeStatement.mock.calls) {
-        const values = r.bindings?.map(b => b.value) ?? [];
-        expect(values).toContain('Balanced');
-        if (scope === 'multi-org') {
-          expect(r.statement).toContain('organization_id IN (?, ?)');
-          expect(values).toEqual(['2026-06-04', '2026-06-05', PARENT_ORG, CHILD_ORG_A, 'Balanced']);
-        } else if (scope === 'org-wide') {
-          expect(values).toEqual(['2026-06-04', '2026-06-05', PARENT_ORG, 'Balanced']);
-        } else {
-          expect(r.statement).toContain('kilo_user_id = ?');
-          expect(values).toContain(CTX_USER);
-          if (scope === 'self') expect(values).toContain(PARENT_ORG);
-          if (scope === 'personal') expect(values).toContain('');
-          if (scope === 'include-orgs') expect(r.statement).not.toContain('organization_id = ?');
-        }
-      }
-      if (scope === 'multi-org')
-        expect(ensureOrganizationsAccess).toHaveBeenCalledWith(
-          expect.anything(),
-          [PARENT_ORG, CHILD_ORG_A],
-          ['owner', 'admin', 'billing_manager']
-        );
-      if (scope === 'org-wide')
-        expect(ensureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), PARENT_ORG, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
-      if (scope === 'self')
-        expect(ensureOrganizationAccess).toHaveBeenCalledWith(
-          expect.anything(),
-          PARENT_ORG,
-          undefined
-        );
-    }
-  );
-
-  it.each(['personal', 'self', 'org-wide', 'multi-org'] as const)(
-    'denies %s before any warehouse query despite an alias',
-    async scope => {
-      jest.mocked(ensureOrganizationAccess).mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
-      jest
-        .mocked(ensureOrganizationsAccess)
-        .mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
-      const scoped =
-        scope === 'personal'
-          ? { userIds: ['other'] }
-          : scope === 'multi-org'
-            ? { organizationIds: [PARENT_ORG, CHILD_ORG_A] }
-            : { organizationId: PARENT_ORG, viewAs: scope };
-      const f = { ...baseFilters, ...scoped, autoModels: ['Balanced'] };
-      const invokes = [
-        () => caller().getSummary(f),
-        () => caller().getTimeseries({ ...f, metric: 'cost' }),
-        () => caller().getBreakdown({ ...f, dimension: 'model', metric: 'cost' }),
-        () => caller().getTable({ ...f, groupBy: [] }),
-      ];
-      for (const invoke of invokes)
-        await expect(invoke()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect(mockExecuteSnowflakeStatement).not.toHaveBeenCalled();
-    }
-  );
-
-  it('leaves default requests and empty alias lists identical', async () => {
-    await invokeAll(baseFilters);
-    const defaults = mockExecuteSnowflakeStatement.mock.calls.map(([r]) => ({
-      statement: r.statement,
-      bindings: r.bindings,
-    }));
-    jest.clearAllMocks();
-    await invokeAll({ ...baseFilters, autoModels: [], excludedAutoModels: [] });
-    expect(
-      mockExecuteSnowflakeStatement.mock.calls.map(([r]) => ({
-        statement: r.statement,
-        bindings: r.bindings,
-      }))
-    ).toEqual(defaults);
-    for (const r of defaults) expect(r.statement).not.toContain('auto_model');
-  });
-
-  it.each(['autoModels', 'excludedAutoModels'])(
-    'bounds %s and rejects injected dimensions',
-    field => {
-      expect(
-        UsageAnalyticsFiltersSchema.safeParse({
-          ...baseFilters,
-          [field]: Array(MAX_FILTER_VALUES + 1).fill('a'),
-        }).success
-      ).toBe(false);
-      expect(
-        UsageAnalyticsFiltersSchema.safeParse({
-          ...baseFilters,
-          [field]: ['a'.repeat(MAX_FILTER_VALUE_LENGTH + 1)],
-        }).success
-      ).toBe(false);
-      expect(
-        UsageAnalyticsFiltersSchema.parse({ ...baseFilters, [field]: ['unknown', ''] })[
-          field as 'autoModels'
-        ]
-      ).toEqual(['unknown', '']);
-      expect(
-        TableInputSchema.safeParse({ ...baseFilters, groupBy: ['auto_model; DROP TABLE usage'] })
-          .success
-      ).toBe(false);
-      expect(
-        TableInputSchema.safeParse({
-          ...baseFilters,
-          groupBy: ['autoModel', 'model', 'provider', 'feature'],
-        }).success
-      ).toBe(false);
-    }
-  );
 });

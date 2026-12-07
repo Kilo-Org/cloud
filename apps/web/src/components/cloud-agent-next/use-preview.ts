@@ -27,11 +27,27 @@ export function usePreviewServices(target: PreviewTarget, organizationId: string
   return organizationId ? organization : personal;
 }
 
+/** Two retries, so a short scoped-authority outage recovers without a reload. */
+const PREVIEW_OPTIONS_RETRY_ATTEMPTS = 2;
+
+/**
+ * Only a retryable service failure may retry or refetch. A scoped refusal
+ * (UNAUTHORIZED, FORBIDDEN) is terminal for the target and stays unretried.
+ */
+function isRetryablePreviewError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const data = 'data' in error ? error.data : undefined;
+  const code = typeof data === 'object' && data !== null && 'code' in data ? data.code : undefined;
+  return code === 'SERVICE_UNAVAILABLE';
+}
+
 /**
  * The target's preview URL with a `{port}` placeholder, or null when the
  * Worker does not serve preview for it. The answer changes only on a Worker
  * deploy, so it is read once per target and organization scope; it is null
- * while loading.
+ * while loading. A retryable scoped failure is retried a bounded number of
+ * times and refetched when the tab regains focus or the network reconnects;
+ * terminal refusals are neither retried nor refetched.
  */
 export function usePreviewUrlTemplate(
   target: PreviewTarget | null,
@@ -43,7 +59,10 @@ export function usePreviewUrlTemplate(
       target ? { ...target, organizationId } : skipToken
     ),
     staleTime: Infinity,
-    retry: false,
+    retry: (failureCount, error) =>
+      failureCount < PREVIEW_OPTIONS_RETRY_ATTEMPTS && isRetryablePreviewError(error),
+    refetchOnWindowFocus: query => isRetryablePreviewError(query.state.error),
+    refetchOnReconnect: query => isRetryablePreviewError(query.state.error),
   });
   return query.data?.enabled ? query.data.urlTemplate : null;
 }

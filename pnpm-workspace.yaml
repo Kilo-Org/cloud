@@ -7,12 +7,14 @@ packages:
   - packages/*
 
 catalog:
-  '@cloudflare/vitest-pool-workers': 0.16.13
+  # Successor to the retired @cloudflare/vitest-pool-workers pool: accepts both
+  # vitest 4 and 5, so a suite that loads it can take `catalog:vitest5`.
+  '@cloudflare/vitest-plugin': 1.10.2
   # The OAuth 2.1 provider the kilo-mcp worker delegates its hand-rolled
   # authorization/token server to. Pinned exactly; adopted with the KV binding
   # and zod schemas in the same change.
   '@cloudflare/workers-oauth-provider': 0.10.3
-  '@cloudflare/workers-types': 4.20260605.1
+  '@cloudflare/workers-types': 5.20261201.1
   # Workers-compatible JSON Schema validator for the kilo-mcp call tool.
   # AJV cannot run on Workerd: it compiles schemas with `new Function`, which
   # the Workers runtime forbids. Pinned exactly.
@@ -45,6 +47,9 @@ catalog:
   '@types/jsonwebtoken': 9.0.10
   '@types/node': 24.12.4
   '@typescript/native-preview': 7.0.0-dev.20260707.2
+  # The Vercel function's own OIDC token for STS: apps/web reads it through the
+  # service-token client's `/vercel` subpath, which tests against the same pin.
+  '@vercel/oidc': 4.0.9
   # vitest 4, for the workspaces that cannot run vitest 5; the `catalogs.vitest5`
   # note below says which workspaces stay here and why.
   '@vitest/coverage-v8': 4.1.12
@@ -92,24 +97,24 @@ catalog:
   # `catalog:vitest5` instead.
   vitest: 4.1.12
   workers-tagged-logger: 1.0.0
-  wrangler: 4.135.0
+  wrangler: 4.170.0
+  # The STS policy parser. `overrides` pins the same version tree-wide, so the
+  # catalog pin is the one place both readers take it from.
+  yaml: 2.9.1
   zod: 4.6.7
 
 catalogs:
   # Active test stack: vitest 5 plus its companions at the same version. Take it
   # with `catalog:vitest5`.
-  # Two kinds of workspace still read the default `catalog:` pins at vitest 4.
-  # The suites whose config loads `cloudflareTest` from
-  # @cloudflare/vitest-pool-workers cannot run vitest 5: that package peers only
-  # `^4.1.0`, so its pool fails at startup on 5. Its successor,
-  # @cloudflare/vitest-plugin, accepts both majors, so a suite can leave this
-  # group by loading that package and taking `catalog:vitest5`.
-  # The remaining workspaces have not been migrated yet: plain node-environment
-  # suites and the excluded-feature ones. They move to `catalog:vitest5` when
-  # their suites are migrated, and a workspace that still declares
-  # @cloudflare/vitest-pool-workers drops that dependency first, because its
-  # peer range would reject the new major. Point a workspace at vitest5 as soon
-  # as it moves, so this note stays the whole exception set.
+  # The remaining workspaces still read the default `catalog:` pins at vitest 4:
+  # plain node-environment suites and the excluded-feature ones. They move to
+  # `catalog:vitest5` when their suites are migrated. A suite whose config loads
+  # `cloudflareTest` can take `catalog:vitest5` as soon as it loads that helper
+  # from @cloudflare/vitest-plugin, which accepts both majors.
+  # @cloudflare/vitest-pool-workers is retired: it peers only `^4.1.0`, so its
+  # pool fails at startup on 5, and no workspace declares it any more. Point a
+  # workspace at vitest5 as soon as it moves, so this note stays the whole
+  # exception set.
   vitest5:
     '@vitest/coverage-v8': 5.1.0
     '@vitest/ui': 5.1.0
@@ -261,7 +266,7 @@ overrides:
   'cmdk>@radix-ui/react-primitive': 2.2.0
   picomatch@^2: 2.3.2
   picomatch@^4: 4.0.7
-  yaml: 2.9.1
+  yaml: 'catalog:'
   undici@^7: 'catalog:'
   path-to-regexp: 8.4.2
   ip-address: 10.7.1
@@ -356,6 +361,10 @@ overrides:
   # ^1.8.0, which leaves two copies of the same spawn helper in the tree. The
   # 1.8.0 API is a superset of 1.7.2, so align every dependent on it.
   '@expo/spawn-async': 1.8.0
+  # 7.0.6 and below mishandle quoting when they run a .bat/.cmd through cmd.exe
+  # on Windows (GHSA-ghv9-86vm-4v8m). Two parents pin 7.0.6 exactly, so the
+  # whole 7.x line moves to the patched release.
+  cross-spawn: 7.1.0
 packageExtensions:
   # Undeclared upstream deps that break config evaluation outside the Expo CLI
   # under pnpm's isolated linker (autoInstallPeers is false). An injected
@@ -386,6 +395,14 @@ packageExtensions:
     peerDependencies:
       '@types/react': '*'
 patchedDependencies:
+  # @cloudflare/workers-types@5 declares untyped `Buffer: any` / `process: any`
+  # globals (both on ServiceWorkerGlobalScope and as `declare var`). A workspace
+  # that also includes @types/node merges those declarations with its typed
+  # Buffer/process globals, so every Buffer or process use becomes an unsafe Any
+  # expression; `wrangler types` output does not emit them. Drop this patch when
+  # upstream stops declaring the untyped globals, or when every workspace that
+  # needs Workers types moves from this package to `wrangler types`.
+  '@cloudflare/workers-types@5.20261201.1': patches/@cloudflare+workers-types@5.20261201.1.patch
   # Reinitializing Sentry's async context at each cold DO loses in-flight scopes.
   '@sentry/cloudflare@10.69.0': patches/@sentry+cloudflare@10.69.0.patch
   # Text date styles for the glanceable widgets and Live Activity: `elapsed`
@@ -400,6 +417,9 @@ patchedDependencies:
   # the sheet was measured, which used to move the sheet's whole content.
   # The version in the key must equal the `'@expo/ui'` override above.
   '@expo/ui@58.0.28': patches/@expo+ui@58.0.28.patch
+  # Android dev launcher: header and bottom-tab labels shrink to their laid-out
+  # width so each stays on one line; intrinsic SubcomposeLayout measurement
+  # crashes the launcher. Revisit when upstream sizes these labels itself.
   expo-dev-launcher@58.0.20: patches/expo-dev-launcher@58.0.20.patch
   # A zero badge count must not cancel every app notification: upstream called
   # cancelAll(), which removed the ongoing Active Agents card on Android.
@@ -488,6 +508,9 @@ patchedDependencies:
   llama.rn@0.12.9: patches/llama.rn@0.12.9.patch
   # The version in the key must equal the `stripe` catalog pin above.
   stripe@23.0.0: patches/stripe@23.0.0.patch
+  # Android action sheet: the enclosing cancel touchable is not its own
+  # accessibility element, so TalkBack reaches each option and Cancel separately
+  # (both published entry points corrected). Revisit when upstream does this.
   '@expo/react-native-action-sheet@4.1.1': patches/@expo+react-native-action-sheet@4.1.1.patch
   # Give the Apple @ExpoModule class scan 60 s instead of the hard-coded 5 s.
   # Slow macOS CI runners exceed 5 s; the configure phase then leaves modules

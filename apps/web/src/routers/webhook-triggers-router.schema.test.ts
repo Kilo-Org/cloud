@@ -1,21 +1,18 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
 import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
-import type {
-  generateCloudAgentWorkflowToken,
-  TOKEN_EXPIRY,
-} from '@kilocode/web-shared/lib/tokens';
+import type { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import type { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import jwt from 'jsonwebtoken';
 import type {
   createWorkerTrigger as createWorkerTriggerType,
@@ -50,8 +47,19 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   }),
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateCloudAgentWorkflowToken: jest.fn(() => 'test-cloud-agent-token'),
+const mockScopedOrganizationQuery =
+  jest.fn<
+    (
+      ctx: object,
+      target: object,
+      unavailable: () => TRPCError
+    ) => Promise<(procedure: string, input: object) => Promise<unknown>>
+  >();
+jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
+  createScopedOrganizationQuery: mockScopedOrganizationQuery,
+}));
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateCloudAgentWorkflowToken: jest.fn(async () => 'test-cloud-agent-token'),
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
@@ -63,6 +71,7 @@ const mockGetWorkerTrigger = jest.fn<typeof getWorkerTriggerType>();
 const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
+const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbDelete = jest.fn();
@@ -127,6 +136,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   buildInboundUrl: jest.fn(() => 'https://inbound'),
+  isWebhookAgentConfigured: mockIsWebhookAgentConfigured,
+  webhookTriggersUnavailable: () =>
+    new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Webhook triggers are unavailable' }),
   createWorkerTrigger: mockCreateWorkerTrigger,
   getWorkerTrigger: mockGetWorkerTrigger,
   updateWorkerTrigger: mockUpdateWorkerTrigger,
@@ -174,6 +186,10 @@ const triggerConfig: TriggerConfigResponse = {
 };
 
 beforeAll(async () => {
+  // `jest` comes from '@jest/globals', so the `jest.mock` calls above are not
+  // hoisted. Loading tRPC init here, after them, makes the staff admission read
+  // the current row through the mocked database rather than the real one.
+  const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
   const router = await import('./webhook-triggers-router');
   createCaller = createCallerFactory(router.webhookTriggersRouter);
   WebhookTriggerCreateInput = router.WebhookTriggerCreateInput;
@@ -181,6 +197,20 @@ beforeAll(async () => {
   const adminRouter = await import('./admin-webhook-triggers-router');
   createAdminCaller = createCallerFactory(adminRouter.adminWebhookTriggersRouter);
 });
+
+/**
+ * A staff caller signed in through a browser session whose pepper matches the
+ * primary row, the only provenance the staff admission accepts.
+ */
+function createAdminSessionCaller() {
+  return createAdminCaller({
+    user: { ...user, is_admin: true },
+    credential: 'session',
+    authViaToken: false,
+    webSessionId: 'test-web-session',
+    webSessionPepper: null,
+  });
+}
 
 describe('existing Cloud Agent chat targets', () => {
   const chatId = 'workspace_00000000-0000-4000-8000-000000000003';
@@ -312,9 +342,11 @@ describe('webhook trigger variant inputs', () => {
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
     mockGetSandboxSelectionOptions.mockResolvedValue({ enabled: false, options: [] });
     mockFindAdmin.mockResolvedValue({
+      id: user.id,
       is_admin: true,
       can_view_sessions: true,
       blocked_reason: null,
+      web_session_pepper: null,
     });
   });
 
@@ -339,24 +371,26 @@ describe('webhook trigger variant inputs', () => {
 
   it('requires admin session viewing permission for request logs', async () => {
     mockFindAdmin.mockResolvedValue({
+      id: user.id,
       is_admin: true,
       can_view_sessions: false,
       blocked_reason: null,
+      web_session_pepper: null,
     });
     await expect(
-      createAdminCaller({ user: { ...user, is_admin: true } }).getRequestLogs({
+      createAdminSessionCaller().getRequestLogs({
         scope: 'user',
         userId: 'target',
         triggerId: 'trigger-id',
         requestId: '00000000-0000-4000-8000-000000000005',
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Session viewing access required' });
     expect(mockSelectWhere).not.toHaveBeenCalled();
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 
   it('uses the selected personal admin scope rather than the admin owner', async () => {
-    await createAdminCaller({ user: { ...user, is_admin: true } }).getRequestLogs({
+    await createAdminSessionCaller().getRequestLogs({
       scope: 'user',
       userId: 'target',
       triggerId: 'trigger-id',
@@ -372,7 +406,7 @@ describe('webhook trigger variant inputs', () => {
 
   it('uses the selected organization admin scope', async () => {
     const organizationId = '00000000-0000-4000-8000-000000000001';
-    await createAdminCaller({ user: { ...user, is_admin: true } }).getRequestLogs({
+    await createAdminSessionCaller().getRequestLogs({
       scope: 'organization',
       organizationId,
       triggerId: 'trigger-id',
@@ -389,7 +423,7 @@ describe('webhook trigger variant inputs', () => {
   it('rejects an admin trigger outside the selected scope before reading logs', async () => {
     mockSelectWhere.mockResolvedValue([]);
     await expect(
-      createAdminCaller({ user: { ...user, is_admin: true } }).getRequestLogs({
+      createAdminSessionCaller().getRequestLogs({
         scope: 'user',
         userId: 'target',
         triggerId: 'trigger-id',
@@ -575,6 +609,26 @@ describe('webhook trigger variant inputs', () => {
       'trigger-id',
       expect.objectContaining({ variant: undefined })
     );
+  });
+
+  it('writes nothing when the webhook agent worker is not configured', async () => {
+    mockIsWebhookAgentConfigured.mockReturnValueOnce(false);
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('invokes nothing when the webhook agent worker is not configured', async () => {
+    mockIsWebhookAgentConfigured.mockReturnValueOnce(false);
+
+    await expect(createCaller({ user }).invoke({ triggerId: 'trigger-id' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockInvokeWorkerScheduledTrigger).not.toHaveBeenCalled();
   });
 
   it('keeps bot execution as the default for organization triggers', async () => {
@@ -984,6 +1038,92 @@ describe('webhook trigger variant inputs', () => {
     }
   );
 
+  describe('with the scoped organization issuer selected', () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    const scopedBrowser = { user, scopedUtsBrowserSession: true as const };
+    let restoreEnv: () => void;
+
+    beforeEach(() => {
+      restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+      }).restore;
+      mockSelectWhere.mockResolvedValue([{ id: organizationId }]);
+    });
+    afterEach(() => restoreEnv());
+
+    it.each([
+      ['a legacy browser session', { user, credential: 'session' as const, webSessionId: 's' }],
+      ['an unscoped UTS browser session', { user, browserSessionFamily: 'uts' as const }],
+      [
+        'an authenticated bearer',
+        {
+          user,
+          authViaToken: true,
+          headersList: new Headers({ authorization: 'Bearer synthetic' }),
+        },
+      ],
+    ])('keeps the previous capabilities read for %s', async (_, ctx) => {
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
+      await expect(createCaller(ctx).capabilities({ organizationId })).resolves.toEqual({
+        canSetSandboxAllocation: true,
+        sandboxSelection: { enabled: true, options: [] },
+      });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
+        kilocodeOrganizationId: organizationId,
+      });
+      expect(mockScopedOrganizationQuery).not.toHaveBeenCalled();
+    });
+
+    it('reads a scoped browser through the organization grant only', async () => {
+      const capabilities = { enabled: true, options: [] };
+      const query = jest.fn(async (_procedure: string, _input: object): Promise<unknown> => {
+        return capabilities;
+      });
+      mockScopedOrganizationQuery.mockResolvedValueOnce(query);
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId, githubRepo: 'owner/repo' })
+      ).resolves.toEqual({ canSetSandboxAllocation: true, sandboxSelection: capabilities });
+      expect(mockScopedOrganizationQuery).toHaveBeenCalledWith(
+        expect.objectContaining(scopedBrowser),
+        { scope: 'cloud-agent-next:allocation-offers.read', org: organizationId },
+        expect.any(Function)
+      );
+      expect(query.mock.calls).toEqual([
+        [
+          'getSandboxSelectionOptions',
+          {
+            kilocodeOrganizationId: organizationId,
+            repositoryType: 'github',
+            repositoryFullName: 'owner/repo',
+          },
+        ],
+      ]);
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    });
+
+    it('never falls back after a scoped refusal, outage, or missing organization', async () => {
+      mockScopedOrganizationQuery.mockRejectedValueOnce(
+        new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' })
+      );
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      mockScopedOrganizationQuery.mockResolvedValueOnce(async () => {
+        throw new Error('synthetic network failure');
+      });
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      mockSelectWhere.mockResolvedValueOnce([]);
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(mockScopedOrganizationQuery).toHaveBeenCalledTimes(2);
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    });
+  });
+
   it('passes repository context through to Worker capabilities', async () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     const capabilities = {
@@ -1010,6 +1150,23 @@ describe('webhook trigger variant inputs', () => {
     });
   });
 
+  it('keeps personal capabilities disabled when the organization issuer is selected', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+    });
+    try {
+      await expect(createCaller({ user }).capabilities({})).resolves.toEqual({
+        canSetSandboxAllocation: false,
+        sandboxSelection: undefined,
+      });
+      expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
   it.each([false, true])('never enables personal selection for is_admin=%s', async is_admin => {
     await expect(createCaller({ user: { ...user, is_admin } }).capabilities({})).resolves.toEqual({
       canSetSandboxAllocation: false,
@@ -1029,7 +1186,7 @@ describe('webhook trigger variant inputs', () => {
 
   it('mints a bounded workflow credential for the Worker capability read', async () => {
     const { generateCloudAgentWorkflowToken } = jest.requireMock(
-      '@kilocode/web-shared/lib/tokens'
+      '@/lib/auth/kilo-token-signing'
     ) as { generateCloudAgentWorkflowToken: jest.Mock };
     const organizationId = '00000000-0000-4000-8000-000000000003';
     mockEnsureOrganizationAccess.mockResolvedValue('member');
@@ -1048,16 +1205,14 @@ describe('webhook trigger variant inputs', () => {
   it('issues a credential that verifies under the Worker audience policy', async () => {
     // requireActual bypasses the module mock so the real issuer mints the token
     // this case then pins against the Worker-side policy validator.
-    const tokens = jest.requireActual('@kilocode/web-shared/lib/tokens') as {
+    const tokens = jest.requireActual('@/lib/auth/kilo-token-signing') as {
       generateCloudAgentWorkflowToken: typeof generateCloudAgentWorkflowToken;
       TOKEN_EXPIRY: typeof TOKEN_EXPIRY;
     };
     const { verifyKiloTokenForResource: verifyForResource } = jest.requireActual(
       '@kilocode/worker-utils/kilo-token-policy'
     ) as { verifyKiloTokenForResource: typeof verifyKiloTokenForResource };
-    const { NEXTAUTH_SECRET: secret } = jest.requireActual(
-      '@kilocode/web-shared/lib/config.server'
-    ) as { NEXTAUTH_SECRET: typeof NEXTAUTH_SECRET };
+    const secret = getEnvVariable('NEXTAUTH_SECRET');
 
     const saved = new Map(
       ['SHARED_RESOURCE_TOKENS_ENABLED', 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED'].map(key => [
@@ -1069,7 +1224,7 @@ describe('webhook trigger variant inputs', () => {
     process.env.CLOUD_AGENT_RESOURCE_TOKENS_ENABLED = 'true';
     try {
       const pepperedUser = { ...user, api_token_pepper: 'webhook-trigger-pepper' } as User;
-      const token = tokens.generateCloudAgentWorkflowToken(pepperedUser, {
+      const token = await tokens.generateCloudAgentWorkflowToken(pepperedUser, {
         tokenSource: 'webhook-trigger',
         expiresIn: tokens.TOKEN_EXPIRY.oneHour,
       });
@@ -1487,6 +1642,43 @@ describe('webhook trigger environment selection', () => {
     ).toBe(false);
   });
 
+  it.each(['cloud_agent_chat', 'kiloclaw_chat'] as const)(
+    'rejects skip-if-running on create and update for %s',
+    async targetType => {
+      const target =
+        targetType === 'cloud_agent_chat'
+          ? ({
+              targetType,
+              cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+            } as const)
+          : { targetType, kiloclawInstanceId: '00000000-0000-4000-8000-000000000004' };
+      const caller = createCaller({ user });
+      await expect(
+        caller.create({
+          triggerId: 'trigger-id',
+          mode: 'code',
+          model: 'model',
+          promptTemplate: 'Run task',
+          ...target,
+          skipIfRunning: true,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('new Cloud Agent run'),
+      });
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+
+      mockSelectWhere.mockResolvedValue([{ ...triggerRow, target_type: targetType }]);
+      await expect(
+        caller.update({ triggerId: 'trigger-id', skipIfRunning: true })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('new Cloud Agent run'),
+      });
+      expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a configured environment for KiloClaw Chat creates', () => {
     const result = WebhookTriggerCreateInput.safeParse({
       triggerId: 'trigger-id',
@@ -1822,6 +2014,20 @@ describe('scheduled trigger invocation', () => {
 
     await expect(createCaller({ user }).invoke({ triggerId: 'trigger-id' })).rejects.toMatchObject({
       code,
+    });
+  });
+
+  it('reports a run in progress distinctly from an inactive trigger', async () => {
+    mockInvokeWorkerScheduledTrigger.mockResolvedValueOnce({
+      success: false,
+      error: 'Scheduled trigger invocation failed',
+      status: 409,
+      runInProgress: true,
+    });
+
+    await expect(createCaller({ user }).invoke({ triggerId: 'trigger-id' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A previous run is still in progress',
     });
   });
 });

@@ -12,6 +12,7 @@ import {
   discoverDueOwners,
   ensureManualAnalysisQueueRow,
   getSecurityFindingById,
+  markScheduledAnalysisRegistrationUnconfirmed,
   prepareActiveAnalysisRestart,
   reconcileStaleAnalysisQueueRows,
   releaseOrphanedStartReservation,
@@ -269,14 +270,16 @@ describe('security analysis durable database invariants', () => {
     });
 
     const commandId = randomUUID();
-    const claimToken = `manual-restart:${commandId}`;
-    await expect(
-      prepareActiveAnalysisRestart(client.db as never, {
-        findingId,
-        owner: { type: 'user', id: testUserId },
-        commandId,
-      })
-    ).resolves.toEqual({
+    const result = await prepareActiveAnalysisRestart(client.db as never, {
+      findingId,
+      owner: { type: 'user', id: testUserId },
+      commandId,
+    });
+    if (result.status !== 'ready') throw new Error('Expected restart to be ready');
+    const { claimToken } = result;
+    expect(claimToken).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+    expect(claimToken).not.toBe(commandId);
+    expect(result).toEqual({
       status: 'ready',
       claimToken,
       oldCloudAgentSessionId: 'agent-old-session',
@@ -299,7 +302,7 @@ describe('security analysis durable database invariants', () => {
       {
         status: 'pending',
         claimToken,
-        claimedByJobId: claimToken,
+        claimedByJobId: `manual-restart:${commandId}`,
         attemptCount: 0,
         reopenRequeueCount: 0,
         nextRetryAt: null,
@@ -410,6 +413,197 @@ describe('security analysis durable database invariants', () => {
         commandId,
       })
     ).resolves.toEqual({ status: 'launch-started' });
+  });
+
+  describe('redelivery of a restart whose claim stored a random token', () => {
+    // A retry or rollback must recognise the claim by its job ID and preserve the stored proof.
+    async function insertRandomClaim(
+      suffix: string,
+      queueStatus: 'pending' | 'running',
+      findingStatus: string | null
+    ) {
+      const findingId = await insertFinding(suffix, findingStatus);
+      const commandId = randomUUID();
+      const randomToken = randomUUID();
+      await client.db.insert(security_analysis_queue).values({
+        finding_id: findingId,
+        owned_by_user_id: testUserId,
+        queue_status: queueStatus,
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: `manual-restart:${commandId}`,
+        claim_token: randomToken,
+      });
+      return { findingId, commandId, randomToken };
+    }
+
+    async function queueRow(findingId: string) {
+      const [row] = await client.db
+        .select({
+          status: security_analysis_queue.queue_status,
+          claimToken: security_analysis_queue.claim_token,
+          claimedByJobId: security_analysis_queue.claimed_by_job_id,
+        })
+        .from(security_analysis_queue)
+        .where(eq(security_analysis_queue.finding_id, findingId));
+      return row;
+    }
+
+    it('reclaims a still-pending row and keeps the stored token', async () => {
+      const { findingId, commandId, randomToken } = await insertRandomClaim(
+        'random-restart-pending',
+        'pending',
+        null
+      );
+      await expect(
+        prepareActiveAnalysisRestart(client.db as never, {
+          findingId,
+          owner: { type: 'user', id: testUserId },
+          commandId,
+        })
+      ).resolves.toEqual({
+        status: 'ready',
+        claimToken: randomToken,
+        oldCloudAgentSessionId: null,
+      });
+      expect(await queueRow(findingId)).toEqual({
+        status: 'pending',
+        claimToken: randomToken,
+        claimedByJobId: `manual-restart:${commandId}`,
+      });
+    });
+
+    it('answers launch-started for a running row without restarting it again', async () => {
+      const { findingId, commandId, randomToken } = await insertRandomClaim(
+        'random-restart-running',
+        'running',
+        'running'
+      );
+      await expect(
+        prepareActiveAnalysisRestart(client.db as never, {
+          findingId,
+          owner: { type: 'user', id: testUserId },
+          commandId,
+        })
+      ).resolves.toEqual({ status: 'launch-started' });
+      expect(await queueRow(findingId)).toEqual({
+        status: 'running',
+        claimToken: randomToken,
+        claimedByJobId: `manual-restart:${commandId}`,
+      });
+    });
+
+    it('still treats another command as a duplicate of a pending claim', async () => {
+      const { findingId, randomToken, commandId } = await insertRandomClaim(
+        'random-restart-other-command',
+        'pending',
+        null
+      );
+      await expect(
+        prepareActiveAnalysisRestart(client.db as never, {
+          findingId,
+          owner: { type: 'user', id: testUserId },
+          commandId: randomUUID(),
+        })
+      ).resolves.toEqual({ status: 'no-op' });
+      expect(await queueRow(findingId)).toEqual({
+        status: 'pending',
+        claimToken: randomToken,
+        claimedByJobId: `manual-restart:${commandId}`,
+      });
+    });
+  });
+
+  it('upgrades a same-command pending row that holds the command-derived token to a random proof', async () => {
+    const findingId = await insertFinding('active-restart-pending-redelivery', null);
+    const commandId = randomUUID();
+    const claimToken = `manual-restart:${commandId}`;
+    await client.db.insert(security_analysis_queue).values({
+      finding_id: findingId,
+      owned_by_user_id: testUserId,
+      queue_status: 'pending',
+      severity_rank: 1,
+      queued_at: '2026-05-18T08:00:00.000Z',
+      claimed_at: '2026-05-18T08:00:00.000Z',
+      claimed_by_job_id: claimToken,
+      claim_token: claimToken,
+    });
+
+    const result = await prepareActiveAnalysisRestart(client.db as never, {
+      findingId,
+      owner: { type: 'user', id: testUserId },
+      commandId,
+    });
+    if (result.status !== 'ready') throw new Error('expected a ready restart');
+    expect(result.claimToken).toMatch(
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+    );
+    expect(result.claimToken).not.toBe(claimToken);
+    const [row] = await client.db
+      .select({ claimToken: security_analysis_queue.claim_token })
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.finding_id, findingId));
+    expect(row?.claimToken).toBe(result.claimToken);
+  });
+
+  it('settles a stale scheduled prepare claim without returning it to the launch queue', async () => {
+    const findingId = await insertFinding('unconfirmed-prepare', 'pending');
+    const [row] = await client.db
+      .insert(security_analysis_queue)
+      .values({
+        finding_id: findingId,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: 'job-1',
+        claim_token: 'claim-1',
+      })
+      .returning({ id: security_analysis_queue.id });
+    if (!row) throw new Error('Expected a pending queue row');
+
+    await expect(
+      markScheduledAnalysisRegistrationUnconfirmed(client.db as never, {
+        queueRowId: row.id,
+        claimToken: 'wrong-claim',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      markScheduledAnalysisRegistrationUnconfirmed(client.db as never, {
+        queueRowId: row.id,
+        claimToken: 'claim-1',
+      })
+    ).resolves.toBe(true);
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toMatchObject({
+        requeuedPendingCount: 0,
+      });
+    }
+    const [settled] = await client.db
+      .select()
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.id, row.id));
+    expect(settled).toMatchObject({
+      queue_status: 'failed',
+      attempt_count: 1,
+      failure_code: 'START_CALL_AMBIGUOUS',
+      last_error_redacted: 'Session registration could not be confirmed.',
+      next_retry_at: null,
+    });
+    const [finding] = await client.db
+      .select({
+        analysis_status: security_findings.analysis_status,
+        analysis_error: security_findings.analysis_error,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(finding).toEqual({
+      analysis_status: 'failed',
+      analysis_error: 'Session registration could not be confirmed.',
+    });
   });
 
   it('requeues stale pending rows and terminalizes stale running rows in real SQL', async () => {

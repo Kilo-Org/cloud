@@ -202,9 +202,11 @@ keeps its own copy for 5 minutes and never serves it longer.
 The set is one document per `TOKEN_SIGNING_KIDS_REVOKED` list, held by the environment's
 `TokenKeySetDO` (`eu` jurisdiction in production and staging), so a cold isolate reads it with one
 object call instead of one per shard. The object builds a document by reading the four shards in
-parallel (each bounded at 5 s and retried like the manager key set; each shard first applies its
-due ring changes), copies only the six public JWK fields of each key, stores it under a key derived
-from its list (`token-key-set:<SHA-256 of the list>`), and answers from it while all of these hold:
+parallel (each bounded at 5 s; the runtime retries a call that never reached the object, and only
+the manager key set's `SignerDO.getJwks` is marked `retryable()`, so no shard read is run twice;
+each shard first applies its due ring changes), copies only the six public JWK fields of each key,
+stores it under a key derived from its list (`token-key-set:<SHA-256 of the list>`), and answers
+from it while all of these hold:
 
 - it was built under the list the reading isolate passes; the documents of the two most recently
   stored lists are kept (older ones are deleted), so the first read under a new list builds its

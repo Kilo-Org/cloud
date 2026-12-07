@@ -149,10 +149,9 @@ export async function serveDbMigrationLeaseRevoke(
   }
 
   const result = await revokeThroughObject({
-    getStub: () => getDbMigrationLeaseStub(env, config),
+    getStub: options => getDbMigrationLeaseStub(env, config, options),
     revoke: async (stub): Promise<DbMigrationLeaseRevokeOutcome> =>
       stub.revoke({ environment: config.environment, caller: auditCaller, leaseId }),
-    operationName: 'sts.revokeDbMigrationLease',
     label: 'db migration lease',
     workload: caller.workload,
     deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,

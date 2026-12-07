@@ -52,7 +52,7 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
       const service = createAwsEc2SetupService(c.env, ctx);
       switch (input.action) {
         case 'prepare':
-          return c.json(createAwsEc2SetupIntent(c.env, binding, input.accountId));
+          return c.json(await createAwsEc2SetupIntent(c.env, binding, input.accountId, ctx));
         case 'instructions':
           return c.json(await service.instructions(binding, input.envelope));
         case 'validate':

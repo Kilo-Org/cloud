@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
-import { awsEc2ControllerRoleArn, awsEc2SetupValidation } from './aws-ec2-setup.js';
+import type { Env } from '../types.js';
+import {
+  awsEc2ControllerRoleArn,
+  awsEc2SetupEnrollment,
+  awsEc2SetupValidation,
+} from './aws-ec2-setup.js';
 import { AwsSetupError } from './aws-errors.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
@@ -68,4 +73,63 @@ it('derives the controller role ARN that the template creates', () => {
       installation: '00000000-0000-4000-8000-000000000000',
     })
   ).toBe('arn:aws:iam::123456789012:role/kilo-controller-00000000-0000-4000-8000-000000000000');
+});
+
+describe('awsEc2SetupEnrollment over the STS bundle', () => {
+  const owner = { userId: 'owner-1' };
+  const sha = 'a'.repeat(64);
+  const withoutBootstrap = {
+    AWS_BYOC_KILO_ROLE_ARN: { value: 'arn:aws:iam::999999999999:role/kilo', version: 1 },
+    AWS_EC2_BYOC_RELEASE: {
+      value: JSON.stringify({
+        format: 1,
+        templateVersion: 1,
+        imageId: 'ami-0123456789abcdef0',
+        template: { bucket: 'kilo-releases', key: `${sha}/template.json`, sha256: sha },
+        customerAccounts: ['999999999999'],
+      }),
+      version: 1,
+    },
+    AWS_EC2_HOST_AMI_IDS: { value: 'ami-0123456789abcdef0', version: 1 },
+    AGENT_ENV_VARS_PRIVATE_KEY: { value: 'private key', version: 1 },
+  };
+  const granted = {
+    AWS_BYOC_CREDENTIALS: {
+      value: JSON.stringify({ accessKeyId: 'AKIABOOT0000000000', secretAccessKey: 'bootstrap' }),
+      version: 1,
+    },
+    ...withoutBootstrap,
+  };
+  const bundleEnv = (secrets: Record<string, { value: string; version: number }>): Env =>
+    ({
+      ENVIRONMENT: 'production',
+      BYOC_AWS_IDS: owner.userId,
+      STS: {
+        getBundle: async () => ({
+          status: 'ok',
+          workload: 'cloud-agent-next',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-12-04T00:00:00.000Z',
+          secrets,
+          missing: [],
+        }),
+        mintTokens: async () => ({ status: 'unavailable', retryAfterSeconds: 1 }),
+      },
+    }) as unknown as Env;
+
+  it('reports an enrolled owner as available from the bundle alone', async () => {
+    await expect(awsEc2SetupEnrollment(bundleEnv(granted), owner)).resolves.toEqual({
+      enrolled: true,
+      available: true,
+    });
+  });
+
+  it('reports an enrolled owner with no granted bootstrap principal as unavailable', async () => {
+    await expect(awsEc2SetupEnrollment(bundleEnv(withoutBootstrap), owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
+    });
+  });
 });

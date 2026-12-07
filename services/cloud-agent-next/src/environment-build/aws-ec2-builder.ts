@@ -50,7 +50,7 @@ export function createAwsEc2BuilderLifecycle(
   now = Date.now,
   ctx?: SecretsExecutionContext
 ) {
-  const runtime = createAwsEc2RuntimeAccess(env);
+  const runtime = createAwsEc2RuntimeAccess(env, ctx);
   const mutations = new Map<string, Promise<void>>();
 
   function serialize<T>(buildId: string, run: () => Promise<T>): Promise<T> {

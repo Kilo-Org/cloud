@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
+import type { CloudAgentNextSecretsEnv } from '../secrets.js';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
+import { assumeAwsKiloRole } from './aws-account-access.js';
 import { createAwsEc2RuntimeAccess } from './aws-ec2-runtime.js';
 import { createAwsRoleSessionCache } from './aws-runtime-access.js';
 
@@ -58,6 +60,59 @@ describe('shared AWS account transport', () => {
     );
   });
 });
+describe('AWS BYOC configuration in the STS bundle', () => {
+  const bundleEnv = (
+    secrets: Record<string, { value: string; version: number }>
+  ): CloudAgentNextSecretsEnv => ({
+    ENVIRONMENT: 'production',
+    STS: {
+      getBundle: async () => ({
+        status: 'ok',
+        workload: 'cloud-agent-next',
+        environment: 'production',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-04T00:00:00.000Z',
+        secrets,
+        missing: [],
+      }),
+    },
+  });
+  const bootstrap = {
+    value: JSON.stringify({ accessKeyId: 'AKIABOOT0000000000', secretAccessKey: 'bootstrap' }),
+    version: 1,
+  };
+  const roleArn = { value: 'arn:aws:iam::999999999999:role/kilo', version: 1 };
+
+  it('assumes the Kilo role with the bundle credentials alone', async () => {
+    const fetcher = vi.fn(async (request: Request) => {
+      const input = new URLSearchParams(await request.text());
+      expect(input.get('RoleArn')).toBe(roleArn.value);
+      expect(request.headers.get('authorization')).toContain('AKIABOOT0000000000');
+      return new Response(
+        `<AssumeRoleResponse><Credentials><AccessKeyId>ASIAKILO0000000000</AccessKeyId><SecretAccessKey>synthetic</SecretAccessKey><SessionToken>SyntheticToken</SessionToken><Expiration>${new Date(Date.now() + 3_600_000).toISOString()}</Expiration></Credentials></AssumeRoleResponse>`
+      );
+    });
+
+    const credentials = await assumeAwsKiloRole(
+      bundleEnv({ AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn }),
+      undefined,
+      fetcher
+    );
+
+    expect(credentials.accessKeyId).toBe('ASIAKILO0000000000');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when the bundle does not grant the bootstrap principal', async () => {
+    const fetcher = vi.fn(async () => new Response(null, { status: 500 }));
+    await expect(
+      assumeAwsKiloRole(bundleEnv({ AWS_BYOC_KILO_ROLE_ARN: roleArn }), undefined, fetcher)
+    ).rejects.toThrow('byoc_aws_not_ready');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
 describe('owner-local AWS role session cache', () => {
   it('reuses concurrent and valid access only for the same pinned configuration', async () => {
     const gate = Promise.withResolvers<void>();

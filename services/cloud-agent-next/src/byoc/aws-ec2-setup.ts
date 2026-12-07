@@ -26,6 +26,7 @@ import { generateSandboxCredential } from '../sandbox-control/credential.js';
 import { isApprovedAwsEc2Image, validateAwsEc2Stack } from './aws-ec2-stack.js';
 import { enrolledByocOwner } from './owner.js';
 import { createAwsSetupService } from './aws-setup-service.js';
+import { readAwsBootstrapCredentials } from './aws-account-access.js';
 import { AwsSetupError } from './aws-errors.js';
 import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
 
@@ -37,9 +38,13 @@ function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
     throw new AwsSetupError('byoc_aws_setup_unavailable');
 }
 
-function release(env: Env) {
-  const selected = awsEc2ByocReleaseSchema.parse(JSON.parse(env.AWS_EC2_BYOC_RELEASE ?? ''));
-  if (!isApprovedAwsEc2Image(env.AWS_EC2_HOST_AMI_IDS, selected.imageId))
+async function release(env: Env, ctx?: SecretsExecutionContext) {
+  const [manifest, approvedImages] = await Promise.all([
+    readCloudAgentNextSecret(env, 'AWS_EC2_BYOC_RELEASE', ctx),
+    readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx),
+  ]);
+  const selected = awsEc2ByocReleaseSchema.parse(JSON.parse(manifest));
+  if (!isApprovedAwsEc2Image(approvedImages, selected.imageId))
     throw new AwsSetupError('byoc_aws_setup_unavailable');
   return selected;
 }
@@ -55,15 +60,13 @@ export async function awsEc2SetupEnrollment(
     return { enrolled: false, available: false };
   }
   try {
-    release(env);
-    return {
-      enrolled: true,
-      available: Boolean(
-        env.AWS_BYOC_CREDENTIALS &&
-        env.AWS_BYOC_KILO_ROLE_ARN &&
-        (await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx))
-      ),
-    };
+    await release(env, ctx);
+    const [bootstrap, roleArn, privateKey] = await Promise.all([
+      readAwsBootstrapCredentials(env, ctx).catch(() => undefined),
+      readCloudAgentNextSecret(env, 'AWS_BYOC_KILO_ROLE_ARN', ctx).catch(() => undefined),
+      readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx),
+    ]);
+    return { enrolled: true, available: Boolean(bootstrap && roleArn && privateKey) };
   } catch {
     return { enrolled: true, available: false };
   }
@@ -73,9 +76,14 @@ function setupStackName(binding: AwsSetupBinding): string {
   return `kilo-${binding.credentialId.replaceAll('-', '').toLowerCase()}`;
 }
 
-export function createAwsEc2SetupIntent(env: Env, binding: AwsSetupBinding, accountId: string) {
+export async function createAwsEc2SetupIntent(
+  env: Env,
+  binding: AwsSetupBinding,
+  accountId: string,
+  ctx?: SecretsExecutionContext
+) {
   requireAwsSetupEnrollment(env, binding.owner);
-  const selected = release(env);
+  const selected = await release(env, ctx);
   if (!selected.customerAccounts.includes(accountId))
     throw new AwsSetupError('byoc_aws_account_not_enabled');
   return awsEc2SetupIntentSchema.parse({
@@ -84,7 +92,7 @@ export function createAwsEc2SetupIntent(env: Env, binding: AwsSetupBinding, acco
     accountId,
     stackName: setupStackName(binding),
     externalId: generateSandboxCredential(),
-    kiloRoleArn: env.AWS_BYOC_KILO_ROLE_ARN,
+    kiloRoleArn: await readCloudAgentNextSecret(env, 'AWS_BYOC_KILO_ROLE_ARN', ctx),
     installation: binding.generation,
     release: selected,
   });
@@ -220,7 +228,7 @@ export async function awsEc2SetupValidation<Credentials>(steps: {
 }
 
 export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
-  const transport = createAwsSetupService(env);
+  const transport = createAwsSetupService(env, { ctx });
   async function read(
     envelope: unknown,
     purpose: ReturnType<typeof awsEc2SetupEnvelope>
@@ -242,6 +250,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   }
   async function draft(binding: AwsSetupBinding, envelope: unknown): Promise<AwsEc2SetupIntent> {
     requireAwsSetupEnrollment(env, binding.owner);
+    const [kiloRoleArn, approvedImages] = await Promise.all([
+      readCloudAgentNextSecret(env, 'AWS_BYOC_KILO_ROLE_ARN', ctx).catch(() => undefined),
+      readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx).catch(() => undefined),
+    ]);
     try {
       const intent = awsEc2SetupIntentSchema.parse(
         await read(envelope, awsEc2SetupEnvelope(binding))
@@ -249,8 +261,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       if (
         intent.stackName === setupStackName(binding) &&
         intent.installation === binding.generation &&
-        intent.kiloRoleArn === env.AWS_BYOC_KILO_ROLE_ARN &&
-        isApprovedAwsEc2Image(env.AWS_EC2_HOST_AMI_IDS, intent.release.imageId)
+        intent.kiloRoleArn === kiloRoleArn &&
+        isApprovedAwsEc2Image(approvedImages, intent.release.imageId)
       )
         return intent;
     } catch {
@@ -265,11 +277,14 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     credentials: Awaited<ReturnType<typeof transport.customer>>
   ) {
     const client = createAwsEc2Client({ credentials, region: config.region });
+    const approvedImages = await readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx).catch(
+      () => undefined
+    );
     let egressIp: string | undefined;
     try {
       await validateAwsEc2Stack({
         config,
-        approvedImages: env.AWS_EC2_HOST_AMI_IDS,
+        approvedImages,
         read: async () => stack,
         validateTemplate: signal => client.validateLaunchTemplate(config, signal),
       });

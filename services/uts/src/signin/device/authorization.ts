@@ -75,9 +75,7 @@ export async function handleDeviceAuthorization(
     return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
   }
   const maxScopes =
-    identity.kind === 'first_party'
-      ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES
-      : UTS_MAX_TOKENS_PER_CALL;
+    identity.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const scopeParam = form.params.one('scope');
   const requested =
     scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;

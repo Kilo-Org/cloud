@@ -142,8 +142,8 @@ export async function provisionComputeUsageChargePartitions(
 }
 
 /**
- * Keeps the Enkrypt guardrail ledger writable through the current and next two months. Only
- * `enkrypt_usage_v2` gets new partitions; the legacy `enkrypt_usage` is being drained into it.
+ * Keeps the Enkrypt guardrail ledger, `enkrypt_usage_v2`, writable through the current and next
+ * two months.
  */
 export async function provisionEnkryptUsagePartitions(
   fromDb: UsagePartitionDb,

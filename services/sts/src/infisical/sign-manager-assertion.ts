@@ -1,4 +1,4 @@
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { getSignerStub } from '../dos/stubs';
 import type { Env, ManagerPrincipal, StsConfig } from '../env';
 
@@ -18,10 +18,10 @@ export function signManagerAssertion(
   // call must stay exactly that during version skew and rollback, so only the minting one names
   // its principal (README "Cloudflare deploy tokens").
   const identity = principal === 'refresher' ? { jti, issuedAt } : { jti, issuedAt, principal };
-  return withDORetry(
-    () => getSignerStub(env, config),
-    stub => stub.signManagerAssertion(identity),
-    'sts.signManagerAssertion',
-    { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: now + MANAGER_ASSERTION_DEADLINE_MS } }
+  const deadlineAt = now + MANAGER_ASSERTION_DEADLINE_MS;
+  return withCallScope({ deadlineAt }, async () =>
+    await getSignerStub(env, config, {
+      retry: stubRetryForDeadline(deadlineAt),
+    }).signManagerAssertion(identity)
   );
 }

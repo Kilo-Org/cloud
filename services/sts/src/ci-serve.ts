@@ -1,7 +1,7 @@
 import {
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { recordDenial, type Denial } from './audit/denials';
 import type { WaitUntil } from './broker';
@@ -64,24 +64,24 @@ export async function callCiObject<Reply extends object>(input: {
 }
 
 /**
- * Revokes through one CI object: a bounded, retried call whose reply is copied and disposed.
- * Returns null after logging when the object did not answer, so the caller answers `unavailable`.
+ * Revokes through one CI object: one bounded call whose reply is copied and disposed. The runtime
+ * owns the retrying. Returns null after logging when the object did not answer, so the caller
+ * answers `unavailable`.
  */
 export async function revokeThroughObject<Stub, Reply extends object>(input: {
-  getStub: () => Stub;
+  getStub: (options: DurableObjectNamespaceGetDurableObjectOptions) => Stub;
   revoke: (stub: Stub) => Promise<Reply>;
-  operationName: string;
   /** The object kind, for the log line: `deploy-token`, `db migration lease`. */
   label: string;
   workload: string;
   deadlineMs: number;
 }): Promise<Reply | null> {
+  const deadlineAt = Date.now() + input.deadlineMs;
   try {
-    return await withDORetry(
-      input.getStub,
-      async stub => plainCopy(await input.revoke(stub)),
-      input.operationName,
-      { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + input.deadlineMs } }
+    return plainCopy(
+      await withCallScope({ deadlineAt }, async () =>
+        await input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) }))
+      )
     );
   } catch (error) {
     const deadline = isDurableObjectRetryDeadline(error);

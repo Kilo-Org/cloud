@@ -763,7 +763,7 @@ describe('empty bundle objects', () => {
   });
 
   it.each(['before dispatch', 'after commit', 'missing v2 method'] as const)(
-    'handles retryable v2 fill failures: %s',
+    'does not replay a failed v2 fill: %s',
     async failure => {
       const manager = installManager({
         secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
@@ -772,7 +772,7 @@ describe('empty bundle objects', () => {
         stub: DurableObjectStub<RefresherDO>;
         request: BuildBundleRequest;
       }> = [];
-      const generations: Array<number | null> = [];
+      let fault: typeof failure | null = failure;
       const namespace = new Proxy(env.STS_REFRESHER_DO, {
         get(target, property) {
           if (property !== 'getByName') return Reflect.get(target, property);
@@ -783,18 +783,18 @@ describe('empty bundle objects', () => {
                 if (method !== 'buildBundleV2') return Reflect.get(stub, method);
                 return async (request: BuildBundleRequest) => {
                   attempts.push({ stub, request });
-                  const first = attempts.length === 1;
-                  if (first && failure === 'before dispatch') {
+                  if (fault === null) return await stub.buildBundleV2(request);
+                  const injected = fault;
+                  fault = null;
+                  if (injected === 'before dispatch') {
                     throw Object.assign(new Error('fill failed before dispatch'), {
                       retryable: true,
                     });
                   }
-                  if (!first && failure === 'missing v2 method') {
+                  if (injected === 'missing v2 method') {
                     throw new TypeError('The RPC receiver does not implement "buildBundleV2".');
                   }
                   const result = await stub.buildBundleV2(request);
-                  generations.push(result.status === 'built' ? result.bundle.generation : null);
-                  if (!first) return result;
                   (result as Partial<Disposable>)[Symbol.dispose]?.();
                   throw Object.assign(new Error('fill reply lost'), { retryable: true });
                 };
@@ -805,134 +805,138 @@ describe('empty bundle objects', () => {
       const stub = getBundleStub(env, config, 'o11y');
       const startedAt = Date.now();
       const previousFillId = startedAt + 60_000;
-      const result = await runInDurableObject(stub, (_object, state) => {
-        state.storage.kv.put('bundle-fill-id', previousFillId);
-        return new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+      await runInDurableObject(stub, (_object, state) =>
+        state.storage.kv.put('bundle-fill-id', previousFillId)
+      );
+
+      // One application attempt: the runtime owns retrying, and a fresh application retry would
+      // carry a new request identity. The failure reaches the read, which holds no copy.
+      const first = await runInDurableObject(stub, (_object, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
           'staging',
           {}
-        );
+        )
+      );
+      expect(first).toEqual({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 1,
       });
-
-      if (failure === 'missing v2 method') {
-        expect(result).toMatchObject({ status: 'unavailable' });
-      } else {
-        expect(result).toMatchObject({
-          status: 'ok',
-          stale: false,
-          secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
-        });
-      }
-      expect(Date.now() - startedAt).toBeLessThan(BUNDLE_OBJECT_DEADLINE_MS);
-      expect(attempts).toHaveLength(2);
+      expect(attempts).toHaveLength(1);
       expect(attempts[0]?.request).toEqual({ workload: 'o11y', fillId: previousFillId + 1 });
-      expect(attempts[1]?.request).toEqual(attempts[0]?.request);
-      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
-      expect(manager.loginBodies).toHaveLength(1);
-      expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
-
-      expect(generations).toHaveLength(failure === 'after commit' ? 2 : 1);
-      expect(generations[0]).toBeTypeOf('number');
-      if (failure === 'after commit') expect(generations[1]).toBe(generations[0]);
+      expect(Date.now() - startedAt).toBeLessThan(BUNDLE_OBJECT_DEADLINE_MS);
       expect(
-        await runInDurableObject(stub, (_object, state) => ({
-          fillId: state.storage.kv.get('bundle-fill-id'),
-          generation: state.storage.kv.get('bundle-generation'),
-        }))
-      ).toEqual({
-        fillId: attempts[0]?.request.fillId,
-        generation: failure === 'missing v2 method' ? undefined : generations[0],
-      });
-      expect((await auditRows(stub)).count).toBe(failure === 'missing v2 method' ? 0 : 1);
-    }
-  );
+        await runInDurableObject(stub, (_object, state) =>
+          state.storage.kv.get('bundle-generation')
+        )
+      ).toBeUndefined();
+      expect((await auditRows(stub)).count).toBe(0);
 
-  it.each(['current', 'phase A-shaped'] as const)(
-    'recovers from a restart after a durable cold fill claim (%s result)',
-    async receiverVersion => {
-      const manager = installManager({
-        secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
-      });
-      const attempts: BuildBundleRequest[] = [];
-      const namespace = new Proxy(env.STS_REFRESHER_DO, {
-        get(target, property) {
-          if (property !== 'getByName') return Reflect.get(target, property);
-          return (name: string) => {
-            const stub = target.getByName(name);
-            return {
-              ensureStarted: async () => {},
-              async buildBundleV2(request: BuildBundleRequest): Promise<VersionedFillResult> {
-                attempts.push(request);
-                if (attempts.length === 1) {
-                  let interrupted = false;
-                  await expect(
-                    runInDurableObject(stub, (receiver, state) => {
-                      const sync = state.storage.sync.bind(state.storage);
-                      vi.spyOn(state.storage, 'sync').mockImplementationOnce(async () => {
-                        await sync();
-                        interrupted = true;
-                        state.abort('test restart after durable fill claim');
-                      });
-                      return receiver.buildBundleV2(request);
-                    })
-                  ).rejects.toThrow();
-                  expect(interrupted).toBe(true);
-                  throw Object.assign(new Error('fill transport interrupted'), { retryable: true });
-                }
-                if (attempts.length === 2) {
-                  expect(
-                    await runInDurableObject(stub, (_instance, state) => ({
-                      claim: state.storage.kv.get('manager-fill:o11y'),
-                      folders: state.storage.sql
-                        .exec('SELECT folder FROM manager_folder')
-                        .toArray(),
-                    }))
-                  ).toEqual({ claim: request.fillId, folders: [] });
-                  expect(manager.loginBodies).toHaveLength(0);
-                  expect(manager.reads).toHaveLength(0);
-                  const result = await stub.buildBundleV2(request);
-                  expect(result).toEqual({ status: 'retry_soon' });
-                  // Exercise the deployed receiver's bare failure shape at the sender boundary.
-                  return receiverVersion === 'phase A-shaped' ? { status: 'unavailable' } : result;
-                }
-                return await stub.buildBundleV2(request);
-              },
-            };
-          };
-        },
-      });
-
-      const bundle = getBundleStub(env, config, 'o11y');
-      const readWithFault = () =>
-        runInDurableObject(bundle, (_instance, state) =>
+      // The next read is a new logical fill with its own id, and it builds the bundle.
+      expect(
+        await runInDurableObject(stub, (_object, state) =>
           new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
             'o11y',
             'staging',
             {}
           )
-        );
-
-      expect(await readWithFault()).toEqual({
-        status: 'unavailable',
-        reason: 'manager_unreachable_no_copy',
-        retryAfterSeconds: 1,
-      });
-      expect(attempts).toHaveLength(2);
-      expect(attempts[1]).toEqual(attempts[0]);
-      expect(manager.loginBodies).toHaveLength(0);
-      expect(manager.reads).toHaveLength(0);
-
-      expect(await readWithFault()).toMatchObject({
+        )
+      ).toMatchObject({
         status: 'ok',
         stale: false,
         secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
       });
-      expect(attempts).toHaveLength(3);
-      expect(attempts[2]?.fillId).toBeGreaterThan(attempts[0]?.fillId ?? 0);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]?.request.fillId).toBeGreaterThan(attempts[0]?.request.fillId ?? 0);
       expect(manager.loginBodies).toHaveLength(1);
       expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+      expect((await auditRows(stub)).count).toBe(1);
     }
   );
+
+  it('does not replay a claimed cold fill whose reply was lost', async () => {
+    const manager = installManager({
+      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+    });
+    const attempts: BuildBundleRequest[] = [];
+    const namespace = new Proxy(env.STS_REFRESHER_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string) => {
+          const stub = target.getByName(name);
+          return {
+            ensureStarted: async () => {},
+            async buildBundleV2(request: BuildBundleRequest): Promise<VersionedFillResult> {
+              attempts.push(request);
+              if (attempts.length === 1) {
+                let interrupted = false;
+                await expect(
+                  runInDurableObject(stub, (receiver, state) => {
+                    const sync = state.storage.sync.bind(state.storage);
+                    vi.spyOn(state.storage, 'sync').mockImplementationOnce(async () => {
+                      await sync();
+                      interrupted = true;
+                      state.abort('test restart after durable fill claim');
+                    });
+                    return receiver.buildBundleV2(request);
+                  })
+                ).rejects.toThrow();
+                expect(interrupted).toBe(true);
+                throw Object.assign(new Error('fill transport interrupted'), { retryable: true });
+              }
+              return await stub.buildBundleV2(request);
+            },
+          };
+        };
+      },
+    });
+
+    const bundle = getBundleStub(env, config, 'o11y');
+
+    // The one attempt committed the claim, then its reply was lost; the read holds nothing.
+    expect(
+      await runInDurableObject(bundle, (_instance, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'staging',
+          {}
+        )
+      )
+    ).toEqual({
+      status: 'unavailable',
+      reason: 'manager_unreachable_no_copy',
+      retryAfterSeconds: 1,
+    });
+    expect(attempts).toHaveLength(1);
+    expect(manager.loginBodies).toHaveLength(0);
+    expect(manager.reads).toHaveLength(0);
+    expect(
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => ({
+        claim: state.storage.kv.get('manager-fill:o11y'),
+        folders: state.storage.sql.exec('SELECT folder FROM manager_folder').toArray(),
+      }))
+    ).toEqual({ claim: attempts[0]?.fillId, folders: [] });
+
+    // A later read is a new fill with its own id: it claims anew and reads the manager once.
+    expect(
+      await runInDurableObject(bundle, (_instance, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'staging',
+          {}
+        )
+      )
+    ).toMatchObject({
+      status: 'ok',
+      stale: false,
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]?.fillId).toBeGreaterThan(attempts[0]?.fillId ?? 0);
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+  });
 
   it.each([
     { fill: 'unavailable', value: 'push', version: 2, source: 'own' },

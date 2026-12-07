@@ -370,9 +370,9 @@ describe('manager reads', () => {
     });
   });
 
-  it.each(['newer push', 'missing v2 method'] as const)(
-    'preserves a committed replica after a lost v2 push reply (%s)',
-    async afterLostReply => {
+  it.each(['lost reply', 'missing v2 method'] as const)(
+    'pushes once and keeps the committed replica after a %s',
+    async failure => {
       const manager = installManager({ secrets: MANAGER });
       const attempts: Array<{
         stub: DurableObjectStub<BundleDO>;
@@ -392,22 +392,11 @@ describe('manager reads', () => {
                   return async (bundle: VersionedWorkloadBundle) => {
                     const attempt: (typeof attempts)[number] = { stub, bundle };
                     attempts.push(attempt);
-                    const index = attempts.length;
-                    if (index === 2) {
-                      if (afterLostReply === 'missing v2 method') {
-                        throw new TypeError('The RPC receiver does not implement "putBundleV2".');
-                      }
-                      manager.setSecrets([
-                        ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
-                        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', {
-                          version: 2,
-                        }),
-                      ]);
-                      await refresher.refreshAll();
+                    if (failure === 'missing v2 method') {
+                      throw new TypeError('The RPC receiver does not implement "putBundleV2".');
                     }
                     const result = await stub.putBundleV2(bundle);
                     attempt.status = result.status;
-                    if (index !== 1) return result;
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
                     throw Object.assign(new Error('replica reply lost'), { retryable: true });
                   };
@@ -420,25 +409,27 @@ describe('manager reads', () => {
         await refresher.refreshAll();
       });
 
-      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
-      expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
-      const newest = afterLostReply === 'newer push';
-      expect(attempts.map(attempt => attempt.status)).toStrictEqual(
-        newest ? ['stored', 'superseded', 'stored'] : ['stored', undefined]
-      );
-      if (newest) {
-        expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
-      }
+      // One application attempt: the runtime owns retrying, so a failed reply is not replayed.
+      expect(attempts).toHaveLength(1);
       const bundle = getBundleStub(env, config, 'o11y');
-      expect(
-        await runInDurableObject(bundle, (_instance, state) =>
-          state.storage.kv.get('bundle-generation')
-        )
-      ).toBe(attempts[newest ? 2 : 0]?.bundle.generation);
+      const generation = await runInDurableObject(bundle, (_instance, state) =>
+        state.storage.kv.get('bundle-generation')
+      );
+      if (failure === 'lost reply') {
+        expect(attempts[0]?.status).toBe('stored');
+        expect(generation).toBe(attempts[0]?.bundle.generation);
+      } else {
+        expect(attempts[0]?.status).toBeUndefined();
+        expect(generation).toBeUndefined();
+      }
+
+      // The refresher's committed snapshot still serves the workload.
       expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
-        value: newest ? 'rotated' : 'ae-token',
-        version: newest ? 2 : 1,
+        value: 'ae-token',
+        version: 1,
       });
+      expect(manager.loginBodies).toHaveLength(1);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
     }
   );
 

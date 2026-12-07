@@ -1,4 +1,4 @@
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -586,15 +586,14 @@ export class RefresherDO extends DurableObject<Env> {
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const status = await withDORetry(
-            () => getBundleStub(this.env, this.#config, policy.workload),
-            async stub => {
-              const { status } = plainCopy(await stub.putBundleV2(bundle));
-              return status;
-            },
-            'sts.bundle.put',
-            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
-          );
+          const status = await withCallScope({ deadlineAt }, async () => {
+            const { status } = plainCopy(
+              await getBundleStub(this.env, this.#config, policy.workload, {
+                retry: stubRetryForDeadline(deadlineAt),
+              }).putBundleV2(bundle)
+            );
+            return status;
+          });
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
               workload: policy.workload,

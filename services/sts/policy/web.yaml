@@ -82,12 +82,16 @@ scopes:
 # grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
 # `apps/web/src/production-secret-names.ts` so production reads it over STS rather than an
 # environment value.
+
 # Production also holds one read-only GitHub App installation-token grant
 # (`apps/web/src/lib/github/sts-admin-stats-token.ts`): the admin PR counts and contributor
 # champions sync read Kilo-Org pull requests, issue comments and org members, which the Kilo
 # Maintainer installation serves with `pull_requests: read` and `members: read`. It mints at most
 # once per Web instance per hour, and no preview or staging deployment may hold it: only this
 # exact production target grants it.
+#
+# The two GitHub egress audiences and scopes are production grants: installation-token GitHub
+# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
 environmentGrants:
   custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
@@ -141,6 +145,8 @@ environmentGrants:
       - ai-attribution
       - uts-feed
       - git-token-service
+      - github-egress-rest
+      - github-egress-git
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -210,6 +216,8 @@ environmentGrants:
       - git-token-service:bitbucket.pull-request.read
       - git-token-service:bitbucket.webhooks.ensure
       - git-token-service:bitbucket.webhooks.delete
+      - github-egress-rest:web
+      - github-egress-git:web
     dynamic:
       - grant: github-app-token
         installation: kilo-maintainer

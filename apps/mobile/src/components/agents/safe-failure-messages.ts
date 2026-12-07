@@ -34,6 +34,7 @@ const SAFE_FAILURE_MESSAGES = new Set([
   'Repository clone timed out',
   'Repository checkout timed out',
   'Repository authentication failed',
+  "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
   'Repository request was rate limited',
   'Repository network request failed',
   'Repository data is corrupt',

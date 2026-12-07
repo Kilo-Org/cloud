@@ -159,8 +159,11 @@ the port at boot.
    ```
 
    Create a CNAME (or Route 53 alias) from the host name in `PublicUrl` to `LoadBalancerDnsName`.
-4. Add `EgressAddressA` and `EgressAddressB` to the GitHub App's IP allow list. Each organization
-   that uses the shared egress must enable "IP allow list configuration for installed GitHub Apps".
+4. Add `EgressAddressA` and `EgressAddressB` to the IP allow list of both GitHub Apps,
+   `kiloconnect` and `kiloconnect-lite`. Each organization that uses the shared egress must enable
+   "IP allow list configuration for installed GitHub Apps". The customer steps, including the
+   enrollment request and the AWS compute address, and the v1 limits are in
+   [GitHub IP allow lists with Kilo fixed egress](../../../../docs/github-ip-allow-list.md).
    The load balancer addresses are not fixed and are never declared. The stack retains both egress
    addresses, so a stack delete or a replacement does not release them; see
    [Retained addresses](#retained-addresses).

@@ -27,6 +27,8 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
@@ -118,6 +120,11 @@ type GitHubPullRequestFetchResult =
   | {
       status: 'error';
       message: string;
+    }
+  | {
+      status: 'egress_refused';
+      message: string;
+      error: GitHubEgressError;
     };
 
 const GitHubPullRequestApiSchema = z.object({
@@ -581,6 +588,8 @@ async function resolveConnectedGitHubSource(
   }
 
   let sawReadOnlyIntegration = false;
+  let sawEgressRefusal = false;
+  let egressError: GitHubEgressError | undefined;
   const errors: string[] = [];
   for (const integration of integrations) {
     if (integration.github_app_type === 'lite') {
@@ -590,17 +599,34 @@ async function resolveConnectedGitHubSource(
     if (!integration.platform_installation_id || integration.suspended_at) continue;
 
     const appType = integration.github_app_type ?? 'standard';
-    const tokenData = await generateGitHubInstallationToken(
-      integration.platform_installation_id,
-      appType,
-      integration.id
-    );
-    const result = await fetchGitHubPullRequest(parsed, tokenData.token);
+    let tokenData: Awaited<ReturnType<typeof generateGitHubInstallationToken>>;
+    let egress: GitHubEgressFetch | null;
+    try {
+      tokenData = await generateGitHubInstallationToken(
+        integration.platform_installation_id,
+        appType,
+        integration.id
+      );
+      egress = await gitHubEgressFetchForInstallation(integration.platform_installation_id);
+    } catch (error) {
+      if (error instanceof GitHubEgressError) {
+        sawEgressRefusal = true;
+        egressError ??= error;
+        errors.push(error.message);
+        continue;
+      }
+      throw error;
+    }
+    const result = await fetchGitHubPullRequest(parsed, tokenData.token, egress);
     if (result.status === 'ok') {
       validateOpenGitHubPullRequest(result.pullRequest);
       return buildGitHubSource(result.pullRequest, integration.id);
     }
-    if (result.status === 'error') {
+    if (result.status === 'egress_refused') {
+      sawEgressRefusal = true;
+      egressError ??= result.error;
+      errors.push(result.message);
+    } else if (result.status === 'error') {
       errors.push(result.message);
     }
   }
@@ -613,6 +639,14 @@ async function resolveConnectedGitHubSource(
       code: 'PRECONDITION_FAILED',
       message:
         'GitHub Lite is read-only. Connect the standard GitHub App to publish manual Code Reviewer findings.',
+    });
+  }
+
+  if (sawEgressRefusal) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'GitHub is temporarily unavailable through the shared egress. Try again shortly.',
+      cause: egressError,
     });
   }
 
@@ -849,20 +883,28 @@ async function fetchPublicGitHubPullRequest(
 
 async function fetchGitHubPullRequest(
   parsed: ParsedGitHubPullRequestUrl,
-  token: string
+  token: string,
+  egress: GitHubEgressFetch | null
 ): Promise<GitHubPullRequestFetchResult> {
   const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pulls/${parsed.prNumber}`;
   try {
-    const data = await fetchJson(url, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+    const data = await fetchJson(
+      url,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+        },
       },
-    });
+      egress ?? undefined
+    );
     return { status: 'ok', pullRequest: GitHubPullRequestApiSchema.parse(data) };
   } catch (error) {
     if (error instanceof ProviderFetchError && (error.status === 403 || error.status === 404)) {
       return { status: 'inaccessible' };
+    }
+    if (error instanceof GitHubEgressError) {
+      return { status: 'egress_refused', message: error.message, error };
     }
     return { status: 'error', message: error instanceof Error ? error.message : String(error) };
   }
@@ -876,8 +918,12 @@ async function fetchPublicGitLabMergeRequest(
   return GitLabMergeRequestApiSchema.parse(data);
 }
 
-async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
-  const response = await fetch(url, {
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+  transport: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await transport(url, {
     ...init,
     redirect: 'error',
     signal: AbortSignal.timeout(MANUAL_REVIEW_REQUEST_TIMEOUT_MS),

@@ -1148,6 +1148,72 @@ describe('handleManagedScmOutbound API authorization', () => {
   });
 });
 
+describe('handleManagedScmOutbound keeps sandbox traffic on the provider route', () => {
+  const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+
+  function routeEnv(redeem: ReturnType<typeof vi.fn>): Cloudflare.Env {
+    return {
+      GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+      // Present so a regression that re-enables shared egress would have everything it needs.
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+      STS: { mintTokens: vi.fn() },
+    } as unknown as Cloudflare.Env;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('sends a managed container API request to the direct provider fetch', async () => {
+    const directFetch = vi.fn(async (_input: RequestInfo | URL) => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const sts = { mintTokens: vi.fn() };
+    const redeem = vi.fn().mockResolvedValue({
+      success: true,
+      authorization: 'Bearer upstream-token',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+      // A stale result from before the route field was removed must not divert the request.
+      egress: { route: 'shared', organizationId: ORGANIZATION },
+    });
+
+    const response = await handleOutbound(
+      new Request('https://api.github.com/repos/acme/repo/pulls/42', {
+        headers: { Authorization: `Bearer ${CAPABILITY}` },
+      }),
+      {
+        GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS: sts,
+      } as unknown as Cloudflare.Env
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(directFetch).toHaveBeenCalledOnce();
+    const forwarded = directFetch.mock.calls[0]?.[0] as Request;
+    expect(forwarded.url).toBe('https://api.github.com/repos/acme/repo/pulls/42');
+    expect(forwarded.headers.get('authorization')).toBe('Bearer upstream-token');
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unmanaged container request unchanged', async () => {
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn();
+
+    const response = await handleOutbound(
+      new Request('https://example.com/anything'),
+      routeEnv(redeem)
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(redeem).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+});
+
 describe('handleManagedScmOutbound Bitbucket', () => {
   const BITBUCKET_CAPABILITY = 'kbb1.opaque';
   const REDEEMED_BITBUCKET_AUTHORIZATION = `Basic ${Buffer.from('x-token-auth:upstream-token').toString('base64')}`;

@@ -439,6 +439,7 @@ const WORKSPACE_FAILURE_CLASSIFICATIONS = {
   git_checkout_timeout: { responsibility: 'platform', reason: 'source_control_checkout_timeout' },
   commit_read_timeout: { responsibility: 'platform', reason: 'workspace_unknown' },
   git_authentication_failed: { responsibility: 'user', reason: 'source_control_authentication' },
+  git_ip_allow_list_blocked: { responsibility: 'user', reason: 'source_control_configuration' },
   git_rate_limited: { responsibility: 'platform', reason: 'rate_limited' },
   git_network_failed: { responsibility: 'platform', reason: 'source_control_network' },
   git_pack_corrupt: { responsibility: 'platform', reason: 'source_control_repository_corrupt' },

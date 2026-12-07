@@ -71,6 +71,10 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
     posthog?.capture('sso_setup_initiated', { organizationId });
   };
 
+  const handleDirectorySync = () => {
+    generatePortalLink.mutate({ organizationId, linkType: 'dsync' });
+  };
+
   if (inheritedPolicy) {
     return (
       <Card>
@@ -88,7 +92,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
           <p className="type-body text-muted-foreground">
             Members using{' '}
             <code className="bg-surface-inset rounded-sm px-1.5 py-0.5 font-mono">
-              @{organization.effectiveSsoPolicy.domain}
+              @{organization.effectiveSsoPolicy.domains.join(', @')}
             </code>{' '}
             must authenticate through the parent organization's SSO provider. SSO settings are
             managed by the parent organization.
@@ -122,7 +126,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
   if (ssoConfig && typeof ssoConfig === 'object') {
     const isDomainVerified = ssoConfig.isDomainVerified;
     const hasConnection = ssoConfig.hasConnection;
-    const domain = ssoConfig.domain || organization.sso_domain || 'your domain';
+    const domain = ssoConfig.domain || organization.sso_domains[0] || 'your domain';
 
     return (
       <Card>
@@ -225,6 +229,20 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
                           className="cursor-pointer text-sm text-primary underline hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {generatePortalLink.isPending ? 'Opening...' : 'Complete setup'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {!shell && (
+                    <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-md p-3">
+                      <span className="text-muted-foreground text-sm">Directory Sync</span>
+                      {canManageOrganization(role) && (
+                        <button
+                          onClick={handleDirectorySync}
+                          disabled={generatePortalLink.isPending}
+                          className="cursor-pointer text-sm text-primary underline hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {generatePortalLink.isPending ? 'Opening...' : 'Set up'}
                         </button>
                       )}
                     </div>

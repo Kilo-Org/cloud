@@ -1494,11 +1494,11 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
-  'organizations.sso.clearSsoDomain': 'organizationId',
+  'organizations.sso.addSsoDomain': 'organizationId',
   'organizations.sso.createConfig': 'organizationId',
   'organizations.sso.deleteConfig': 'organizationId',
   'organizations.sso.generateAdminPortalLink': 'organizationId',
-  'organizations.sso.updateSsoDomain': 'organizationId',
+  'organizations.sso.removeSsoDomain': 'organizationId',
   'organizations.updatePlan': 'organizationId',
   'organizations.updateSeatsRequired': 'organizationId',
 };

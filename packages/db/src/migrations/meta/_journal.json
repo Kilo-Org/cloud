@@ -3088,6 +3088,27 @@
       "when": 1796658131348,
       "tag": "0440_byok_only_providers",
       "breakpoints": true
+    },
+    {
+      "idx": 441,
+      "version": "7",
+      "when": 1796660497333,
+      "tag": "0441_github_review_repository_assignments",
+      "breakpoints": true
+    },
+    {
+      "idx": 442,
+      "version": "7",
+      "when": 1796662129765,
+      "tag": "0442_organizations_directory_adopted_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 443,
+      "version": "7",
+      "when": 1796663133344,
+      "tag": "0443_organization_sso_domains",
+      "breakpoints": true
     }
   ]
 }

@@ -215,11 +215,11 @@ export const ADMIN_ONLY_TRPC_NAMESPACES = [
 export const ADMIN_ONLY_TRPC_PROCEDURES = [
   'organizations.reviewAgent.triggerBitbucketCodeReview',
   'organizations.seatPurchases',
-  'organizations.sso.clearSsoDomain',
+  'organizations.sso.addSsoDomain',
   'organizations.sso.createConfig',
   'organizations.sso.deleteConfig',
   'organizations.sso.generateAdminPortalLink',
-  'organizations.sso.updateSsoDomain',
+  'organizations.sso.removeSsoDomain',
   'organizations.updatePlan',
   'organizations.updateSeatsRequired',
   'test.adminHello',

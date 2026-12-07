@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { eq, and, asc, desc, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
@@ -1038,14 +1039,15 @@ async function clearIntegrationAuthInvalid(
  */
 export async function fetchAllDependabotAlerts(
   token: string,
-  repositoryId: number
+  repositoryId: number,
+  githubFetch: typeof fetch = fetch
 ): Promise<FetchAlertsResult> {
   const allAlerts: DependabotAlertRaw[] = [];
   const routePrefix = `https://api.github.com/repositories/${repositoryId}/dependabot/alerts?`;
   let url: string | null = `${routePrefix}per_page=100`;
 
   while (url) {
-    const response = await fetch(url, {
+    const response = await githubFetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
@@ -2237,6 +2239,11 @@ export async function syncOwner(params: {
   notificationMaterializationEnabled?: boolean;
   budgetMs?: number;
   chunkIndex?: number;
+  /**
+   * Resolves the job's installation-token GitHub route. Called only in a repository sync, at the
+   * first GitHub read, so a disabled or stale no-op never needs egress configuration.
+   */
+  githubEgress?: () => GitHubEgressFetch | null;
 }): Promise<SyncResult> {
   const { db: database, gitTokenService, owner, runId, actor, repoFullName } = params;
   const trigger = params.trigger ?? 'scheduled';
@@ -2463,6 +2470,7 @@ export async function syncOwner(params: {
         notificationPolicy,
         notificationRecipientUserIds,
         autoAnalysisEnabledAt: config.autoAnalysisEnabledAt,
+        githubEgress: params.githubEgress,
       });
       totalResult.synced += repoResult.synced;
       totalResult.errors += repoResult.errors;
@@ -2765,6 +2773,8 @@ async function syncRepo(params: {
   notificationPolicy: SecurityNotificationPolicy | null;
   notificationRecipientUserIds: string[];
   autoAnalysisEnabledAt: string | null;
+  /** Resolves this repository's installation-token GitHub route at the first read. */
+  githubEgress?: () => GitHubEgressFetch | null;
 }): Promise<SyncResult> {
   const {
     db: database,
@@ -2790,7 +2800,12 @@ async function syncRepo(params: {
   );
   const result = createEmptySyncResult();
 
-  const fetchResult = await fetchAllDependabotAlerts(token, repositoryId);
+  const githubEgress = params.githubEgress?.() ?? null;
+  const fetchResult = await fetchAllDependabotAlerts(
+    token,
+    repositoryId,
+    githubEgress ?? undefined
+  );
 
   if (fetchResult.status === 'auth_invalid') {
     console.warn('GitHub installation needs reauthorization; skipping repo sync', {

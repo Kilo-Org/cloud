@@ -208,21 +208,24 @@ async function materializeSso(
   } catch {
     return { state: 'retry' };
   }
-  const released = intent.released || (intent.domain === null && !workos);
+  const hasDomains = intent.domains.length > 0;
+  const released = intent.released || (!hasDomains && !workos);
   const workosId = released
     ? (intent.workosOrganizationId ?? source?.workosId ?? workos?.id)
     : workos?.id;
-  if (released && !workosId && intent.domain === null) return { state: 'done' };
+  if (released && !workosId && !hasDomains) return { state: 'done' };
   const body = ssoBody.safeParse({
     actor: intent.actor,
     workos_organization_id: workosId,
     workos_connection_ids: released ? [] : workos?.connectionIds,
-    verified_domains: intent.domain === null || released ? [] : [intent.domain],
-    enforcement: released ? 'off' : intent.domain ? 'required' : 'optional',
+    verified_domains: released || !hasDomains ? [] : intent.domains,
+    enforcement: released ? 'off' : hasDomains ? 'required' : 'optional',
   });
   if (
     !body.success ||
-    (!released && intent.domain !== null && !workos?.verifiedDomains.includes(intent.domain))
+    (!released &&
+      hasDomains &&
+      !intent.domains.every(domain => workos?.verifiedDomains.includes(domain)))
   ) {
     return { state: 'retry' };
   }

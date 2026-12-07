@@ -108,7 +108,9 @@ export type SignInInput = PasskeyUse & {
 
 export type SignInResult =
   | { outcome: 'signed_in'; session: BrowserSession }
-  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' | 'sso_required' };
+  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' }
+  // Only after the assertion verified: the page names the address its organization requires.
+  | { outcome: 'sso_required'; email: string };
 
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;

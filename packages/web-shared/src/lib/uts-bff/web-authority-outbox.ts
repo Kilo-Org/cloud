@@ -16,7 +16,7 @@ import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
-  type ssoAuthorityIntentSchema,
+  type SsoAuthorityIntentInput,
   webAuthorityEnabled,
   type WebAuthorityEvent,
 } from './web-authority-events';
@@ -199,7 +199,7 @@ export function membershipAuthorityEvent<Role extends z.input<typeof OrgRoleSche
 export function enqueueSsoAuthority(
   tx: DrizzleTransaction,
   subject: string,
-  intent: z.input<typeof ssoAuthorityIntentSchema>
+  intent: SsoAuthorityIntentInput
 ) {
   return enqueueOrganizationAuthority(tx, subject, { kind: 'sso-organization', body: intent });
 }

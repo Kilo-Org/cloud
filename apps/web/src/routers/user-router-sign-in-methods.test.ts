@@ -78,6 +78,7 @@ import {
   device_sessions,
   magic_link_tokens,
   organization_audit_logs,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   type User,
@@ -172,10 +173,7 @@ async function insertSsoMember(fields: Partial<User> = {}) {
   const domain = `sso-${randomUUID().slice(0, 8)}.example.com`;
   const creator = await insertUser();
   const organization = await createTestOrganization('SSO org', creator.id, 0);
-  await db
-    .update(organizations)
-    .set({ sso_domain: domain })
-    .where(eq(organizations.id, organization.id));
+  await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
   const member = await insertUser({ google_user_email: `member@${domain}`, ...fields });
   return { member, organization };
 }

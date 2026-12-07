@@ -6,8 +6,26 @@ closed reason. It plugs into plain `fetch` call sites and into Octokit's `reques
 option. `createAppAuth` takes an Octokit request function instead, so wrap the client first (see
 below).
 
-Nothing imports this package yet. The callers, the egress service and the STS policy ship in later
-changes.
+The web app, git-token-service, cloud-agent-next, Cloudflare Security Sync and Security Auto
+Analysis use it for an organization enrolled in `GITHUB_EGRESS_ORG_IDS`; every other caller stays
+on the direct path.
+
+## Worker helper
+
+The web app builds the client from its STS token source. A Worker uses the helper instead, which
+reads the `GITHUB_EGRESS_ORIGIN` var, mints over the `STS` service binding and shares one
+service-token client per binding:
+
+```ts
+import { createWorkerGitHubEgressFetch } from '@kilocode/github-egress-client/worker';
+
+const githubFetch = createWorkerGitHubEgressFetch(
+  env,
+  'cloudflare-security-sync',
+  organizationId,
+  { ctx }
+);
+```
 
 ## Use
 

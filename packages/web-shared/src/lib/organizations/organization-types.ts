@@ -79,7 +79,7 @@ export const OrganizationSchema = z.object({
   require_seats: z.boolean().default(true),
   created_by_kilo_user_id: z.string().nullable(),
   deleted_at: z.string().nullable(),
-  sso_domain: z.string().nullable(),
+  sso_domains: z.array(z.string()),
   parent_organization_id: z.string().nullable(),
   plan: OrganizationPlanSchema,
   free_trial_end_at: z.string().nullable(),
@@ -248,7 +248,7 @@ export type ChildOrganizationMembership = z.infer<typeof ChildOrganizationMember
 export type OrganizationSsoPolicyView = {
   required: boolean;
   source: 'self' | 'direct_parent' | null;
-  domain: string | null;
+  domains: string[];
   configurationError: boolean;
 };
 

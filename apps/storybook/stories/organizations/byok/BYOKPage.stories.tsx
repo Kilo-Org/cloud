@@ -46,7 +46,6 @@ const keys: Outputs['byok']['list'] = [
     created_at: '2026-10-02T09:15:00.000Z',
     updated_at: '2026-10-02T09:15:00.000Z',
     created_by: 'user-1',
-    is_private_provider: false,
     private_provider: null,
   },
   {
@@ -61,7 +60,6 @@ const keys: Outputs['byok']['list'] = [
     created_at: '2026-10-14T13:40:00.000Z',
     updated_at: '2026-11-03T08:05:00.000Z',
     created_by: 'user-1',
-    is_private_provider: false,
     private_provider: null,
   },
 ];

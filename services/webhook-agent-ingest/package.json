@@ -38,13 +38,13 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
-    "@vitest/ui": "catalog:",
+    "@vitest/ui": "catalog:vitest5",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

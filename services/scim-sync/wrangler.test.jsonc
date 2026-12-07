@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration - stripped down for vitest-pool-workers
+  // Test configuration - stripped down for @cloudflare/vitest-plugin
   "name": "cloudflare-scim-sync-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-03",

@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. Every value is local and synthetic.
+  // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "uts-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",

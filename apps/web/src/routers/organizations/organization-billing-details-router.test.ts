@@ -16,10 +16,8 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
       update: jest.fn(),
       listTaxIds: jest.fn(),
       createTaxId: jest.fn(),
-    },
-    taxIds: {
-      retrieve: jest.fn(),
-      del: jest.fn(),
+      retrieveTaxId: jest.fn(),
+      deleteTaxId: jest.fn(),
     },
   };
   return { client, getStripeClient: async () => client };
@@ -107,7 +105,6 @@ describe('organization billing details router', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(client.taxIds.del).mockResolvedValue(undefined as never);
   });
 
   it('returns the customer name, address, and tax IDs to a billing manager', async () => {
@@ -176,7 +173,7 @@ describe('organization billing details router', () => {
       .mocked(client.customers.createTaxId)
       .mockResolvedValue(taxId('txi_child', childCustomerId) as never);
     jest
-      .mocked(client.taxIds.retrieve)
+      .mocked(client.customers.retrieveTaxId)
       .mockResolvedValue(taxId('txi_child', childCustomerId) as never);
 
     const caller = await createCallerForUser(parentOwner.id);
@@ -199,7 +196,8 @@ describe('organization billing details router', () => {
         taxId: 'txi_child',
       })
     ).resolves.toEqual({ id: 'txi_child' });
-    expect(client.taxIds.del).toHaveBeenCalledWith('txi_child');
+    expect(client.customers.retrieveTaxId).toHaveBeenCalledWith(childCustomerId, 'txi_child');
+    expect(client.customers.deleteTaxId).toHaveBeenCalledWith(childCustomerId, 'txi_child');
   });
 
   it('updates the customer legal name and address', async () => {
@@ -226,9 +224,13 @@ describe('organization billing details router', () => {
   });
 
   it('refuses to delete a tax ID that belongs to another customer', async () => {
-    jest
-      .mocked(client.taxIds.retrieve)
-      .mockResolvedValue(taxId('txi_other', otherCustomerId) as never);
+    jest.mocked(client.customers.retrieveTaxId).mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        code: 'resource_missing',
+        message: 'No such tax id: txi_other',
+      })
+    );
 
     const caller = await createCallerForUser(owner.id);
 
@@ -238,7 +240,30 @@ describe('organization billing details router', () => {
         taxId: 'txi_other',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(client.taxIds.del).not.toHaveBeenCalled();
+    expect(client.customers.retrieveTaxId).toHaveBeenCalledWith(
+      organizationCustomerId,
+      'txi_other'
+    );
+    expect(client.customers.deleteTaxId).not.toHaveBeenCalled();
+  });
+
+  it('maps a failed tax ID lookup to BAD_REQUEST', async () => {
+    jest.mocked(client.customers.retrieveTaxId).mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        message: 'Tax ID lookups are not allowed',
+      })
+    );
+
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.billingDetails.deleteTaxId({
+        organizationId: organization.id,
+        taxId: 'txi_org',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Tax ID lookups are not allowed' });
+    expect(client.customers.deleteTaxId).not.toHaveBeenCalled();
   });
 
   it('maps Stripe invalid-request failures to BAD_REQUEST', async () => {

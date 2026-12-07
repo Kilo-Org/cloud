@@ -35,7 +35,7 @@ describe('force-state release guard', () => {
 
   it('applies nothing and wraps nothing in a release build', () => {
     vi.stubGlobal('__DEV__', false);
-    const plainFetch: typeof fetch = vi.fn<typeof fetch>();
+    const plainFetch: typeof fetch = globalThis.fetch;
 
     expect(applyForceStatePath(LINK, new QueryClient())).toBeUndefined();
     expect(getForcedMode()).toBeNull();

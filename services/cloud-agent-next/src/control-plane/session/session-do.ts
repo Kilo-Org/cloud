@@ -196,6 +196,7 @@ import type {
   PreparingStep,
   SessionStatus,
 } from '../../shared/protocol.js';
+import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
@@ -4852,7 +4853,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!orgId || orgId !== organizationId) return 0;
     let closed = 0;
     for (const socket of this.ctx.getWebSockets('stream')) {
-      socket.close(1000, 'session access revoked');
+      closeWebSocketQuietly(socket, 1000, 'session access revoked');
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
@@ -5111,7 +5112,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     ) {
       throw new Error('Worktree identity conflict');
     }
-    for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Worktree deleted');
+    for (const socket of this.ctx.getWebSockets())
+      closeWebSocketQuietly(socket, 1001, 'Worktree deleted');
     const location = this.worktreeLocation(metadata);
     const registration = this.registration;
     const children =
@@ -5183,7 +5185,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.wakeups.cancel(wakeup.id);
       this.publishWakeupEnd(wakeup.id);
     }
-    for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Session deleted');
+    for (const socket of this.ctx.getWebSockets())
+      closeWebSocketQuietly(socket, 1001, 'Session deleted');
     // A late capture after this must not write the deleted worktree's diff.
     this.worktreeChanges.suppress();
     const openIds = openMessages(this.messages).map(message => message.messageId);

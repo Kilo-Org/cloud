@@ -580,3 +580,120 @@ describe('parseRoutingDetails for a partner', () => {
     expect(parseRoutingDetails(record(steps))?.result).toMatchObject({ provider_type: 'partner' });
   });
 });
+
+describe('parseRoutingDetails for the Kilo credits fallback', () => {
+  const fallbackRecord = (fields: Record<string, unknown>) =>
+    JSON.stringify({
+      schema_version: 1,
+      usage_id: '00000000-0000-4000-8000-000000000001',
+      created_at: '2026-11-04T13:32:13.604Z',
+      requested_model: 'openai/gpt-5.2',
+      api_kind: 'responses',
+      owner_type: 'organization',
+      steps: [],
+      byok_candidates: [],
+      result: { kind: 'provider', route: 'kilo' },
+      ...fields,
+    });
+
+  test('reads an older record without the setting, reasons, or attempt flag', () => {
+    const parsed = parseRoutingDetails(
+      fallbackRecord({
+        steps: [{ step: 'kilo', outcome: 'selected', gateway: 'vercel' }],
+        byok_failover_attempts: [
+          { provider_type: 'vercel', byok_provider_ids: ['openai'], outcome: 'served' },
+        ],
+      })
+    );
+
+    expect(parsed?.byok_kilo_credits_fallback).toBeUndefined();
+    expect(parsed?.steps[0]).not.toHaveProperty('reasons');
+    expect(parsed?.byok_failover_attempts[0]?.kilo_credits_fallback).toBeUndefined();
+  });
+
+  test('keeps the setting as applied', () => {
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: true }))
+        ?.byok_kilo_credits_fallback
+    ).toBe(true);
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: false }))
+        ?.byok_kilo_credits_fallback
+    ).toBe(false);
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: 'yes' }))
+        ?.byok_kilo_credits_fallback
+    ).toBeUndefined();
+  });
+
+  test.each(['fell-back', 'refused'])('keeps the reasons of a %s step', outcome => {
+    const reasons = [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'disabled' },
+      { route: 'chatgpt', reason: 'refresh-failed' },
+      { route: 'claude-billing', reason: 'unavailable' },
+    ];
+    const step = { step: 'kilo-credits-fallback', outcome, reasons };
+
+    expect(parseRoutingDetails(fallbackRecord({ steps: [step] }))?.steps).toEqual([step]);
+  });
+
+  test('drops malformed reasons and keeps the valid ones', () => {
+    const parsed = parseRoutingDetails(
+      fallbackRecord({
+        steps: [
+          {
+            step: 'kilo-credits-fallback',
+            outcome: 'fell-back',
+            reasons: [null, 'disabled', { route: 'chatgpt' }, { route: 'chatgpt', reason: 'x' }],
+          },
+          { step: 'kilo-credits-fallback', outcome: 'refused', reasons: 'disabled' },
+        ],
+      })
+    );
+
+    expect(parsed?.steps).toEqual([
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [{ route: 'chatgpt', reason: 'x' }],
+      },
+      { step: 'kilo-credits-fallback', outcome: 'refused', reasons: [] },
+    ]);
+  });
+
+  test('keeps the result kind of a refused request', () => {
+    expect(
+      parseRoutingDetails(
+        fallbackRecord({ result: { kind: 'byok-kilo-credits-fallback-refused' } })
+      )?.result
+    ).toEqual({ kind: 'byok-kilo-credits-fallback-refused' });
+  });
+
+  test('keeps the flag of an attempt that ran on Kilo credits and drops an unreadable one', () => {
+    const parsed = parseRoutingDetails(
+      fallbackRecord({
+        byok_failover_attempts: [
+          { provider_type: 'vercel', byok_provider_ids: ['openai'], outcome: 'failed-over' },
+          {
+            provider_type: 'openrouter',
+            byok_provider_ids: [],
+            outcome: 'served',
+            kilo_credits_fallback: true,
+          },
+          {
+            provider_type: 'openrouter',
+            byok_provider_ids: [],
+            outcome: 'failed',
+            kilo_credits_fallback: 'yes',
+          },
+        ],
+      })
+    );
+
+    expect(parsed?.byok_failover_attempts.map(attempt => attempt.kilo_credits_fallback)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ]);
+  });
+});

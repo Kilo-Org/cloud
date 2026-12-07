@@ -395,6 +395,173 @@ const byokFailoverDetails: RequestLogDetails = {
   },
 };
 
+const kiloCreditsFallbackDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'gpt-5.2',
+    requested_model: 'openai/gpt-5.2',
+    provider: 'vercel',
+    inference_provider: 'OpenAI',
+    cache_write_tokens: 0,
+    finish_reason: 'stop',
+    api_kind: 'responses',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'openai/gpt-5.2',
+      api_kind: 'responses',
+      owner_type: 'organization',
+      byok_kilo_credits_fallback: true,
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
+        { step: 'chatgpt', outcome: 'skipped', reason: 'refresh-failed' },
+        {
+          step: 'kilo-credits-fallback',
+          outcome: 'fell-back',
+          reasons: [
+            { route: 'chatgpt', reason: 'refresh-failed' },
+            { route: 'byok-key', provider_id: 'openai', reason: 'disabled' },
+          ],
+        },
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'vercel',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
+        },
+      ],
+      byok_candidates: [
+        {
+          route: 'vercel-byok',
+          provider_id: 'openai',
+          priority: 1,
+          default_rank: 0,
+          route_order: 0,
+          outcome: 'skipped',
+          reason: 'disabled',
+        },
+      ],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'vercel',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [],
+    },
+  },
+};
+
+const kiloCreditsFallbackRefusedDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'openai/gpt-5.2',
+    requested_model: 'openai/gpt-5.2',
+    provider: null,
+    inference_provider: null,
+    cache_write_tokens: 0,
+    status_code: 400,
+    finish_reason: null,
+    api_kind: 'responses',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'openai/gpt-5.2',
+      api_kind: 'responses',
+      owner_type: 'organization',
+      byok_kilo_credits_fallback: false,
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
+        { step: 'chatgpt', outcome: 'skipped', reason: 'disabled' },
+        {
+          step: 'kilo-credits-fallback',
+          outcome: 'refused',
+          reasons: [{ route: 'chatgpt', reason: 'disabled' }],
+        },
+      ],
+      byok_candidates: [],
+      result: { kind: 'byok-kilo-credits-fallback-refused' },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [],
+    },
+  },
+};
+
+const kiloCreditsUpstreamFallbackDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'openai/gpt-5.2',
+    requested_model: 'openai/gpt-5.2',
+    provider: 'openrouter',
+    inference_provider: 'OpenAI',
+    cache_write_tokens: 0,
+    finish_reason: 'stop',
+    api_kind: 'chat_completions',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'openai/gpt-5.2',
+      api_kind: 'chat_completions',
+      owner_type: 'organization',
+      byok_kilo_credits_fallback: true,
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
+        { step: 'byok-key', outcome: 'selected', route: 'vercel-byok', provider_id: 'openai' },
+      ],
+      byok_candidates: [
+        {
+          route: 'vercel-byok',
+          provider_id: 'openai',
+          priority: 1,
+          default_rank: 0,
+          route_order: 0,
+          outcome: 'selected',
+        },
+      ],
+      result: {
+        kind: 'provider',
+        route: 'vercel-byok',
+        provider_type: 'vercel',
+        byok_provider_ids: ['openai'],
+        payer: 'owner-byok-key',
+        is_free: false,
+      },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [
+        {
+          provider_type: 'vercel',
+          byok_provider_ids: ['openai'],
+          status: 429,
+          error_code: 'insufficient_quota',
+          duration_ms: 412,
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: [],
+          status: 200,
+          duration_ms: 1_187,
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        },
+      ],
+    },
+  },
+};
+
 type Routing = Extract<RequestLogDetails['metadata'], { status: 'available' }>['routing'];
 
 const enkryptBlockedRouting: Routing = {
@@ -894,5 +1061,55 @@ export const EnkryptLogOnlyDeadlineRanOutOlderReport: Story = {
   args: {
     row,
     details: deadlineDetails([olderReport(deadlineBlockingScan), olderReport(deadlineLogOnlyScan)]),
+  },
+};
+
+export const KiloCreditsFallback: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'openai/gpt-5.2',
+      provider: 'OpenAI',
+      is_user_byok: false,
+      cost_microdollars: 18_420,
+      cache_hit_tokens: 0,
+    },
+    details: kiloCreditsFallbackDetails,
+  },
+};
+
+export const KiloCreditsFallbackRefused: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'openai/gpt-5.2',
+      provider: null,
+      is_user_byok: false,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_hit_tokens: 0,
+      has_error: true,
+      latency_ms: 96,
+      generation_time_ms: null,
+    },
+    details: kiloCreditsFallbackRefusedDetails,
+  },
+};
+
+export const KiloCreditsUpstreamFallback: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'openai/gpt-5.2',
+      provider: 'OpenAI',
+      is_user_byok: false,
+      cost_microdollars: 18_420,
+      input_tokens: 12_480,
+      output_tokens: 655,
+      cache_hit_tokens: 0,
+      latency_ms: 1_640,
+      generation_time_ms: 1_187,
+    },
+    details: kiloCreditsUpstreamFallbackDetails,
   },
 };

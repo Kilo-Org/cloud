@@ -7,6 +7,7 @@ import {
   describeUnsentResult,
   gatewayName,
   rejectedResultLabel,
+  resultOfFinalAttempt,
 } from './routing-labels';
 
 describe('describeStep', () => {
@@ -241,6 +242,167 @@ describe('describeStep for the ChatGPT connection', () => {
       detail,
       tone: 'skipped',
     });
+  });
+});
+
+describe('describeStep for the ChatGPT connection skipped for the fallback reasons', () => {
+  test.each([
+    ['not-connected', 'The ChatGPT connection is not connected.'],
+    ['refresh-failed', 'The ChatGPT connection could not be refreshed.'],
+    ['connector-gone', 'The account that connected the ChatGPT connection is gone.'],
+  ])('describes a skipped step with reason %s', (reason, detail) => {
+    expect(describeStep({ step: 'chatgpt', outcome: 'skipped', reason }).detail).toBe(detail);
+  });
+});
+
+describe('describeStep for a skipped provider model ID key', () => {
+  test.each([
+    ['no-key', 'No Synthetic key is configured.'],
+    ['disabled', 'The Synthetic key is disabled.'],
+    ['unreadable-credential', "The Synthetic key's credentials could not be decrypted."],
+  ])('describes reason %s', (reason, detail) => {
+    expect(
+      describeStep({
+        step: 'direct-byok-model',
+        outcome: 'skipped',
+        provider_id: 'synthetic',
+        reason,
+      }).detail
+    ).toBe(detail);
+  });
+});
+
+describe('describeStep for the Kilo credits fallback', () => {
+  const reasons = [
+    { route: 'byok-key', provider_id: 'openai', reason: 'disabled' },
+    { route: 'chatgpt', reason: 'disabled' },
+  ];
+  const cause =
+    'BYOK could not serve this request: The OpenAI API key is disabled; The ChatGPT connection is turned off or must be reconnected.';
+
+  test('says the request continued on Kilo credits when falling back is on', () => {
+    expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'fell-back', reasons })).toEqual({
+      title: 'Kilo credits fallback',
+      detail: `${cause} The organization allows falling back to Kilo credits, so it continued on Kilo's route.`,
+      tone: 'info',
+    });
+  });
+
+  test('says the request failed without Kilo credits when falling back is off', () => {
+    expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'refused', reasons })).toEqual({
+      title: 'Kilo credits fallback',
+      detail: `${cause} Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.`,
+      tone: 'rejected',
+    });
+  });
+
+  test.each([
+    [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'provider-settings' },
+      'The Anthropic key is excluded by provider settings',
+    ],
+    [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'unsupported-api-kind' },
+      'The Anthropic key does not support this API',
+    ],
+    [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' },
+      'The Anthropic key could not be decrypted',
+    ],
+    [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'unusable-credential' },
+      "The Anthropic key's credentials could not be used",
+    ],
+    [
+      { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'disabled' },
+      'The Synthetic key is disabled',
+    ],
+    [{ route: 'chatgpt', reason: 'not-connected' }, 'The ChatGPT connection is not connected'],
+    [{ route: 'chatgpt', reason: 'reconnect' }, 'The ChatGPT connection must be reconnected'],
+    [
+      { route: 'chatgpt', reason: 'unreadable-credential' },
+      'The ChatGPT connection could not be decrypted',
+    ],
+    [
+      { route: 'chatgpt', reason: 'refresh-failed' },
+      'The ChatGPT connection could not be refreshed',
+    ],
+    [
+      { route: 'chatgpt', reason: 'connector-gone' },
+      'The account that connected the ChatGPT connection is gone',
+    ],
+    [
+      { route: 'claude-billing', reason: 'unavailable' },
+      'The Claude organization link cannot bill',
+    ],
+    [
+      { route: 'claude-billing', reason: 'reconnect' },
+      'The Claude organization must be linked again',
+    ],
+    [{ route: 'new-route', reason: 'new-reason' }, 'new-route: new-reason'],
+  ])('renders the reason %j in plain English', (reason, text) => {
+    expect(
+      describeStep({ step: 'kilo-credits-fallback', outcome: 'refused', reasons: [reason] }).detail
+    ).toContain(`BYOK could not serve this request: ${text}. Falling back`);
+  });
+
+  test('omits the reasons when the record has none', () => {
+    expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'fell-back' }).detail).toMatch(
+      /^BYOK could not serve this request\. The organization allows/
+    );
+  });
+
+  test('says the only BYOK key failed and the request fell back to Kilo credits', () => {
+    expect(
+      describeStep(
+        { step: 'byok-key', outcome: 'selected', route: 'direct-byok', provider_id: 'anthropic' },
+        { failedOver: 'kilo-credits' }
+      ).detail
+    ).toBe('Tried the Anthropic key first. It failed, so the request fell back to Kilo credits.');
+  });
+});
+
+describe('rejectedResultLabel for the Kilo credits fallback', () => {
+  test('labels the refused request', () => {
+    expect(rejectedResultLabel({ kind: 'byok-kilo-credits-fallback-refused' })).toBe(
+      'Rejected: BYOK could not serve the request and falling back to Kilo credits is off'
+    );
+  });
+});
+
+describe('resultOfFinalAttempt', () => {
+  const byokResult: RequestLogRoutingResult = {
+    kind: 'provider',
+    route: 'direct-byok',
+    provider_type: 'direct-byok',
+    byok_provider_ids: ['anthropic'],
+    payer: 'owner-byok-key',
+    is_free: false,
+  };
+
+  test('bills Kilo credits for an attempt that ran on Kilo as the fallback', () => {
+    expect(
+      describeResult(
+        resultOfFinalAttempt(byokResult, {
+          provider_type: 'openrouter',
+          byok_provider_ids: [],
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        })
+      )
+    ).toEqual({ title: 'Sent to OpenRouter', paidBy: 'Kilo credits' });
+  });
+
+  test('keeps the BYOK payer for a failover to another key', () => {
+    expect(
+      describeResult(
+        resultOfFinalAttempt(byokResult, {
+          provider_type: 'openrouter',
+          byok_provider_ids: ['openrouter'],
+          outcome: 'served',
+        })
+      )
+    ).toEqual({ title: 'Sent to OpenRouter', paidBy: 'OpenRouter key' });
   });
 });
 

@@ -422,3 +422,176 @@ describe('RoutingSections partner fallback', () => {
     expect(text).not.toContain('Provider fallback');
   });
 });
+
+describe('RoutingSections Kilo credits fallback', () => {
+  const kiloResult: RequestLogRoutingDetails['result'] = {
+    kind: 'provider',
+    route: 'kilo',
+    provider_type: 'vercel',
+    byok_provider_ids: [],
+    payer: 'kilo',
+    is_free: false,
+  };
+  const kiloStep = {
+    step: 'kilo',
+    outcome: 'selected',
+    gateway: 'vercel',
+    bounded_spending: false,
+    kilo_ignored_providers: [],
+  };
+  const disabledAnthropic = { route: 'byok-key', provider_id: 'anthropic', reason: 'disabled' };
+
+  function fallbackRouting(overrides: Partial<RequestLogRoutingDetails>): RequestLogRoutingDetails {
+    return { ...routing([]), byok_candidates: [], ...overrides };
+  }
+
+  it('shows an older record without the setting as before', () => {
+    const text = render(routing([])).body.textContent ?? '';
+
+    expect(text).not.toContain('Kilo credits fallback');
+    expect(text).not.toContain('Falling back to Kilo credits');
+  });
+
+  it('shows the routing-stage fallback and the Kilo route that served', () => {
+    const document = render(
+      fallbackRouting({
+        byok_kilo_credits_fallback: true,
+        steps: [
+          { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: [disabledAnthropic] },
+          kiloStep,
+        ],
+        result: kiloResult,
+      })
+    );
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Kilo credits fallback');
+    expect(text).toContain(
+      "BYOK could not serve this request: The Anthropic key is disabled. The organization allows falling back to Kilo credits, so it continued on Kilo's route."
+    );
+    expect(text).toContain('Sent to Vercel AI Gateway');
+    expect(text).toContain('Paid by: Kilo credits');
+    expect(document.querySelector('[aria-label="BYOK failover attempts"]')).toBeNull();
+  });
+
+  it('shows the routing-stage refusal as a rejected request', () => {
+    const text =
+      render(
+        fallbackRouting({
+          byok_kilo_credits_fallback: false,
+          steps: [
+            {
+              step: 'kilo-credits-fallback',
+              outcome: 'refused',
+              reasons: [{ route: 'chatgpt', reason: 'disabled' }],
+            },
+          ],
+          result: { kind: 'byok-kilo-credits-fallback-refused' },
+        })
+      ).body.textContent ?? '';
+
+    expect(text).toContain(
+      'The ChatGPT connection is turned off or must be reconnected. Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.'
+    );
+    expect(text).toContain(
+      'Rejected: BYOK could not serve the request and falling back to Kilo credits is off'
+    );
+    expect(text).not.toContain('Sent to');
+  });
+
+  it('shows a refusal that ends in an existing hard-failure result', () => {
+    const text =
+      render(
+        fallbackRouting({
+          byok_kilo_credits_fallback: false,
+          steps: [
+            {
+              step: 'kilo-credits-fallback',
+              outcome: 'refused',
+              reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
+            },
+          ],
+          result: { kind: 'chatgpt-reconnect' },
+        })
+      ).body.textContent ?? '';
+
+    expect(text).toContain('The ChatGPT connection must be reconnected. Falling back');
+    expect(text).toContain('Rejected: the ChatGPT connection must be reconnected');
+  });
+
+  const byokFailed: RequestLogByokFailoverAttempt = {
+    provider_type: 'vercel',
+    byok_provider_ids: ['openai'],
+    status: 429,
+    error_code: 'insufficient_quota',
+    duration_ms: 412,
+    outcome: 'failed-over',
+  };
+  const kiloServed: RequestLogByokFailoverAttempt = {
+    provider_type: 'openrouter',
+    byok_provider_ids: [],
+    status: 200,
+    duration_ms: 1_100,
+    outcome: 'served',
+    kilo_credits_fallback: true,
+  };
+
+  it('reports the upstream-stage fallback as paid with Kilo credits', () => {
+    const document = render({
+      ...routing([byokFailed, kiloServed]),
+      byok_kilo_credits_fallback: true,
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Sent to OpenRouter');
+    expect(text).toContain('Paid by: Kilo credits');
+    expect(text).not.toContain('Paid by: OpenRouter');
+    expect(text).toContain(
+      'The BYOK route failed before this attempt, so the request fell back to Kilo credits because falling back is on for this organization.'
+    );
+    expect(text).toContain(
+      'Tried the OpenAI API key through Vercel AI Gateway first. It failed, so the request fell back to Kilo credits.'
+    );
+    expect(text).toContain('Every BYOK route failed, so Kilo then fell back to Kilo credits');
+    expect(text).not.toContain('Failover never uses Kilo credits');
+    const attempts = [...document.querySelectorAll('[aria-label="BYOK failover attempts"] li')].map(
+      row => row.textContent ?? ''
+    );
+    expect(attempts[0]).toContain('Failed, fell back to Kilo credits');
+    expect(attempts[1]).toMatch(/Kilo credits fallback.*via OpenRouter.*Served.*HTTP 200/);
+    expect(attempts[1]).not.toContain('BYOK key');
+  });
+
+  it('says the Kilo credits fallback failed too when its attempt failed', () => {
+    const text =
+      render({
+        ...routing([byokFailed, { ...kiloServed, outcome: 'failed', status: 503 }]),
+        byok_kilo_credits_fallback: true,
+      }).body.textContent ?? '';
+
+    expect(text).toContain('Every BYOK route and the Kilo credits fallback failed');
+    expect(text).not.toContain('Kilo credits were not used');
+  });
+
+  it('says falling back is off when every BYOK key failed', () => {
+    const text =
+      render({
+        ...routing([
+          byokFailed,
+          { ...byokFailed, byok_provider_ids: ['openrouter'], outcome: 'failed' },
+        ]),
+        byok_kilo_credits_fallback: false,
+      }).body.textContent ?? '';
+
+    expect(text).toContain('Kilo credits were not used. Falling back to Kilo credits is off.');
+    expect(text).toContain('Failover never uses Kilo credits, because falling back');
+  });
+
+  it('does not mention the setting in the result of an older record that failed', () => {
+    const text =
+      render(routing([byokFailed, { ...byokFailed, outcome: 'failed' }])).body.textContent ?? '';
+
+    expect(text).toContain('Kilo credits were not used. See BYOK failover.');
+    expect(text).toContain('Failover never uses Kilo credits.');
+  });
+});

@@ -3,6 +3,8 @@ import { byokKeyLabel, getByokProviderDisplayName } from '@/lib/byok/provider-na
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import type {
+  RequestLogByokFailoverAttempt,
+  RequestLogKiloCreditsFallbackReason,
   RequestLogNotSentReason,
   RequestLogRoutingResult,
   RequestLogRoutingStep,
@@ -86,6 +88,8 @@ const REJECTED_RESULT_LABELS: Record<string, string> = {
   'byok-private-provider-unavailable': 'Rejected: the private provider is unavailable',
   'direct-byok-catalog-only':
     'Rejected: the key or private provider only serves Kilo catalog model IDs',
+  'byok-kilo-credits-fallback-refused':
+    'Rejected: BYOK could not serve the request and falling back to Kilo credits is off',
 };
 
 const NOT_SENT_LABELS: Record<RequestLogNotSentReason, string> = {
@@ -265,8 +269,19 @@ function describeProviderModelId(step: RequestLogRoutingStep): string {
       : `The ${key} only serves Kilo catalog model IDs.`;
   }
   if (step.reason === 'no-key') return `No ${key} is configured.`;
+  if (step.reason === 'disabled') return `The ${key} is disabled.`;
+  if (step.reason === 'unreadable-credential') {
+    return `The ${key}'s credentials could not be decrypted.`;
+  }
   return "The requested model is not a BYOK provider's own model ID.";
 }
+
+const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
+  disabled: 'The ChatGPT connection is turned off or must be reconnected',
+  'not-connected': 'The ChatGPT connection is not connected',
+  'refresh-failed': 'The ChatGPT connection could not be refreshed',
+  'connector-gone': 'The account that connected the ChatGPT connection is gone',
+};
 
 function describeChatGpt(step: RequestLogRoutingStep): string {
   switch (step.outcome) {
@@ -279,16 +294,19 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
-      return step.reason === 'disabled'
-        ? 'The ChatGPT connection is turned off or must be reconnected.'
+      return step.reason && Object.hasOwn(CHATGPT_SKIP_REASON_LABELS, step.reason)
+        ? `${CHATGPT_SKIP_REASON_LABELS[step.reason]}.`
         : 'No ChatGPT connection is available.';
   }
 }
 
-function describeByokKey(step: RequestLogRoutingStep, failedOver: boolean): string {
+function describeByokKey(step: RequestLogRoutingStep, failedOver: FailedOver): string {
   if (step.outcome === 'selected') {
     const key = step.provider_id ? keyLabel([step.provider_id]) : 'BYOK key';
     const through = step.route === 'vercel-byok' ? ' through Vercel AI Gateway' : '';
+    if (failedOver === 'kilo-credits') {
+      return `Tried the ${key}${through} first. It failed, so the request fell back to Kilo credits.`;
+    }
     return failedOver
       ? `Tried the ${key}${through} first. It failed, so the request failed over to the next BYOK key.`
       : `Served with the ${key}${through}.`;
@@ -329,6 +347,88 @@ function describeKilo(step: RequestLogRoutingStep): string {
   return `Paid with Kilo credits and routed through ${gateway}.`;
 }
 
+function describeUnservableReason(reason: RequestLogKiloCreditsFallbackReason): string {
+  switch (reason.route) {
+    case 'byok-key':
+    case 'direct-byok-model': {
+      const key = reason.provider_id ? keyLabel([reason.provider_id]) : 'BYOK key';
+      switch (reason.reason) {
+        case 'disabled':
+          return `The ${key} is disabled`;
+        case 'provider-settings':
+          return `The ${key} is excluded by provider settings`;
+        case 'unsupported-api-kind':
+          return `The ${key} does not support this API`;
+        case 'unreadable-credential':
+          return `The ${key} could not be decrypted`;
+        case 'unusable-credential':
+          return `The ${key}'s credentials could not be used`;
+      }
+      break;
+    }
+    case 'chatgpt':
+      switch (reason.reason) {
+        case 'reconnect':
+          return 'The ChatGPT connection must be reconnected';
+        case 'unreadable-credential':
+          return 'The ChatGPT connection could not be decrypted';
+        default:
+          if (Object.hasOwn(CHATGPT_SKIP_REASON_LABELS, reason.reason)) {
+            return CHATGPT_SKIP_REASON_LABELS[reason.reason];
+          }
+      }
+      break;
+    case 'claude-billing':
+      if (reason.reason === 'unavailable') return 'The Claude organization link cannot bill';
+      if (reason.reason === 'reconnect') return 'The Claude organization must be linked again';
+      break;
+  }
+  return `${reason.route}: ${reason.reason}`;
+}
+
+function describeKiloCreditsFallback(step: RequestLogRoutingStep): DescribedStep {
+  const reasons = (step.reasons ?? []).map(describeUnservableReason);
+  const cause = `BYOK could not serve this request${reasons.length > 0 ? `: ${reasons.join('; ')}` : ''}.`;
+  if (step.outcome === 'refused') {
+    return {
+      title: 'Kilo credits fallback',
+      detail: `${cause} Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.`,
+      tone: 'rejected',
+    };
+  }
+  return {
+    title: 'Kilo credits fallback',
+    detail: `${cause} The organization allows falling back to Kilo credits, so it continued on Kilo's route.`,
+    tone: 'info',
+  };
+}
+
+/** Whether the attempt ran on Kilo's route after every BYOK attempt failed, because the setting is on. */
+export function isKiloCreditsFallbackAttempt(
+  attempt: Pick<RequestLogByokFailoverAttempt, 'kilo_credits_fallback'> | undefined
+): boolean {
+  return attempt?.kilo_credits_fallback === true;
+}
+
+/**
+ * The result as the final attempt left it: that attempt's provider and keys, and Kilo credits as
+ * payer when it ran on Kilo's route as the fallback.
+ */
+export function resultOfFinalAttempt(
+  result: RequestLogRoutingResult,
+  finalAttempt: RequestLogByokFailoverAttempt | undefined
+): RequestLogRoutingResult {
+  if (!finalAttempt) return result;
+  const served = {
+    ...result,
+    provider_type: finalAttempt.provider_type ?? result.provider_type,
+    byok_provider_ids: finalAttempt.byok_provider_ids,
+  };
+  return isKiloCreditsFallbackAttempt(finalAttempt)
+    ? { ...served, route: 'kilo', payer: 'kilo', is_free: false }
+    : served;
+}
+
 /** A partner route failed over to Kilo's gateway route, which Kilo also pays for. */
 export function isPartnerFailover(attempts: readonly { provider_type?: string }[]): boolean {
   return attempts[0]?.provider_type === 'partner';
@@ -338,10 +438,15 @@ export function inferenceProviderNames(providers: string[]): string {
   return listOf(providers.map(provider => normalizePublicInferenceProvider(provider).name));
 }
 
-/** `failedOver`: the selected BYOK key failed and the request moved on to the owner's next key. */
+/**
+ * `failedOver`: the selected BYOK key failed and the request moved on to the owner's next key, or
+ * to Kilo credits when it is `'kilo-credits'` (the key was the only BYOK attempt).
+ */
+type FailedOver = boolean | 'kilo-credits';
+
 export function describeStep(
   step: RequestLogRoutingStep,
-  { failedOver = false }: { failedOver?: boolean } = {}
+  { failedOver = false }: { failedOver?: FailedOver } = {}
 ): DescribedStep {
   const tone = toneOf(step.outcome);
   switch (step.step) {
@@ -390,6 +495,8 @@ export function describeStep(
     }
     case 'partner':
       return { title: 'Direct provider', detail: describePartnerSkip(step), tone };
+    case 'kilo-credits-fallback':
+      return describeKiloCreditsFallback(step);
     case 'kilo':
       return { title: 'Kilo credits', detail: describeKilo(step), tone };
     default:

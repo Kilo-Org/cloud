@@ -118,6 +118,7 @@ export function RoutingSections({ metadata }: { metadata: RequestLogDetails['met
         <ByokFailoverSection
           attempts={routing.byok_failover_attempts}
           partnerInferenceProvider={partnerInferenceProviderOf(routing.steps)}
+          kiloCreditsFallback={routing.byok_kilo_credits_fallback}
         />
       )}
       {routing.enkrypt && <EnkryptReportSection report={routing.enkrypt} />}

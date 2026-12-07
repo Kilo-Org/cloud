@@ -70,9 +70,7 @@ export const prunableEventPredicate = sql`(
   ${events.entity_id} IS NULL
   OR (
     ${sql.join(
-      PROTECTED_ENTITY_PREFIXES.map(
-        prefix => sql`${events.entity_id} NOT LIKE ${`${prefix}%`}`
-      ),
+      PROTECTED_ENTITY_PREFIXES.map(prefix => sql`${events.entity_id} NOT LIKE ${`${prefix}%`}`),
       sql` AND `
     )}
     AND ${events.entity_id} IS NOT 'cloud-status'

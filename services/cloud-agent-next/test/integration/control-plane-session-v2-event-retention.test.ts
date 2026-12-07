@@ -42,7 +42,6 @@ function insertDisposable(
     queries.insert({ ...base, payload: JSON.stringify({ event: 'output', data: `row ${index}` }) });
 }
 
-
 async function registeredSession() {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;

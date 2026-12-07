@@ -656,7 +656,7 @@ export type WorkosSettlement = {
   outcome: 'settled';
   user: User;
   linkedAt: string;
-  replacedProviders: string[];
+  replacedProviders: AuthProviderId[];
 };
 
 /**

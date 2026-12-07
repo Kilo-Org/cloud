@@ -120,6 +120,15 @@ When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
 
+## Partitioned tables
+
+Autovacuum analyzes partitions but never a partitioned parent, so joins and
+grouping on the parent are planned with default estimates. The weekly
+`analyze-partitioned-tables` cron (`apps/web/src/lib/analyze-partitioned-tables.ts`)
+analyzes every partitioned table in `public`, including new ones; a large new
+table must still fit its time budget, because ANALYZE on a parent also
+re-analyzes every partition unless `ANALYZE ONLY` (PostgreSQL 18+) is used.
+
 ## Usage rollups
 
 `usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and

@@ -23,7 +23,10 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { after, NextResponse } from 'next/server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
-import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import {
+  UPSTREAM_DURATION_BUDGET_MS,
+  UpstreamTimeoutError,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -311,8 +314,7 @@ describe('POST /api/fim/completions', () => {
           });
         });
 
-        const { FIM_UPSTREAM_DURATION_BUDGET_MS, handleFimCompletionsRequest } =
-          await import('./fim-completions');
+        const { handleFimCompletionsRequest } = await import('./fim-completions');
         const pending = handleFimCompletionsRequest(
           new Request(makeRequest(undefined, false, { 'x-vercel-id': 'sfo1::fim-timeout' }), {
             signal: client.signal,
@@ -327,8 +329,8 @@ describe('POST /api/fim/completions', () => {
         }
         const response = await pending;
 
-        expect(FIM_UPSTREAM_DURATION_BUDGET_MS).toBe(600_000);
-        expect(AbortSignal.timeout).toHaveBeenCalledWith(600_000);
+        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(1_600_000);
+        expect(AbortSignal.timeout).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(status);
         await expect(response.json()).resolves.toMatchObject({
           error_type: errorType,

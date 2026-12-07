@@ -1,8 +1,14 @@
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
+const mockRedisSet = jest.fn();
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
   getBlobContent: (...args: unknown[]) => mockGetBlobContent(...args),
+}));
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: async () => ({ set: mockRedisSet }),
+  getDeferredRedisClient: async () => ({ set: mockRedisSet }),
 }));
 
 jest.mock('@/lib/session-ingest-client', () => ({
@@ -34,6 +40,9 @@ describe('admin.sessionTraces authorization', () => {
   beforeEach(() => {
     mockGetBlobContent.mockReset();
     mockFetchSessionSnapshot.mockReset();
+    mockRedisSet.mockReset();
+    // Every view claims its window unless a test says otherwise.
+    mockRedisSet.mockResolvedValue('OK');
   });
 
   test.each([
@@ -171,6 +180,70 @@ describe('admin.sessionTraces authorization', () => {
         metadata: { sessionId: session.session_id },
       });
     }
+  });
+
+  test('a repeated view of one subject by one admin inside the window is one audit row', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const [session] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: owner.id,
+        title: 'Refetched support trace',
+        ui_messages_blob_url: 'sessions/refetched.json',
+      })
+      .returning();
+    if (!session) throw new Error('Failed to create v1 session');
+    mockGetBlobContent.mockResolvedValue([{ type: 'user', text: 'hello' }]);
+    // The first fetch claims the window; the refetch inside it does not.
+    mockRedisSet.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+    await caller.admin.sessionTraces.getMessages({ session_id: session.session_id });
+
+    const audits = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
+    expect(audits).toHaveLength(1);
+    expect(mockRedisSet).toHaveBeenCalledTimes(2);
+    expect(mockRedisSet).toHaveBeenCalledWith(
+      `admin:session-view-audit:v1:${viewer.id}:cloud_agent_session.messages.view:${owner.id}`,
+      '1',
+      { nx: true, px: 60_000 }
+    );
+  });
+
+  test('a view records the caller-supplied reason when it has one', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const [session] = await db
+      .insert(cliSessions)
+      .values({
+        kilo_user_id: owner.id,
+        title: 'Justified support trace',
+        ui_messages_blob_url: 'sessions/justified.json',
+      })
+      .returning();
+    if (!session) throw new Error('Failed to create v1 session');
+    mockGetBlobContent.mockResolvedValue([]);
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await caller.admin.sessionTraces.getMessages({
+      session_id: session.session_id,
+      reason: 'support ticket #4242',
+    });
+
+    const [audit] = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, viewer.id));
+    expect(audit).toMatchObject({
+      action: 'cloud_agent_session.messages.view',
+      target_id: owner.id,
+      metadata: { sessionId: session.session_id, reason: 'support ticket #4242' },
+    });
   });
 
   test('a session viewer can resolve and read v2 metadata and messages', async () => {

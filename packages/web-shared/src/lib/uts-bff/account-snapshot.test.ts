@@ -471,7 +471,11 @@ it('defers a mirror snapshot until a pending session end settles', async () => {
         kind: 'credential-removal',
         body: {
           actor: 'system:workos-relink',
-          credential: { kind: 'identity', provider: 'google', provider_subject: `google-${user.id}` },
+          credential: {
+            kind: 'identity',
+            provider: 'google',
+            provider_subject: `google-${user.id}`,
+          },
           assurance: { kind: 'not_attested' },
         },
       })
@@ -488,9 +492,7 @@ it('defers a mirror snapshot until a pending session end settles', async () => {
       .where(eq(uts_web_authority_outbox.operation_id, operationId));
     expect(await loadWebAccountMirror(user.id)).toMatchObject({ outcome: 'snapshot' });
   } finally {
-    await db
-      .delete(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, user.id));
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, user.id));
     await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }

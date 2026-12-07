@@ -9,7 +9,10 @@ import {
   uts_account_import_drain_state as drainState,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUser as seedTestUser, insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  insertTestUser as seedTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -355,7 +358,10 @@ it('holds a copy publication until a pending session end settles', async () => {
   ).resolves.toMatchObject({ refusals: { authority_effect_pending: 1 } });
   expect(send).not.toHaveBeenCalled();
   await db.delete(authorityOutbox).where(eq(authorityOutbox.operation_id, effect.operation_id));
-  await db.update(copyOutbox).set({ due_at: sql`now()` }).where(eq(copyOutbox.user_id, id));
+  await db
+    .update(copyOutbox)
+    .set({ due_at: sql`now()` })
+    .where(eq(copyOutbox.user_id, id));
   await expect(
     drainUtsAccounts({ mode: 'canary', userId: id }, send, AbortSignal.timeout(5000))
   ).resolves.toMatchObject({ completed_count: 1 });

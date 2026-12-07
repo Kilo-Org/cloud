@@ -147,18 +147,47 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
   ]);
 });
 
-it('does not persist an override while a fresh verifier initialization is interrupted', async () => {
+it('keeps the initial listing checkpoint and resumes beyond it on the next check', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-interrupted-init');
+  const stream = uniqueStream('legacy-floor-resume');
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  let page = 200;
+  const truncatedArchive = {
+    list: async () => {
+      page += 1;
+      return {
+        objects: [{ key: archiveObjectKey(stream, page) }],
+        truncated: true,
+        cursor: 'next',
+      };
+    },
+  };
   await runInDurableObject(stub, async instance => {
     Object.defineProperty(instance, 'env', {
+      configurable: true,
       value: {
         ...env,
         AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
-        AUDIT_ARCHIVE: {
-          list: async () => ({ objects: [], truncated: true, cursor: 'next' }),
-        },
+        AUDIT_ARCHIVE: truncatedArchive,
+      },
+    });
+  });
+
+  await stub.check(stream);
+
+  const checkpoint = await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.get<number>('legacy_floor')
+  );
+  expect(checkpoint).toBe(208);
+
+  // The next check resumes above the eight scanned pages instead of restarting at the override.
+  await env.AUDIT_ARCHIVE.put(archiveObjectKey(stream, 300), 'opaque archive fixture');
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
       },
     });
   });
@@ -169,8 +198,8 @@ it('does not persist an override while a fresh verifier initialization is interr
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBeUndefined();
-  expect(state).toBeUndefined();
+  expect(floor).toBe(300);
+  expect(state?.legacyFloor).toBe(300);
 });
 
 it('does not replay a page-capable check on a retryable object error', async () => {

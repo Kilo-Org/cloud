@@ -888,9 +888,13 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       )
       .mockResolvedValueOnce(new Response('initiate unavailable', { status: 503 }));
 
-    await expect(
-      startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
-    ).resolves.toEqual({
+    const observer = vi.fn();
+    const params = {
+      ...createParams(false, cloudAgentFetch as never),
+      onAnalysisTransition: observer,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: false,
       error: 'initiate unavailable',
       failureNeedsLifecycleTransition: true,
@@ -899,6 +903,13 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({ outcome: expect.objectContaining({ type: 'sandbox-running' }) })
+    );
+    expect(observer).toHaveBeenCalledWith(
+      expect.objectContaining({ transitioned: true, toState: 'running' })
+    );
+    // The committed running write reports before the initiate request that failed.
+    expect(observer.mock.invocationCallOrder[0]).toBeLessThan(
+      cloudAgentFetch.mock.invocationCallOrder[1] ?? Infinity
     );
   });
 
@@ -1196,10 +1207,20 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       .mockResolvedValueOnce(prepareSessionResponse('agent-session-superseded'))
       .mockResolvedValue(new Response('', { status: 200 }));
 
-    await expect(
-      startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
-    ).resolves.toEqual({ started: false, error: 'Finding was superseded during analysis' });
+    const observer = vi.fn();
+    const params = {
+      ...createParams(false, cloudAgentFetch as never),
+      onAnalysisTransition: observer,
+    };
 
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: false,
+      error: 'Finding was superseded during analysis',
+    });
+
+    expect(observer).toHaveBeenCalledWith(
+      expect.objectContaining({ transitioned: false, toState: 'running' })
+    );
     expect(clearSupersededAnalysisStatus).toHaveBeenCalledWith(
       {},
       {

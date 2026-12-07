@@ -115,14 +115,6 @@ BEGIN
       RAISE EXCEPTION 'log_min_duration_sample=% cannot be disabled', v;
     END;
   END IF;
-  v := pg_catalog.current_setting('log_statement_sample_rate');
-  IF v NOT IN ('0', '1') THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_statement_sample_rate = 0';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_statement_sample_rate=% cannot be disabled', v;
-    END;
-  END IF;
   v := pg_catalog.current_setting('log_parameter_max_length_on_error');
   IF v <> '0' THEN
     BEGIN
@@ -134,8 +126,11 @@ BEGIN
   -- pg_stat_statements can record utility statement text, including the password-bearing
   -- CREATE/ALTER ROLE below. Nothing is tracked while `track = none`.
   -- `top` (the stock default) records only top-level statements, so the nested CREATE ROLE /
-  -- ALTER ROLE inside the DO block below is not tracked. Only `all` captures it.
-  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all' THEN
+  -- ALTER ROLE inside the DO block below is not tracked. Only `all` with utility tracking on
+  -- captures it.
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all'
+    AND COALESCE(pg_catalog.current_setting('pg_stat_statements.track_utility', true), 'off') = 'on'
+  THEN
     BEGIN
       EXECUTE 'SET LOCAL pg_stat_statements.track = none';
     EXCEPTION WHEN insufficient_privilege THEN
@@ -174,8 +169,10 @@ BEGIN
     RAISE EXCEPTION 'error parameter logging is enabled (log_parameter_max_length_on_error=%)',
       pg_catalog.current_setting('log_parameter_max_length_on_error');
   END IF;
-  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all' THEN
-    RAISE EXCEPTION 'pg_stat_statements tracks nested utility statements (track=all)';
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all'
+    AND COALESCE(pg_catalog.current_setting('pg_stat_statements.track_utility', true), 'off') = 'on'
+  THEN
+    RAISE EXCEPTION 'pg_stat_statements tracks nested utility statements (track=all, track_utility=on)';
   END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',

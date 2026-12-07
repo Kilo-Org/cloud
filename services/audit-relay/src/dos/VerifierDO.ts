@@ -104,12 +104,9 @@ export class VerifierDO extends DurableObject<Env> {
         legacyFloor = Math.max(legacyFloor, await getRegistryDOStub(this.env).legacyFloor(stream));
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
-      if (seed === null) {
-        // A fresh verifier must re-seed from the registry and legacy keys next run; a partial
-        // completeLegacyFloor write must not pin an override before that happens.
-        if (!previouslyInitialized) await this.ctx.storage.delete(LEGACY_FLOOR);
-        return;
-      }
+      // The registry floor was read before this listing. A truncated listing keeps its progress
+      // checkpoint so the next check resumes above the pages already scanned.
+      if (seed === null) return;
       legacyFloor = seed;
       if (legacyFloor > (savedFloor ?? 0)) {
         await this.ctx.storage.put(LEGACY_FLOOR, legacyFloor);

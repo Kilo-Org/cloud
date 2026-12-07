@@ -1884,7 +1884,33 @@ describe('passkey SSO required', () => {
     );
     expect(page.element('email-address').value).toBe('');
     expect(page.element('status').textContent).toBe('');
-    expect(page.focused()).toBe('passkey-sso-continue');
+    // No verified address to submit: the user types it, so the field takes the focus.
+    expect(page.focused()).toBe('email-address');
+  });
+
+  it('posts the address form once while it is busy, and re-enables the button after a restore', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    await page.click('passkey-sign-in');
+    const form = page.element('email-form');
+    const button = page.element('passkey-sso-continue');
+    await page.click('passkey-sso-continue');
+    expect(form.requestedSubmits).toBe(1);
+    expect(button.disabled).toBe(true);
+    // The form holds its own submit (aria-busy), and the button starts nothing new.
+    await page.click('passkey-sso-continue');
+    expect(form.requestedSubmits).toBe(1);
+    await page.fire('email-form', 'input');
+    expect(button.disabled).toBe(false);
+    await page.pageShow();
+    expect(button.disabled).toBe(false);
+    await page.click('passkey-sso-continue');
+    expect(form.requestedSubmits).toBe(2);
   });
 
   it('says it in plain words on a page rendered without the notice', async () => {

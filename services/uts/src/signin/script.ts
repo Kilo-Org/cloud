@@ -320,6 +320,7 @@ const SCRIPT = `'use strict';
   };
   const showSsoNotice = email => {
     ssoEmail = typeof email === 'string' && email !== '' ? email : null;
+    if (ssoContinue) ssoContinue.disabled = false;
     if (addressForm && autofillField && ssoEmail !== null) autofillField.value = ssoEmail;
     status('');
     // A page from an older deployment may have no notice: it still says why, in plain words.
@@ -334,13 +335,29 @@ const SCRIPT = `'use strict';
           : 'Passkeys cannot sign in to ' + ssoEmail + '. Continue through your organization instead.';
     }
     ssoNotice.hidden = false;
-    const target = ssoContinue || autofillField;
+    // Without a verified address the button would submit an empty required field, so the user
+    // types it instead.
+    const target =
+      ssoEmail === null && autofillField ? autofillField : ssoContinue || autofillField;
     if (target && typeof target.focus === 'function') target.focus();
   };
   if (ssoContinue) {
+    const reenable = () => {
+      ssoContinue.disabled = false;
+    };
+    onRestore(reenable);
+    if (addressForm) addressForm.addEventListener('input', reenable);
     ssoContinue.addEventListener('click', () => {
       if (!addressForm) return;
+      // A click while the form checks its Turnstile token, or posts, starts nothing new: the
+      // form's own lock answers the first submit.
+      if (addressForm.getAttribute('aria-busy') === 'true') return;
       if (autofillField && ssoEmail !== null) autofillField.value = ssoEmail;
+      // A form that fails its required-field check must leave the button usable for the next
+      // click; only a form that can submit posts and keeps the button out until the answer.
+      if (typeof addressForm.checkValidity !== 'function' || addressForm.checkValidity()) {
+        ssoContinue.disabled = true;
+      }
       if (typeof addressForm.requestSubmit === 'function') addressForm.requestSubmit();
     });
   }

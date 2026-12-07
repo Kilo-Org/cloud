@@ -442,8 +442,9 @@ export async function rebuildUsageHourlyHour(
       }));
 
       // The delete always runs, even for an hour without a `usage_hourly_hours`
-      // row, so deleting that row is a safe way to force a rebuild. Both
-      // tables have a BRIN index on the hour, which makes an empty delete cheap.
+      // row, so deleting that row is a safe way to force a rebuild. The BRIN
+      // index on `usage_hourly.hour` keeps the delete cheap when there is
+      // nothing to delete.
       await tx.execute(sql`DELETE FROM usage_hourly WHERE hour = ${hourStart}`);
       for (let index = 0; index < values.length; index += INSERT_BATCH_SIZE) {
         await tx.insert(usage_hourly).values(values.slice(index, index + INSERT_BATCH_SIZE));

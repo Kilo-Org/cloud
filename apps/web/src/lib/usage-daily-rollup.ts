@@ -105,8 +105,9 @@ export async function rebuildUsageDailyDay(
         sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`
       );
       // The delete always runs, even for a day without a `usage_daily_days`
-      // row, so deleting that row is a safe way to force a rebuild. Both
-      // tables have a BRIN index on the day, which makes an empty delete cheap.
+      // row, so deleting that row is a safe way to force a rebuild. The BRIN
+      // index on `usage_daily.day` keeps the delete cheap when there is
+      // nothing to delete.
       await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
       const result = await tx.execute<{ rows: number }>(sql`
         WITH inserted AS (

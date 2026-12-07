@@ -83,6 +83,22 @@ describe('AutoRoutingModeConfigDO', () => {
     }
   );
 
+  it('returns the same unconfigured mode for repeated reads without writing', async () => {
+    const { modeDO, storage } = createModeDO({});
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    await expect(modeDO.getMode()).resolves.toBeNull();
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('returns the same configured mode for repeated reads without writing', async () => {
+    const { modeDO, storage } = createModeDO({ mode: 'cost_per_accuracy' });
+    await expect(modeDO.getMode()).resolves.toBe('cost_per_accuracy');
+    await expect(modeDO.getMode()).resolves.toBe('cost_per_accuracy');
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
   it('drops every stored row when a cleared object holds nothing else', async () => {
     const { modeDO, storage, entries } = createModeDO({ mode: 'best_accuracy' });
 

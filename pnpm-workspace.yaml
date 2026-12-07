@@ -395,6 +395,14 @@ packageExtensions:
     peerDependencies:
       '@types/react': '*'
 patchedDependencies:
+  # @cloudflare/workers-types@5 declares untyped `Buffer: any` / `process: any`
+  # globals (both on ServiceWorkerGlobalScope and as `declare var`). A workspace
+  # that also includes @types/node merges those declarations with its typed
+  # Buffer/process globals, so every Buffer or process use becomes an unsafe Any
+  # expression; `wrangler types` output does not emit them. Drop this patch when
+  # upstream stops declaring the untyped globals, or when every workspace that
+  # needs Workers types moves from this package to `wrangler types`.
+  '@cloudflare/workers-types@5.20261201.1': patches/@cloudflare+workers-types@5.20261201.1.patch
   # Reinitializing Sentry's async context at each cold DO loses in-flight scopes.
   '@sentry/cloudflare@10.69.0': patches/@sentry+cloudflare@10.69.0.patch
   # Text date styles for the glanceable widgets and Live Activity: `elapsed`

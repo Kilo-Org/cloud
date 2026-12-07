@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { providerSubjectKeys } from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
@@ -48,10 +47,9 @@ export async function syncCredentialRemoval(
   let passkey: Buffer | null = null;
   let ref: Buffer;
   if (credential.kind === 'passkey') {
-    const credentialId = importBytes(credential.credential_id);
-    if (credentialId.length < 16 || credentialId.length > 1023) rejectAuthorityEffect('22023');
-    passkey = credentialId;
-    ref = passkeyRef(credentialId);
+    passkey = importBytes(credential.credential_id);
+    if (passkey.length < 16 || passkey.length > 1023) rejectAuthorityEffect('22023');
+    ref = passkeyRef(passkey);
   } else {
     ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
   }

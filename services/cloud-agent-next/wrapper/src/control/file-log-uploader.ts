@@ -257,10 +257,10 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
     // Let a periodic upload finish instead of replacing a healthy PUT with a
     // second one. The final window extends the attempt's own periodic deadline,
     // while reserving half the shutdown window for a fresh archive if needed.
+    const inFlight = activeUpload;
     const queued = queuedUpload;
     queued?.abort.abort();
     await queued?.promise;
-    const inFlight = activeUpload;
     if (inFlight) {
       const periodicBudgetMs = Math.floor(timeoutMs / 2);
       inFlight.extendDeadline(periodicBudgetMs);

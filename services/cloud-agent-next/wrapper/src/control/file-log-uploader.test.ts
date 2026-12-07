@@ -259,7 +259,6 @@ describe('control-plane file log archive', () => {
     });
     uploaders.push(uploader);
 
-    uploader.start(60_000);
     await uploader.finalize();
 
     const request = requests.at(-1);
@@ -730,7 +729,7 @@ describe('control-plane file log archive', () => {
     expect(requests).toBe(1);
   });
 
-  it('uploads a fresh final archive without waiting for a stalled periodic upload', async () => {
+  it('uploads a fresh final archive after a bounded wait for a stalled periodic upload', async () => {
     const files = await fixture();
     const periodicStarted = Promise.withResolvers<AbortSignal>();
     let finalBody: Buffer | undefined;

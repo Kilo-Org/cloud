@@ -212,9 +212,11 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
       .where(eq(organizations.id, child.id));
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string; rootOrganizationId?: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: child.name,
         metadata: {
           organizationId: child.id,
           rootOrganizationId: parent.id,

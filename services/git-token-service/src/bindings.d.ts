@@ -1,10 +1,14 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type {} from '../worker-configuration.d.ts';
+import type { MintBinding } from '@kilocode/service-token-client';
 
 declare global {
   interface CloudflareEnv extends Omit<GitTokenServiceBindings, 'STS' | 'UTS_FEED'> {
-    STS: BundleBinding;
+    /** The STS SecretsBroker entrypoint: the secret bundle and the service-token mint. */
+    STS: BundleBinding & MintBinding;
     /** Comma-separated organization UUIDs enrolled in the shared GitHub egress. */
     GITHUB_EGRESS_ORG_IDS?: string;
+    /** The shared GitHub egress HTTPS origin, required once an organization is enrolled. */
+    GITHUB_EGRESS_ORIGIN?: string;
   }
 }

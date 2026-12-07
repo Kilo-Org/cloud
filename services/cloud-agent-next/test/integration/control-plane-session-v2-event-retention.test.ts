@@ -6,13 +6,16 @@ import {
   EVENT_PRUNE_BATCH_DELAY_MS,
   EVENT_PRUNE_NEXT_AT_KEY,
   EVENT_PRUNE_RETRY_MS,
+  EVENT_PRUNABLE_COUNT_KEY,
   EVENT_RETENTION_BATCH,
   EVENT_RETENTION_KEEP,
 } from '../../src/control-plane/session/event-pruning.js';
 import { readNativeEventPayload } from '../../src/control-plane/session/native-events.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { runTransactionalWipe } from '../../src/control-plane/session/transactional-wipe.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { seedRegistration } from './helpers/seed-registration.js';
+import { waitFor } from './wait-for.js';
 
 // The production window is 100k rows; the same code paths are exercised here
 // with a ten-row window so every boundary is reachable in one test file.
@@ -373,6 +376,130 @@ describe('event retention', () => {
     // A read-only wake heals the missing alarm.
     await runInDurableObject(stub, instance => instance.getSession());
     expect(await readAlarm(stub)).toBe(deadline);
+  });
+
+  it('preserves a pending sweep deadline across new prunable writes', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, async (instance, state) => {
+      const queries = instance.eventQueries;
+      insertDisposable(queries, EVENT_RETENTION_KEEP + 1);
+      await waitFor(async () => expect(await state.storage.getAlarm()).not.toBeNull());
+      const continuation = state.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+      expect(typeof continuation).toBe('number');
+      const alarm = await state.storage.getAlarm();
+      expect(alarm).toBe(continuation);
+
+      // A full-batch continuation is never overwritten or re-armed.
+      insertDisposable(queries, 1);
+      expect(state.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY)).toBe(continuation);
+      expect(await state.storage.getAlarm()).toBe(alarm);
+
+      // A failed sweep's retry deadline is equally sticky.
+      const retry = Date.now() + EVENT_PRUNE_RETRY_MS;
+      state.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, retry);
+      insertDisposable(queries, 1);
+      expect(state.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY)).toBe(retry);
+      expect(await state.storage.getAlarm()).toBe(alarm);
+    });
+  });
+
+  it('does not count a re-upsert of an existing prunable row', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, async (instance, state) => {
+      const queries = instance.eventQueries;
+      for (let index = 0; index < EVENT_RETENTION_KEEP; index += 1)
+        queries.upsert({ ...base, entityId: `worktree-changes/${index}`, payload: '{}' });
+      expect(queries.countPrunable()).toBe(EVENT_RETENTION_KEEP);
+
+      // Same row, new cursor: zero rows added, so zero counted.
+      queries.upsert({ ...base, entityId: 'worktree-changes/0', payload: '{"revision":2}' });
+      expect(queries.countPrunable()).toBe(EVENT_RETENTION_KEEP);
+      expect(state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)).toBeUndefined();
+    });
+    expect(await readAlarm(stub)).toBeNull();
+  });
+
+  it('rolls the prunable count back with a failed insert transaction', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      insertDisposable(queries, 3);
+      expect(queries.countPrunable()).toBe(3);
+
+      expect(() =>
+        state.storage.transactionSync(() => {
+          queries.insert({ ...base, payload: '{}' });
+          throw new Error('rollback');
+        })
+      ).toThrow('rollback');
+
+      // Both the row and its KV count rolled back in the same SQLite transaction.
+      expect(queries.countPrunable()).toBe(3);
+      expect(queries.findByFilters({})).toHaveLength(3);
+    });
+  });
+
+  it('rolls retention state back with a failed wipe and clears it on commit', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      insertDisposable(queries, 3);
+      expect(queries.countPrunable()).toBe(3);
+      const deadline = Date.now() + 30_000;
+      state.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, deadline);
+      const wipe = (deleteApplicationTables: () => void) =>
+        runTransactionalWipe({
+          storage: state.storage,
+          locatorKey: 'control_plane_wipe_locator',
+          generationKey: 'control_plane_generation',
+          generation: 2,
+          locator: null,
+          deleteApplicationTables,
+        });
+
+      expect(() =>
+        wipe(() => {
+          state.storage.kv.delete(EVENT_PRUNABLE_COUNT_KEY);
+          state.storage.kv.delete(EVENT_PRUNE_NEXT_AT_KEY);
+          throw new Error('wipe failed');
+        })
+      ).toThrow('wipe failed');
+      expect(state.storage.kv.get(EVENT_PRUNABLE_COUNT_KEY)).toBe(3);
+      expect(state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)).toBe(deadline);
+
+      wipe(() => state.storage.sql.exec('DELETE FROM events'));
+      expect(state.storage.kv.get(EVENT_PRUNABLE_COUNT_KEY)).toBeUndefined();
+      expect(state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)).toBeUndefined();
+
+      // A later notification row recounts from empty and arms nothing.
+      queries.upsert({ ...base, entityId: 'workspace-artifacts/1', payload: '{}' });
+      expect(queries.countPrunable()).toBe(1);
+      expect(state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)).toBeUndefined();
+    });
+    expect(await readAlarm(stub)).toBeNull();
+  });
+
+  it('clears retention state when the generation wipe resets storage', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      insertDisposable(queries, 3);
+      expect(queries.countPrunable()).toBe(3);
+      state.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, Date.now() + 30_000);
+      state.storage.kv.put('control_plane_generation', 1);
+    });
+    await evictAllDurableObjects();
+    await runInDurableObject(stub, instance => instance.getSession());
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.kv.get(EVENT_PRUNABLE_COUNT_KEY)
+      )
+    ).toBeUndefined();
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.kv.get(EVENT_PRUNE_NEXT_AT_KEY)
+      )
+    ).toBeUndefined();
   });
 
   it('re-emits pending interactions after a disposable-row prune', async () => {

@@ -186,6 +186,7 @@ import {
   EVENT_PRUNE_BATCH_DELAY_MS,
   EVENT_PRUNE_NEXT_AT_KEY,
   EVENT_PRUNE_RETRY_MS,
+  EVENT_PRUNABLE_COUNT_KEY,
   EVENT_RETENTION_KEEP,
   eventPruneDue,
 } from './event-pruning.js';
@@ -5291,7 +5292,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();
-        this.eventQueries.resetPrunableCount();
+        this.ctx.storage.kv.delete(EVENT_PRUNABLE_COUNT_KEY);
         this.ctx.storage.kv.delete(EVENT_PRUNE_NEXT_AT_KEY);
         this.db.delete(cloudAgentChildSessions).run();
         this.db.delete(historyImport).run();

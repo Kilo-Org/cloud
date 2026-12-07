@@ -19,6 +19,8 @@ export const EVENT_PRUNE_RETRY_MS = 60_000;
 
 /** Next sweep deadline; a number only while a sweep is owed. */
 export const EVENT_PRUNE_NEXT_AT_KEY = 'event_prune_next_at';
+/** Cached count of prunable rows, stored in the same KV transaction as the rows. */
+export const EVENT_PRUNABLE_COUNT_KEY = 'event_prunable_count';
 
 /** Whether a stored sweep deadline is due. */
 export function eventPruneDue(nextAt: number | null | undefined, now: number): boolean {

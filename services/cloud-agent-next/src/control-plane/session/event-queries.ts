@@ -24,7 +24,9 @@ import {
 import { MAX_STREAM_FILTER_VALUES, type StoredEvent } from '../../websocket/types.js';
 import { createSessionCostTotals } from './cost-total.js';
 import {
+  EVENT_PRUNE_BATCH_DELAY_MS,
   EVENT_PRUNE_NEXT_AT_KEY,
+  EVENT_PRUNABLE_COUNT_KEY,
   EVENT_RETENTION_BATCH,
   EVENT_RETENTION_KEEP,
 } from './event-pruning.js';
@@ -139,22 +141,26 @@ export function createSessionEventQueries(
       .$dynamic();
 
   /**
-   * Prunable rows the in-memory counter knows about; `null` until the first
-   * write above the window initializes it with one COUNT query. It is never
-   * recomputed per write or per sweep, so the write path costs no SQL.
+   * The exact number of prunable rows, cached in DO KV. KV shares the SQLite
+   * transaction of the event rows, so a rolled-back write reverts the count
+   * with the row it counted. Absent means "count once, then keep in step".
    */
-  let prunableCount: number | null = null;
-
   function countPrunableEvents(): number {
     return (
-      db.select({ total: count() }).from(events).where(prunableEventPredicate).get()?.total ?? 0
+      db
+        .select({ total: count() })
+        .from(events)
+        .where(prunableEventPredicate)
+        .get()?.total ?? 0
     );
   }
 
-  /** The exact number of prunable rows, counted once per process. */
   function countPrunable(): number {
-    prunableCount ??= countPrunableEvents();
-    return prunableCount;
+    const stored = storage.kv.get<number>(EVENT_PRUNABLE_COUNT_KEY);
+    if (typeof stored === 'number') return stored;
+    const total = countPrunableEvents();
+    storage.kv.put(EVENT_PRUNABLE_COUNT_KEY, total);
+    return total;
   }
 
   function hasPrunableOverflow(keep = EVENT_RETENTION_KEEP): boolean {
@@ -162,17 +168,29 @@ export function createSessionEventQueries(
   }
 
   /**
-   * Revenue-neutral write-path bookkeeping: a prunable write only updates a
-   * number. The single COUNT query runs the first time a prunable row lands
-   * above the window, and never again until eviction or a reset.
+   * Count one actually inserted prunable row, inside the insert's transaction.
+   * Returns true when that row overflowed the window and this call armed the
+   * first deadline. An existing numeric deadline — a batch continuation or a
+   * failed-sweep retry — is never overwritten or re-armed.
    */
-  function notePrunableWrite(id: number, entityId: string | undefined): void {
-    if (!isPrunableEntityId(entityId)) return;
-    if (prunableCount !== null) prunableCount += 1;
-    else if (id > EVENT_RETENTION_KEEP) prunableCount = countPrunableEvents();
-    if (prunableCount === null || prunableCount <= EVENT_RETENTION_KEEP) return;
-    storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, Date.now());
-    options?.onPrunableOverflow?.();
+  function notePrunableInsert(id: number, entityId: string | undefined): boolean {
+    if (!isPrunableEntityId(entityId)) return false;
+    const stored = storage.kv.get<number>(EVENT_PRUNABLE_COUNT_KEY);
+    let count: number;
+    if (typeof stored === 'number') {
+      count = stored + 1;
+      storage.kv.put(EVENT_PRUNABLE_COUNT_KEY, count);
+    } else if (id > EVENT_RETENTION_KEEP) {
+      // The COUNT already includes the row just written.
+      count = countPrunableEvents();
+      storage.kv.put(EVENT_PRUNABLE_COUNT_KEY, count);
+    } else {
+      return false;
+    }
+    if (count <= EVENT_RETENTION_KEEP) return false;
+    if (typeof storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY) === 'number') return false;
+    storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, Date.now() + EVENT_PRUNE_BATCH_DELAY_MS);
+    return true;
   }
 
   const advanceCursor = (): number => {
@@ -189,7 +207,12 @@ export function createSessionEventQueries(
     return cursor;
   };
 
-  const write = (params: InsertEventParams & { entityId?: string }, unique: boolean) => {
+  const write = (
+    params: InsertEventParams & { entityId?: string },
+    unique: boolean,
+    countInsertion: boolean
+  ) => {
+    let overflow = false;
     const id = storage.transactionSync(() => {
       if (unique && params.entityId !== undefined) {
         const existing = db
@@ -223,9 +246,11 @@ export function createSessionEventQueries(
         .returning({ id: events.id })
         .get().id;
       if (costEntityId !== null) costTotals.recordWrite(insertedId, before);
+      if (countInsertion) overflow = notePrunableInsert(insertedId, params.entityId);
       return insertedId;
     });
-    if (id !== null) notePrunableWrite(id, params.entityId);
+    // Arm outside the transaction: the hook reads and writes alarm state.
+    if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
     return id;
   };
 
@@ -234,17 +259,26 @@ export function createSessionEventQueries(
     /** A new revision with no row write, for a live change whose row is written later. */
     advanceCursor,
     insert(params: InsertEventParams): number {
-      const id = write(params, false);
+      const id = write(params, false, true);
       if (id === null) throw new Error('Event insert failed');
       return id;
     },
     upsert(params: UpsertEventParams): number {
-      const id = write(params, false);
+      // A re-upsert of an existing prunable row adds no row, so it must not
+      // move the count. Protected rows skip the existence read entirely.
+      const countInsertion =
+        isPrunableEntityId(params.entityId) &&
+        db
+          .select({ id: events.id })
+          .from(events)
+          .where(eq(events.entity_id, params.entityId))
+          .get() === undefined;
+      const id = write(params, false, countInsertion);
       if (id === null) throw new Error('Event upsert failed');
       return id;
     },
     insertUnique(params: UpsertEventParams): number | null {
-      return write(params, true);
+      return write(params, true, isPrunableEntityId(params.entityId));
     },
     findById(id: number): StoredEvent | null {
       return db.select(columns).from(events).where(eq(events.id, id)).get() ?? null;
@@ -333,19 +367,20 @@ export function createSessionEventQueries(
         .where(and(prunableEventPredicate, lte(events.mutation_cursor, cutoffCursor)))
         .orderBy(asc(events.mutation_cursor))
         .limit(batch);
-      const deleted = db
-        .delete(events)
-        .where(inArray(events.id, victims))
-        .returning({ cursor: events.mutation_cursor })
-        .all();
-      if (prunableCount !== null) prunableCount = Math.max(0, prunableCount - deleted.length);
-      return { deleted: deleted.length, hasMore: deleted.length >= batch };
+      return storage.transactionSync(() => {
+        const deleted = db
+          .delete(events)
+          .where(inArray(events.id, victims))
+          .returning({ cursor: events.mutation_cursor })
+          .all();
+        const stored = storage.kv.get<number>(EVENT_PRUNABLE_COUNT_KEY);
+        if (typeof stored === 'number') {
+          storage.kv.put(EVENT_PRUNABLE_COUNT_KEY, Math.max(0, stored - deleted.length));
+        }
+        return { deleted: deleted.length, hasMore: deleted.length >= batch };
+      });
     },
     countPrunable,
-    /** After a wipe, the next count reflects the empty table. */
-    resetPrunableCount(): void {
-      prunableCount = 0;
-    },
     hasPrunableOverflow,
     /** `session.status` rows are upserted per native session (`native-events.ts`). */
     getLatestNativeStatus(kiloSessionId: string): StoredEvent | null {

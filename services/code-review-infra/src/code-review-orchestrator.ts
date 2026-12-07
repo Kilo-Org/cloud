@@ -630,26 +630,34 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }
 
   private async runFreshCloudAgentNextFallback(previousSessionId: string): Promise<void> {
-    // Persist the cleared continuation before the cache sees it: the fresh run must not resurrect
-    // the replaced session from memory if the write fails. The write stays inside the try, so a
-    // failed put is handled here instead of escaping the caller with the review left running.
+    // Persist the cleared continuation before updating memory; if the write fails, settle the
+    // review as failed rather than stranding it in `running` with no active execution.
     const nextState: CodeReview = { ...this.state, previousCloudAgentSessionId: undefined };
+    let statePersisted = false;
 
     try {
       await this.ctx.storage.put('state', nextState);
       this.reviewState = nextState;
+      statePersisted = true;
 
       await this.runWithCloudAgentNext();
     } catch (freshError) {
-      // runWithCloudAgentNext handles its own status updates, so reaching here means a write or an
-      // unexpected throw escaped it. Leave the review on its recorded state: a later callback,
-      // retry or cancel can settle it, and the caller must not fail on the fallback's own write.
       const freshErrorMessage = freshError instanceof Error ? freshError.message : 'Unknown error';
       console.error('[CodeReviewOrchestrator] Fresh session fallback also failed', {
         reviewId: nextState.reviewId,
         previousCloudAgentSessionId: previousSessionId,
         error: freshErrorMessage,
       });
+      if (!statePersisted) {
+        await this.updateStatus('failed', {
+          errorMessage: `Failed to start fresh review session fallback: ${freshErrorMessage}`,
+        }).catch(statusError => {
+          console.error('[CodeReviewOrchestrator] Failed to record fallback failure status', {
+            reviewId: nextState.reviewId,
+            error: statusError instanceof Error ? statusError.message : String(statusError),
+          });
+        });
+      }
     }
   }
 

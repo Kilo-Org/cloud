@@ -2977,17 +2977,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     // A receipt records the fence decision, never the handle, the origin proof or the grant.
+    // `sessionId` travels only once the request's identity fields are validated: an invalid
+    // request's raw input is never published, not even as an opaque id.
     const startedAt = Date.now();
     const receipt = async (
       outcome: 'allowed' | 'denied' | 'error',
-      decision: 'fence_returned' | 'fence_denied' | 'invalid_request' | 'fence_error'
+      decision: 'fence_returned' | 'fence_denied' | 'invalid_request' | 'fence_error',
+      sessionId?: string
     ): Promise<void> => {
       await logRuntimeProxyReceipt({
         operation: 'getRuntimeCredentialProxyFence',
         outcome,
         caller: input.purpose === 'presence-runner' ? 'presence-runner' : 'session-control-plane',
         decision,
-        sessionId: input.sessionId,
+        ...(sessionId === undefined ? {} : { sessionId }),
         sandboxId: this.sandboxId,
         startedAt,
       });
@@ -3057,11 +3060,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       await receipt(
         fence === null ? 'denied' : 'allowed',
-        fence === null ? 'fence_denied' : 'fence_returned'
+        fence === null ? 'fence_denied' : 'fence_returned',
+        input.sessionId
       );
       return fence;
     } catch (error) {
-      await receipt('error', 'fence_error');
+      await receipt('error', 'fence_error', input.sessionId);
       throw error;
     }
   }

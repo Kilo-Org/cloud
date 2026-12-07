@@ -15,6 +15,8 @@ import { jsonResponse } from './metrics';
 
 export type CloudAgentUploadEnv = {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
+  /** Keys the privacy-safe client network hash; without it the denial log omits the hash. */
+  CLIENT_GEO_HASH_KEY?: string;
 };
 
 function failure(status: number, code: string, message: string): Response {
@@ -129,9 +131,14 @@ export async function authorizeCloudAgentPresenceRunner(
     }
   | Response
 > {
-  const geo = await clientGeoContext(request);
-  const reject = (status: number, code: string, reason: string, message: string) => {
-    console.warn({ event: 'cloud_agent_presence_runner_denied', reason, code, ...geo });
+  // The context is built only when a rejection is logged: a minted runner ticket costs nothing.
+  const reject = async (status: number, code: string, reason: string, message: string) => {
+    console.warn({
+      event: 'cloud_agent_presence_runner_denied',
+      reason,
+      code,
+      ...(await clientGeoContext(request, { hashKey: env.CLIENT_GEO_HASH_KEY })),
+    });
     return failure(status, code, message);
   };
   const invalid = (reason: string) =>

@@ -13,7 +13,12 @@ describe('authorizeCloudAgentPresenceRunner client context', () => {
     });
     Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
 
-    const response = await authorizeCloudAgentPresenceRunner(request, {}, 'handle', 'viewer');
+    const response = await authorizeCloudAgentPresenceRunner(
+      request,
+      { CLIENT_GEO_HASH_KEY: 'geo-test-key' },
+      'handle',
+      'viewer'
+    );
 
     expect(response).toBeInstanceOf(Response);
     if (!(response instanceof Response)) throw new Error('expected a refusal');

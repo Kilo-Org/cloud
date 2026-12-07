@@ -3,6 +3,7 @@ import {
   AUTHORITY_RECEIPT_EVENT,
   authorityReceipt,
   logAuthorityReceipt,
+  type AuthorityReceiptInput,
 } from './authority-receipt';
 
 afterEach(() => {
@@ -87,6 +88,33 @@ describe('authorityReceipt', () => {
     expect(record).not.toHaveProperty('reason');
     expect(record).not.toHaveProperty('repositoryId');
     expect(record.durationMs).toBe(0);
+  });
+
+  it('checks runtime primitive types before publishing, and never coerces an array', async () => {
+    const record = await authorityReceipt({
+      operation: ['getToken'],
+      outcome: 'bogus',
+      workload: 'git-token-service',
+      sessionId: ['session-1'],
+      decision: ['fence_returned'],
+      durationMs: 1,
+    } as unknown as AuthorityReceiptInput);
+    expect(record.operation).toBe('unknown');
+    expect(record.outcome).toBe('error');
+    expect(record).not.toHaveProperty('sessionId');
+    expect(record).not.toHaveProperty('decision');
+  });
+
+  it('drops an operation or decision outside its allowlist', async () => {
+    const record = await authorityReceipt({
+      operation: 'made_up_operation',
+      outcome: 'denied',
+      workload: 'git-token-service',
+      decision: 'granted',
+      durationMs: 1,
+    });
+    expect(record.operation).toBe('unknown');
+    expect(record).not.toHaveProperty('decision');
   });
 
   it('clamps an oversized duration', async () => {

@@ -591,7 +591,12 @@ describe('exchange with a UTS access token', () => {
         body: JSON.stringify({ version: 1, organizationID: ORGANIZATION }),
       });
       Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
-      const response = await exchange(request, env({ UTS_FEED: feed }), undefined, gate);
+      const response = await exchange(
+        request,
+        env({ UTS_FEED: feed, CLIENT_GEO_HASH_KEY: 'geo-test-key' }),
+        undefined,
+        gate
+      );
       expect(response.status).toBe(403);
       const line = warn.mock.calls
         .map(([value]) => String(value))

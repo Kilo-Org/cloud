@@ -1621,6 +1621,9 @@ describe('Cloud Agent presence runner tickets', () => {
         event: 'cloud_agent_presence_runner_denied',
         code: 'rate_limited',
         status: 429,
+        cfAsn: null,
+        cfCountry: null,
+        clientIpHash: null,
       });
     } finally {
       warn.mockRestore();

@@ -25,12 +25,14 @@ export const KidSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /**
  * The `version_metadata` binding Cloudflare fills for the deployed Worker version: its id, and the
- * deploy tag (the git SHA when the deploy named one). Absent under a plain `wrangler dev`.
+ * deploy tag. `--tag` on this Worker carries a sha256- bundle fingerprint, not a git SHA. Absent
+ * under a plain `wrangler dev`. `tag: ''` is valid in Miniflare / Wrangler 4.170.0 and must not
+ * discard the id, so each field is parsed on its own.
  */
-const VersionMetadataSchema = z.looseObject({
-  id: z.string().min(1).max(128).optional(),
-  tag: z.string().min(1).max(128).optional(),
-});
+const VersionMetadataSchema = z.looseObject({ id: z.unknown(), tag: z.unknown() });
+const VersionIdSchema = z.string().min(1).max(128);
+const BuildTagSchema = z.string().min(1).max(128);
+const GitShaSchema = z.string().regex(/^[0-9a-f]{40}$/i);
 
 /** The deploy/build attribution an audit row carries, from the Worker's own version metadata. */
 export type BuildAttribution = {
@@ -251,6 +253,8 @@ export type Env = {
   JWKS_SNAPSHOT_PUBLIC_KEY?: string;
   /** Filled by the `version_metadata` binding when the platform provides it. */
   CF_VERSION_METADATA?: unknown;
+  /** The deployed commit, set explicitly by the deploy workflow; `--tag` is a bundle fingerprint. */
+  STS_BUILD_GIT_SHA?: string;
   /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
@@ -308,23 +312,28 @@ export function readConfig(env: Env): StsConfig {
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
-    buildAttribution: buildAttribution(env.CF_VERSION_METADATA),
+    buildAttribution: buildAttribution(env.CF_VERSION_METADATA, env.STS_BUILD_GIT_SHA),
   };
 }
 
 /**
- * The Worker version that runs this code. `tag` is the deploy tag, which a CI deploy sets to the
- * git SHA, so a value shaped like a SHA is reported as one; any other tag keeps its own name.
- * Without the binding (a plain `wrangler dev`) the row says so rather than guessing.
+ * The Worker version that runs this code, plus the deployed commit when the deployment names it
+ * explicitly. The version id and the deploy tag are reported as they are: CI passes a
+ * sha256- bundle fingerprint as `--tag`, so a tag is never read as a git SHA. Without the binding
+ * (a plain `wrangler dev`) the row says so rather than guessing.
  */
-function buildAttribution(metadata: unknown): BuildAttribution {
+function buildAttribution(metadata: unknown, explicitGitSha: unknown): BuildAttribution {
   const version = VersionMetadataSchema.safeParse(metadata).data;
-  if (version?.id === undefined) return { attributionSource: 'unspecified' };
-  const tag = version.tag;
-  const isSha = tag !== undefined && /^[0-9a-f]{7,64}$/i.test(tag);
+  const scriptVersionId = VersionIdSchema.safeParse(version?.id).data;
+  const buildTag = BuildTagSchema.safeParse(version?.tag).data;
+  const gitSha = GitShaSchema.safeParse(explicitGitSha).data;
+  if (scriptVersionId === undefined && buildTag === undefined && gitSha === undefined) {
+    return { attributionSource: 'unspecified' };
+  }
   return {
-    attributionSource: 'worker-version-metadata',
-    scriptVersionId: version.id,
-    ...(tag === undefined ? {} : isSha ? { gitSha: tag } : { buildTag: tag }),
+    attributionSource: scriptVersionId === undefined ? 'unspecified' : 'worker-version-metadata',
+    ...(scriptVersionId === undefined ? {} : { scriptVersionId }),
+    ...(gitSha === undefined ? {} : { gitSha }),
+    ...(buildTag === undefined ? {} : { buildTag }),
   };
 }

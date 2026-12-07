@@ -531,7 +531,13 @@ export async function beginFlow(
     case 'failed':
       return unavailablePage(start.retryable, params.returnTo);
     case 'refused':
-      await logSignInOutcome(request, 'flow_start', provider, start.outcome);
+      await logSignInOutcome(
+        request,
+        'flow_start',
+        provider,
+        start.outcome,
+        methods.config.clientGeoHashKey
+      );
       return refusalPage(start.outcome, params.returnTo);
     case 'changed':
       // Only a confirmed IdP card start carries the authority snapshot this reports on.
@@ -614,7 +620,8 @@ export async function beginConnectionFlow(
         ? 'rate_limited'
         : start.kind === 'refused'
           ? start.outcome
-          : 'unavailable'
+          : 'unavailable',
+      methods.config.clientGeoHashKey
     );
     return { kind: 'unavailable' };
   }
@@ -731,10 +738,13 @@ export async function logSignInOutcome(
   request: Request,
   method: string,
   provider: string | null,
-  outcome: string
+  outcome: string,
+  hashKey?: string
 ): Promise<void> {
   console.log(
-    JSON.stringify(signInOutcomeLine(method, provider, outcome, await clientGeoContext(request)))
+    JSON.stringify(
+      signInOutcomeLine(method, provider, outcome, await clientGeoContext(request, { hashKey }))
+    )
   );
 }
 
@@ -764,7 +774,7 @@ export async function finishFlow(
   const binder = flowBinder(request, cookieName, provider === 'workos');
   if (binder === null) {
     if (identityOf === null) return cancelled();
-    await logSignInOutcome(request, 'flow', provider, 'no_binder');
+    await logSignInOutcome(request, 'flow', provider, 'no_binder', methods.config.clientGeoHashKey);
     return withCleared(refusalPage('invalid_state', null));
   }
   const cliOrgSso = readCliOrgSsoBinder(binder);
@@ -935,7 +945,13 @@ export async function finishFlow(
     return withCleared(unavailablePage(failure === 'retryable', plainReturnPath(flow.returnTo)));
   }
   if (sessionBeforeSso !== null && result.outcome !== 'signed_in') {
-    await logSignInOutcome(request, 'flow', provider, result.outcome);
+    await logSignInOutcome(
+      request,
+      'flow',
+      provider,
+      result.outcome,
+      methods.config.clientGeoHashKey
+    );
     return redirectWithCookies(cliOrgSsoReturnTo(flow.returnTo, sessionBeforeSso, 'refused'), [
       cleared,
     ]);
@@ -961,10 +977,22 @@ export async function finishFlow(
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
     case 'invalid_state':
-      await logSignInOutcome(request, 'flow', provider, result.outcome);
+      await logSignInOutcome(
+        request,
+        'flow',
+        provider,
+        result.outcome,
+        methods.config.clientGeoHashKey
+      );
       return withCleared(refusalPage('invalid_state', null));
     default:
-      await logSignInOutcome(request, 'flow', provider, result.outcome);
+      await logSignInOutcome(
+        request,
+        'flow',
+        provider,
+        result.outcome,
+        methods.config.clientGeoHashKey
+      );
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
 }

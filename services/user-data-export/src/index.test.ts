@@ -855,6 +855,7 @@ describe('client context on the unauthorized export log', () => {
         request,
         exportEnv({
           STS: testSts({ INTERNAL_API_SECRET: 'stored-value', NEXTAUTH_SECRET: 'assertion-key' }),
+          CLIENT_GEO_HASH_KEY: 'geo-test-key',
         })
       );
       expect(response.status).toBe(401);

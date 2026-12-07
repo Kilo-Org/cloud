@@ -208,7 +208,7 @@ live.post('/presence/ticket', async c => {
         event: 'cloud_agent_presence_runner_denied',
         code: 'rate_limited',
         status: 429,
-        ...(await clientGeoContext(c.req.raw)),
+        ...(await clientGeoContext(c.req.raw, { hashKey: c.env.CLIENT_GEO_HASH_KEY })),
       });
       return denied;
     }

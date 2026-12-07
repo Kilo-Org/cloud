@@ -246,7 +246,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         form.get(TURNSTILE_RESPONSE_FIELD),
         network.clientIp,
         TURNSTILE_CREATE_ACTION,
-        await clientGeoContext(request)
+        await clientGeoContext(request, { hashKey: methods.config.clientGeoHashKey })
       );
       if (checked === 'refused') {
         return cardPage(pending, methods, {

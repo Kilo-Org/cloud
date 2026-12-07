@@ -313,7 +313,8 @@ async function verifyCredential(
 async function checkAccount(
   db: WorkerDb,
   credential: AccountCredential,
-  organizationID: string | undefined
+  organizationID: string | undefined,
+  denial?: ExchangeDenial
 ): Promise<Response | undefined> {
   const deviceSessionID =
     credential.kind === 'uts' || credential.deviceSessionID === undefined
@@ -355,6 +356,7 @@ async function checkAccount(
     return invalidCredential();
   }
   if (user.blockedReason !== null || user.blockedAt !== null) {
+    if (denial !== undefined) denial.code = 'account_blocked';
     return failure(403, 'account_blocked', 'The account is blocked');
   }
 
@@ -366,6 +368,7 @@ async function checkAccount(
   }
 
   if (!user.organizationAccess) {
+    if (denial !== undefined) denial.code = 'organization_access_denied';
     return failure(403, 'organization_access_denied', 'Organization access is required');
   }
   return undefined;
@@ -387,18 +390,18 @@ export async function authorizeUtsAccount(
   }
 }
 
-const DenialCodeSchema = z
-  .object({ error: z.union([z.string(), z.object({ code: z.string() })]) })
-  .transform(({ error }) => (typeof error === 'string' ? error : error.code))
-  .pipe(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/));
+/** The fixed refusal code of one exchange, carried beside the untouched response. */
+type ExchangeDenial = { code?: string };
+
+const DENIAL_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /**
  * Handles `POST /v1/auth/exchange`. `gate` is the UTS gate; tests pass one built on their own
  * fixture keys and scope registry.
  *
  * A 403 is a refused credential, which is the interesting case for a log reader: every refusal
- * path (the gate's, the account check's, the body's organization check) answers through here, so
- * one place records the refusal code with the privacy-safe client context.
+ * path records its fixed code beside the response it returns, so this handler logs the code
+ * without reading the response body and returns that response exactly as built.
  */
 export async function exchange(
   request: Request,
@@ -408,21 +411,15 @@ export async function exchange(
     ? developmentUserGate
     : sessionSyncUserGate
 ): Promise<Response> {
-  const response = await exchangeRequest(request, env, ctx, gate);
+  const denial: ExchangeDenial = {};
+  const response = await exchangeRequest(request, env, ctx, gate, denial);
   if (response.status === 403) {
-    const code =
-      DenialCodeSchema.safeParse(
-        await response
-          .clone()
-          .json()
-          .catch(() => null)
-      ).data ?? 'unknown';
     console.warn(
       JSON.stringify({
         event: 'session_sync.auth_exchange_denied',
         status: 403,
-        code,
-        ...(await clientGeoContext(request)),
+        code: denial.code !== undefined && DENIAL_CODE.test(denial.code) ? denial.code : 'unknown',
+        ...(await clientGeoContext(request, { hashKey: env.CLIENT_GEO_HASH_KEY })),
       })
     );
   }
@@ -432,10 +429,9 @@ export async function exchange(
 async function exchangeRequest(
   request: Request,
   env: AuthEnv,
-  ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> = env.ENVIRONMENT === 'development'
-    ? developmentUserGate
-    : sessionSyncUserGate
+  ctx: SecretsExecutionContext | undefined,
+  gate: UtsUserGate<SessionSyncUserRoute>,
+  denial: ExchangeDenial
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');
@@ -462,7 +458,10 @@ async function exchangeRequest(
     env,
     request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined
   );
-  if (hosted) return hosted;
+  if (hosted) {
+    if (hosted.status === 403) denial.code = 'organization_access_denied';
+    return hosted;
+  }
 
   try {
     // The body's organization selects the route, so a personal token cannot reach an organization
@@ -474,7 +473,11 @@ async function exchangeRequest(
       waitUntil,
       body.organizationID
     );
-    if (decision.kind === 'refused') return decision.response;
+    if (decision.kind === 'refused') {
+      // The gate names the refusal reason it built the response with; nothing is parsed back out.
+      if (decision.response.status === 403) denial.code = decision.reason;
+      return decision.response;
+    }
     let credential: Credential | Response;
     if (decision.kind === 'uts') {
       // A UTS access token is already the resource-bound device credential: it is verified
@@ -489,7 +492,10 @@ async function exchangeRequest(
       );
       credential = await verifyCredential(token, nextAuthSecret, environment);
     }
-    if (credential instanceof Response) return credential;
+    if (credential instanceof Response) {
+      if (credential.status === 403) denial.code = 'invalid_grant';
+      return credential;
+    }
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);
     if (accountDenied) return accountDenied;
 
@@ -500,12 +506,20 @@ async function exchangeRequest(
           ? { type: 'user', id: credential.userID }
           : { type: 'organization', id: body.organizationID },
     });
-    if (!issued.success) return unsupportedCredential('Unsupported account identifier');
+    if (!issued.success) {
+      denial.code = 'unsupported_credential';
+      return unsupportedCredential('Unsupported account identifier');
+    }
     const metrics = requestMetrics(request);
     if (metrics) metrics.tenant = issued.data.tenant.type;
 
     const denied = await timed(request, 'sqlMs', () =>
-      checkAccount(getWorkerDb(env.HYPERDRIVE.connectionString), credential, body.organizationID)
+      checkAccount(
+        getWorkerDb(env.HYPERDRIVE.connectionString),
+        credential,
+        body.organizationID,
+        denial
+      )
     );
     if (denied) return denied;
 

@@ -304,7 +304,7 @@ export default {
       logExportEvent('warn', 'export_http_unauthorized', {
         method: request.method,
         path: url.pathname,
-        ...(await clientGeoContext(request)),
+        ...(await clientGeoContext(request, { hashKey: env.CLIENT_GEO_HASH_KEY })),
       });
       return authentication.status === 'refused'
         ? authentication.response

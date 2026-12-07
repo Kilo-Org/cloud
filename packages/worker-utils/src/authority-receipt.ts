@@ -12,7 +12,6 @@ import { sha256Hex } from './sha256';
 
 export const AUTHORITY_RECEIPT_EVENT = 'authority_receipt';
 
-const OPERATION = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const WORKLOAD = /^[a-z][a-z0-9_-]{0,63}$/;
 const DETAIL = /^[a-z][a-z0-9_-]{0,63}$/;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -20,6 +19,44 @@ const MAX_DURATION_MS = 86_400_000;
 const HASH_HEX_LENGTH = 16;
 
 export type AuthorityReceiptOutcome = 'allowed' | 'denied' | 'error';
+
+/**
+ * The authority operations this record may name. A value outside it is published as `unknown`
+ * rather than echoed: an operation string is caller input, and a caller that passes a token or a
+ * repository name by mistake must not get it published.
+ */
+const OPERATIONS: ReadonlySet<string> = new Set([
+  'getTokenForRepo',
+  'getTokenForRepositoryId',
+  'authorizeCloudAgentGitHubRepo',
+  'listHostedWorkspaceGitHubRepositories',
+  'resolveHostedWorkspaceGitHubRepositories',
+  'getCloudAgentAuthForRepo',
+  'issueGitHubSessionCapability',
+  'redeemGitHubSessionCapability',
+  'getToken',
+  'getRepositoryToken',
+  'getTokenForIntegration',
+  'getGitLabToken',
+  'getBitbucketToken',
+  'issueBitbucketSessionCapability',
+  'redeemBitbucketSessionCapability',
+  'issueGitLabSessionCapability',
+  'redeemGitLabSessionCapability',
+  'resolveRuntimeCredentialProxyGrant',
+  'getRuntimeCredentialProxyFence',
+]);
+
+/** The fixed decision codes the credential paths emit; anything else is dropped. */
+const DECISIONS: ReadonlySet<string> = new Set([
+  'fence_returned',
+  'fence_denied',
+  'fence_error',
+  'invalid_request',
+  'grant_returned',
+  'grant_denied',
+  'resolution_error',
+]);
 
 export type AuthorityReceiptInput = {
   operation: string;
@@ -66,8 +103,8 @@ export async function authorityReceipt(
 ): Promise<AuthorityReceiptRecord> {
   const record: AuthorityReceiptRecord = {
     event: AUTHORITY_RECEIPT_EVENT,
-    operation: shape(input.operation, OPERATION) ?? 'unknown',
-    outcome: input.outcome,
+    operation: allowed(input.operation, OPERATIONS) ?? 'unknown',
+    outcome: allowedOutcome(input.outcome),
     workload: shape(input.workload, WORKLOAD) ?? 'unknown',
     durationMs: !Number.isFinite(input.durationMs)
       ? 0
@@ -84,7 +121,7 @@ export async function authorityReceipt(
   if (sessionId !== undefined) record.sessionId = sessionId;
   const sandboxId = shape(input.sandboxId, OPAQUE_ID);
   if (sandboxId !== undefined) record.sandboxId = sandboxId;
-  const decision = shape(input.decision, DETAIL);
+  const decision = allowed(input.decision, DECISIONS);
   if (decision !== undefined) record.decision = decision;
   const reason = shape(input.reason, DETAIL);
   if (reason !== undefined) record.reason = reason;
@@ -107,15 +144,24 @@ export async function logAuthorityReceipt(input: AuthorityReceiptInput): Promise
   }
 }
 
-function shape(value: string | undefined, pattern: RegExp): string | undefined {
-  return value !== undefined && pattern.test(value) ? value : undefined;
+/** A runtime string is checked before `RegExp.test`, which would coerce an array to text. */
+function shape(value: unknown, pattern: RegExp): string | undefined {
+  return typeof value === 'string' && pattern.test(value) ? value : undefined;
 }
 
-function isRepositoryId(value: number | undefined): value is number {
-  return Number.isSafeInteger(value) && (value ?? 0) > 0;
+function allowed(value: unknown, allowedValues: ReadonlySet<string>): string | undefined {
+  return typeof value === 'string' && allowedValues.has(value) ? value : undefined;
 }
 
-async function hashOpaque(value: string | undefined): Promise<string | undefined> {
-  if (value === undefined || value.length === 0 || value.length > 128) return undefined;
+function allowedOutcome(value: unknown): AuthorityReceiptOutcome {
+  return value === 'allowed' || value === 'denied' || value === 'error' ? value : 'error';
+}
+
+function isRepositoryId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+async function hashOpaque(value: unknown): Promise<string | undefined> {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return undefined;
   return (await sha256Hex(value)).slice(0, HASH_HEX_LENGTH);
 }

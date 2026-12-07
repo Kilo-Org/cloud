@@ -55,6 +55,7 @@ const NOW = '2026-12-15T12:30:00.000Z';
 const BUILT_FROM = '2026-10-01T00:00:00.000Z';
 const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
 const LIVE_UNTIL = '2026-12-16T00:00:00.000Z';
+const CURRENT_HOUR_END = '2026-12-15T13:00:00.000Z';
 
 const ROUTER_ID = '0f3c2b1a-4d5e-4f60-8a9b-0c1d2e3f4a5b';
 const USER_POOL = benchmarkProjectId({ scope: 'user', slug: 'pool-user', routerId: ROUTER_ID });
@@ -766,50 +767,56 @@ async function makeDemo(organization: { id: string }): Promise<void> {
 
 const DEMO_USAGE_DAYS = ['2026-11-10', '2026-11-11', '2026-11-27', '2026-12-01', '2026-12-14'];
 
+const VARIED_MODELS = [
+  { model: 'acme/alpha', requestedModel: 'acme/alpha' },
+  { model: 'acme/beta', requestedModel: 'acme/beta' },
+  { model: 'acme/served', requestedModel: 'openrouter/auto' },
+  { model: 'acme/gamma', requestedModel: null },
+  { model: null, requestedModel: 'acme/delta' },
+  { model: 'acme/epsilon', requestedModel: '~acme/alias' },
+];
+
+type RawUsageOwner = { userId: string; organizationId: string | null };
+
+/** A raw usage call whose dimensions and measures vary with `index`. */
+function variedUsage(index: number, createdAt: string, owner: RawUsageOwner): RawUsage {
+  return {
+    createdAt,
+    ...owner,
+    ...VARIED_MODELS[index % VARIED_MODELS.length],
+    provider: pick(['gateway-a', 'gateway-b', null], index, 3),
+    inferenceProvider: pick(['infra-1', 'infra-2', null, 'infra-1'], index, 4),
+    project: pick(['proj-a', 'proj-b', null, USER_POOL, ORG_POOL], index, 13),
+    feature: pick(['vscode-extension', 'cli', 'vscode', 'cloud-agent', null, 'slack'], index, 7),
+    mode: pick(['code', 'plan', null], index, 11),
+    autoModel: pick(['kilo-auto/balanced', null], index, 9),
+    isFree: index % 5 === 0,
+    isUserByok: index % 7 === 0,
+    cancelled: index % 8 === 0,
+    hasError: index % 6 === 0,
+    latency: index % 4 === 3 ? null : 120.4 + index,
+    generationTime: index % 5 === 3 ? null : 60.5 + index,
+    marketCost: index % 3 === 0 ? null : 1_500 + index * 91,
+    cost: 1_000 + index * 137,
+    inputTokens: 100 + index * 7,
+    outputTokens: 50 + index * 3,
+    cacheWriteTokens: (index % 4) * 10,
+    cacheHitTokens: index * 5,
+    metadata: index % 9 === 0 ? 'none' : 'dated',
+  };
+}
+
 function demoUsage(organizationId: string): RawUsage[] {
   const owners = [user.id, other.id, 'anon:sales-demo-parity'];
-  const models = [
-    { model: 'acme/alpha', requestedModel: 'acme/alpha' },
-    { model: 'acme/beta', requestedModel: 'acme/beta' },
-    { model: 'acme/served', requestedModel: 'openrouter/auto' },
-    { model: 'acme/gamma', requestedModel: null },
-    { model: null, requestedModel: 'acme/delta' },
-    { model: 'acme/epsilon', requestedModel: '~acme/alias' },
-  ];
   const rows: RawUsage[] = [];
   let index = 0;
   for (const day of DEMO_USAGE_DAYS) {
     for (const hour of [1, 8, 15, 22]) {
       for (let copy = 0; copy < 2; copy++, index++) {
-        rows.push({
-          createdAt: `${day}T${String(hour).padStart(2, '0')}:${10 + copy * 20}:30.000Z`,
-          userId: pick(owners, index, 7),
-          organizationId,
-          ...models[index % models.length],
-          provider: pick(['gateway-a', 'gateway-b', null], index, 3),
-          inferenceProvider: pick(['infra-1', 'infra-2', null, 'infra-1'], index, 4),
-          project: pick(['proj-a', 'proj-b', null, USER_POOL, ORG_POOL], index, 13),
-          feature: pick(
-            ['vscode-extension', 'cli', 'vscode', 'cloud-agent', null, 'slack'],
-            index,
-            7
-          ),
-          mode: pick(['code', 'plan', null], index, 11),
-          autoModel: pick(['kilo-auto/balanced', null], index, 9),
-          isFree: index % 5 === 0,
-          isUserByok: index % 7 === 0,
-          cancelled: index % 8 === 0,
-          hasError: index % 6 === 0,
-          latency: index % 4 === 3 ? null : 120.4 + index,
-          generationTime: index % 5 === 3 ? null : 60.5 + index,
-          marketCost: index % 3 === 0 ? null : 1_500 + index * 91,
-          cost: 1_000 + index * 137,
-          inputTokens: 100 + index * 7,
-          outputTokens: 50 + index * 3,
-          cacheWriteTokens: (index % 4) * 10,
-          cacheHitTokens: index * 5,
-          metadata: index % 9 === 0 ? 'none' : 'dated',
-        });
+        const createdAt = `${day}T${String(hour).padStart(2, '0')}:${10 + copy * 20}:30.000Z`;
+        rows.push(
+          variedUsage(index, createdAt, { userId: pick(owners, index, 7), organizationId })
+        );
       }
     }
   }
@@ -995,7 +1002,7 @@ describe('sales demo organizations', () => {
     );
     await expect(callerFor().getCoverage({ organizationId: plain.id })).resolves.toEqual({
       startDate: BUILT_FROM,
-      endDate: BUILT_UNTIL,
+      endDate: CURRENT_HOUR_END,
       historyIncomplete: true,
     });
   });
@@ -1058,7 +1065,299 @@ describe('sales demo organizations', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Other organizations never read live
+// Hours the rollups have not built yet
+// ---------------------------------------------------------------------------
+
+const UNBUILT_USAGE_SLOTS = [
+  ...['2026-12-10', '2026-12-12', '2026-12-13', '2026-12-14'].flatMap(day =>
+    [1, 8, 15, 22].map(hour => `${day}T${String(hour).padStart(2, '0')}`)
+  ),
+  '2026-12-15T03',
+  '2026-12-15T10',
+  // The current hour, which is never built.
+  '2026-12-15T12',
+];
+
+/** Varied usage of `owners` in every slot, with a model and project in the current hour only. */
+function unbuiltUsage(owners: RawUsageOwner[]): RawUsage[] {
+  const rows: RawUsage[] = [];
+  let index = 0;
+  for (const slot of UNBUILT_USAGE_SLOTS) {
+    for (let copy = 0; copy < 3; copy++, index++) {
+      const row = variedUsage(
+        index,
+        `${slot}:${10 + copy * 20}:30.000Z`,
+        owners[index % owners.length]
+      );
+      rows.push(
+        slot === '2026-12-15T12' && copy === 0
+          ? { ...row, model: 'acme/fresh', requestedModel: 'acme/fresh', project: 'proj-fresh' }
+          : row
+      );
+    }
+  }
+  return rows;
+}
+
+describe('hours the rollups have not built yet', () => {
+  test('read live with the same results the rollup gives, for every procedure and scope', async () => {
+    const orgA = await createTestOrganization('Unbuilt A', user.id, 0);
+    const orgB = await createTestOrganization('Unbuilt B', user.id, 0);
+    const demo = await createTestOrganization(
+      'Unbuilt demo',
+      user.id,
+      0,
+      demoOrganizationSettings(new Date())
+    );
+    await addMember(orgA, other);
+    const rows = unbuiltUsage([
+      { userId: user.id, organizationId: null },
+      { userId: other.id, organizationId: null },
+      { userId: user.id, organizationId: orgA.id },
+      { userId: other.id, organizationId: orgA.id },
+      { userId: user.id, organizationId: orgB.id },
+      { userId: 'anon:unbuilt-parity', organizationId: orgA.id },
+      // Left out by the rollup, so never read live for these scopes either.
+      { userId: user.id, organizationId: demo.id },
+      { userId: other.id, organizationId: randomUUID() },
+    ]);
+    for (const row of rows) await insertRawUsage(row);
+    await buildHoursOf(rows.filter(row => row.createdAt < BUILT_UNTIL));
+    await buildDailyDays(['2026-12-10', '2026-12-12', '2026-12-13', '2026-12-14']);
+    const scopes: Scope[] = [
+      { name: 'personal', input: {}, as: user },
+      { name: 'personal and organizations', input: { personalScope: 'include-orgs' }, as: user },
+      {
+        name: 'organization-wide',
+        input: { organizationId: orgA.id, viewAs: 'org-wide' },
+        as: user,
+      },
+      { name: 'organization self', input: { organizationId: orgA.id }, as: other },
+      { name: 'organizations', input: { organizationIds: [orgA.id, orgB.id] }, as: user },
+    ];
+    const windows: Windows = {
+      start: '2026-12-01T00:00:00.000Z',
+      end: '2026-12-16T00:00:00.000Z',
+      hourStart: '2026-12-12T00:00:00.000Z',
+      hourEnd: NOW,
+    };
+
+    // Built through 12:00, so only the current hour is read live.
+    const fromRollup = await snapshot(scopes, windows);
+    for (const scope of scopes) {
+      expect(nonEmptyResults(fromRollup[scope.name])).toBeGreaterThan(70);
+    }
+    const orgARequests = rows.filter(row => row.organizationId === orgA.id).length;
+    expect(fromRollup['organization-wide']['summary day cost']).toMatchObject({
+      requestCount: orgARequests - rows.filter(row => row.userId.startsWith('anon:')).length,
+    });
+
+    // Built through Dec 13, so the reads union both rollups and live usage.
+    await db.execute(sql`DELETE FROM usage_hourly WHERE hour >= '2026-12-13T00:00:00Z'`);
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour >= '2026-12-13T00:00:00Z'`);
+    await db.execute(sql`DELETE FROM usage_daily WHERE day >= '2026-12-13'`);
+    await db.execute(sql`DELETE FROM usage_daily_days WHERE day >= '2026-12-13'`);
+    clearUsageCoverageCacheForTest();
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({
+      endDate: CURRENT_HOUR_END,
+    });
+    expectSnapshotsEqual(await snapshot(scopes, windows), fromRollup);
+
+    // Nothing built, as where the rollup does not run, so every read is live.
+    await db.execute(sql`DELETE FROM usage_hourly`);
+    await db.execute(sql`DELETE FROM usage_hourly_hours`);
+    clearUsageCoverageCacheForTest();
+    expectSnapshotsEqual(await snapshot(scopes, windows), fromRollup);
+  }, 300_000);
+
+  test('count usage once, whether a cached coverage reads its hour live or from the rollup', async () => {
+    const plain = await createTestOrganization('Unbuilt stale', user.id, 0);
+    const input = { organizationId: plain.id, viewAs: 'org-wide' as const };
+    for (const createdAt of ['2026-12-15T10:10:00.000Z', '2026-12-15T11:10:00.000Z']) {
+      await insertRawUsage({ createdAt, userId: user.id, organizationId: plain.id });
+    }
+    await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour >= '2026-12-15T10:00:00Z'`);
+    clearUsageCoverageCacheForTest();
+    await expect(requestCount(input)).resolves.toBe(2);
+
+    // Built after coverage was cached: the cached end keeps reading these hours live.
+    await rebuildUsageHourlyHour('2026-12-15T10:00:00.000Z', { db });
+    await rebuildUsageHourlyHour('2026-12-15T11:00:00.000Z', { db });
+    await expect(requestCount(input)).resolves.toBe(2);
+
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW) + 6 * 60 * 1000);
+    await expect(requestCount(input)).resolves.toBe(2);
+  });
+
+  test('count the hours that start in an hour window, as the rollup does', async () => {
+    for (const time of ['12:15', '12:45', '13:15']) {
+      await insertRawUsage({
+        createdAt: `2026-12-15T${time}:00.000Z`,
+        userId: user.id,
+        organizationId: null,
+      });
+    }
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-15T13:30:00.000Z'));
+
+    await expect(
+      requestCount({
+        granularity: 'hour',
+        startDate: '2026-12-15T12:30:00.000Z',
+        endDate: '2026-12-15T13:30:00.000Z',
+      })
+    ).resolves.toBe(1);
+  });
+
+  test('fall back to the built hours when the live read runs out of time', async () => {
+    await insertUsageHourly({
+      hour: '2026-12-15T10:00:00.000Z',
+      userNumericId: user.user_numeric_id,
+      requestCount: 4,
+    });
+    await insertRawUsage({
+      createdAt: '2026-12-15T12:10:00.000Z',
+      userId: user.id,
+      organizationId: null,
+    });
+    const today = { startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' };
+    const currentHour = { ...today, startDate: BUILT_UNTIL, granularity: 'hour' };
+    await expect(requestCount(today)).resolves.toBe(5);
+    process.env.USAGE_QUERY_TIMEOUT_USER_MS = '1000';
+    const log = jest.mocked(console.log);
+
+    try {
+      // A lock held elsewhere stalls only the live read, until its share of the timeout ends.
+      await db.transaction(async tx => {
+        await tx.execute(sql`LOCK TABLE microdollar_usage IN ACCESS EXCLUSIVE MODE`);
+        await expect(requestCount(today)).resolves.toBe(4);
+        await expect(requestCount(currentHour)).resolves.toBe(0);
+
+        // An hour built after the cached coverage was loaded still counts.
+        await insertUsageHourly({
+          hour: BUILT_UNTIL,
+          userNumericId: user.user_numeric_id,
+          requestCount: 2,
+        });
+        await expect(requestCount(currentHour)).resolves.toBe(2);
+      });
+    } finally {
+      delete process.env.USAGE_QUERY_TIMEOUT_USER_MS;
+    }
+    const fallbacks = log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('usage_query_live_fallback'));
+    expect(fallbacks.map(line => JSON.parse(line) as unknown)).toEqual(
+      Array.from({ length: 3 }, () => ({
+        type: 'usage_query_live_fallback',
+        route: 'usageAnalytics.getSummary',
+        queryLabel: 'summary',
+        scope: 'user',
+        postgresCode: '57014',
+      }))
+    );
+  });
+
+  test.each([
+    ['a replica recovery conflict', '40001'],
+    ['a lock timeout', '55P03'],
+  ])('fall back to the built hours on %s in the live read', async (_name, code) => {
+    await insertUsageHourly({
+      hour: '2026-12-15T10:00:00.000Z',
+      userNumericId: user.user_numeric_id,
+      requestCount: 4,
+    });
+    await insertRawUsage({
+      createdAt: '2026-12-15T12:10:00.000Z',
+      userId: user.id,
+      organizationId: null,
+    });
+    const today = { startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' };
+    await expect(requestCount(today)).resolves.toBe(5);
+
+    // Only the live read reads microdollar_usage, so a view in its place that
+    // raises `code` fails the live read alone.
+    await db.execute(
+      sql.raw(`
+      ALTER TABLE microdollar_usage RENAME TO microdollar_usage_hidden;
+      CREATE FUNCTION fail_live_read() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+      BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '${code}'; END $$;
+      CREATE VIEW microdollar_usage AS
+        SELECT * FROM microdollar_usage_hidden WHERE fail_live_read();
+    `)
+    );
+    try {
+      await expect(requestCount(today)).resolves.toBe(4);
+    } finally {
+      await db.execute(
+        sql.raw(`
+        DROP VIEW microdollar_usage;
+        DROP FUNCTION fail_live_read();
+        ALTER TABLE microdollar_usage_hidden RENAME TO microdollar_usage;
+      `)
+      );
+    }
+  });
+
+  test('fail on any other error in the live read', async () => {
+    await insertRawUsage({
+      createdAt: '2026-12-15T12:10:00.000Z',
+      userId: user.id,
+      organizationId: null,
+    });
+    await db.execute(
+      sql.raw(`
+      ALTER TABLE microdollar_usage RENAME TO microdollar_usage_hidden;
+      CREATE FUNCTION fail_live_read() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+      BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '22012'; END $$;
+      CREATE VIEW microdollar_usage AS
+        SELECT * FROM microdollar_usage_hidden WHERE fail_live_read();
+    `)
+    );
+    try {
+      await expect(
+        requestCount({ startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    } finally {
+      await db.execute(
+        sql.raw(`
+        DROP VIEW microdollar_usage;
+        DROP FUNCTION fail_live_read();
+        ALTER TABLE microdollar_usage_hidden RENAME TO microdollar_usage;
+      `)
+      );
+    }
+  });
+
+  describe('in production', () => {
+    beforeEach(() => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+    });
+
+    afterEach(() => {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    });
+
+    test('read at most 8 hours after the built ones live', async () => {
+      for (const createdAt of ['2026-12-15T05:10:00.000Z', '2026-12-15T12:10:00.000Z']) {
+        await insertRawUsage({ createdAt, userId: user.id, organizationId: null });
+      }
+      await db.execute(sql`DELETE FROM usage_hourly_hours WHERE hour >= '2026-12-15T04:00:00Z'`);
+      clearUsageCoverageCacheForTest();
+
+      await expect(callerFor().getCoverage()).resolves.toMatchObject({
+        endDate: '2026-12-15T12:00:00.000Z',
+      });
+      await expect(
+        requestCount({ startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' })
+      ).resolves.toBe(1);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Other organizations only read the hours not built yet live
 // ---------------------------------------------------------------------------
 
 describe('organizations that are not sales demos', () => {
@@ -1133,7 +1432,7 @@ describe('organizations that are not sales demos', () => {
       callerFor().getCoverage({ organizationIds: [demo.id, plain.id] })
     ).resolves.toMatchObject({
       startDate: BUILT_FROM,
-      endDate: BUILT_UNTIL,
+      endDate: CURRENT_HOUR_END,
     });
   });
 
@@ -1162,7 +1461,7 @@ describe('organizations that are not sales demos', () => {
 
     await expect(requestCount({})).resolves.toBe(5);
     await expect(requestCount({ personalScope: 'include-orgs' })).resolves.toBe(5);
-    await expect(callerFor().getCoverage()).resolves.toMatchObject({ endDate: BUILT_UNTIL });
+    await expect(callerFor().getCoverage()).resolves.toMatchObject({ endDate: CURRENT_HOUR_END });
   });
 
   test('are not matched by a live source, whatever the usage source is asked for', async () => {
@@ -1182,7 +1481,10 @@ describe('organizations that are not sales demos', () => {
     }
     const liveWindow = { start: USAGE_HOURLY_START, end: LIVE_UNTIL };
     const liveCount = async (organizationIds: string[]) => {
-      const { from } = usageSourceSql({ mode: 'live', window: liveWindow, organizationIds }, []);
+      const { from } = usageSourceSql(
+        { rollup: [], live: { kind: 'sales-demo', window: liveWindow, organizationIds } },
+        () => []
+      );
       const result = await db.execute<{ count: number }>(
         sql`SELECT count(*)::int AS count FROM ${from}`
       );

@@ -46,7 +46,7 @@ function isStatementTimeout(error: unknown): boolean {
 
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
-  queryFn: (tx: DbInstance) => Promise<T>
+  queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
 ): Promise<T> {
   const rawTimeout = params.timeoutMs ?? defaultTimeoutForScope(params.scope);
   const timeoutMs = Math.max(0, Math.trunc(rawTimeout));
@@ -64,7 +64,7 @@ export async function timedUsageQuery<T>(
       // SET doesn't accept parameterized values in PostgreSQL; timeoutMs is
       // validated as a finite integer above, so raw interpolation is safe here.
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
-      return queryFn(tx as unknown as DbInstance);
+      return queryFn(tx as unknown as DbInstance, { timeoutMs });
     }, config);
 
     rowCount = Array.isArray(result) ? result.length : 1;

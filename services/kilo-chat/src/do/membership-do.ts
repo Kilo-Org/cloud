@@ -43,9 +43,9 @@ export class MembershipDO extends DurableObject<Env> {
   private db;
 
   // `listConversations` only reads rows. Every other method inserts, updates
-  // or deletes membership state (including `addConversation`, which a
-  // delete-then-readd interleaving could turn into a lost row), so it stays
-  // unmarked.
+  // or deletes membership state, so it stays unmarked: a replayed
+  // `addConversation` after an interleaved `removeConversation` would
+  // resurrect the membership row.
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.listConversations);

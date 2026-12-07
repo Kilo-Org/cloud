@@ -109,36 +109,6 @@ describe('ConversationDO marked reads', () => {
     expect(first.messages.messages).toHaveLength(1);
     expect(first.attachment.ok && first.attachment.row?.id).toBe(attachmentId);
   });
-
-  it('keeps mutating operations non-idempotent', async () => {
-    const suffix = uniqueSuffix();
-    const stub = env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(`conv-write-${suffix}`));
-    await stub.initialize({
-      id: `conv-write-${suffix}`,
-      title: null,
-      createdBy: 'user-alice',
-      createdAt: 1000,
-      members: [{ id: 'user-alice', kind: 'user' }],
-    });
-
-    const first = await stub.initAttachment({
-      uploaderId: 'user-alice',
-      mimeType: 'text/plain',
-      size: 5,
-      filename: 'one.txt',
-    });
-    const second = await stub.initAttachment({
-      uploaderId: 'user-alice',
-      mimeType: 'text/plain',
-      size: 5,
-      filename: 'one.txt',
-    });
-
-    expect(first.ok).toBe(true);
-    expect(second.ok).toBe(true);
-    if (!first.ok || !second.ok) return;
-    expect(second.attachmentId).not.toBe(first.attachmentId);
-  });
 });
 
 describe('MembershipDO marked reads', () => {

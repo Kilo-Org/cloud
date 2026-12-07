@@ -44,10 +44,11 @@ export type PutConversationStatusInput = ConversationStatusRequest & { conversat
 export class SandboxStatusDO extends DurableObject<Env> {
   private db;
 
-  // The two getters only read. `putBotStatus` / `putConversationStatus`
-  // return void and could arguably replay safely behind their monotonic
-  // `setWhere ... at < excluded.at` guard, but a retried upsert still writes
-  // (bumps `updatedAt`), so they stay unmarked. `destroy` deletes rows.
+  // The two getters only read. `putBotStatus` / `putConversationStatus` stay
+  // unmarked even though their monotonic `setWhere ... at < excluded.at`
+  // guard makes a plain replay harmless: a replay after an interleaved
+  // `destroy()` would re-insert a row the destroy had wiped. `destroy`
+  // deletes rows.
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.getBotStatus, this.prototype.getConversationStatus);

@@ -14,7 +14,7 @@ import {
 } from '../audit/denials';
 import { deniedEvent } from '../audit/events';
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
-import { RELAY_RETRY_MS } from '../constants';
+import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { errorName } from './common';
@@ -127,7 +127,9 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   /**
-   * Writes one event per merged row of every minute that has ended. Returns false when an append
+   * Writes one event per merged row of every minute that has ended, at most
+   * `DENIAL_FLUSH_PER_ALARM` rows: a flood that closed thousands of windows leaves the rest for
+   * the next alarm instead of running this one past its budget. Returns false when an append
    * failed; that row stays for the next alarm.
    */
   async #flushClosedWindows(now: number): Promise<boolean> {
@@ -136,6 +138,8 @@ export class DenialDO extends DurableObject<Env> {
       .select()
       .from(schema.denialWindow)
       .where(lt(schema.denialWindow.minute, utcMinute(now)))
+      .orderBy(asc(schema.denialWindow.minute), asc(schema.denialWindow.key))
+      .limit(DENIAL_FLUSH_PER_ALARM)
       .all();
     for (const row of closed) {
       const window = {

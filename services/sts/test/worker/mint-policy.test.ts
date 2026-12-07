@@ -338,10 +338,9 @@ describe('UTS bot work-grant scopes of the shipped web policy', () => {
 
   it.each(WORK_GRANT_SCOPES)('bounds $scope by workload, audience and environment', async scope => {
     const entry = { audience: 'uts', scope };
-    // The scope is registered under `uts` alone, so another audience cannot carry it.
+    // The request schema refuses a scope under an audience it does not belong to, before policy.
     expect(await mintAsShipped('production', 'web', { audience: 'uts-feed', scope })).toEqual({
-      status: 'ok',
-      tokens: [{ status: 'denied', audience: 'uts-feed', scope, reason: 'unknown_scope' }],
+      status: 'invalid_request',
     });
     // Staging Web holds the uts audience but neither bot grant: both are production only.
     expect(await mintAsShipped('staging', 'web', entry)).toEqual({

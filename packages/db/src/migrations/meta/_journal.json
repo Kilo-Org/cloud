@@ -3109,6 +3109,13 @@
       "when": 1796663133344,
       "tag": "0443_organization_sso_domains",
       "breakpoints": true
+    },
+    {
+      "idx": 444,
+      "version": "7",
+      "when": 1796665556630,
+      "tag": "0444_cli_sessions_v2_live_roster_fence_search_path",
+      "breakpoints": true
     }
   ]
 }

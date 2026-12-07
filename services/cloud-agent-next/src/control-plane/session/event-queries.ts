@@ -39,6 +39,42 @@ const columns = {
   mutation_cursor: events.mutation_cursor,
 };
 
+/** Rows the retention window keeps regardless of age (~100k rows per session). */
+export const EVENT_RETENTION_KEEP = 100_000;
+/** Rows one retention batch deletes, so one alarm pass stays bounded. */
+export const EVENT_RETENTION_BATCH = 5_000;
+
+/** Durable floor of the newest deleted mutation cursor, read on every connect. */
+export const PRUNED_THROUGH_CURSOR_KEY = 'control_plane_pruned_through_cursor';
+
+/**
+ * The one predicate the retention sweep may delete through. Every row a
+ * replay, a transcript read or a cost total depends on survives: messages,
+ * native status, session records, commits, conversation sources and the cloud
+ * status row. `message.part.removed` tombstones survive because a replay that
+ * lost one would resurrect the part it removed; every other payload is
+ * prunable, including valid JSON without `$.event` (`terminal-message/*`,
+ * `cloud-message/queued/*`) and rows that are not JSON at all.
+ *
+ * Both the cutoff read and the delete use this constant, so they cannot drift.
+ */
+export const PRUNABLE_ROW_SQL = sql`(
+  ${events.entity_id} IS NULL
+  OR (
+    ${events.entity_id} NOT LIKE 'message/%'
+    AND ${events.entity_id} NOT LIKE 'status/%'
+    AND ${events.entity_id} NOT LIKE 'session/%'
+    AND ${events.entity_id} NOT LIKE 'commit/%'
+    AND ${events.entity_id} NOT LIKE 'conversation-source/%'
+    AND ${events.entity_id} IS NOT 'cloud-status'
+  )
+) AND (
+  CASE
+    WHEN json_valid(${events.payload}) = 0 THEN 1
+    ELSE json_extract(${events.payload}, '$.event') IS NOT 'message.part.removed'
+  END
+) = 1`;
+
 /** The /stream parser bounds these lists; SQLite has a bound-parameter limit too. */
 function assertFilterBounds(label: string, values: readonly string[]): void {
   if (values.length > MAX_STREAM_FILTER_VALUES)
@@ -212,6 +248,73 @@ export function createSessionEventQueries(
           .from(events)
           .get()?.id ?? null
       );
+    },
+    /**
+     * Delete at most `batch` prunable rows that sit outside the retention
+     * window, oldest id first.
+     *
+     * Two cutoffs bound the window: the `keep`-th highest id and the `keep`-th
+     * highest mutation cursor. A row must fall below both, so an old row that
+     * was re-upserted for a live change (same id, new cursor) is retained and
+     * an old cursor can never delete a row a replay still needs. Returns the
+     * newest deleted cursor so the stream can tell a client its replay gap.
+     */
+    pruneBeyondRetention(
+      keep = EVENT_RETENTION_KEEP,
+      batch = EVENT_RETENTION_BATCH
+    ): { removed: number; maxDeletedCursor: number } {
+      if (!Number.isSafeInteger(keep) || keep < 1)
+        throw new RangeError('Event retention window must be positive');
+      if (!Number.isSafeInteger(batch) || batch < 1)
+        throw new RangeError('Event retention batch must be positive');
+      const cutoffId = db
+        .select({ id: events.id })
+        .from(events)
+        .orderBy(desc(events.id))
+        .limit(1)
+        .offset(keep - 1)
+        .get()?.id ?? null;
+      const cutoffCursor = db
+        .select({ cursor: events.mutation_cursor })
+        .from(events)
+        .orderBy(desc(events.mutation_cursor))
+        .limit(1)
+        .offset(keep - 1)
+        .get()?.cursor ?? null;
+      if (cutoffId === null || cutoffCursor === null) return { removed: 0, maxDeletedCursor: 0 };
+      const victims = db
+        .select({ id: events.id, cursor: events.mutation_cursor })
+        .from(events)
+        .where(
+          and(
+            PRUNABLE_ROW_SQL,
+            lte(events.id, cutoffId),
+            lte(events.mutation_cursor, cutoffCursor)
+          )
+        )
+        .orderBy(asc(events.id))
+        .limit(batch)
+        .all();
+      if (victims.length === 0) return { removed: 0, maxDeletedCursor: 0 };
+      db.delete(events)
+        .where(inArray(events.id, victims.map(victim => victim.id)))
+        .run();
+      const maxDeletedCursor = victims.reduce(
+        (maxCursor, victim) => Math.max(maxCursor, victim.cursor),
+        0
+      );
+      if (maxDeletedCursor > 0) {
+        const floor = storage.kv.get<number>(PRUNED_THROUGH_CURSOR_KEY);
+        if (typeof floor !== 'number' || maxDeletedCursor > floor) {
+          storage.kv.put(PRUNED_THROUGH_CURSOR_KEY, maxDeletedCursor);
+        }
+      }
+      return { removed: victims.length, maxDeletedCursor };
+    },
+    /** The newest mutation cursor this session's retention sweep deleted. */
+    prunedThroughCursor(): number {
+      const cursor = storage.kv.get<number>(PRUNED_THROUGH_CURSOR_KEY);
+      return typeof cursor === 'number' ? cursor : 0;
     },
     /** `session.status` rows are upserted per native session (`native-events.ts`). */
     getLatestNativeStatus(kiloSessionId: string): StoredEvent | null {

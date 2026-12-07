@@ -182,6 +182,14 @@ import { createMessageId } from '../../session/message-id.js';
 import { generateSessionTitle } from '../../session/generate-session-title.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
+import {
+  EVENT_PRUNE_AT_KEY,
+  EVENT_PRUNE_CONTINUE_AT_KEY,
+  EVENT_PRUNE_INTERVAL_MS,
+  eventPruneDue,
+  nextEventPruneSchedule,
+  sweepEventRetention,
+} from './event-pruning.js';
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
 import {
@@ -3971,6 +3979,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.loadMessages, async () => {
           this.messages = await this.loadMessages();
         });
+        // Retention does not depend on a live registration: a deleted session
+        // still holds rows until a sweep deletes them.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.pruneEvents, () =>
+          this.pruneEventRetention()
+        );
         if (this.registration === null) return;
         // Retry any report/callback obligation a previous attempt could not send.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
@@ -4080,6 +4093,33 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Bounded event-log retention. A caught-up session sweeps once a day; a
+   * backlog keeps sweeping every minute until it drains. The predicate in
+   * `eventQueries.pruneBeyondRetention` already excludes every row a replay or
+   * a cost total reads, so this never waits for cost backfill.
+   */
+  private async pruneEventRetention(now = Date.now()): Promise<void> {
+    const storedPruneAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_AT_KEY);
+    const storedContinueAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_CONTINUE_AT_KEY);
+    if (
+      !eventPruneDue({
+        lastPruneAt: typeof storedPruneAt === 'number' ? storedPruneAt : undefined,
+        continueAt: typeof storedContinueAt === 'number' ? storedContinueAt : undefined,
+        now,
+      })
+    )
+      return;
+    const schedule = nextEventPruneSchedule(
+      now,
+      sweepEventRetention((keep, batch) => this.eventQueries.pruneBeyondRetention(keep, batch))
+    );
+    if (schedule.pruneAt === null) await this.ctx.storage.delete(EVENT_PRUNE_AT_KEY);
+    else await this.ctx.storage.put(EVENT_PRUNE_AT_KEY, schedule.pruneAt);
+    if (schedule.continueAt === null) await this.ctx.storage.delete(EVENT_PRUNE_CONTINUE_AT_KEY);
+    else await this.ctx.storage.put(EVENT_PRUNE_CONTINUE_AT_KEY, schedule.continueAt);
+  }
+
   /** One obligation failing must not leave the remaining work unscheduled. */
   private async runAlarmObligation(
     obligation: SessionAlarmObligation,
@@ -4170,6 +4210,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
     const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
+    const storedPruneAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_AT_KEY);
+    const storedPruneContinueAt = await this.ctx.storage.get<unknown>(EVENT_PRUNE_CONTINUE_AT_KEY);
+    const eventPruneAt = typeof storedPruneAt === 'number' ? storedPruneAt : null;
+    const eventPruneContinueAt =
+      typeof storedPruneContinueAt === 'number' ? storedPruneContinueAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
@@ -4196,6 +4241,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.cloudWakeups],
         at: this.wakeups.nextAt(),
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
+        at: eventPruneContinueAt,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
+        at: eventPruneAt === null ? null : eventPruneAt + EVENT_PRUNE_INTERVAL_MS,
       },
     ];
     // A write replaces the pending alarm, and the runtime cancels a delivery
@@ -5398,6 +5451,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.terminals.handleError(ws, error);
   }
 
+  /** The newest mutation cursor the retention sweep deleted for this session. */
+  prunedThroughCursor(): number {
+    return this.eventQueries.prunedThroughCursor();
+  }
+
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
       deriveCloudStatus: async () => this.deriveCloudStatus(),
@@ -5407,6 +5465,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAvailableCommands: async () => this.availableCommands,
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
+      getPrunedThroughCursor: () => this.prunedThroughCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
     });
   }

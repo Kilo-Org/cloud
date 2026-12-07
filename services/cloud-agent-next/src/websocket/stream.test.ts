@@ -121,6 +121,7 @@ type SentStreamMessage = {
   sessionId: SessionId;
   streamEventType: string;
   timestamp: string;
+  cursor?: number;
   data: Record<string, unknown>;
 };
 
@@ -523,6 +524,64 @@ describe('stream handler handleStreamRequest', () => {
     expect(connectedMessage).toBeDefined();
     const parsed = JSON.parse(connectedMessage!) as Record<string, unknown>;
     expect(parsed.data).toEqual({ cloudStatus: { type: 'preparing' } });
+  });
+
+  it('flags a replay gap and still replays every surviving row from the exact cursor', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const rows = [
+      {
+        ...makeKiloEvent(1, 'session.status', {
+          sessionID: SESSION_ID,
+          status: { type: 'busy' },
+        }),
+        mutation_cursor: 7,
+      },
+      {
+        ...makeKiloEvent(2, 'session.status', {
+          sessionID: SESSION_ID,
+          status: { type: 'idle' },
+        }),
+        mutation_cursor: 9,
+      },
+    ];
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries(rows), SESSION_ID, {
+      getUpdateCursor: () => 20,
+      getPrunedThroughCursor: () => 8,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?afterCursor=5', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    const connected = frames.find(frame => frame.streamEventType === 'connected');
+    expect(connected?.data.replayGap).toBe(true);
+    expect(
+      frames.filter(frame => frame.streamEventType === 'kilocode').map(frame => frame.cursor)
+    ).toEqual([7, 9]);
+  });
+
+  it('omits the replay gap once the client cursor reaches the deletion floor', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      getUpdateCursor: () => 20,
+      getPrunedThroughCursor: () => 8,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?afterCursor=8', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const connected = parseSentMessages(serverWs).find(
+      frame => frame.streamEventType === 'connected'
+    );
+    expect(connected?.data).not.toHaveProperty('replayGap');
   });
 
   it.each(['', '&fromId=0', '&replay=false'])(

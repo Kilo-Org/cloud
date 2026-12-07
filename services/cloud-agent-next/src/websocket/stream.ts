@@ -106,6 +106,11 @@ export type StreamHandlerOptions = {
   getPreparationSnapshots?: () => Promise<StoredEvent[]>;
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
+  /**
+   * The newest mutation cursor the retention sweep deleted. An `afterCursor`
+   * below it names a replay the session can no longer complete.
+   */
+  getPrunedThroughCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
 };
 
@@ -184,6 +189,24 @@ export function createStreamHandler(
         const updateCursor = options?.getUpdateCursor?.();
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
+        // A client cursor below the session's deletion floor missed events that
+        // no longer exist. Replay still starts at the client's exact cursor —
+        // every surviving row is delivered — and the `connected` frame tells
+        // the client its snapshot may be incomplete.
+        const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
+        const replayGap =
+          !skipReplay &&
+          filters.afterCursor !== undefined &&
+          filters.afterCursor < prunedThrough;
+        if (replayGap) {
+          logger
+            .withFields({
+              sessionId,
+              afterCursor: filters.afterCursor,
+              prunedThrough,
+            })
+            .warn('Stream replay gap: events before the client cursor were pruned');
+        }
 
         // Store filters in attachment for hibernation-safe access
         const attachment: StreamAttachment = {
@@ -294,6 +317,7 @@ export function createStreamHandler(
         }
 
         const connectedData: ConnectedEventData = {};
+        if (replayGap) connectedData.replayGap = true;
         if (ancillary) connectedData.ancillaryOmittedItemCount = ancillary.omittedItemCount;
         if (bootstrap) connectedData.bootstrapPending = true;
         if (cloudStatus) connectedData.cloudStatus = cloudStatus;

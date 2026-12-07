@@ -4010,20 +4010,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             await this.recoverQueued(this.transportPass(false));
           }
         });
+        if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
+          await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
+            const pending = this.wakeups.latest();
+            if (pending?.state === 'pending') {
+              this.wakeups.cancel(pending.id);
+              logControlDiagnostic('cloud_wakeup_cancelled', {
+                sessionId: this.sessionId,
+                reason: 'organization_disabled',
+              });
+              this.publishWakeupEnd(pending.id);
+            }
+          });
+        }
         const wakeupAt = this.wakeups.nextAt();
         if (wakeupAt !== null && wakeupAt <= Date.now()) {
           await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
-            if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
-              const pending = this.wakeups.latest();
-              if (pending?.state === 'pending') {
-                this.wakeups.cancel(pending.id);
-                logControlDiagnostic('cloud_wakeup_cancelled', {
-                  sessionId: this.sessionId,
-                  reason: 'organization_disabled',
-                });
-                this.publishWakeupEnd(pending.id);
-              }
-            }
             const wakeup = await this.wakeups.fire({
               now: Date.now(),
               expiresAt:

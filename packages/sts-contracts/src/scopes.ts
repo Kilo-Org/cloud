@@ -408,6 +408,12 @@ export const STS_GIT_TOKEN_SERVICE_ROUTES = {
     audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     scope: 'git-token-service:bitbucket.pull-request.read',
   },
+  '/internal/bitbucket/code-review/pull-request-summary': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    // The summary read is the same purpose-bound pull-request read. Reusing the
+    // scope keeps every existing Code Reviewer grant valid: no new consent.
+    scope: 'git-token-service:bitbucket.pull-request.read',
+  },
   '/internal/bitbucket/code-review/webhooks/ensure': {
     audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     scope: 'git-token-service:bitbucket.webhooks.ensure',
@@ -1070,7 +1076,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   },
   [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
-    scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
+    // Two routes can share one purpose-bound read scope (the pull-request read
+    // and its summary read), so the registry lists each scope once.
+    scopes: [...new Set(Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope))],
   },
   'event-service': { scopes: [STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE.scope] },
   'session-ingest': {

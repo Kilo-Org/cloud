@@ -76,8 +76,8 @@ import {
   type GitLabReviewSummaryVerification,
 } from '@/lib/code-reviews/summary/publication-status';
 import { recordCodeReviewPublicationOutcome } from '@/lib/code-reviews/summary/record-publication-outcome';
+import { verifyBitbucketReviewSummaryForCompletion } from '@/lib/code-reviews/summary/bitbucket-publication';
 import {
-  CODE_REVIEW_PUBLICATION_REASONS,
   isCodeReviewPublicationProvider,
   logCodeReviewPublicationOutcome,
 } from '@/lib/code-reviews/summary/publication-outcome-log';
@@ -106,9 +106,9 @@ import type {
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import {
   CODE_REVIEW_TERMINAL_REASONS,
+  CodeReviewPublicationStatus,
   type CodeReviewTerminalReason,
   type CodeReviewCouncilResult,
-  type CodeReviewPublicationStatus,
 } from '@kilocode/db/schema-types';
 import {
   buildCouncilReviewSection,
@@ -2272,6 +2272,32 @@ export async function POST(
         // the optional token lookup, reaction, billing notice and footer, so a
         // later failure cannot replace a known outcome with `unknown`.
         await recordPublicationStatus(attempt.id, 'gitlab', verifiedNoteStatus);
+      } else if (review.platform === PLATFORM.BITBUCKET) {
+        // Bitbucket's summary is written by the sandbox CLI. Verify the durable
+        // comment through the Code Reviewer bot's broker after the completion
+        // claim, but keep the bounded read off the response and dispatch path:
+        // the callback acknowledges and releases the next review immediately,
+        // and `after()` keeps the invocation alive until the record settles.
+        const verificationTask = verifyBitbucketReviewSummaryForCompletion({
+          review,
+          integration,
+          attemptStartedAt: attempt.started_at ?? attempt.created_at,
+        })
+          .then(verification =>
+            recordPublicationStatus(
+              attempt.id,
+              'bitbucket',
+              verification.kind === 'published'
+                ? CodeReviewPublicationStatus.Published
+                : verification.kind === 'missing'
+                  ? CodeReviewPublicationStatus.Missing
+                  : CodeReviewPublicationStatus.Unknown
+            )
+          )
+          .catch(() =>
+            recordPublicationStatus(attempt.id, 'bitbucket', CodeReviewPublicationStatus.Unknown)
+          );
+        after(verificationTask);
       }
     }
 
@@ -2633,17 +2659,6 @@ export async function POST(
                 }
               }
             } else if (platform === PLATFORM.BITBUCKET) {
-              if (status === 'completed') {
-                // Bitbucket's summary write happens in the sandbox CLI and the
-                // web has no verified read of it, so the attempt stays
-                // deliberately unknown rather than guessed.
-                await recordPublication(
-                  attempt.id,
-                  'bitbucket',
-                  { kind: 'unknown' },
-                  CODE_REVIEW_PUBLICATION_REASONS.VerificationUnsupported
-                );
-              }
               logExceptInTest(
                 '[code-review-status] Skipping deferred Bitbucket provider completion actions',
                 { reviewId }
@@ -2653,16 +2668,10 @@ export async function POST(
             if (
               status === 'completed' &&
               review.platform !== PLATFORM.GITHUB &&
+              review.platform !== PLATFORM.BITBUCKET &&
               !publicationOutcomeRecorded
             ) {
-              await recordPublication(
-                attempt.id,
-                review.platform,
-                { kind: 'unknown' },
-                review.platform === PLATFORM.BITBUCKET
-                  ? CODE_REVIEW_PUBLICATION_REASONS.VerificationUnsupported
-                  : undefined
-              );
+              await recordPublication(attempt.id, review.platform, { kind: 'unknown' });
             }
             // Non-blocking - log but don't fail the callback
             logExceptInTest(

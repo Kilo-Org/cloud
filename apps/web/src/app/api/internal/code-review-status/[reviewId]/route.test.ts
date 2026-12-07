@@ -123,6 +123,8 @@ const mockClassifyCodeReviewPublication = jest.fn<any>();
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockResolveConfirmedReviewThreads = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
 const mockWarnExceptInTest = jest.fn();
 
 // --- Module mocks ---
@@ -251,6 +253,11 @@ jest.mock('@/lib/code-reviews/summary/publication-status', () => {
 jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
   recordCodeReviewPublicationOutcome: (...args: unknown[]) =>
     mockRecordCodeReviewPublicationOutcome(...args),
+}));
+
+jest.mock('@/lib/code-reviews/summary/bitbucket-publication', () => ({
+  verifyBitbucketReviewSummaryForCompletion: (...args: unknown[]) =>
+    mockVerifyBitbucketReviewSummaryForCompletion(...args),
 }));
 
 jest.mock('@/lib/code-reviews/summary/usage-footer', () => {
@@ -552,6 +559,10 @@ beforeEach(async () => {
     if (observation.kind === 'not_applicable') return 'not_applicable';
     if (observation.kind === 'unknown') return 'unknown';
     return 'published';
+  });
+  mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+    kind: 'unknown',
+    reason: 'summary_read_failed',
   });
   mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({ outcome: 'applied' });
   mockAppendPreviousReviewSummaryHistory.mockImplementation((body: string) => body);
@@ -5198,6 +5209,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
   describe('publication recording', () => {
     const attemptId = '00000000-0000-0000-0000-000000000101';
+    const flushBackgroundTasks = () => new Promise(resolve => setImmediate(resolve));
 
     const makeKiloReview = (overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCodeReview =>
       makeReview({
@@ -5210,6 +5222,45 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             model_slug: 'base/model',
           },
         },
+        ...overrides,
+      });
+
+    const bitbucketOrganizationId = '00000000-0000-4000-8000-000000000077';
+
+    const makeBitbucketReview = (
+      overrides: Partial<CloudAgentCodeReview> = {}
+    ): CloudAgentCodeReview =>
+      makeReview({
+        platform: 'bitbucket',
+        owned_by_organization_id: bitbucketOrganizationId,
+        owned_by_user_id: null,
+        repo_full_name: 'acme/widgets',
+        pr_number: 42,
+        check_run_id: null,
+        provider_repository_id: '00000000-0000-4000-8000-000000000099',
+        ...overrides,
+      });
+
+    const makeBitbucketIntegration = (
+      overrides: Partial<PlatformIntegration> = {}
+    ): PlatformIntegration =>
+      makeIntegration({
+        platform: 'bitbucket',
+        integration_type: 'workspace_access_token',
+        owned_by_organization_id: bitbucketOrganizationId,
+        owned_by_user_id: null,
+        integration_status: 'active',
+        platform_installation_id: null,
+        platform_account_id: '{00000000-0000-4000-8000-000000000088}',
+        platform_account_login: 'acme',
+        repositories: [
+          {
+            id: '00000000-0000-4000-8000-000000000099',
+            name: 'widgets',
+            full_name: 'acme/widgets',
+            private: true,
+          },
+        ],
         ...overrides,
       });
 
@@ -5529,6 +5580,155 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reviewId: REVIEW_ID,
           attemptId,
         })
+      );
+    });
+
+    it('records published for a completed Bitbucket review verified through the broker', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'published',
+        commentId: 7,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledWith({
+        review: expect.objectContaining({ id: REVIEW_ID, platform: 'bitbucket' }),
+        integration: expect.objectContaining({ id: 'int-1' }),
+        attemptStartedAt: '2025-01-01T00:00:00Z',
+      });
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_publication_published',
+        expect.objectContaining({
+          event: 'code_review_bitbucket_publication_published',
+          provider: 'bitbucket',
+          outcome: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('records missing without failing the completed Bitbucket review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({ kind: 'missing' });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'missing'
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_summary_missing',
+        expect.objectContaining({
+          event: 'code_review_bitbucket_summary_missing',
+          provider: 'bitbucket',
+          outcome: 'failed',
+          reason: 'summary_missing',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('keeps a completed Bitbucket review completed when the summary read is unreadable', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'unknown',
+        reason: 'summary_read_failed',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+    });
+
+    it('does not re-verify or emit a second outcome on a duplicate Bitbucket completion', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'published',
+        commentId: 7,
+      });
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview({ status: 'completed' }));
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({ status: 'completed' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledTimes(1);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('acknowledges and dispatches while a stalled Bitbucket summary read is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockGetBotUserId.mockResolvedValue('bitbucket-review-bot');
+      let resolveVerification!: (value: unknown) => void;
+      mockVerifyBitbucketReviewSummaryForCompletion.mockReturnValue(
+        new Promise(resolve => {
+          resolveVerification = resolve;
+        })
+      );
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+
+      resolveVerification({ kind: 'published', commentId: 7 });
+      await flushBackgroundTasks();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
       );
     });
 

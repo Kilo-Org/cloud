@@ -1771,10 +1771,7 @@ describe('passkey autofill', () => {
 describe('passkey SSO required', () => {
   const SSO_EMAIL = 'member@corp.example';
   const REFUSED: Reply = { status: 403, data: { error: 'sso_required', email: SSO_EMAIL } };
-  const noticePage = (
-    email: { turnstileSiteKey: string | null } | null,
-    sso: boolean
-  ) =>
+  const noticePage = (email: { turnstileSiteKey: string | null } | null, sso: boolean) =>
     signInPage({
       returnTo: '/signin/done',
       clientOrigin: null,

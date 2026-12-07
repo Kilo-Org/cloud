@@ -3717,6 +3717,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private async recheckWebGrants(now: number): Promise<void> {
     const due: Array<{ ws: WebSocket; checked: Promise<void> }> = [];
     for (const ws of this.ctx.getWebSockets('web')) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
@@ -4336,60 +4337,52 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private scheduleNextAlarm(now: number): void {
-    void this.scheduleNextAlarmNow(now);
+    this.ctx.waitUntil(this.scheduleNextAlarmNow(now));
   }
 
-  /** The awaited form of `scheduleNextAlarm`, so the alarm handler sees a failed write. */
+  /** The awaited form of `scheduleNextAlarm`, so the alarm handler sees a failed read or write. */
   private async scheduleNextAlarmNow(now: number): Promise<void> {
-    // Post-eviction one-shot: rebuild readyPushFireAt from KV when the mirror
-    // is empty and we have not yet successfully refreshed this wake.
+    // Post-eviction one-shot: a cold object reads the durable mirror before it computes the next
+    // wake, so the alarm handler awaits that read as well as the write.
     if (this.readyPushFireAt.size === 0 && !this.readyPushRebuilt) {
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            const pending = await this.ctx.storage.list<ReadyPushEntry>({
-              prefix: READY_PUSH_KEY_PREFIX,
-            });
-            for (const [key, entry] of pending) {
-              if (!entry || typeof entry.fireAt !== 'number') continue;
-              const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
-              if (sessionId) this.readyPushFireAt.set(sessionId, entry.fireAt);
-            }
-            this.readyPushRebuilt = true;
-            this.scheduleNextAlarm(Date.now());
-          } catch (error: unknown) {
-            // Leave readyPushRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
-          }
-        })()
-      );
+      try {
+        const pending = await this.ctx.storage.list<ReadyPushEntry>({
+          prefix: READY_PUSH_KEY_PREFIX,
+        });
+        for (const [key, entry] of pending) {
+          if (!entry || typeof entry.fireAt !== 'number') continue;
+          const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
+          if (sessionId) this.readyPushFireAt.set(sessionId, entry.fireAt);
+        }
+        this.readyPushRebuilt = true;
+      } catch (error: unknown) {
+        // Leave readyPushRebuilt false so the next schedule retries.
+        console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
+        throw error;
+      }
     }
 
     // Same one-shot for the held attention resets: the mirror is empty after
     // eviction, so the durable entries need re-listing before this wake can arm
     // the alarm that fires them.
     if (this.pendingAttentionResetAt.size === 0 && !this.attentionResetsRebuilt) {
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            const pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
-              prefix: ATTENTION_RESET_KEY_PREFIX,
-            });
-            for (const [key, entry] of pending) {
-              if (!entry || typeof entry.dueAt !== 'number') continue;
-              const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
-              if (sessionId) this.pendingAttentionResetAt.set(sessionId, entry.dueAt);
-            }
-            this.attentionResetsRebuilt = true;
-            this.scheduleNextAlarm(Date.now());
-          } catch (error: unknown) {
-            // Leave attentionResetsRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild held attention reset mirror', {
-              errorClass: errorClass(error),
-            });
-          }
-        })()
-      );
+      try {
+        const pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
+          prefix: ATTENTION_RESET_KEY_PREFIX,
+        });
+        for (const [key, entry] of pending) {
+          if (!entry || typeof entry.dueAt !== 'number') continue;
+          const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
+          if (sessionId) this.pendingAttentionResetAt.set(sessionId, entry.dueAt);
+        }
+        this.attentionResetsRebuilt = true;
+      } catch (error: unknown) {
+        // Leave attentionResetsRebuilt false so the next schedule retries.
+        console.error('Failed to rebuild held attention reset mirror', {
+          errorClass: errorClass(error),
+        });
+        throw error;
+      }
     }
 
     let nextAlarmAt: number | undefined;
@@ -4401,6 +4394,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
     for (const ws of this.ctx.getWebSockets('web')) {
+      // A socket awaiting its close handshake must not keep re-arming the alarm.
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(

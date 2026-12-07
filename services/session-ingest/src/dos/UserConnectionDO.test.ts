@@ -2250,6 +2250,7 @@ describe('UserConnectionDO', () => {
       const cliWs = addCliSocket(mockCtx, 'cli-1');
 
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
       expect(ctx.storage.setAlarm).toHaveBeenCalled();
     });
 
@@ -2739,6 +2740,60 @@ describe('UserConnectionDO', () => {
         errorClass: 'Error',
       });
       error.mockRestore();
+    });
+
+    it('awaits a cold ready-push read before a rejected alarm write', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('readyPush:ses_cold', {
+        kiloUserId: 'usr_1',
+        title: 'Cold',
+        fireAt: now + 2_000,
+        attempts: 0,
+      });
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        readyPushRebuilt: boolean;
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+      expect(internal.readyPushRebuilt).toBe(false);
+      expect(internal.readyPushFireAt.size).toBe(0);
+      ctx.storage.setAlarm.mockRejectedValue(new Error('alarm write failed'));
+
+      const scheduling = internal.scheduleNextAlarmNow(now);
+      await expect(scheduling).rejects.toThrow('alarm write failed');
+
+      // The read landed before the write: the future durable entry produced the candidate.
+      expect(internal.readyPushRebuilt).toBe(true);
+      expect(internal.readyPushFireAt.get('ses_cold')).toBe(now + 2_000);
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now + 2_000);
+      clock.mockRestore();
+    });
+
+    it('does not arm the alarm for a viewer that is closing', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const now = Math.floor(Date.now() / 1000);
+      const closing = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'closing',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: crypto.randomUUID(),
+          issuedAt: now - 10,
+          expiresAt: now + 600,
+        },
+        grantCheckBy: Date.now() - 1,
+      });
+      closing.readyState = WebSocket.CLOSING;
+      mockCtx.addSocket(closing);
+      ctx.storage.setAlarm.mockClear();
+
+      await doInstance.alarm();
+
+      expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
     });
   });
 

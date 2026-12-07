@@ -656,6 +656,40 @@ describe('durable worktree deletion journal', () => {
     expect(failed.cacheDeletes).toEqual([kiloId(0)]);
   });
 
+  it('returns committed deletions when the post-commit tombstone refresh fails', async () => {
+    const f = database();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let cacheCalls = 0;
+    mocks.cache.mockReturnValue({
+      deleteSession: async () => {
+        cacheCalls += 1;
+        if (cacheCalls > 1) throw new Error('cache unavailable');
+      },
+    });
+    try {
+      await beginWorktreeDeletion(env, params);
+      await recordWorktreeCleanup(env, params);
+
+      await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+        success: true,
+        deletedSessionIds: [kiloId(0)],
+      });
+
+      expect(f.members).toEqual([]);
+      expect(cacheCalls).toBe(2);
+      expect(error).toHaveBeenCalledWith(
+        'Failed to re-arm the access-cache tombstone after deletion',
+        { errorClass: 'Error' }
+      );
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it.each([null, organizationId])(
     'publishes only committed root and descendant deletions in scope %s, once per deleted row',
     async scope => {

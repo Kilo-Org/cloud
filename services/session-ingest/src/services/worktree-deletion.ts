@@ -31,6 +31,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess, normalizeGitUrl, withDORetry } from '@kilocode/worker-utils';
 import type { Env } from '../env';
+import { errorClass } from '../util/error-class';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
@@ -963,11 +964,18 @@ async function deleteWorktreeContentCore(
   });
   // The first cache pass ran before this transaction, so its tombstones can lapse while a slow
   // delete is still uncommitted. Re-arm them for the rows just deleted, so the fence always
-  // starts after the row is gone.
+  // starts after the row is gone. The transaction has committed by now, so a cache failure here
+  // must never reject the deletion or drop its `session.deleted` events.
   if (deletedSessions.length > 0) {
     timing.setStage('accessCacheRearm');
     for (const session of deletedSessions) {
-      await clearAccessCache(session.sessionId);
+      try {
+        await clearAccessCache(session.sessionId);
+      } catch (error) {
+        console.error('Failed to re-arm the access-cache tombstone after deletion', {
+          errorClass: errorClass(error),
+        });
+      }
     }
   }
   return { result: { success: true, deletedSessionIds }, deletedSessions };

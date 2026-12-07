@@ -125,6 +125,78 @@ describe('withCallScope', () => {
     ).rejects.toMatchObject({ retryable: true });
     expect(operation).toHaveBeenCalledOnce();
   });
+
+  it('reports supersession when the operation rejects after assertCurrent turns stale', async () => {
+    const stale = new Error('superseded');
+    let current = true;
+    const operation = vi.fn(async () => {
+      current = false;
+      throw new Error('operation failed');
+    });
+
+    await expect(
+      withCallScope(
+        {
+          deadlineAt: Date.now() + 1000,
+          assertCurrent: () => {
+            if (!current) throw stale;
+          },
+        },
+        operation
+      )
+    ).rejects.toBe(stale);
+    expect(operation).toHaveBeenCalledOnce();
+  });
+
+  it('reports the deadline when the operation rejects after the deadline has passed', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const operation = vi.fn(async () => {
+      // Move the wall clock past the deadline without letting the timer run.
+      vi.setSystemTime(start + 200);
+      throw new Error('operation failed');
+    });
+
+    const error = await withCallScope({ deadlineAt: start + 100 }, operation).catch(e => e);
+
+    expect(isDurableObjectRetryDeadline(error)).toBe(true);
+    expect(operation).toHaveBeenCalledOnce();
+  });
+
+  it('does not collapse a deadline past the 32-bit timer limit into an immediate timeout', async () => {
+    vi.useFakeTimers();
+    const gate = Promise.withResolvers<string>();
+    const pending = withCallScope(
+      { deadlineAt: Date.now() + 3_000_000_000 },
+      () => gate.promise
+    );
+
+    await vi.advanceTimersByTimeAsync(1);
+    gate.resolve('done');
+
+    await expect(pending).resolves.toBe('done');
+  });
+
+  it('re-arms when its timer fires before the deadline', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const gate = Promise.withResolvers<string>();
+      const pending = withCallScope({ deadlineAt: Date.now() + 1000 }, () => gate.promise);
+
+      const [callback] = setTimeoutSpy.mock.calls[0] ?? [];
+      if (typeof callback !== 'function') throw new Error('Expected a timer callback');
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      Reflect.apply(callback, undefined, []);
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(2);
+      gate.resolve('done');
+      await expect(pending).resolves.toBe('done');
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });
 
 describe('stubRetryForDeadline', () => {

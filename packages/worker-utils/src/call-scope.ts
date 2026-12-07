@@ -53,12 +53,15 @@ async function raceWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Prom
   }
 }
 
+/** The largest delay `setTimeout` honors; anything above it fires immediately. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /**
  * Run `operation` once under `scope`, rejecting with a `TimeoutError`
  * `DOMException` when the deadline passes or with `scope.signal.reason` when
  * the caller cancels. `assertCurrent` runs before the attempt starts and after
- * it settles, so a superseded caller never starts an attempt and never treats
- * a settled one as current.
+ * it settles — whether it fulfilled or rejected — so a superseded caller never
+ * starts an attempt and never mistakes a settled one for its own answer.
  */
 export async function withCallScope<TResult>(
   scope: CallScope,
@@ -72,10 +75,21 @@ export async function withCallScope<TResult>(
   const onAbort = () => controller.abort(scope.signal?.reason);
   scope.signal?.addEventListener('abort', onAbort, { once: true });
   if (scope.signal?.aborted) onAbort();
-  const timeoutId = setTimeout(
-    () => controller.abort(deadlineError),
-    Math.max(0, scope.deadlineAt - Date.now())
-  );
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const scheduleDeadlineTimer = (delayMs: number): void => {
+    timeoutId = setTimeout(
+      () => {
+        // A timer can fire early (or in steps past the 32-bit limit); only the
+        // wall clock decides the deadline, so re-arm until it has actually passed.
+        const remaining = scope.deadlineAt - Date.now();
+        if (remaining <= 0) controller.abort(deadlineError);
+        else scheduleDeadlineTimer(remaining);
+      },
+      Math.max(0, Math.min(Math.ceil(delayMs), MAX_TIMER_DELAY_MS))
+    );
+  };
+  scheduleDeadlineTimer(scope.deadlineAt - Date.now());
 
   const assertActive = () => {
     if (Date.now() >= scope.deadlineAt) controller.abort(deadlineError);
@@ -92,7 +106,16 @@ export async function withCallScope<TResult>(
 
   try {
     assertActive();
-    const result = await raceWithSignal(operation(controller.signal), controller.signal);
+    let result: TResult;
+    try {
+      result = await raceWithSignal(operation(controller.signal), controller.signal);
+    } catch (error) {
+      // A rejection can arrive after the caller was superseded or the deadline
+      // passed without the timer having fired; report that state, not the
+      // operation's own answer, which the caller can no longer use.
+      assertActive();
+      throw error;
+    }
     assertActive();
     return result;
   } finally {

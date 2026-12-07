@@ -8,6 +8,7 @@ import {
   type ExecApprovalDecision,
 } from '@kilocode/kilo-chat';
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { z } from 'zod';
 import { logger } from '../util/logger';
 import { contentBlocksToText } from '../util/content';
@@ -317,6 +318,29 @@ export class ConversationDO extends DurableObject<Env> {
   // its own `ctx.waitUntil` and the next-session chain starts fresh. That
   // window is rare and doesn't affect the common case.
   private webhookChain: Promise<unknown> = Promise.resolve();
+
+  // Native automatic retries may re-run a marked method after a disconnect
+  // that happened after it started. Only methods that read state and write
+  // nothing belong here: every writer below (createMessage, editMessage,
+  // deleteMessage, reactions, titles, membership changes, initAttachment,
+  // destroyAndReturnMembers, notifyDeliveryFailed, redeliverMessage,
+  // revertActionResolution, executeAction, alarm) stays unmarked so a
+  // redelivered call cannot duplicate an effect.
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(
+      this.prototype.getInfo,
+      this.prototype.isMember,
+      this.prototype.getMessage,
+      this.prototype.getLatestNonDeletedMessageId,
+      this.prototype.resolveMarkRead,
+      this.prototype.listMessages,
+      this.prototype.listMessagesIfMember,
+      this.prototype.setTyping,
+      this.prototype.getAttachmentForRead
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);

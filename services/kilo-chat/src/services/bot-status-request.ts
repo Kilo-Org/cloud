@@ -6,7 +6,7 @@ import {
   type RequestBotStatusResponse,
   type chatWebhookRpcSchema,
 } from '@kilocode/kilo-chat';
-import { formatError, withDORetry } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { logger } from '../util/logger';
 import { userOwnsSandbox } from './sandbox-ownership';
 import { pushBotStatus } from './event-push';
@@ -48,11 +48,9 @@ export async function handleRequestBotStatus(c: HonoCtx): Promise<Response> {
   const owns = await userOwnsSandbox(c.env, userId, sandboxId);
   if (!owns) return c.json({ error: 'forbidden' }, 403);
 
-  const cached = await withDORetry(
-    () => c.env.SANDBOX_STATUS_DO.get(c.env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-    stub => stub.getBotStatus(),
-    'SandboxStatusDO.getBotStatus'
-  );
+  const cached = await c.env.SANDBOX_STATUS_DO.get(
+    c.env.SANDBOX_STATUS_DO.idFromName(sandboxId)
+  ).getBotStatus();
   const now = Date.now();
   const age = cached ? now - cached.updatedAt : Infinity;
 

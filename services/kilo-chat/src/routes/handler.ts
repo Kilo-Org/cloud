@@ -10,12 +10,6 @@
 import type { Context } from 'hono';
 import { type ZodSchema } from 'zod';
 import type { AuthContext } from '../auth';
-import { withDORetry } from '@kilocode/worker-utils';
-import type {
-  ConversationDO,
-  GetAttachmentForReadResult,
-  InitAttachmentResult,
-} from '../do/conversation-do';
 import { createBotConversationFor, renameConversationFor } from '../services/conversations';
 import type { DeferCtx } from '../services/messages';
 import {
@@ -152,11 +146,9 @@ async function readR2Credentials(c: HonoCtx) {
  * token regardless of whether the conversation belongs to that sandbox.
  */
 async function assertCallerIsMember(c: HonoCtx, conversationId: string, callerId: string) {
-  const info = await withDORetry(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conversationId)),
-    stub => stub.getInfo(),
-    'ConversationDO.getInfo'
-  );
+  const info = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(conversationId)
+  ).getInfo();
   if (!info || !info.members.some(m => m.id === callerId)) {
     return { ok: false as const, response: c.json({ error: 'Forbidden' }, 403) };
   }
@@ -480,15 +472,12 @@ export async function handleListMessages(c: HonoCtx) {
   const callerId = c.get('callerId');
 
   // Single RPC: membership check + message fetch combined.
-  const result = await withDORetry(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(convId.data)),
-    stub =>
-      stub.listMessagesIfMember(callerId, {
-        limit: query.data.limit,
-        before: query.data.before,
-      }),
-    'ConversationDO.listMessagesIfMember'
-  );
+  const result = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(convId.data)
+  ).listMessagesIfMember(callerId, {
+    limit: query.data.limit,
+    before: query.data.before,
+  });
 
   if (result === null) {
     return c.json({ error: 'Forbidden' }, 403);
@@ -505,11 +494,9 @@ export async function handleGetMembers(c: HonoCtx) {
 
   const callerId = c.get('callerId');
 
-  const info = await withDORetry(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(convId.data)),
-    stub => stub.getInfo(),
-    'ConversationDO.getInfo'
-  );
+  const info = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(convId.data)
+  ).getInfo();
   if (!info || !info.members.some(m => m.id === callerId)) {
     return c.json({ error: 'Forbidden' }, 403);
   }
@@ -577,20 +564,16 @@ export async function handleListBotConversations(c: HonoCtx) {
     return c.json({ error: 'Invalid cursor' }, 400);
   }
 
-  const { conversations, hasMore, nextCursor } = await withDORetry(
-    () => c.env.MEMBERSHIP_DO.get(c.env.MEMBERSHIP_DO.idFromName(botCallerId)),
-    stub => stub.listConversations({ sandboxId, limit, cursor }),
-    'MembershipDO.listConversations'
-  );
+  const { conversations, hasMore, nextCursor } = await c.env.MEMBERSHIP_DO.get(
+    c.env.MEMBERSHIP_DO.idFromName(botCallerId)
+  ).listConversations({ sandboxId, limit, cursor });
 
   // Step 1: Fetch info for all conversations in parallel
   const conversationsWithInfo = await Promise.all(
     conversations.map(async conv => {
-      const info = await withDORetry(
-        () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conv.conversationId)),
-        stub => stub.getInfo(),
-        'ConversationDO.getInfo'
-      );
+      const info = await c.env.CONVERSATION_DO.get(
+        c.env.CONVERSATION_DO.idFromName(conv.conversationId)
+      ).getInfo();
       return { conv, members: info?.members ?? [] };
     })
   );
@@ -669,11 +652,9 @@ export async function handleAttachmentInit(c: HonoCtx) {
   const callerId = c.get('callerId');
   const { conversationId, mimeType, size, filename, idempotencyKey } = body.data;
 
-  const init = await withDORetry<DurableObjectStub<ConversationDO>, InitAttachmentResult>(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conversationId)),
-    stub => stub.initAttachment({ uploaderId: callerId, mimeType, size, filename, idempotencyKey }),
-    'ConversationDO.initAttachment'
-  );
+  const init = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(conversationId)
+  ).initAttachment({ uploaderId: callerId, mimeType, size, filename, idempotencyKey });
   if (!init.ok) {
     if (init.code === 'forbidden') return c.json({ error: init.error }, 403);
     return c.json({ error: init.error }, 400);
@@ -727,11 +708,9 @@ export async function handleAttachmentGetUrl(c: HonoCtx) {
 
   const callerId = c.get('callerId');
 
-  const lookup = await withDORetry<DurableObjectStub<ConversationDO>, GetAttachmentForReadResult>(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conversationId)),
-    stub => stub.getAttachmentForRead({ requesterId: callerId, attachmentId }),
-    'ConversationDO.getAttachmentForRead'
-  );
+  const lookup = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(conversationId)
+  ).getAttachmentForRead({ requesterId: callerId, attachmentId });
   if (!lookup.ok) {
     return c.json({ error: lookup.error }, 403);
   }

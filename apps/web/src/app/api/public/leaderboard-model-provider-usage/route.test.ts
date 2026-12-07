@@ -52,7 +52,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         request_count: 30,
       },
       {
-        usage_date: utcDaysAgo(7),
+        usage_date: utcDaysAgo(30),
         requested_model: 'synthetic/alias-test-model',
         inference_provider: 'particle',
         cost_microdollars: 18_000_000,
@@ -62,7 +62,7 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         request_count: 70,
       },
       {
-        usage_date: utcDaysAgo(8),
+        usage_date: utcDaysAgo(31),
         requested_model: 'synthetic/alias-test-model',
         inference_provider: 'particle',
         input_tokens: 100_000_000,
@@ -123,10 +123,10 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
-  test('reads only the seven complete UTC days before today', async () => {
+  test('reads only the 30 complete UTC days before today', async () => {
     await insertLeaderboardUsage([
-      { usage_date: utcDaysAgo(8), requested_model: 'acme/too-old' },
-      { usage_date: utcDaysAgo(7), requested_model: 'acme/first-day' },
+      { usage_date: utcDaysAgo(31), requested_model: 'acme/too-old' },
+      { usage_date: utcDaysAgo(30), requested_model: 'acme/first-day' },
       { usage_date: utcDaysAgo(1), requested_model: 'acme/last-day' },
       { usage_date: utcDaysAgo(0), requested_model: 'acme/today' },
     ]);

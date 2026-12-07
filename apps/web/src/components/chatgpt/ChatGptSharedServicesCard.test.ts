@@ -72,6 +72,35 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
+  it('shows the Use for requests switch beside the Connected badge while enabled', async () => {
+    const html = await render({ status: connectedStatus({ enabled: true }) });
+
+    expect(html).toContain('Use for requests');
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain('>Connected<');
+    expect(html).not.toContain('Turned off');
+  });
+
+  it('shows the Turned off badge and note, with the switch off, when disabled', async () => {
+    const html = await render({ status: connectedStatus({ enabled: false }) });
+
+    expect(html).toContain('>Turned off<');
+    expect(html).toContain('Shared services do not use this account until it is turned back on.');
+    expect(html).toContain('Use for requests');
+    expect(html).toContain('aria-checked="false"');
+    expect(html).not.toContain('>Connected<');
+    expect(html).toContain('Disconnect');
+  });
+
+  it('does not show the switch for a failed connection', async () => {
+    const html = await render({
+      status: { state: 'error', errorMessage: 'Reconnect to continue.' },
+    });
+
+    expect(html).not.toContain('Use for requests');
+  });
+
   it('offers reconnect and disconnect for a failed connection', async () => {
     const html = await render({
       status: {

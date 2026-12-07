@@ -20096,6 +20096,40 @@
     ],
     "searchBlob": "openAiChatGpt.disconnect Disconnect the user's linked ChatGPT account and remove the stored OpenAI ChatGPT connection, returning the updated connection status. openaichatgpt disconnect organizationid scope organizationId scope"
   },
+  "openAiChatGpt.setEnabled": {
+    "path": "openAiChatGpt.setEnabled",
+    "kind": "mutation",
+    "summary": "Turn the user's linked ChatGPT connection on or off without disconnecting it, returning the updated connection status.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "scope": {
+          "type": "string",
+          "const": "shared_services"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "tags": [
+      "openaichatgpt",
+      "setenabled",
+      "organizationid",
+      "scope",
+      "enabled"
+    ],
+    "searchBlob": "openAiChatGpt.setEnabled Turn the user's linked ChatGPT connection on or off without disconnecting it, returning the updated connection status. openaichatgpt setenabled organizationid scope enabled organizationId scope enabled"
+  },
   "openAiChatGpt.status": {
     "path": "openAiChatGpt.status",
     "kind": "query",

@@ -947,6 +947,10 @@ async function selectProvider(
       decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
       return { kind: 'chatgpt-connection-unreadable' };
     }
+    if (openAiChatGptByok?.kind === 'disabled') {
+      decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'disabled' });
+      return null;
+    }
     if (!openAiChatGptByok) {
       decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' });
       return null;

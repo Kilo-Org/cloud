@@ -68,11 +68,12 @@ function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
 }
 
 function invocationContext() {
+  // The tests only read `waitUntil`; the rest of the platform context is never exercised.
   return {
     waitUntil: vi.fn<(work: Promise<unknown>) => void>(),
     passThroughOnException: unexpectedBindingCall,
     props: undefined,
-  } satisfies ExecutionContext;
+  } as unknown as ExecutionContext;
 }
 
 describe('download URL expiration', () => {

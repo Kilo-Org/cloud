@@ -3515,7 +3515,43 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('terminal cleanup alarm still deletes storage', async () => {
+  it('keeps the queued state when the status write fails', async () => {
+    const stub = getReviewStub();
+    const review = codeReview();
+    const fetchMock = vi.fn(
+      async () => new Response('cloud-agent should not be called', { status: 500 })
+    );
+    globalThis.fetch = fetchMock;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', review);
+      });
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const put = state.storage.put.bind(state.storage);
+        const fault = vi.spyOn(state.storage, 'put').mockImplementation(async (key, value) => {
+          if (key === 'state') throw new Error('state write failed');
+          if (typeof key === 'string') await put(key, value);
+          else await put(key);
+        });
+        try {
+          await expect(instance.runReview()).rejects.toThrow('state write failed');
+          // A failed write leaves storage and the cache on the previous state.
+          expect(await state.storage.get<CodeReview>('state')).toEqual(review);
+          expect((await instance.getStatus())?.status).toBe('queued');
+        } finally {
+          fault.mockRestore();
+        }
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 
     await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
@@ -3526,6 +3562,7 @@ describe('CodeReviewOrchestrator recovery', () => {
           completedAt: new Date().toISOString(),
         })
       );
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
       await state.storage.setAlarm(Date.now() + 60_000);
     });
 
@@ -3534,8 +3571,15 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(ran).toBe(true);
     const stored = await runInDurableObject(
       stub,
-      async (_instance: CodeReviewOrchestrator, state) => state.storage.get('state')
+      async (_instance: CodeReviewOrchestrator, state) => ({
+        keys: [...(await state.storage.list()).keys()],
+        alarm: await state.storage.getAlarm(),
+      })
     );
-    expect(stored).toBeUndefined();
+    expect(stored).toEqual({ keys: [], alarm: null });
+
+    // The object stays warm; it must not answer for the deleted review from memory.
+    await expect(stub.getStatus()).resolves.toBeNull();
+    await expect(stub.status()).rejects.toThrow('Review not found');
   });
 });

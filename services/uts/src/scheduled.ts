@@ -93,9 +93,7 @@ export async function scheduled(
   if (binding.kind === 'unprovisioned') return;
   await startRelays(env, config);
   await step('connect', () =>
-    withIdentityStore(binding.connectionString, context, store =>
-      runMaintenance(store, { botRuntimeDelegations: true })
-    )
+    withIdentityStore(binding.connectionString, context, store => runMaintenance(store))
   );
   await step('notices', async () =>
     noticeStep(

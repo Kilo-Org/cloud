@@ -31,6 +31,7 @@ import {
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
+  selectedOrgSsoIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -285,13 +286,23 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         ) {
           return { outcome: 'invalid_grant', feedEntries: [] };
         }
+      } else if (source.orgId === null) {
+        return { outcome: 'invalid_grant', feedEntries: [] };
       } else if (
-        source.orgId === null ||
-        !(await selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, {
-          connection: source.selectedSsoConnection,
-          organization: source.selectedSsoOrganization,
-          activation: source.selectedSsoActivation,
-        }))
+        clientId === 'kilo-extension'
+          ? !(await selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, {
+              connection: source.selectedSsoConnection,
+              organization: source.selectedSsoOrganization,
+              activation: source.selectedSsoActivation,
+            }))
+          : !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            ))
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }

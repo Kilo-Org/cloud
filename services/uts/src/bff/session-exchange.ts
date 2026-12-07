@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -137,7 +137,14 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   const authority = await readSessionAuthority(tx, code.accountId, code.orgId);
   if (
     authority?.status !== 'active' ||
-    !orgRequirementMet(code.orgId, authority.membership, authority.enforcement, code.amr)
+    (code.orgId !== null &&
+      (authority.membership !== 'active' ||
+        !(await browserSessionSatisfiesOrgSso(
+          tx,
+          code.browserSessionId,
+          code.accountId,
+          code.orgId
+        ))))
   ) {
     return { outcome: 'invalid_grant' };
   }

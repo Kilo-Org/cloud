@@ -159,3 +159,7 @@ DROP VIEW uts_read.org_sso_policies;
 DROP VIEW uts_read.third_party_grants;
 --> statement-breakpoint
 DROP VIEW uts_read.org_bot_keys;
+--> statement-breakpoint
+-- The audit writer is a client helper now; no live routine calls this SQL function.
+DROP FUNCTION uts.write_audit_event(text, text, integer, integer, text, text, text, jsonb);
+

@@ -1586,7 +1586,6 @@ describe('functions', () => {
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
       'uts.tier_b_checks(text,uuid,uuid)',
-      'uts.write_audit_event(text,text,integer,integer,text,text,text,jsonb)',
     ]);
   });
 });

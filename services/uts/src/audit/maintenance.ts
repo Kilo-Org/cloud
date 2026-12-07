@@ -145,13 +145,9 @@ async function relayLag(store: IdentityStore): Promise<void> {
 /**
  * One cron run's identity-store work on one connection. A partition maintenance call that throws
  * still leaves the kept-partition alerts and the runway check to run. Long transactions end first,
- * so the relay horizon and the partition checks do not wait behind them. Bot runtime lease cleanup
- * runs when `botRuntimeDelegations` is set.
+ * so the relay horizon and the partition checks do not wait behind them.
  */
-export async function runMaintenance(
-  store: IdentityStore,
-  options: { botRuntimeDelegations?: boolean } = {}
-): Promise<void> {
+export async function runMaintenance(store: IdentityStore): Promise<void> {
   const kept = new Set<string>();
   await step('long_transactions', () => longTransactions(store));
   await step('audit_partitions', () => auditPartitions(store, kept));
@@ -163,8 +159,6 @@ export async function runMaintenance(
   await step('attestation_rows', () => rowMaintenance(store, 'attestation_rows'));
   await step('third_party_client_rows', () => rowMaintenance(store, 'third_party_client_rows'));
   await step('runtime_delegations', () => rowMaintenance(store, 'runtime_delegations'));
-  if (options.botRuntimeDelegations === true) {
-    await step('bot_runtime_delegations', () => rowMaintenance(store, 'bot_runtime_delegations'));
-  }
+  await step('bot_runtime_delegations', () => rowMaintenance(store, 'bot_runtime_delegations'));
   await step('relay_lag', () => relayLag(store));
 }

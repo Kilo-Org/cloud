@@ -1446,7 +1446,8 @@ export async function fetchGitLabMergeRequestPipelines(params: {
   const response = await fetchGitLab(
     buildGitLabUrl(
       instanceUrl,
-      `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}/pipelines?per_page=100`
+      `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}/pipelines`,
+      { per_page: 100 }
     ),
     {
       headers: {

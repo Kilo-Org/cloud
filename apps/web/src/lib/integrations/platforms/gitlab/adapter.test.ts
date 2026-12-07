@@ -28,6 +28,7 @@ import {
   fetchGitLabProjects,
   fetchGitLabBranchHead,
   fetchGitLabBranches,
+  fetchGitLabMergeRequestPipelines,
   fetchGitLabBoundToAddress,
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
@@ -2917,5 +2918,36 @@ describe('setCommitStatus', () => {
       }
     );
     expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
+  });
+});
+
+describe('fetchGitLabMergeRequestPipelines', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('puts the page size in the query string, not in the path', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [{ id: 1, sha: SHA, ref: 'feature/widgets' }],
+      headers: { get: () => null },
+    });
+
+    const pipelines = await fetchGitLabMergeRequestPipelines({
+      accessToken: 'test-token',
+      projectId: 'group/project',
+      mrIid: 7,
+    });
+
+    expect(pipelines).toEqual([{ id: 1, sha: SHA, ref: 'feature/widgets' }]);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `https://gitlab.com/api/v4/projects/group%2Fproject/merge_requests/7/pipelines?per_page=100`
+    );
+    expect(url).not.toContain('%3F');
+    expect(init.method).toBeUndefined();
   });
 });
